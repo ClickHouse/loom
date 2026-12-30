@@ -614,7 +614,6 @@ async def _synthesize(
     )
     _SYNTH_CALLS.set(int(_SYNTH_CALLS.get() or 0) + 1)
     unkeyed = _holds_unkeyed_text(memories, raw_evidence, recent_block, scratchpad)
-    unkeyed = unkeyed or _unpublished(memories)
     if unkeyed:
         _UNKEYED_PROMPT.set(True)  # the answer's judge reads it (`_audit_answer`)
     # Labelled so the synthesis call is its own series, not llm.other.
@@ -752,16 +751,18 @@ def _reconcile_option_letters(text: str, question: str) -> str:
 
 def _quoted_keys(m: Any) -> list[str]:
     """The keys a hit carries of the memory rows it quotes under another key, as its leg
-    read them: its parent (`parent_memory_key`) and the memories the leg read it as
-    quoting (`_row_derived_from`). None for a hit keyed by its own row and for one whose
-    leg read no such key. Nothing is read from the hit's own key. Which hits carry which
-    keys: docs/architecture/llm-architecture.md, "Response cache"."""
+    read them: a chunk's parent memory (`parent_memory_key`), and the memories a session
+    digest compressed, the memory a current-state observation repeats and the memories
+    whose derived facts a derived aggregate lists (`derived_from`). None for a hit keyed
+    by its own row and for one whose leg read no such key. Nothing is read from the hit's
+    own key. Which hits carry which keys: docs/architecture/llm-architecture.md, "Response
+    cache"."""
     keys = [
         str(getattr(m, "parent_memory_key", "") or ""),
-        *(getattr(m, "_row_derived_from", None) or ()),
+        *(getattr(m, "derived_from", None) or ()),
     ]
     own = str(getattr(m, "memory_key", "") or "")
-    return [k for k in keys if k and k != own]
+    return [str(k) for k in keys if k and k != own]
 
 
 def _named_keys(hits: list[Any]) -> list[str]:
@@ -783,14 +784,15 @@ def _rendered_keys(memories: list[Any], omitted: list[Any] | None = None) -> lis
     ]
 
 
-def _unpublished(memories: list[Any]) -> bool:
-    """Whether a synthesis prints memory rows while its ask has published no keys
-    (`_publish_window_keys`). A response stored for it would list none, and no delete by
-    a memory's key would find it, so the call runs outside the cache as one whose prompt
-    holds text no memory key names does."""
-    from server.llm.cache import current_window_keys
-
-    return bool(memories) and not current_window_keys()
+def _listed_by_their_own_keys(hits: list[Any]) -> bool:
+    """Whether a row that lists each of `hits` under the hit's own key alone lists every
+    key a delete finds their text by: each key one of them quotes a memory under
+    (`_quoted_keys`) is the key of one of `hits`, and none prints text no memory key names
+    (`_unkeyed_hit`). A precedent lists its window that way, since the read that serves it
+    compares the listed keys with the fresh window (`precedents.validity`), so an answer
+    over any other window is stored as no precedent (`cascade._audit_answer`)."""
+    own = set(_keys_of(hits))
+    return not any(_unkeyed_hit(m) or set(_quoted_keys(m)) - own for m in hits)
 
 
 def _publish_window_keys(pool: list[Any], omitted: list[Any]) -> None:
@@ -800,7 +802,8 @@ def _publish_window_keys(pool: list[Any], omitted: list[Any]) -> None:
     and `memory.redact` can delete each call's text by key. One list serves them all:
     every row a later prompt prints or stands for is a row of the pool or a ranked one,
     no step adds a row once the window is settled, and each call runs in the ask's
-    context or in a task started from it."""
+    context or in a task started from it. A call that prints memory rows while the list
+    is empty runs outside the cache (`_holds_unkeyed_text`)."""
     from server.llm.cache import set_window_keys
 
     set_window_keys(_rendered_keys(pool, omitted))
@@ -810,25 +813,38 @@ def _publish_window_keys(pool: list[Any], omitted: list[Any]) -> None:
 # for extraction (`pending_evidence.pending_hits`) and a turn that states the value a
 # count question names (`ask_literal_evidence.turn_hits`). Its key names no stored row.
 _TURN_HIT_SOURCES: Final = frozenset({"pending", "evidence"})
+# The `source` of a pool hit that restates memory rows and carries none of their keys: an
+# entity summary, whose row keeps no list of the memories it was written from
+# (`retrieval.summaries.fetch_entity_summaries`). Its own key names no memory.
+_RESTATING_SOURCE: Final = "entity_summary"
 
 
 def _unkeyed_hit(m: Any) -> bool:
-    """Whether a pool hit prints text its key does not name: a raw session turn
-    (`_TURN_HIT_SOURCES`), or a fact shown as its source passage in place of its own text
-    (`bodies: "source"`), by the mark `payload._expand_source_bodies` leaves on it."""
+    """Whether a pool hit prints text no memory key of the hit names: a raw session turn
+    (`_TURN_HIT_SOURCES`), a fact shown as its source passage in place of its own text
+    (`bodies: "source"`), by the mark `payload._expand_source_bodies` leaves on it, or an
+    entity summary, which restates memory rows its stored row keeps no key of
+    (`_RESTATING_SOURCE`)."""
     shows_passage = bool((getattr(m, "score_components", None) or {}).get("source_body"))
-    return shows_passage or str(getattr(m, "source", "") or "") in _TURN_HIT_SOURCES
+    source = str(getattr(m, "source", "") or "")
+    return shows_passage or source in _TURN_HIT_SOURCES or source == _RESTATING_SOURCE
 
 
 def _holds_unkeyed_text(memories: list[Any], *blocks: str) -> bool:
-    """Whether a prompt that prints `memories` and `blocks` holds text no memory key
-    names: a raw session turn that joined the pool as a hit, a fact hit served its source
-    passage (the text of the evidence row its memory links to), or a block beside the
-    window that is not empty. `_synthesize` passes three: the raw session turns (an
-    ordering question's window turns, the dated turns of the not-recorded second
-    reading, the source turns of the deep pass), the request's recent turns
-    (`recent_messages`) and the run's notes."""
-    return any(blocks) or any(_unkeyed_hit(m) for m in memories)
+    """Whether a prompt that prints `memories` and `blocks` holds text no memory key its
+    cache row would list names: a raw session turn that joined the pool as a hit, a fact
+    hit served its source passage (the text of the evidence row its memory links to), an
+    entity summary, which restates memory rows and carries none of their keys, a block
+    beside the window that is not empty, or any memory row while the ask has published no
+    key (`_publish_window_keys`), since the row would list none. `_synthesize` passes
+    three blocks: the raw session turns (an ordering question's window turns, the dated
+    turns of the not-recorded second reading, the source turns of the deep pass), the
+    request's recent turns (`recent_messages`) and the run's notes."""
+    from server.llm.cache import current_window_keys
+
+    if any(blocks) or any(_unkeyed_hit(m) for m in memories):
+        return True
+    return bool(memories) and not current_window_keys()
 
 
 def _uncached_when(unkeyed: bool) -> AbstractContextManager[None]:

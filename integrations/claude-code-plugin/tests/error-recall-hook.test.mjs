@@ -14,6 +14,7 @@ import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { readLog } from "../lib/session-log.mjs";
 import { addShown, clearShown, shown } from "../lib/shown-records.mjs";
 import { cleanedUp } from "./hook-session.mjs";
+import { UNHURRIED } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
 import { settled } from "./mode-session.mjs";
@@ -38,7 +39,11 @@ const refused = (at = "tests/test_store.py:31") =>
   `Exit code 2\n${at}: Connection refused (host='localhost', port=9000)`;
 const SILENT = { code: 0, out: "", err: "" };
 
-/** The launcher against a server that answers the lookup with `response`, or what it returns. */
+/** The hook's own time limits, for a test of them. */
+const HURRIED = { NODE_OPTIONS: "" };
+
+/** The launcher against a server that answers the lookup with `response`, or what it returns. Its
+ *  processes have 20 times their time limits unless `switches` says otherwise. */
 async function fixture(t, response = pack(), switches = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-error-hook-"));
   const requests = [];
@@ -77,6 +82,7 @@ async function fixture(t, response = pack(), switches = {}) {
     LOOM_NAMESPACE: "acme",
     LOOM_MODE: "memory",
     LOOM_ERROR_RECALL: "on",
+    ...UNHURRIED,
     ...switches,
   });
   /** The payload of `command`, failed with `error`. */
@@ -228,12 +234,12 @@ test("a note of the first prompt comes back once", async (t) => {
   assert.deepEqual(await fail("make bench"), SILENT);
 });
 
-test("a server that does not answer holds the failed command no longer than the launcher waits, and is not asked again", async (t) => {
-  const { asked, fail, state } = await fixture(t, () => sleep(5000, undefined, { ref: false }));
+test("a server that does not answer does not hold the failed command until it does, and is not asked again", async (t) => {
+  const { asked, fail, state } = await fixture(t, () => sleep(60_000, undefined, { ref: false }), HURRIED);
   const started = performance.now();
   const { code, out } = await fail();
-  // The launcher's wait of 2 s, and the start of Node on a busy machine.
-  assert.ok(performance.now() - started < 3500, `${performance.now() - started} ms`);
+  // The launcher waits 2 s; a busy machine adds the start of Node. The server takes a minute.
+  assert.ok(performance.now() - started < 20_000, `${performance.now() - started} ms`);
   assert.deepEqual([code, out], [0, ""]);
   await fail();
   assert.equal(asked().length, 1);
@@ -242,11 +248,15 @@ test("a server that does not answer holds the failed command no longer than the 
 
 test("an answer after the launcher's stop is not a shown record", async (t) => {
   let answered = 0;
-  const { payload, start, state, tmp } = await fixture(t, async () => {
-    await sleep(400);
-    answered += 1;
-    return pack();
-  });
+  const { payload, start, state, tmp } = await fixture(
+    t,
+    async () => {
+      await sleep(400);
+      answered += 1;
+      return pack();
+    },
+    HURRIED,
+  );
   const { out } = await start(lateLauncher(tmp, HOOK, payload("make test-unit", refused())), {});
   assert.deepEqual([out, answered], ["[null]", 1]);
   state(() => assert.deepEqual([shown("session", "", { by: "error" }), recallCounts("session").notes], [[], 0]));

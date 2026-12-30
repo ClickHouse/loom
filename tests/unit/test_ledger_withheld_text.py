@@ -648,6 +648,7 @@ _ASSIGNED = {
             "reader",
             "ref",
             "selection",
+            "sender_exclusions",
             "terms.note",
             "worker_subject",
         ),
@@ -684,6 +685,8 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     },
     "decision.review": {
         "audience": _A_SCOPE,
+        "if_record_version": _A_KEY,
+        "if_version": _A_KEY,
         "memory_id": _A_KEY,
         "proposed_revision_id": _A_KEY,
     },

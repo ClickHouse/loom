@@ -26,6 +26,7 @@ from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 
 from tests.integration._resources import unique_org
+from tests.integration._sources import assign_acknowledged
 from tests.integration.test_service_worker_turn import DOCS, NAME, SERVICE
 from tests.integration.test_source_worker_turn_ch import HOST, _post
 
@@ -142,15 +143,17 @@ async def test_a_mapped_turn_counts_a_failing_document_and_a_rate_limit_retires_
     )
     site = partial(HttpSite, transport=origin, resolve=origin.resolve, sleep=origin.sleep)
     backend = ServiceBackend([profile], {"http_mapped": site})
-    registrant = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+    registrant = mint_test_token(
+        org=org, namespaces=[DOCS], roles=["admin"], subject=HOST, is_service_account=False
+    )
     source = {"org": org, "namespace": DOCS, "name": NAME}
-    made = _post(
+    made = assign_acknowledged(
         base,
         registrant,
-        "knowledge.source.worker_assign",
         {
             **source,
             "worker_subject": SERVICE,
+            "upstream_rights": "none",
             "reader": "http_mapped",
             "ref": "pages",
             "generation": 1,

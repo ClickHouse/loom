@@ -597,6 +597,7 @@ OpName = Literal[
     "person.alias_add",
     "person.alias_confirm",
     "person.alias_remove",
+    "person.remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -1248,6 +1249,7 @@ OP_NAMES: tuple[str, ...] = (
     "person.alias_add",
     "person.alias_confirm",
     "person.alias_remove",
+    "person.remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -5609,6 +5611,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        client_timeout_s=300,
         contract=2,
     ),
     "memory.chain": OpSpec(
@@ -7651,6 +7654,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         False,
+        replays=False,
     ),
     "org.owner.set": OpSpec(
         "org.owner.set",
@@ -7663,6 +7667,7 @@ OPS: dict[str, OpSpec] = {
         400,
         True,
         False,
+        replays=False,
     ),
     "org.plan_ontology": OpSpec(
         "org.plan_ontology",
@@ -7895,6 +7900,19 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+    ),
+    "person.remove": OpSpec(
+        "person.remove",
+        "PersonRemoveInput",
+        "PersonRemoveBody",
+        "PersonRemoveOutput",
+        False,
+        "org_admin",
+        "experimental",
+        5000,
+        True,
+        False,
+        replays=False,
     ),
     "policy.check": OpSpec(
         "policy.check",
@@ -9418,7 +9436,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "supersedes": "",
         "audience": "audience",
     },
-    "decision.review": {"dry_run": "dry_run", "audience": "audience"},
+    "decision.review": {
+        "dry_run": "dry_run",
+        "if_version": "",
+        "if_record_version": "",
+        "audience": "audience",
+    },
     "delegation.consent_link": {
         "audiences": "audiences",
         "client_state": "",
@@ -20815,6 +20838,8 @@ class DecisionReviewInput(TypedDict, total=False):
     memory_id: Required[str]
     action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
+    if_version: NotRequired[Union[int, str, None]]
+    if_record_version: NotRequired[Optional[str]]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
@@ -20841,6 +20866,8 @@ class DecisionReviewBody(TypedDict, total=False):
     memory_id: Required[str]
     action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
+    if_version: NotRequired[Union[int, str, None]]
+    if_record_version: NotRequired[Optional[str]]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
@@ -39822,6 +39849,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     status: NotRequired[Optional[str]]
     review_text: NotRequired[Optional["DecisionReviewText"]]
+    review_record_version: NotRequired[Optional[str]]
     memory_id: NotRequired[str]
     namespace: NotRequired[str]
     access: NotRequired[str]
@@ -48788,6 +48816,40 @@ class PersonAliasRemoveBody(TypedDict, total=False):
 
 class PersonAliasRemoveOutput(TypedDict, total=False):
     removed: Required[bool]
+
+
+class PersonRemoveInput(TypedDict, total=False):
+    "Remove a person from the org: their org admin row, tokens, sign-in sessions, the"
+
+    org: Required[str]
+    subject: Required[str]
+    erase_rows: NotRequired[bool]
+    dry_run: NotRequired[bool]
+
+
+class PersonRemoveBody(TypedDict, total=False):
+    "Remove a person from the org: their org admin row, tokens, sign-in sessions, the"
+
+    org: NotRequired[str]
+    subject: Required[str]
+    erase_rows: NotRequired[bool]
+    dry_run: NotRequired[bool]
+
+
+class PersonRemoveOutput(TypedDict, total=False):
+    org: Required[str]
+    subject: Required[str]
+    org_admin_revoked: Required[bool]
+    subjects: Required[list[str]]
+    sessions: Required[int]
+    tokens: Required[int]
+    grants_revoked: Required[int]
+    released: Required[list[str]]
+    erased_namespaces: Required[list[str]]
+    shared_owned: Required[list[str]]
+    erasure_ids: Required[list[str]]
+    memories_written_left: NotRequired[Optional[list["MemoriesWrittenLeft"]]]
+    memories_written_left_truncated: NotRequired[bool]
 
 
 class PolicyCheckInput(TypedDict, total=False):

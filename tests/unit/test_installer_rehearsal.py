@@ -404,19 +404,29 @@ def test_a_mode_refuses_the_other_modes_flags(
     assert exited.value.code == 2 and message in capsys.readouterr().err
 
 
-def test_the_chosen_previous_release_is_the_one_built(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_shipped_clickhouse_is_read_from_the_published_bundle(releases, tmp_path: Path) -> None:
+    """A release with no published bundle has none; its tag may be out before it."""
+    _, base = releases
+    shipped = rehearsal.shipped_clickhouse("9.9.9", tmp_path, base)
+    assert shipped == "clickhouse/clickhouse-server:26.9.18.11"
+    assert rehearsal.shipped_clickhouse("9.8.1", tmp_path, base) == ""
+
+
+@pytest.mark.parametrize(("shipped", "built_on"), [("ch:shipped", "ch:shipped"), ("", "ch:pinned")])
+def test_the_chosen_previous_release_is_built_on_the_clickhouse_it_shipped_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shipped: str, built_on: str
 ) -> None:
     """The release the rehearsal picks, not the bundle's version, goes to the build;
     tags the repository itself never has, so ROOT must be the one read."""
     repo = _repo_with_releases(tmp_path, ["v7.0.0", "v7.1.0"])
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(rehearsal, "ROOT", repo)
+    monkeypatch.setattr(rehearsal, "shipped_clickhouse", lambda version, work: shipped)
     monkeypatch.setattr(rehearsal, "pinned_image", lambda archive: "ch:pinned")
     monkeypatch.setattr(rehearsal, "run", lambda *args, **kwargs: calls.append(args))
     assert rehearsal.build_previous_release(tmp_path, "7.2.0", tmp_path / "work") == "7.1.0"
     (call,) = calls
-    assert call[2:5] == ("7.1.0", "ch:pinned", str(tmp_path / "work" / "previous"))
+    assert call[2:5] == ("7.1.0", built_on, str(tmp_path / "work" / "previous"))
 
 
 @pytest.mark.parametrize("named", ["dev", ""])

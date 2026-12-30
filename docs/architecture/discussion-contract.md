@@ -459,11 +459,12 @@ read as a meeting that has none. A read without it is served without `discussion
 failed marks read is served without marks, and `degraded` names `discussion_unread`.
 
 Participant emails go to the namespace's admins only (`authz.row_reach` with the admin
-role); anyone else, and every read narrowed to an audience, reads `null`. Each participant
-that holds person keys carries `person`, the person address its reader gets for it: the
-oldest person record that reader can read among those holding the participant's keys, or
-one key those records hold, `null` when there is none or more than 64 of them, a shared
-identity
+role on the namespace the document is shown in: a labelled document's target, never the
+derived shadow that stores it); anyone else, and every read narrowed to an audience,
+reads `null`. Each participant that holds person keys carries `person`, the person
+address its reader gets for it: the oldest person record that reader can read among those
+holding the participant's keys, or one key those records hold, `null` when there is none
+or more than 64 of them, a shared identity
 ([one person address per reader](entity-identity.md#one-person-address-per-reader)).
 Only keyed participants are looked up, at most 500 a call, so a map written before
 identities were stamped makes no lookup, and neither does a read whose `fields` leave the
@@ -527,7 +528,8 @@ link takes its document's recording link.
 
 A recording source's link is served only while the source's `recording_links` switch is
 on (`discussion_hits.links_allowed`): a read whose page holds a stored link of a
-recording source's document reads, per namespace, the live sources and their controls
+recording source's document reads, per namespace (a labelled document's target, where its
+source is registered: `discussion.link_source_of`), the live sources and their controls
 once, and serves the link when a live recording source of that name has a controls row
 of its own `source_id` with the switch on. Anything else serves no link: no row, a row
 left by a removed source whose name was added again, a failed read (noted

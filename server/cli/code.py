@@ -205,7 +205,14 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         help="index: parse+chunk+symbols+edges (stubs unless --embed); "
         "embed: fill pending embedding stubs",
     )
-    p_bf.add_argument("--embed", action="store_true", help="embed inline during index")
+    p_bf.add_argument(
+        "--embed",
+        action="store_true",
+        help=(
+            "fill embeddings in the same run; a full index is searchable before they "
+            "land, and a repair embeds inline"
+        ),
+    )
     p_bf.add_argument(
         "--include-poisoned",
         action="store_true",

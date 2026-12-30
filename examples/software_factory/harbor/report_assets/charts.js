@@ -316,7 +316,13 @@ function attemptsTable(rows) {
     for (const text of [
       `${data.titles[row.task] || row.task} · repeat ${Number(row.repeat) + 1}`,
       labelFor(row.arm),
-      row.state === "complete" ? "Completed" : row.state === "error" ? "Error / not graded" : "Not run",
+      row.state === "complete"
+        ? row.budget_stopped === true
+          ? "Ended by budget cap"
+          : "Completed"
+        : row.state === "error"
+          ? "Error / not graded"
+          : "Not run",
       row.state === "complete" ? (row.resolved ? "Pass" : "Fail") : "Not graded",
       row.comparison_included ? "Matched" : "Awaiting matching arms",
     ])
@@ -339,6 +345,7 @@ function attemptsTable(rows) {
     if (row.solver_token_source === "anthropic-reported") {
       solverTokens.append(node("small", "Usage reported by Anthropic"));
     }
+    if (row.budget_stopped === true) solverTokens.append(node("small", "Totals unknown after a budget stop"));
     item.append(solverTokens);
     const cell = node("td");
     const target = reportLink(row.url);
@@ -398,11 +405,16 @@ function render() {
     `Solver spend across all observed primary attempts: ${format(spend, "cost")}. ` +
     "This includes unmatched attempts; the comparison table uses matched attempts only. Setup and judging are separate.";
   attemptsTable(rows);
+  const stopped = data.attempts.filter((row) => row.budget_stopped === true).length;
   const group = data.cohorts.groups[byId("cohort").value];
   byId("study-disclosure").textContent = [
     data.study_role ? `Study role: ${data.study_role}.` : "",
     data.loom_schema_profile ? `All Loom arms use the ${data.loom_schema_profile} MCP catalog.` : "",
-    data.loom_source_verified === false ? "At least one Loom session completed without recorded indexed source." : "",
+    data.loom_source_verified === false ? "At least one Loom session ended without recorded indexed source." : "",
+    data.attempt_budget_usd
+      ? `Each coding session had a per-attempt budget cap of ${data.attempt_budget_usd} USD.`
+      : "",
+    stopped ? `The per-attempt budget cap ended ${stopped} coding session(s).` : "",
     ...Object.values(data.memory_treatment || {}),
     `${group.task_ids.length} distinct issues; repeats are not additional issues.`,
   ]

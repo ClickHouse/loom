@@ -367,7 +367,7 @@ function ReviewGuide({ view }: { view: QueueTab }) {
   );
 }
 
-/** The worklist kinds with no tab of their own, which the Other tab lists. */
+/** The kinds the Review queue counts that have no tab of their own, which the Other tab lists. */
 export const OTHER_KINDS = [
   "user_contradicted",
   "misleading_memory",
