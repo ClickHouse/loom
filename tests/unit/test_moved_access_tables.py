@@ -244,7 +244,7 @@ SITES = {
     "server/erasure/store/org_deletions.py::org_namespaces": "orgs: 503; beside memory and documents",
     "server/erasure/store/org_scope.py::_drop_partitions": "writer: org deletion's drop of each org's partition, the mirror's under Postgres, where org_delete._pg_batches deletes the head's rows",
     "server/erasure/store/org_scope.py::_one_partition_an_org": "mention: the table's name in a read of system.tables",
-    "server/erasure/store/org_scope.py::delete_orgs": "mention: the table's name, compared to choose the partition drop (its own delete names no table)",
+    "server/erasure/store/org_scope.py::delete_orgs": "mention: the table's name, compared to choose the partition drop (its own delete takes the table as an argument)",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/retention_backfill.py::_pair_items": "pg: _head_pair_items under Postgres",
     "server/erasure/store/retention_recalc.py::due": "patch: the pass runs again; beside retention_restamps (and the org defaults, bound from Postgres)",
@@ -872,11 +872,16 @@ def _sites(table: str = TABLE) -> dict[str, ast.FunctionDef | ast.AsyncFunctionD
     return out
 
 
+def _function(site: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    path, name = site.split("::")
+    found = [f for f in _functions(_modules()[path]) if f.name == name]
+    assert len(found) == 1, f"{site}: {len(found)} functions of that name"
+    return found[0]
+
+
 def _branches(site: str) -> bool:
     """Whether `site`'s function calls `pg.enabled()`; its docstring does not count."""
-    path, name = site.split("::")
-    (fn,) = [f for f in _functions(_modules()[path]) if f.name == name]
-    return bool(_calls(list(ast.walk(fn)), "pg", "enabled"))
+    return bool(_calls(list(ast.walk(_function(site))), "pg", "enabled"))
 
 
 @functools.cache
@@ -884,37 +889,59 @@ def _text(path: str) -> str:
     return (ROOT / path).read_text()
 
 
+def _namings(
+    tree: ast.Module, module: str, name: str, *, own: bool = False
+) -> dict[ast.AST, list[ast.AST]]:
+    """The nodes of `tree` that name the function `name` of `module`, by the function they
+    are in, or by `tree` outside any: the bare name in the module itself (`own`) or where
+    it is imported by name, under the alias it takes there, and an attribute of the module,
+    imported by name or written as its dotted path. A `getattr` is not read."""
+    names = {name} if own else set()
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if node.module == module and alias.name == name:
+                    names.add(alias.asname or name)
+                elif f"{node.module}.{alias.name}" == module:
+                    modules.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            modules |= {a.asname for a in node.names if a.name == module and a.asname}
+    out: dict[ast.AST, list[ast.AST]] = {}
+    for owner in [tree, *_functions(tree)]:
+        found = [
+            n
+            for n in _own_nodes(owner)
+            if (isinstance(n, ast.Name) and n.id in names)
+            or (
+                isinstance(n, ast.Attribute)
+                and n.attr == name
+                and (
+                    (isinstance(n.value, ast.Name) and n.value.id in modules)
+                    or ast.unparse(n.value) == module
+                )
+            )
+        ]
+        if found:
+            out[owner] = found
+    return out
+
+
+def _label(owner: ast.AST) -> str:
+    return getattr(owner, "name", "<module>")
+
+
 def _callers(site: str) -> set[str]:
-    """The functions of server/ that name `site`'s function: in its own module, imported by
-    name, or as an attribute of its module imported by name. A name outside any function
-    counts as `<module>`."""
+    """The functions of server/ that name `site`'s function (`_namings`). A name outside any
+    function counts as `<module>`."""
     path, name = site.split("::")
     module = _module_name(path)
-    out: set[str] = set()
-    for p, tree in _modules().items():
-        if name not in _text(p):
-            continue
-        names = {name} if p == path else set()
-        modules: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                for alias in node.names:
-                    if node.module == module and alias.name == name:
-                        names.add(alias.asname or name)
-                    elif f"{node.module}.{alias.name}" == module:
-                        modules.add(alias.asname or alias.name)
-            elif isinstance(node, ast.Import):
-                modules |= {a.asname for a in node.names if a.name == module and a.asname}
-        for owner, label in [(tree, "<module>"), *((fn, fn.name) for fn in _functions(tree))]:
-            for n in _own_nodes(owner):
-                if (isinstance(n, ast.Name) and n.id in names) or (
-                    isinstance(n, ast.Attribute)
-                    and n.attr == name
-                    and isinstance(n.value, ast.Name)
-                    and n.value.id in modules
-                ):
-                    out.add(f"{p}::{label}")
-    return out
+    return {
+        f"{p}::{_label(owner)}"
+        for p, tree in _modules().items()
+        if name in _text(p)
+        for owner in _namings(tree, module, name, own=p == path)
+    }
 
 
 @pytest.mark.parametrize("table, sites", [(TABLE, SITES), *HEADS.items()])
@@ -1022,52 +1049,125 @@ def test_each_mirror_read_says_why_it_is_not_on_the_head() -> None:
                 )
 
 
-def _function(site: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
-    path, name = site.split("::")
-    found = [f for f in _functions(_modules()[path]) if f.name == name]
-    assert len(found) == 1, f"{site}: {len(found)} functions of that name, so no scope to read"
-    return found[0]
-
-
 def _publishing(fn: ast.AST) -> set[int]:
-    """The ids of the nodes of `fn` inside a `with pg_mirrors.publishing():` of its own."""
+    """The ids of the nodes of `fn` inside a `with pg_mirrors.publishing():` of its own. An
+    `async with` is none: the scope is a plain context manager and cannot be entered so."""
     held: set[int] = set()
     for node in _own_nodes(fn):
-        if isinstance(node, ast.With | ast.AsyncWith) and any(
+        if isinstance(node, ast.With) and any(
             _calls([item.context_expr], "pg_mirrors", "publishing") for item in node.items
         ):
             held |= {id(n) for statement in node.body for n in ast.walk(statement)}
     return held
 
 
-def _named(fn: ast.AST, name: str) -> list[ast.AST]:
-    """The nodes of `fn` that name `name`, bare or as an attribute."""
-    return [
-        n
-        for n in _own_nodes(fn)
-        if (isinstance(n, ast.Name) and n.id == name)
-        or (isinstance(n, ast.Attribute) and n.attr == name)
-    ]
+def _unscoped(tree: ast.Module, module: str, name: str, *, own: bool = False) -> list[str]:
+    """The functions of `tree` that name the function `name` of `module` (`_namings`) outside
+    a `with pg_mirrors.publishing():` of their own, `<module>` for a name in no function."""
+    out: list[str] = []
+    for owner, nodes in _namings(tree, module, name, own=own).items():
+        held = set() if owner is tree else _publishing(owner)
+        if any(id(n) not in held for n in nodes):
+            out.append(_label(owner))
+    return out
 
 
 def test_each_writer_runs_as_a_writer_of_the_mirror() -> None:
     """Under Postgres a statement that changes the mirror's rows raises outside
-    `pg_mirrors.publishing()`: a `writer` opens it, or every function that calls it names it
-    inside one and nowhere else."""
+    `pg_mirrors.publishing()`: every function that names a `writer` names it inside one and
+    nowhere else."""
     for site, entry in SITES.items():
         if not entry.startswith("writer:"):
             continue
-        if _publishing(_function(site)):
-            continue
-        name = site.split("::")[1]
-        callers = _callers(site)
-        assert callers, f"{site}: nothing opens pg_mirrors.publishing() for it"
-        for caller in sorted(callers):
-            fn = _function(caller)
-            held, named = _publishing(fn), _named(fn, name)
-            assert named and all(id(n) in held for n in named), (
-                f"{caller} names {name} outside a `with pg_mirrors.publishing():`"
+        path, name = site.split("::")
+        assert _callers(site), f"{site}: nothing opens pg_mirrors.publishing() for it"
+        for p, tree in _modules().items():
+            if name not in _text(p):
+                continue
+            outside = _unscoped(tree, _module_name(path), name, own=p == path)
+            assert not outside, (
+                f"{p}: {', '.join(outside)} names {name} outside a `with pg_mirrors.publishing():`"
             )
+
+
+_ORG_SCOPE = "server.erasure.store.org_scope"
+_BY_NAME = f"from {_ORG_SCOPE} import _drop_partitions\n"
+_IN_BLOCK = "    with pg_mirrors.publishing():\n        await {call}()\n"
+
+
+@pytest.mark.parametrize(
+    "source, outside",
+    [
+        pytest.param(
+            _BY_NAME + "async def f():\n" + _IN_BLOCK.format(call="_drop_partitions"),
+            [],
+            id="in-the-block",
+        ),
+        pytest.param(
+            _BY_NAME
+            + "async def f():\n    await _drop_partitions()\n"
+            + _IN_BLOCK.format(call="_drop_partitions"),
+            ["f"],
+            id="in-the-block-and-beside-it",
+        ),
+        pytest.param(
+            f"from {_ORG_SCOPE} import _drop_partitions as drop\n"
+            "async def f():\n" + _IN_BLOCK.format(call="drop"),
+            [],
+            id="alias-in-the-block",
+        ),
+        pytest.param(
+            f"from {_ORG_SCOPE} import _drop_partitions as drop\n"
+            "async def f():\n    await drop()\n",
+            ["f"],
+            id="alias-outside",
+        ),
+        pytest.param(
+            "from server.erasure.store import org_scope\n"
+            "async def f():\n" + _IN_BLOCK.format(call="org_scope._drop_partitions"),
+            [],
+            id="module-attribute-in-the-block",
+        ),
+        pytest.param(
+            f"import {_ORG_SCOPE}\nasync def f():\n    await {_ORG_SCOPE}._drop_partitions()\n",
+            ["f"],
+            id="dotted-path-outside",
+        ),
+        pytest.param(
+            "async def f(steps):\n    await steps._drop_partitions()\n",
+            [],
+            id="another-objects-attribute",
+        ),
+        pytest.param(
+            _BY_NAME
+            + "async def f():\n    with pg_mirrors.publishing():\n"
+            + "        async def g():\n            await _drop_partitions()\n"
+            + "        await g()\n",
+            ["g"],
+            id="function-defined-in-the-block",
+        ),
+        pytest.param(_BY_NAME + "DROP = _drop_partitions\n", ["<module>"], id="in-no-function"),
+        pytest.param(
+            _BY_NAME
+            + "async def f():\n    async with pg_mirrors.publishing():\n"
+            + "        await _drop_partitions()\n",
+            ["f"],
+            id="async-with",
+        ),
+        pytest.param(
+            _BY_NAME
+            + "async def f(lock):\n    with lock, pg_mirrors.publishing():\n"
+            + "        await _drop_partitions()\n",
+            [],
+            id="block-of-two-items",
+        ),
+    ],
+)
+def test_the_writer_rule_reads_each_naming_of_a_writer(source: str, outside: list[str]) -> None:
+    """The rule of the case above on parsed callers: it fails when a widened reading of the
+    block, or a narrowed reading of how a caller names the writer, lets a call outside
+    `pg_mirrors.publishing()` pass, or refuses a call inside it."""
+    assert _unscoped(ast.parse(source), _ORG_SCOPE, "_drop_partitions") == outside
 
 
 def test_the_skip_list_is_closed() -> None:
