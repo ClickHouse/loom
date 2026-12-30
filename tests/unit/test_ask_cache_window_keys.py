@@ -4,16 +4,18 @@ hit that prints the text of memory rows under another key lists their keys besid
 own, as its leg read them: a chunk hit names the memory its passage was cut from
 (`parent_memory_key`), and a current-state observation the memory row it repeats, a
 session digest the memories it compressed and a derived aggregate the memories whose
-derived facts it lists (`derived_from`, which a search serves). An entity summary
-restates memory rows its stored row keeps no key of, and keeps its call outside the
-cache. The ask publishes one list once its window is settled, the keys of the pool and of
-every ranked row outside it, and each model call that follows stores it: a synthesis,
-whose prompt stands for the ranked rows it leaves out with one line, the deep pass's
-selector, whose prompt prints every candidate, the premise check and the consistency
-judge. A call that prints memory rows while the ask has published no key runs outside the
-cache. A precedent lists each hit under its own key alone, so no answer is stored as one
-when a hit of its window quotes a memory whose key no hit of the window has, or keeps its
-call outside the cache."""
+derived facts it lists (`derived_from`, which a search serves). The note on code that
+moved, a hit of the ask's pool that no response serves, names memories by key in its
+lines and lists their keys beside its own the same way (`derived_from`). An entity
+summary restates memory rows its stored row keeps no key of, and keeps its call outside
+the cache. The ask publishes one list once its window is settled, the keys of the pool
+and of every ranked row outside it, and each model call that follows stores it: a
+synthesis, whose prompt stands for the ranked rows it leaves out with one line, the deep
+pass's selector, whose prompt prints every candidate, the premise check and the
+consistency judge. A call that prints memory rows while the ask has published no key
+runs outside the cache. A precedent lists each hit under its own key alone, so no answer
+is stored as one when a hit of its window quotes or names a memory whose key no hit of
+the window has, or keeps its call outside the cache."""
 
 from __future__ import annotations
 
@@ -24,8 +26,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.llm.cache import current_window_keys, set_window_keys
-from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app import chunk_projection, deep_evidence
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import chunk_projection, code_grounding, deep_evidence
 from server.memory.app.ask import pool, synthesis
 from server.memory.app.context_pack import _hit_evidence
 from server.memory.app.retrieval import (
@@ -60,6 +62,7 @@ from tests.unit.test_derived_facts_plane import _GrabCH
 from tests.unit.test_memory_ask import _hit
 from tests.unit.test_memory_ask_precedents import _ask
 from tests.unit.test_memory_ask_precedents import prec_env as prec_env  # the fixture
+from tests.unit.test_memory_code_staleness import _link
 from tests.unit.test_memory_verify import _row
 from tests.unit.test_profile_redaction import _PROFILE_TABLES, _StatefulLocalCH
 from tests.unit.test_rolling_ask_cache import _Cache
@@ -900,3 +903,147 @@ async def test_the_deep_selectors_row_lists_every_candidate_its_prompt_prints(
     assert len(printed) == 4 and "painted the hallway teal" in selection
     [row] = [r for r in cache.rows.values() if r["stage"] == "ask_deep_select"]
     assert (row["text"], row["window_keys"]) == ('{"picks": [0]}', ["m1", "m2", "m3", "m4"])
+
+
+# The text of the five memories an ask over code ranks. `m4` holds a code link whose code
+# changed after the memory was written, so the note on code that moved names it.
+_TEXT = {
+    "m1": "favorite color: blue",
+    "m2": "lives in Oslo",
+    "m3": "painted the hallway teal",
+    "m4": "the reader retries twice",
+    "m5": "repainted the door",
+}
+_NOTE_LINE = "memory [m4] is about DB::Reader::read, which changed after it was written"
+
+
+def _ranked(key: str, cosine: float = 0.8, **fields: Any) -> _MemorySearchHit:
+    """The memory `key` as the search ranks it at `cosine`, with the code links the
+    search read for it: one whose code changed for `m4`, none for the others."""
+    hit = _hit(key, excerpt=_TEXT[key]).model_copy(
+        update={"similarity": cosine, "distance": 1.0 - cosine, "rank_score": cosine, **fields}
+    )
+    hit._code_links = [_link(key, "changed")] if key == "m4" else []
+    return hit
+
+
+@pytest.fixture
+def code_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A code index the caller may read is bound to the ask. Of the four grounding steps
+    the note on code that moved alone is on, and it is written from the links each hit
+    carries, so no step reads the code index."""
+
+    async def target(*_a: Any) -> tuple[str, str]:
+        return "o", "code-a"
+
+    monkeypatch.setattr(code_grounding, "_authorized_code_target", target)
+    for step in ("pr_temporal_gate", "code_enrichment", "pr_grounding"):
+        monkeypatch.setattr(settings, f"memory_ask_{step}", False)
+    monkeypatch.setattr(settings, "memory_ask_code_staleness", True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("code_bound")
+@pytest.mark.parametrize("dropped_by", ["knee", "budget", "superseded"])
+async def test_the_published_keys_hold_a_memory_the_note_names_and_the_window_drops(
+    monkeypatch: pytest.MonkeyPatch, dropped_by: str
+) -> None:
+    """The note on code that moved names `m4`, and a later pass over the pool leaves `m4`
+    out of the window: the knee (`window_rel_floor`), which cuts the row far below the
+    best one; the token budget, which keeps the first row; or the final pass over
+    superseded rows. Under each the keys the ask publishes for its cached model calls
+    hold `m4`, and the settled window is not one a precedent lists by its hits' own keys.
+    Fails when the published keys lack a memory the note names, or when a window whose
+    note names a memory no hit has passes for one listed by its hits' own keys."""
+    named = _ranked(
+        "m4",
+        0.1 if dropped_by == "knee" else 0.9,
+        status="superseded" if dropped_by == "superseded" else "",
+    )
+    rows = [_ranked("m1", 0.9), _ranked("m2", 0.9), _ranked("m3", 0.9), named]
+
+    async def none_retired(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(pool, "superseded_rows_for_pool", none_retired)
+    if dropped_by != "superseded":
+        monkeypatch.setattr(pool, "_drop_superseded", lambda _input: False)
+    monkeypatch.setattr(settings, "memory_ask_relevance_gate_min_keep", 2)
+    asked = "how does the reader read"
+    run = pool._AskRun(
+        search_input=MemorySearchInput(org="o", namespace="ns", query=asked),
+        question=asked,
+        query_text=asked,
+        settings=settings,
+        target_k=len(rows),
+        window=len(rows),
+        recency_weight=0.0,
+        held_out=True,
+        ranked=list(rows),
+        synth_pool=list(rows),
+    )
+    set_window_keys(())
+    await pool._ground_and_cut(run, window_rel_floor=0.8 if dropped_by == "knee" else None)
+    await pool._settle_window(run, token_budget=1 if dropped_by == "budget" else None)
+    note = run.memories[0]
+    assert note.memory_key == "code:staleness" and _NOTE_LINE in note.content_excerpt
+    assert "m4" not in [m.memory_key for m in run.memories]
+    assert "m4" in current_window_keys()
+    assert not synthesis._listed_by_their_own_keys(run.memories)
+
+
+def _five_ranked(env: Any, *, far_below: bool) -> None:
+    """The search ranks the five memories of `_TEXT`, `m4` far below the others when
+    `far_below`, and the store holds a row for each."""
+    env.hits = [_ranked(key, 0.1 if far_below and key == "m4" else 0.8) for key in _TEXT]
+    env.hashes |= {"m3": "c" * 64, "m4": "d" * 64, "m5": "e" * 64}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("code_bound", "no_rows_beside_the_search")
+async def test_an_ask_whose_note_names_a_memory_the_knee_cut_lists_it_and_stores_no_precedent(
+    prec_env: Any, cache: _Cache
+) -> None:
+    """An ask with the response cache and the precedents on ranks five memories, and its
+    knee (`window_rel_floor`) cuts `m4`, which the note on code that moved names. The
+    prompt prints the note's line for `m4` and no text of `m4`. The one cached response
+    lists the note's key, the four kept keys and `m4`, and the answer is served and
+    stored as no precedent. Fails when the row lists no key of a memory the note names,
+    or when a precedent is stored over a window that holds no hit of that memory."""
+    _five_ranked(prec_env, far_below=True)
+    degradations.begin()
+    out = await _ask(window_rel_floor=0.75)
+    await settle()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert _NOTE_LINE in user and _TEXT["m4"] not in user
+    [row] = cache.rows.values()
+    assert (row["stage"], row["text"]) == ("ask_synthesize", ANSWER)
+    assert row["window_keys"] == ["code:staleness", "m1", "m2", "m3", "m5", "m4"]
+    assert prec_env.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("code_bound", "no_rows_beside_the_search")
+async def test_a_precedent_is_stored_when_the_window_holds_each_memory_the_note_names(
+    prec_env: Any, cache: _Cache
+) -> None:
+    """The same five memories with no cut: the window holds `m4`, the memory the note on
+    code that moved names. The cached response lists the note's key and the five memory
+    keys, the answer is stored as a precedent whose row lists the same six, and a second
+    ask is served from it with no model call. Fails when the note keeps its window out
+    of the precedents or its call out of the cache."""
+    _five_ranked(prec_env, far_below=False)
+    out = await _ask()
+    await settle()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    [(_system, user)] = prec_env.llm.calls
+    assert _NOTE_LINE in user and _TEXT["m4"] in user
+    listed = ["code:staleness", *_TEXT]
+    [row] = cache.rows.values()
+    assert sorted(row["window_keys"]) == listed
+    [stored] = prec_env.inserts
+    assert sorted(stored["window_keys"]) == listed
+    again = await _ask()
+    assert again.source == "precedent" and len(prec_env.llm.calls) == 1
