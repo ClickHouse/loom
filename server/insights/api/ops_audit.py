@@ -11,7 +11,7 @@ from server.insights.api.models_reads import AuditReadsInput, AuditReadsOutput
 from server.insights.app.audit import handle_audit_list, handle_audit_mirror_purges
 from server.insights.app.reads import handle_audit_reads
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import DEFAULT_SHAPE, ReplyShape
 
 audit_list = Operation(
     name="audit.list",
@@ -61,6 +61,8 @@ audit_mirror_purges = Operation(
     input_model=AuditMirrorPurgesInput,
     output_model=AuditListOutput,
     handler=handle_audit_mirror_purges,
+    # The platform role puts this read above the automatic reply budget of audit.list.
+    reply_shape=DEFAULT_SHAPE,
     idempotent=True,
     required_role=Role.PLATFORM_ADMIN,
     skip_namespace_authz=True,

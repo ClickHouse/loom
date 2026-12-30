@@ -368,7 +368,7 @@ def test_a_read_with_final_hashes_each_aggregate_state_by_its_result() -> None:
 
 # What a read with FINAL hashes of an aggregate's result: one result whatever the order of
 # the merges, as `move_ch.row_hash` says, for sums over integers and decimals alone.
-_EXACT_RESULTS = {"any", "anyLast", "count", "max", "min", "sum", "uniqExact"}
+_EXACT_RESULTS = {"any", "anyLast", "count", "max", "min", "sum", "sumForEach", "uniqExact"}
 _SKETCHES = {"uniqCombined", "uniqCombined64"}
 # Of each table that stores a sketch or an unhashed state, the column each write to it
 # raises, with its function: a sketch may read the same after a row folds in.
@@ -408,7 +408,7 @@ def test_every_aggregate_the_schema_stores_reads_the_same_after_any_merge() -> N
                 continue
             seen.add(fn)
             assert fn in classified, f"{name}.{c}: classify {fn} for move_ch.row_hash"
-            if fn == "sum":
+            if fn in {"sum", "sumForEach"}:
                 assert "Float" not in cols[c], f"{name}.{c}: a float sum depends on merge order"
         if set(fns.values()) & (_SKETCHES | move_ch.UNHASHED_STATES):
             loose.add(name)
@@ -2871,6 +2871,23 @@ def test_a_503_that_committed_nothing_is_still_an_error(monkeypatch: pytest.Monk
     _answering(monkeypatch, 503, {"code": "NOT_READY", "retryable": True})
     with pytest.raises(deployment_scenario.ApiError, match="HTTP 503"):
         deployment_scenario.Api("http://loom.test", "").call("memory.get", {})
+
+
+def test_the_history_merge_maps_every_user_seeded_with_the_same_issuer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import yaml
+
+    from scripts.gates import deployment_moves as gate
+
+    monkeypatch.setitem(gate.VOLUME, "users", 3)
+    mapping = yaml.safe_load(gate._history_map("team"))
+    assert mapping["subjects"] == {
+        "team/moves-gate": "drop",
+        "team/viewer-m": "drop",
+        "team/user:reader": "user:reader-west",
+        **{f"team/user:{deployment_scenario.vol_user('m', u)}": "keep" for u in range(3)},
+    }
 
 
 def test_the_scenario_reads_back_every_seeded_item_under_the_org_a_merge_renamed() -> None:
