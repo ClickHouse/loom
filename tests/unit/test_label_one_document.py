@@ -4,11 +4,12 @@ it is stored, and removes the one under the other name once a document the calle
 served there is judged too; it answers a caller served none as for a missing document, and
 keeps a document a legal hold covers without saying so. A write stored apart from a
 document it replaces is judged as a write over it, and a published write removes an older
-document under the other name and keeps a newer one. A read is served the newest document
-its scope admits under either name, a capped shadow's included. The documents live in a
-dict read through `documents.get_one`, under a label scope that serves or hides the
-shadow's label set; `knowledge.delete`'s own steps and the review verdicts run as
-written."""
+document under the other name and keeps a newer one. A write over a document its caller
+is not served removes that document first, and stores nothing when the removal is refused.
+A read is served the newest document its scope admits under either name, a capped
+shadow's included. The documents live in a dict read through `documents.get_one`, under a
+label scope that serves or hides the shadow's label set; `knowledge.delete`'s own steps
+and the review verdicts run as written."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from server.core.errors import (
     DocumentLockedError,
     HoldsUnreadableError,
     LegalHoldError,
+    LoomServerError,
 )
 from server.knowledge.api.models_knowledge import (
     KnowledgeDeleteInput,
@@ -33,13 +35,13 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertInput,
 )
 from server.knowledge.app import document_rules, legal_holds, source_claims, writes
-from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target
+from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target, unreadable_message
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import DocumentRow
-from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
+from server.knowledge.store.pg_documents import DocumentErased, HeadMoved, HeadUnpublished
 from server.memory.app import labels as write_labels
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
@@ -679,31 +681,131 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     assert (stored.label_set_id, stored.auto_anchors_off) == (0, 0)
 
 
-async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
-    monkeypatch: pytest.MonkeyPatch,
+def _removal_refused(monkeypatch: pytest.MonkeyPatch, refusal: str) -> None:
+    """The removal of a document the write's caller is not served meets `refusal`, through
+    `knowledge.delete`'s own hold check: a hold of the target on the address, holds it
+    cannot read, a head moved since the claim's read, one ClickHouse does not hold, or an
+    erasure of the document, each as the store answers its tombstone (`head_refusal`)."""
+
+    async def held_set(org: str, namespace: str) -> Any:
+        assert namespace == NS, "the target's holds cover both names"
+        if refusal == "holds unreadable":
+            raise HoldsUnreadable("the holds store did not answer")
+        held = refusal == "held"
+        return SimpleNamespace(covers=lambda names, uri: (1,) if held and uri == URI else ())
+
+    refused = {"head moved": HeadMoved(URI), "unpublished": HeadUnpublished(URI)}
+
+    async def delete_found(input: KnowledgeDeleteInput, *_: Any) -> KnowledgeDeleteOutput:
+        if refusal == "erased":
+            raise DocumentErased()
+        raise refused[refusal]
+
+    @asynccontextmanager
+    async def removal(path: str, **_: Any) -> Any:
+        yield []
+
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(writes, "_delete_found", delete_found)
+    monkeypatch.setattr(writes.governance_journal, "removal", removal)
+
+
+# The request reads the target and no label set of its shadow, whose sets its loader read.
+_UNSERVED = label_scope.LabelScope(
+    targets=(NS,), shadows={}, loaded={SHADOW: frozenset({LABELLED})}
+)
+
+
+def _hidden_write(revision: int | None = None) -> KnowledgeUpsertInput:
+    return KnowledgeUpsertInput(
+        org=ORG,
+        namespace=SHADOW,
+        source_uri=URI,
+        content="new text",
+        title="T",
+        expected_revision=revision,
+    )
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("refusal", ["held", "holds unreadable", "head moved", "unpublished"])
+async def test_a_hidden_document_the_write_cannot_remove_refuses_the_write(
+    monkeypatch: pytest.MonkeyPatch, refusal: str, postgres: bool
 ) -> None:
+    """Fails when a write over another label's document stores its row above that document
+    once the document's removal is refused: the hidden document's open marks and edges
+    stay at the address under the stored one, so its readers are served state of a
+    document they cannot read. The write stores nothing and answers the refusal: a hold
+    on the hidden document as the address holding a version the caller does not read
+    (422 `row_key_held`, naming no hold, as for a hidden kept version), holds that cannot
+    be read as the write's own hold check answers them (503), a head moved since the
+    claim's read, or one ClickHouse does not hold, as the store answers it (409)."""
     from tests.unit.document_store_fake import DocumentWrites
 
-    store = DocumentWrites(monkeypatch)
-    previous = _doc(SHADOW, 1)
-    newer = _doc(SHADOW, 2)
-    store.documents[URI] = previous
+    store = DocumentWrites(monkeypatch, postgres=postgres)
+    hidden = _doc(SHADOW, 1)
+    store.documents[URI] = hidden
+    _removal_refused(monkeypatch, refusal)
+    with pytest.raises(LoomServerError) as raised:
+        await writes.handle_knowledge_upsert(_hidden_write(), scope=_UNSERVED)
+    error = raised.value
+    if refusal == "held":
+        assert error.to_detail() == {
+            "code": "VALIDATION_FAILED",
+            "message": write_labels.DOCUMENT_ROW_KEY_HELD_TEXT,
+            "reason": "row_key_held",
+        }
+    elif refusal == "holds unreadable":
+        assert isinstance(error, HoldsUnreadableError)
+        assert error.message == unreadable_message("retag")  # the write's own check's
+    else:
+        assert type(error) is (HeadMoved if refusal == "head moved" else HeadUnpublished)
+    # Nothing of the write is stored, and the hidden document stays as it was.
+    assert (store.documents, store.chunks, store.document_inserts) == ({URI: hidden}, [], 0)
 
-    async def moved(org: str, doc: DocumentRow) -> None:
-        assert org == ORG and doc == previous
-        # Only the read under the write's claim sees the version that refused removal.
-        store.behind[URI] = previous
-        store.documents[URI] = newer
-        raise HeadMoved(URI)
 
-    monkeypatch.setattr(writes, "_remove_unserved", moved)
-    result = await writes.handle_knowledge_upsert(
-        KnowledgeUpsertInput(org=ORG, namespace=SHADOW, source_uri=URI, content="new text"),
-        scope=label_scope.LabelScope(targets=(NS,), shadows={}),
-    )
-    assert result.outcome == "published"
-    assert store.documents[URI].revision == newer.revision + 1
-    assert store.documents[URI].label_set_id == 0
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_guarded_write_over_a_hidden_head_that_moved_is_a_conflict(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a guarded write whose removal of a hidden document meets a moved head
+    stores its row, or answers otherwise than a guarded write whose own commit meets one:
+    a `conflict` naming the head as the caller is served it, here none."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    store = DocumentWrites(monkeypatch, postgres=postgres)
+    hidden = _doc(SHADOW, 1)
+    store.documents[URI] = hidden
+    _removal_refused(monkeypatch, "head moved")
+    out = await writes.handle_knowledge_upsert(_hidden_write(0), scope=_UNSERVED)
+    assert (out.outcome, out.written, out.conflict, out.revision) == ("conflict", False, True, 0)
+    # The current revision names no document, as for an empty address.
+    assert out.current is not None
+    assert out.current.model_dump() == {
+        "revision": 0,
+        "content_sha256": "",
+        "actor": "",
+        "written_at": None,
+    }
+    assert (store.documents, store.chunks, store.document_inserts) == ({URI: hidden}, [], 0)
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_hidden_document_erased_as_it_is_removed_lets_the_write_land(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """An erasure that took the hidden document between the claim's read and its removal
+    removed it and its marks and edges, as the removal would: the write lands above the
+    address's head, numbered past the erased revision."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    store = DocumentWrites(monkeypatch, postgres=postgres)
+    store.documents[URI] = _doc(SHADOW, 1)
+    _removal_refused(monkeypatch, "erased")
+    out = await writes.handle_knowledge_upsert(_hidden_write(), scope=_UNSERVED)
+    assert (out.outcome, out.written, out.revision) == ("published", True, 2)
+    stored = store.documents[URI]
+    assert (stored.revision, stored.label_set_id, stored.superseded_at) == (2, 0, None)
 
 
 async def test_a_capped_shadow_serves_the_document_its_request_holds(

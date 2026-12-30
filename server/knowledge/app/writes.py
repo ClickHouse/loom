@@ -1874,13 +1874,25 @@ async def _head_after_removing_unserved(
     org: str, ns: str, uri: str, head: DocumentRow
 ) -> DocumentRow | None:
     """Removes `head`, another label's live document at `uri`, unannounced with its effects
-    and chunks; returns the address re-read as an own write: the tombstone, or what stays."""
+    and chunks; returns the address re-read as an own write: the tombstone, or what an
+    erasure of the document since left (`_remove_unserved`: the erasure took it, its marks
+    and edges with it). A removal that cannot finish refuses the write, which stores
+    nothing: a row above a document that stays would leave that document's open marks and
+    edges under it, served to readers who cannot read the document. A hold on it is 422
+    `row_key_held`, as for a hidden kept version: the answer names no hold, which the
+    caller could not learn of a document it is not served. Holds that cannot be read are
+    503 HOLDS_UNREADABLE as the write's own hold check words it, and a head moved since
+    the claim's read, or one ClickHouse does not hold, HeadMoved (409) as raised."""
     # not served: the row a write's version and revision go above; the write serves no text
     with own_write_reads():
         try:
             await _remove_unserved(org, head)
-        except STORE_REFUSALS as e:  # it stays, and the row lands above it
-            log.info("knowledge: another label's document was left: %s", error_summary(e))
+        except LegalHoldError:
+            raise ValidationError(
+                write_labels.DOCUMENT_ROW_KEY_HELD_TEXT, reason="row_key_held"
+            ) from None
+        except HoldsUnreadableError as e:
+            raise HoldsUnreadableError(unreadable_message("retag")) from e
         return await documents_repo.get_one(org, ns, uri, include_superseded=True)
 
 
@@ -1927,8 +1939,10 @@ async def commit_text(
     takes none when it is no longer a live document of the same writer. A live head
     keeps its own, and nothing is read. A head the request's label scope does not admit
     (`p.scope`) is decided over as none (`_seen`); once the write is decided, a live one
-    is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps stays),
-    and the row lands above what the address then holds, its revision numbered past it."""
+    is removed under the claim, unannounced, and the row lands above what the address
+    then holds, its revision numbered past it. A removal that cannot finish stores nothing
+    (`_head_after_removing_unserved`): a hold keeping the document refuses the write 422
+    `row_key_held`, and a head moved since is answered as one the commit meets."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -1970,7 +1984,12 @@ async def commit_text(
     if not _keyed_alike(p.plan, plan):
         raise HeadMoved(uri)
     if seen is None and head is not None and _live_id(head):
-        head = await _head_after_removing_unserved(org, ns, uri, head)
+        try:
+            head = await _head_after_removing_unserved(org, ns, uri, head)
+        except HeadMoved:  # nothing removed or stored: answered as `_store_text`'s below
+            if body.expected_revision is None:
+                raise
+            return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
         over = documents_repo.version_of(head)
         plan = replace(plan, revision=next_revision(head))
     replaced = None if _live_id(seen) else await _replaced_now(org, ns, moved_from)

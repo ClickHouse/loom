@@ -3925,7 +3925,18 @@ tombstoned one included.
   and answers as over no document, and under the claim the head is removed unserved
   before the row is stored. Its revision still numbers the write's, as the side tables
   of a document are keyed by revision, and a legal hold on its source tags still refuses
-  a write that changes them.
+  a write that changes them. A removal that cannot finish refuses the write, which
+  stores nothing: a row stored above a hidden document that stays would leave its open
+  marks and live edges at the address, served to the new document's readers. A hold
+  that covers the hidden document, by its address or a source tag the write keeps,
+  refuses it 422 `row_key_held`, the answer for a hidden kept version at the address: it
+  says that a version the caller does not read holds the address, which the write's
+  revision number already tells, and names no hold. Holds that cannot be read refuse it
+  503 `HOLDS_UNREADABLE`, worded as the write's own hold check words it, and a head that
+  moved since the claim's read, or one ClickHouse does not hold, answers 409 as the
+  write's commit would (a `conflict` for a write that sends `expected_revision`). A
+  hidden document an erasure took meanwhile is gone with its marks and edges, and the
+  write lands.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
