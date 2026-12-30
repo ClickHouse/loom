@@ -39,7 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from server.cli import absorb_objects
+from server.cli import absorb_objects, consolidate_people
 from server.cli._apply import add_apply_flags
 from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
@@ -292,7 +292,8 @@ def run_absorb(args: argparse.Namespace) -> int:
         _refuse_this_deployment(request)
         if not request.live:
             _refuse_before_rollout()
-    if request.source_root is not None and not request.dry_run:
+    # A rename checks both stores' person keys even on a dry run.
+    if request.source_root is not None and (request.as_org or not request.dry_run):
         _refuse_unsealable()
     if request.dry_run:
         out = absorb(request)
@@ -392,6 +393,9 @@ class _Checked:
     # A source moved away or taken whole: its refusal, which a pass raises once it knows
     # its absorb's key (`_taken_elsewhere`).
     moved_away: _Taken | None = None
+    people: consolidate_people.People = field(
+        default_factory=consolidate_people.People, repr=False, compare=False
+    )
 
     def close(self) -> None:
         from server.cli import move_ch
@@ -531,6 +535,7 @@ def _absorb_checked(
     absorb_id = _pass_key(checked, named, request.as_org)
     if request.as_org:
         say(f"  {named[0]} lands here as {request.as_org}, history included")
+        say("  Pending owner claims expire. Reissue them with org.update on the destination.")
     if cc.abandon_begun(dst, target.database, absorb_id):
         raise AbsorbRefused(
             f"an abandon of the absorb {absorb_id} began here and did not end: finish it with "
@@ -1341,6 +1346,13 @@ def _preflight(
 
         try:
             cc.check_renamed_ids(src, source, orgs[0], request.as_org)
+            checked.people.prepare(
+                (src, source.database),
+                (dst, target.database),
+                orgs[0],
+                request.as_org,
+                _resealer(request.source_root),
+            )
         except move_ch.MoveRefused as e:
             raise AbsorbRefused(f"--as-org: {e}") from e
     _refuse_unrevoked(checked, orgs, new_org=request.as_org or "")
@@ -1366,20 +1378,41 @@ def _check_rename(src: Any, database: str, org: str) -> None:
     from server.cli import move_ch
     from server.core.principals import PERSONAL_PREFIX
     from server.memory.domain import assistant_rules
-    from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG
+    from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG, REF_FIELDS
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
     from server.memory.domain.fact_scope import PERSON_PREFIX
 
+    refs = " OR ".join(
+        f"notEmpty(JSONExtract(JSONExtractString(record_json, '{name}'), 'keys', 'Array(String)'))"
+        for name in REF_FIELDS
+    )
     checks = {
-        "speaker_suppressions": "1",
-        "speaker_erasure_items": "1",
-        "speaker_outside_rows": "1",
-        "discussion_turns": "notEmpty(person_keys)",
-        "person_address_history": "1",
-        "org_identity_people": "1",
-        "document_removals": "1",
-        "erasure_requests": "1",
-        "memory_projection_failures": "status != 'resolved'",
+        "speaker_suppressions": " OR ".join(
+            f"notEmpty({column})" for column in consolidate_people.OTHER_IDENTIFIERS
+        ),
+        "speaker_erasure_items": (
+            "kind NOT IN ('preview_namespace', 'preview_person_keys', 'preview_person')"
+        ),
+        "speaker_outside_rows": (
+            "empty(removed_by) OR notEmpty(person_sha256) OR notEmpty(runs_sha256)"
+        ),
+        "memory_records": f"schema_name = 'decision' AND ({refs})",
+        "memory_record_versions": f"schema_name = 'decision' AND ({refs})",
+        "memory_record_fields": (
+            "schema_name = 'decision' AND field_name IN {refs:Array(String)} "
+            "AND notEmpty(JSONExtract(value_string, 'keys', 'Array(String)'))"
+        ),
+        "memory_record_conflicts": (
+            "schema_name = 'decision' AND field_name IN {refs:Array(String)} AND ("
+            "notEmpty(JSONExtract(JSONExtractString(prior_value), 'keys', 'Array(String)')) OR "
+            "notEmpty(JSONExtract(JSONExtractString(incoming_value), 'keys', 'Array(String)')))"
+        ),
+        # Completed scope receipts name a user, namespace or session directly.
+        # A completed speaker scope is checked against the source directory below.
+        "erasure_requests": (
+            "status != 'completed' OR scope_type NOT IN "
+            "('user_id', 'session', 'namespace', 'namespace_list', 'speaker')"
+        ),
         # A rejection outlives the suggestion whose org, keys and kind produced
         # its fingerprint. The suggestion's public id uses that fingerprint too.
         "memory_suggestion_rejections": "1",
@@ -1388,7 +1421,6 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         "corrections": "1",
         # Replayed turns use the org to find the user's original decision.
         "memory_user_corrections": "1",
-        "org_directory": "owner_claim_sha256 != '' AND claimed_at IS NULL",
         "namespaces": (
             "attribution_opt_out NOT IN ('', '[]') OR startsWith(namespace, {personal:String})"
         ),
@@ -1398,7 +1430,7 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         ),
     }
     for table, predicate in checks.items():
-        final = " FINAL" if table in {"namespaces", "org_directory"} else ""
+        final = " FINAL" if table in {"namespaces", "erasure_requests"} else ""
         if src.query(
             f"SELECT 1 FROM {move_ch.quoted(database)}.{move_ch.quoted(table)}{final} "
             f"WHERE org = {{org:String}} AND ({predicate}) LIMIT 1",
@@ -1407,6 +1439,7 @@ def _check_rename(src: Any, database: str, org: str) -> None:
                 "personal": PERSONAL_PREFIX,
                 "person": PERSON_PREFIX,
                 "maker": MAKER_TAG,
+                "refs": list(REF_FIELDS),
                 "owner": OWNER_TAG,
                 "draft_kinds": [*PRIVATE_CANDIDATE_KINDS, assistant_rules.SOURCE_KIND],
             },
@@ -1488,6 +1521,7 @@ class _Landing:
             target=target,
             orgs=list(orgs),
             source_org=self.source_org,
+            people=self.checked.people,
             run_id=uuid.uuid4().hex[:12],
             absorb_id=self.absorb_id,
             reseal=reseal,
@@ -2661,6 +2695,9 @@ def _suspend(src: Any, database: str, orgs: list[str], rows: dict[str, dict[str,
                 "owner_claim_sha256": "",
                 "owner_claim_version": 0,
                 "owner_email": "",
+                "delete_requested_by": "",
+                "delete_reason": "",
+                "delete_receipt_sha256": "",
                 "created_at": now,
                 "version": 0,
             }

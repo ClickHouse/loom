@@ -132,6 +132,10 @@ class _Repo:
         self.reads.append("code_caller_guards")
         return []
 
+    async def live_facets_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_test_facets")
+        return []
+
     async def live_contracts_for_path(self, *_: Any) -> list[dict[str, Any]]:
         self.reads.append("code_contract_facets")
         return []
