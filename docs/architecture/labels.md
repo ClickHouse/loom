@@ -2868,8 +2868,10 @@ items the caller reads, checking each head as a links read checks it
 hold, that a read of the namespace withholds or whose namespace the caller does not reach
 is neither listed nor counted. The sample and its checks run as private work, so no `ch`
 or `pg` part of the request's `Server-Timing` and none of its ledger row's statement
-figures move whether or not such an item is sampled
-([profiles and trust](links.md#profiles-and-trust)).
+figures move whether or not such an item is sampled, beside the backfill count, which
+counts every live copy. The caller's link scope is taken whether or not the sample holds
+an item, so the reply's `mirrored` flag and the `degraded` entries the scope notes do not
+tell whether it held one ([profiles and trust](links.md#profiles-and-trust)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

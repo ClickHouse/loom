@@ -29404,21 +29404,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1134. **A source profile preview's sample and its checks count in no request's work** (no
       migration, no setting, no wire field; no stored row changes shape;
-      `source_profile._sampled`). Inside an HTTP request, a dry run of a source that is
-      not mirrored on N takes the caller's link scope whether or not the source holds an
-      item, then runs as private work (`item_links_read.uncounted`) the sample of the
-      source's stored items, the withheld-copies read, the head read and the visibility
-      check, whose reach checks and withheld-copies reads follow items the caller may not
-      read: those statements count in no `ch` or `pg` part of `Server-Timing` and in none
-      of the ledger row's statement figures, and carry no request id in `log_comment`, so
-      `cost.summary`'s compute CPU leaves them out. N-1 counts them in the request, and
-      takes the link scope, which marks a request whose plan binds a mirror as one that
-      read a mirror, only when a read of the namespace serves an item of the sample; so an
-      item the caller may not read moves those figures, and that mark, on N-1 alone.
-      While both serve, a dry run's figures, compute CPU and mark follow the build that
-      served it; its answer and its read receipts are the same on both. A rollback needs
-      no step. `tests/unit/test_source_profile.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      `source_profile._readable`, `source_profile._sampled`). Inside an HTTP request, a
+      dry run of a source that is not mirrored on N takes the caller's link scope and
+      reads what a read of the source's home withholds (`copy_freshness.withheld`, its
+      stamps included) whether or not the source holds an item, then runs as private
+      work (`item_links_read.uncounted`) the sample of the source's stored items, the
+      tags read of a native withhold, the head read and the visibility check, whose reach
+      checks and withheld-copies reads follow items the caller may not read: those
+      statements count in no `ch` or `pg` part of `Server-Timing` and in none of the
+      ledger row's statement figures, and carry no request id in `log_comment`, so
+      `cost.summary`'s compute CPU leaves them out. N-1 counts them in the request; it
+      reads the withhold state only when the sample holds an address, the stamps only
+      when it holds a copy address, and takes the link scope only when a read of the
+      namespace serves an item of the sample. So on N-1 alone an item the caller may not
+      read moves those figures, the mark of a request whose plan binds a mirror (the
+      reply's `mirrored` flag, which also leaves the `ch` and `pg` parts out of
+      `Server-Timing`) and the reply's `degraded` entries the scope and the withhold state
+      note (`mirror_unread`, `extractor_links_lead`, `copy_stamps_unread`,
+      `source_withhold_unread`): on N a dry run with an empty sample can carry the flag
+      and those entries where N-1 sent none. The tags read's `source_withhold_unread`
+      entry follows the sample on both. While both serve, a dry run's figures, compute
+      CPU, mark and those entries follow the build that served it; its answer and its read
+      receipts are the same on both. A rollback needs no step.
+      `tests/unit/test_source_profile.py` checks N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

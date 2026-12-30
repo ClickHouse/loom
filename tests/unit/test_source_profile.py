@@ -12,7 +12,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -926,17 +926,22 @@ def _counted(
     stored: int,
     withheld: frozenset[str] = frozenset(),
     unreached: frozenset[str] = frozenset(),
+    *,
+    mirrored: bool = False,
 ) -> None:
     """Over `_sampling`'s stand-ins, each read a preview sends notes one statement of the
     request, of as many rows as the store's summary would: the sample the `stored` rows of
-    the source it reads past, the link scope a fixed number, each other read the addresses
-    it is asked about. A read of the namespace leaves out the addresses in `withheld`
-    (`copy_freshness.served`), and the caller's reach those in `unreached`."""
+    the source it reads past, the link scope and the namespace's withhold state a fixed
+    number, each other read the addresses it is asked about. With `mirrored`, the link
+    scope marks the request as one that read a mirror, as a plan that binds one does. A
+    read of the namespace leaves out the addresses in `withheld` (`copy_freshness.kept`,
+    through `served` too), and the caller's reach those in `unreached`."""
     sample = source_profile.sources_store.sample_source_uris
     scope = item_links_read.scope_for
     heads = item_links_read.documents.head_columns
     reach = item_links_read.link_targets.readable_rows
     texts = source_profile.documents_store.get_many_by_uris
+    state: Any = object()  # what a read of the namespace withholds
 
     async def counted_sample(*args: Any, **kw: Any) -> list[str]:
         _statement(stored)
@@ -944,13 +949,24 @@ def _counted(
 
     async def counted_scope(org: str, namespace: str, **kw: Any) -> LinkScope:
         _statement(3)  # the read plan's registrations and the label scope's sets
+        if mirrored:  # the plan binds a mirror
+            request_work.mark_mirrored()
         return await scope(org, namespace, **kw)
+
+    async def held(org: str, namespaces: Any, **_: Any) -> Any:
+        _statement(2)  # the withhold cards and the stamps
+        return state
+
+    async def kept(read: Any, org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
+        assert read is state
+        asked = list(uris)
+        if asked:  # the tags read of a native withhold; no address reads nothing
+            _statement(len(asked))
+        return [u for u in asked if u not in withheld]
 
     async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
         asked = list(uris)
-        if asked:  # no address reads nothing
-            _statement(len(asked))
-        return [u for u in asked if u not in withheld]
+        return await kept(await held(org, [namespace]), org, namespace, asked) if asked else []
 
     async def counted_heads(
         org: str, ns: str, uris: list[str], columns: Any, **kw: Any
@@ -969,21 +985,36 @@ def _counted(
 
     monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", counted_sample)
     monkeypatch.setattr(item_links_read, "scope_for", counted_scope)
+    monkeypatch.setattr(source_profile.copy_freshness, "withheld", held)
+    monkeypatch.setattr(source_profile.copy_freshness, "kept", kept)
     monkeypatch.setattr(source_profile.copy_freshness, "served", served)
     monkeypatch.setattr(item_links_read.documents, "head_columns", counted_heads)
     monkeypatch.setattr(item_links_read.link_targets, "readable_rows", counted_reach)
     monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", counted_texts)
 
 
-async def _previewed() -> tuple[ProfilePreview, str, dict[str, str], bool]:
-    """A preview of a `parent` rule as an HTTP request of its own: its answer, the
-    request's `Server-Timing` and ledger row figures, and whether the answer is marked
-    the server's."""
+@dataclass(frozen=True)
+class _Previewed:
+    """What one preview leaves: its answer, the request's `Server-Timing` and ledger row
+    figures, and whether the request is marked the server's and as one that read a
+    mirror."""
+
+    answer: ProfilePreview
+    timing: str
+    ledger: dict[str, str]
+    unverified: bool
+    mirrored: bool
+
+
+async def _previewed() -> _Previewed:
+    """A preview of a `parent` rule as an HTTP request of its own."""
     with request_work.http_owner({}):
         bag = request_work.begin()
         got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
         timing = server_timing_header(9, 8, narrowed=False)
-        return got, timing, request_work_columns(bag), bag.answered_unverified
+        return _Previewed(
+            got, timing, request_work_columns(bag), bag.answered_unverified, bag.mirror_marked
+        )
 
 
 @pytest.mark.parametrize("beside", [True, False], ids=["beside", "alone"])
@@ -1002,13 +1033,14 @@ async def test_an_item_the_caller_may_not_read_moves_no_figure_of_a_preview(
     out (`unreached`), would add the rows the sample reads past it, and its address in the
     withheld-copies, head and reach reads, to the request's `Server-Timing` and ledger row,
     which a world without that item leaves alone. Where it is the only item sampled
-    (`alone`), the link scope and every check would run beside it and not without it. The
-    answer is the same in both, and the link scope and the text and head reads of the
-    items the preview plans still count."""
+    (`alone`), the link scope, the namespace's withhold state and every check would run
+    beside it and not without it. The answer is the same in both, and the link scope, the
+    withhold state and the text and head reads of the items the preview plans still
+    count."""
     readable = [f"https://tracker.example.com/acme/{n}" for n in (1, 2)] if beside else []
     hidden = "https://tracker.example.com/acme/secret"
 
-    async def previewed(present: bool) -> tuple[ProfilePreview, str, dict[str, str], bool]:
+    async def previewed(present: bool) -> _Previewed:
         uris = [*readable[:1], *[hidden] * present, *readable[1:]]
         rows = [_ticket(u, f"see {u}/fix", parent="40") for u in uris]
         removed = frozenset({hidden}) if how == "removal" else frozenset()
@@ -1024,12 +1056,48 @@ async def test_an_item_the_caller_may_not_read_moves_no_figure_of_a_preview(
     without = await previewed(False)
     got = await previewed(True)
 
-    assert [i.source_uri for i in got[0].items] == readable
-    assert got[0].sampled == len(readable)
-    assert got[0] == without[0]
-    assert got[1:] == without[1:]
-    # The link scope, and the text read and the head read of the items the preview plans.
-    assert got[2]["out_ch_statements"] == ("3" if beside else "1")
+    assert [i.source_uri for i in got.answer.items] == readable
+    assert got.answer.sampled == len(readable)
+    assert got.answer == without.answer
+    assert (got.timing, got.ledger) == (without.timing, without.ledger)
+    assert got.mirrored is without.mirrored is False
+    assert got.unverified is without.unverified is False
+    # The link scope and the withhold state, and the text read and the head read of the
+    # items the preview plans.
+    assert got.ledger["out_ch_statements"] == ("4" if beside else "2")
+
+
+@pytest.mark.parametrize("how", ["removal", "withheld", "unreached"])
+async def test_an_item_the_caller_may_not_read_leaves_the_mirror_mark_of_a_preview(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when the caller's link scope is taken only for a sample a read of the
+    namespace serves: its plan, which binds a mirror, marks the request as one that read a
+    mirror, which sets the reply's `mirrored` flag and leaves out the `ch` and `pg` parts
+    of `Server-Timing`, so a source whose only stored item the caller may not read would
+    be marked where one with no item is not. The source here holds that item or none."""
+
+    async def previewed(present: bool) -> _Previewed:
+        hidden = "https://tracker.example.com/acme/secret"
+        rows = [_ticket(hidden, f"see {hidden}/fix", parent="40")] if present else []
+        removed = frozenset({hidden}) if how == "removal" else frozenset()
+        _sampling(monkeypatch, rows, removed, unread=frozenset({hidden}))
+        _counted(
+            monkeypatch,
+            len(rows),
+            withheld=frozenset({hidden}) if how == "withheld" else frozenset(),
+            unreached=frozenset({hidden}) if how == "unreached" else frozenset(),
+            mirrored=True,
+        )
+        return await _previewed()
+
+    without = await previewed(False)
+    got = await previewed(True)
+
+    assert got.answer == without.answer and got.answer.sampled == 0
+    assert got.mirrored is without.mirrored is True
+    assert (got.timing, got.ledger) == (without.timing, without.ledger)
+    assert got.timing == "app;dur=9, handler;dur=8"
 
 
 async def test_a_check_of_a_preview_s_sample_that_could_not_verify_marks_the_answer(
@@ -1046,8 +1114,8 @@ async def test_a_check_of_a_preview_s_sample_that_could_not_verify_marks_the_ans
         return set()
 
     monkeypatch.setattr(item_links_read.link_targets, "readable_rows", unverified)
-    got, _, _, marked = await _previewed()
-    assert got.sampled == 0 and got.items == [] and marked
+    got = await _previewed()
+    assert got.answer.sampled == 0 and got.answer.items == [] and got.unverified
 
 
 # A mirrored source and the mirror its copies are stored in.

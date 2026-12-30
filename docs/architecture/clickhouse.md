@@ -4733,7 +4733,8 @@ reads that find its starting items, `knowledge.links.read`, `knowledge.links.exp
 itself for a tracker's edges, the decision chain and the code plane's closing read,
 `knowledge.links.audit` for an extractor audit's walk, its read and check of a sample to
 label and its label counts, and `knowledge.source.update` for a source profile preview's
-sample and its checks), it sends no `query_id` of Loom's (ClickHouse assigns one), and it
+sample and its checks, of which the tags read of a native withhold sends
+`copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns one), and it
 records no span.
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
