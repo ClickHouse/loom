@@ -705,6 +705,34 @@ function TokenForm({
   const [loadFailure, setLoadFailure] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const membershipRead = useRef(0);
+  const registered = useRef<{ org: string; owner: string; ns: string; created: boolean } | null>(null);
+  const membershipError = (error: unknown) => {
+    const saved = registered.current;
+    const prefix = saved ? (saved.created ? `Created ${saved.ns}. ` : `${existedLine(saved.ns)}. `) : "";
+    setRows(null);
+    setLoadFailure(
+      prefix +
+        (error === storageBlocked
+          ? "Could not load your namespaces. Allow site storage for Loom to read your session, then retry."
+          : "Could not load your namespaces. Check your connection and try again."),
+    );
+  };
+  const showMemberships = (fresh: MyNamespaceEntry[]) => {
+    setLoadFailure(null);
+    setRows(fresh);
+    const saved = registered.current;
+    if (!saved) return;
+    registered.current = null;
+    const { ns } = saved;
+    const grant = fresh.find((r) => r.namespace === ns && r.status === "active");
+    if (grant) {
+      setSelectedNs((prev) => [...prev.filter((x) => x !== ns), ns]);
+      setMoved("");
+      setNsRole((m) => ({ ...m, [ns]: grantRoleOf(fresh, ns) }));
+    }
+    if (!saved.created) toast(existedLine(ns), "info", { stays: true });
+    else toast(grant?.role === "admin" ? `Created ${ns}; you are its admin` : `Created ${ns}`, "ok");
+  };
   // The last move of the search order, said to a screen reader (`moveTo`).
   const [moved, setMoved] = useState("");
 
@@ -712,23 +740,16 @@ function TokenForm({
   useAbortableEffect(
     async (_signal, live) => {
       const read = ++membershipRead.current;
+      const saved = registered.current;
+      if (saved && (saved.org !== identity.org || saved.owner !== whoami?.subject)) registered.current = null;
       let all: MyNamespaceEntry[];
       try {
-        all = await sharedMine(identity.org);
+        all = await (registered.current ? recoverMemberships(identity.org) : sharedMine(identity.org));
       } catch (error) {
-        if (live() && read === membershipRead.current) {
-          setRows(null);
-          setLoadFailure(
-            error === storageBlocked
-              ? "Could not load your namespaces. Allow site storage for Loom to read your session, then retry."
-              : "Could not load your namespaces. Check your connection and try again.",
-          );
-        }
+        if (live() && read === membershipRead.current) membershipError(error);
         return;
       }
-      if (!live() || read !== membershipRead.current) return;
-      setLoadFailure(null);
-      setRows(all);
+      if (live() && read === membershipRead.current) showMemberships(all);
     },
     [identity.org, loadAttempt],
   );
@@ -889,29 +910,16 @@ function TokenForm({
       }
       read = false;
       const answer = await registerNamespace(place, { owner_email: owner, description: "Namespace for a token" });
-      // The new admin grant must reach every reader of list_mine at once: the store's
-      // copy and the shared cache.
-      forgetShared(`mine:${identity.org}`);
-      const fresh = await recoverMemberships(identity.org);
-      // Creating a namespace can finish before the form's first read.
+      // The write succeeded. Supersede the first read before evicting it. A retry
+      // reloads the new grant without repeating the registration.
       membershipRead.current++;
+      registered.current = { org: identity.org, owner, ns, created: answer.created !== false };
+      forgetShared(`mine:${identity.org}`);
       setLoadFailure(null);
-      setRows(fresh);
-      setSelectedNs((prev) => [...prev.filter((x) => x !== ns), ns]);
-      setMoved("");
-      setNsRole((m) => ({ ...m, [ns]: "admin" }));
+      setRows(null);
       setNewNs("");
       focusNewNs();
-      // A name registered since the read, or one the server refused to read and lets the caller
-      // update: its settings were written, which stays until read.
-      if (answer.created === false) toast(existedLine(ns), "info", { stays: true });
-      else
-        toast(
-          fresh.some((r) => r.namespace === ns && r.role === "admin")
-            ? `Created ${ns}; you are its admin`
-            : `Created ${ns}`,
-          "ok",
-        );
+      setLoadAttempt((n) => n + 1);
     } catch (e) {
       toastError("Failed to create namespace", e, { read });
     } finally {
@@ -977,7 +985,8 @@ function TokenForm({
   const nothingListed =
     mine !== null && eligibleNs.length === 0 && eligibleCollections.length === 0 && eligibleRepos.length === 0;
   // Not before the memberships load: the form would describe a token it cannot know.
-  const canCreate = !loadFailure && rows !== null && type !== "" && (reach === "everything" || selectedNs.length > 0);
+  const canCreate =
+    !addingNs && !loadFailure && rows !== null && type !== "" && (reach === "everything" || selectedNs.length > 0);
   // What the ticked list means; how to reorder it is the list's own description (SearchOrder).
   const listHint =
     selectedNs.length === 0

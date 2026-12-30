@@ -436,6 +436,24 @@ describe("useNamespaceRoleRead", () => {
     },
   );
 
+  it.each(["sidebar", "second panel"])(
+    "reports blocked storage when a request fails after the %s lost access",
+    async (reader) => {
+      signIn();
+      let reject!: (error: Error) => void;
+      listMine.mockImplementationOnce(() => new Promise((_, fail) => (reject = fail)));
+      const pending = sharedMine("dev");
+      vi.mocked(storedToken).mockImplementationOnce(() => {
+        throw new DOMException("blocked", "SecurityError");
+      });
+      if (reader === "sidebar") expect(membershipToken()).toBeUndefined();
+      else await expect(sharedMine("dev")).rejects.toBe(storageBlocked);
+      reject(new Error("timeout"));
+      await expect(pending).rejects.toBe(storageBlocked);
+      expect(currentMine("dev", pending)).toBe(false);
+    },
+  );
+
   it("drops a pending answer if the session becomes unreadable, even when storage recovers", async () => {
     signIn();
     let answer!: (rows: MyNamespaceEntry[]) => void;

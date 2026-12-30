@@ -105,12 +105,15 @@ export function sharedMine(org: string): Promise<MineRows> {
     `mine:${org}`,
     30_000,
     async () => {
-      const rows = await listMine(org);
-      const hit = membershipEntry(org, request);
-      if (failures !== storageFailures) throw storageBlocked;
-      if (!hit) throw new Error("Memberships changed.");
-      hit.memberships = rows;
-      return rows;
+      try {
+        const rows = await listMine(org);
+        const hit = membershipEntry(org, request);
+        if (!hit) throw new Error("Memberships changed.");
+        hit.memberships = rows;
+        return rows;
+      } catch (error) {
+        throw failures === storageFailures && membershipToken() !== undefined ? error : storageBlocked;
+      }
     },
     current,
   );

@@ -1053,22 +1053,54 @@ describe("the token form", () => {
     );
   });
 
-  it.each(["failed", "pending"])("keeps the new namespace when the original membership read is %s", async (first) => {
-    let answer!: (rows: MyNamespaceEntry[]) => void;
-    if (first === "failed") vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
-    else vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
-    vi.mocked(listMine).mockResolvedValue([...ROWS, row("weekly-review")]);
+  it.each(["failed", "pending", "refreshing"])(
+    "keeps the new namespace when the original membership read is %s",
+    async (first) => {
+      let answer!: (rows: MyNamespaceEntry[]) => void;
+      if (first === "failed") vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+      else vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      let refresh!: (rows: MyNamespaceEntry[]) => void;
+      if (first === "refreshing") vi.mocked(listMine).mockImplementationOnce(() => new Promise((r) => (refresh = r)));
+      vi.mocked(listMine).mockResolvedValue([...ROWS, row("weekly-review")]);
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+      if (first === "failed") expect(await screen.findByText(/Could not load your namespaces/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+      await userEvent.type(screen.getByLabelText("New namespace name"), "weekly-review");
+      await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
+      if (first === "refreshing") {
+        await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2), WAIT);
+        await act(async () => answer(ROWS));
+        expect(screen.queryByText(/Could not load your namespaces/)).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+        await act(async () => refresh([...ROWS, row("weekly-review")]));
+      }
+      const read = { name: "Read weekly-review" };
+      await screen.findByRole("checkbox", read, WAIT);
+      if (first === "pending") await act(async () => answer(ROWS));
+      expect(screen.queryByText(/Could not load your namespaces/)).not.toBeInTheDocument();
+      expect(screen.getByRole("checkbox", read)).toBeChecked();
+      expect(screen.getByRole("button", { name: /Create token/ })).toBeEnabled();
+      expect(createToken).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retries only the membership read after registering a namespace", async () => {
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
-    if (first === "failed") expect(await screen.findByText(/Could not load your namespaces/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT);
     await userEvent.type(screen.getByLabelText("New namespace name"), "weekly-review");
+    vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
     await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
-    const read = { name: "Read weekly-review" };
-    await screen.findByRole("checkbox", read, WAIT);
-    if (first === "pending") await act(async () => answer(ROWS));
-    expect(screen.queryByText(/Could not load your namespaces/)).not.toBeInTheDocument();
-    expect(screen.getByRole("checkbox", read)).toBeChecked();
+    const retry = await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT);
+    expect(screen.getByText(/Could not load your namespaces/)).toHaveTextContent("Created weekly-review");
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+    expect(toastError).not.toHaveBeenCalled();
+    vi.mocked(listMine).mockResolvedValue([...ROWS, row("weekly-review")]);
+    await userEvent.click(retry);
+    expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: /Create token/ })).toBeEnabled();
     expect(createToken).not.toHaveBeenCalled();
   });
