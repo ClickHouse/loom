@@ -387,6 +387,7 @@ async def test_a_named_actor_cannot_be_replaced_by_an_unrelated_file(actor: str)
         "Please retry appears when our overdue invoice stops an automatic transfer.",
         "I need approval when our overdue invoice stops an automatic transfer.",
         "Leaving out a price stops an automatic transfer on our overdue invoice.",
+        "Our overdue invoice stops an automatic transfer after leaving out a price.",
         "Setting a value out of range stops an automatic transfer on our overdue invoice.",
     ],
 )
@@ -442,6 +443,37 @@ async def test_declarations_alone_cannot_establish_an_implementation(
     assert not choice.candidate_lines(
         _QUERY, sources=_catalog(text=sources, linked=False), texts=sources, expected_commit=_HEAD
     )
+
+
+@pytest.mark.parametrize(
+    ("prefix", "word"),
+    [
+        ("async ", "async"),
+        ("async \\\n", "async"),
+        ("@billing\n", "billing"),
+        ("@register(\n    billing,\n)\n", "billing"),
+        ("from orders import billing\n", "billing"),
+        ("import billing\n", "billing"),
+    ],
+)
+async def test_a_declaration_modifier_cannot_supply_a_missing_action(
+    prefix: str, word: str
+) -> None:
+    query = _QUERY.replace("Which payment", f"Which {word} payment")
+    sources = _SOURCES | {_OTHER: prefix + "def restore_payment_balance(payment):\n    pass\n"}
+    choice = await _choice(query)
+    assert not choice.candidate_lines(
+        query, sources=_catalog(text=sources, linked=False), texts=sources, expected_commit=_HEAD
+    )
+    definition = (
+        "def settle(invoice, limit, account):\n"
+        "    if invoice.overdue:\n"
+        "        invoice.skip_transfer = True\n"
+        "    return invoice\n"
+    )
+    index = _catalog(text=_LOCAL | {_OWNER: prefix + definition}, linked=False)
+    report = _REPORT.replace("account credit", f"{word} account credit")
+    assert not index.shortlist(report, expected_commit=_HEAD)
 
 
 async def test_a_visible_stub_cannot_anchor_a_comparison() -> None:

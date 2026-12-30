@@ -84,17 +84,30 @@ class _Regions:
         self.starts = [0, *(m.end() for m in re.finditer("\n", text))]
         self.headers = bytearray()
         self._header_start: int | None = None
+        self._declaration: int | None = None
 
-    def signature(self, tok: tokenize.TokenInfo, depth: int) -> None:
+    def _mark_header(self, start: int, end: int) -> None:
+        if not self.headers:
+            self.headers = bytearray(len(self.mask))
+        self.headers[start:end] = b"\1" * (end - start)
+
+    def signature(self, tok: tokenize.TokenInfo, depth: int, statement: bool) -> None:
         # Keep declaration names in the ranking, but separate from body evidence.
+        if statement and tok.string in ("@", "import", "from"):
+            self._declaration = self.starts[tok.start[0] - 1] + tok.start[1]
+        elif self._declaration is not None and (tok.type == tokenize.NEWLINE or tok.string == ";"):
+            self._mark_header(self._declaration, self.starts[tok.start[0] - 1] + tok.start[1])
+            self._declaration = None
+        # The modifier can be separated from def by a line continuation.
+        if tok.string == "async":
+            start = self.starts[tok.start[0] - 1] + tok.start[1]
+            self._mark_header(start, start + len(tok.string))
         if tok.string in ("def", "class"):
             self._header_start = self.starts[tok.start[0] - 1] + tok.start[1]
         elif self._header_start is not None and not depth and tok.string == ":":
-            if not self.headers:
-                self.headers = bytearray(len(self.mask))
             # The word scanner skips leading underscores and can split a long name.
             end = self.starts[tok.start[0] - 1] + tok.start[1]
-            self.headers[self._header_start : end] = b"\1" * (end - self._header_start)
+            self._mark_header(self._header_start, end)
             self._header_start = None
 
     def exclude(self, tok: tokenize.TokenInfo, kind: int = 0) -> None:
@@ -114,7 +127,7 @@ def _python(text: str, regions: _Regions) -> Iterator[tuple[int, str, str, str]]
     depth = 0
     for tok in tokenize.generate_tokens(io.StringIO(text).readline):
         if not strings:
-            regions.signature(tok, depth)
+            regions.signature(tok, depth, statement)
         kind = tokenize.tok_name[tok.type]
         if tok.type == tokenize.COMMENT:
             regions.exclude(tok)

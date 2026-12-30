@@ -35,6 +35,7 @@ _QUERY = (
     [
         "The parcel weighs too much outside Europe.",
         "A parcel amount turned negative when ignoring an override.",
+        "A parcel amount turned negative after leaving out the shipping fee.",
     ],
 )
 async def test_runtime_context_preserves_the_supplied_preview(observation: str) -> None:

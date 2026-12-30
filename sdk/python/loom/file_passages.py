@@ -211,6 +211,7 @@ _MISSING_INPUT = re.compile(
     re.I,
 )
 _MISSING_OPTION = re.compile(
+    r"(?<=\w) (?:after|when) leaving out (?=an? (?!module|file|path|directory|folder)[a-z-]+\. )|"
     r"\b(?:if|when) (?:i|we) leave out (?:[\w-]+ ){0,4}"
     r"(?:flag|argument|option|parameter|field|value)\?$",
     re.I,
@@ -224,7 +225,7 @@ def _omits_scope(query: str) -> bool:
     # A missing input can be the subject of a reported outcome.
     result = _MISSING_INPUT.match(query)
     return (
-        _OMISSION.search(_MISSING_OPTION.sub("", query), result.end() if result else 0) is not None
+        _OMISSION.search(_MISSING_OPTION.sub(" ", query), result.end() if result else 0) is not None
     )
 
 
@@ -377,7 +378,6 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         # A circumstance such as "outside Europe" can describe the
         # symptom in a supplied preview. It cannot justify a new read.
         or (not preview_only and _limited_questions(query))
-        or (preview_only and _omits_scope(query))
         or _context_only(query)
     ):
         return None
