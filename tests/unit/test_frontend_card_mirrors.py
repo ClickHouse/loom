@@ -24,10 +24,10 @@ from server.knowledge.domain.source_contract import Word
 from tests.unit._page_lists import record_keys
 
 _SRC = Path(__file__).resolve().parents[2] / "frontend/src"
-CARD_TS = (_SRC / "lib/catalogCard.ts").read_text()
-CONTRACT_TS = (_SRC / "lib/sourceContract.ts").read_text()
-DOCS_TS = (_SRC / "lib/docsText.ts").read_text()
-CATALOG_TS = (_SRC / "api/catalog.ts").read_text()
+CARD_TS = (_SRC / "lib/catalogCard.ts").read_text(encoding="utf-8")
+CONTRACT_TS = (_SRC / "lib/sourceContract.ts").read_text(encoding="utf-8")
+DOCS_TS = (_SRC / "lib/docsText.ts").read_text(encoding="utf-8")
+CATALOG_TS = (_SRC / "api/catalog.ts").read_text(encoding="utf-8")
 
 
 def _keys(name: str) -> set[str]:

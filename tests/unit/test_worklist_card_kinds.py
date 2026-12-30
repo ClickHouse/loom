@@ -17,7 +17,7 @@ from tests.unit._page_lists import record_keys
 
 ROOT = Path(__file__).resolve().parents[2]
 _CARD = "frontend/src/views/assistant/cards/WorklistBody.tsx"
-CARD_TSX = (ROOT / _CARD).read_text()
+CARD_TSX = (ROOT / _CARD).read_text(encoding="utf-8")
 PAGE = (ROOT / "docs/features/dashboard.md").read_text(encoding="utf-8")
 NAMESPACES = (ROOT / "docs/features/namespaces-and-sharing.md").read_text(encoding="utf-8")
 
@@ -40,7 +40,7 @@ def _heading(kind: str) -> str:
         rf'^  "{re.escape(key[1])}": "([^"]*)",$' if key else rf'^export const {said} = "([^"]*)";$'
     )
     for path in sorted((ROOT / "frontend/src/lib").glob("*.ts")):
-        if found := re.search(line, path.read_text(), re.M):
+        if found := re.search(line, path.read_text(encoding="utf-8"), re.M):
             return found[1]
     raise AssertionError(f"the label of {kind} in {_CARD} is no string this file reads: {said}")
 
