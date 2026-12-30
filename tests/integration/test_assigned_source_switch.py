@@ -149,6 +149,9 @@ async def test_a_narrowing_withholds_the_namespace_copies_then_sends_every_docum
         "changed": True,
         "switch": "narrow",
         "contract": None,  # the call sets no contract field
+        "applied": [],
+        "mining_origin": "",
+        "mirrored": True,
     }
     # Withheld from the namespace's readers, and still stored until the entry clears.
     assert await within_cache_life(lambda: uri not in _listed(control_plane_url, viewer, org))

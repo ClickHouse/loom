@@ -244,6 +244,9 @@ def test_a_namespace_preview_lists_exactly_what_the_identifiers_reach_and_writes
             "frozen": True,
             "frozen_by": "pinned",
             "source_uri": seeded["planning"],
+            "source_class": "",
+            "scrub_only": False,
+            "kept": False,
         }
     ]
     assert block["decisions_naming"] == [
