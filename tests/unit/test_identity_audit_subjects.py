@@ -51,6 +51,7 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
+from server.identity.api.models_person import PersonRemoveOutput
 from server.identity.app import attribution_settings, namespace, org_sso, person_aliases
 from server.knowledge.app.attribution_optout import Planned
 from server.live.api.models_sources import LiveSourceRemoveOutput
@@ -97,6 +98,8 @@ NO_OUTCOME = {
     "org.set_model_calls",
     "org.set_public_grants",
     "org.update",
+    # Its answer counts what each step ended, all zero on a repeat: no field says it changed.
+    "person.remove",
 }
 
 
@@ -448,6 +451,28 @@ CASES = [
         AliasRemoveOutput(removed=False),
         {"org": "acme", "person": None, "address": None, "removed": False},
         id="no alias to remove",
+    ),
+    pytest.param(
+        "person.remove",
+        {"org": "acme", "subject": "Sam@Acme.example", "erase_rows": True},
+        PersonRemoveOutput(
+            org="acme",
+            subject=ACCOUNT,
+            org_admin_revoked=True,
+            subjects=[ACCOUNT, "sam@acme.example"],
+            sessions=2,
+            tokens=1,
+            grants_revoked=3,
+            released=[ACCOUNT],
+            erased_namespaces=[ACCOUNT],
+            shared_owned=["team-docs"],
+            erasure_ids=["e-own", "e-rows"],
+        ),
+        {"org": "acme", "subject": ACCOUNT, "erase_rows": True, "dry_run": False}
+        | {"org_admin_revoked": True, "sessions": 2, "tokens": 1, "grants_revoked": 3}
+        | {"released": [ACCOUNT]}
+        | {"erasure_ids": ["e-own", "e-rows"]},
+        id="a person removed, named as the org stores them",
     ),
     pytest.param(
         "live.source.remove",

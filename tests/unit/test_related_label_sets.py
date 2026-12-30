@@ -176,9 +176,10 @@ def test_the_receipt_of_a_shadow_match_names_the_shadow_at_the_version_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The read notes a match's version under the namespace the row is stored in, and the
-    receipt names the row there: a shadow's, which sends the answer whole to the private
-    store, as a search's or a timeline's goes. Fails when the receipt names the namespace
-    asked, where no read noted a version: the match is then filed at version 0."""
+    receipt names the row there: a shadow's, filed in the private store, as a search's or
+    a timeline's is, while the namespace's own match stays in the ordinary table. Fails
+    when the receipt names the namespace asked, where no read noted a version: the match
+    is then filed at version 0."""
     _finds(
         monkeypatch,
         _stored("src0", "team", 0, []),
@@ -186,11 +187,8 @@ def test_the_receipt_of_a_shadow_match_names_the_shadow_at_the_version_read(
     )
     out = run(RELATED.handler, _input())
     assert [h.memory_key for h in out.results] == ["k1", "k2"]
-    assert written == []
-    assert sorted(receipts_of(private_written)) == [
-        receipt(MEMORY, "team", "k2", 3),
-        receipt(MEMORY, SHADOW, "k1", 3),
-    ]
+    assert receipts_of(written) == [receipt(MEMORY, "team", "k2", 3)]
+    assert receipts_of(private_written) == [receipt(MEMORY, SHADOW, "k1", 3)]
 
 
 @pytest.fixture

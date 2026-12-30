@@ -27,7 +27,7 @@ from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.memory.api.models_common import FileRefs, IdentityName, RecordTime
+from server.memory.api.models_common import FileRefs, IdentityName, RecordTime, ReviewedVersion
 from server.memory.api.models_decision_filters import DecisionFilterFields
 from server.memory.api.models_trust import (
     Confirmation,
@@ -418,6 +418,13 @@ class DecisionReviewInput(PerItemInput, AudienceInput):
     # The content_sha256 you read (64 hex); required for confirm, correct, reject and
     # accept, ignored for withdraw and decline.
     if_match_sha256: str = ""
+    # Send version_text from memory.get_by_id to refuse a review of a different memory row.
+    if_version: ReviewedVersion | None = None
+    # Send review_record_version from the same edit read to check the owner and other
+    # record fields. Send the digest unchanged or "absent" for no record.
+    if_record_version: str | None = Field(
+        default=None, max_length=64, pattern=r"^(absent|[0-9a-f]{64})$"
+    )
     # correct only (refused with another action: fields): the fields you changed.
     fields: Annotated[CorrectFields | None, LEDGER_WITHHELD] = None
     # reject only (refused with another action: reason): why it is wrong (at most 500

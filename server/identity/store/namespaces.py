@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg, pg_grants, pg_registry
+from server.core.ascii_case import ascii_lower
 from server.core.ch import decision_reads, decision_settings, own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.per_item_scope import LIMIT_NAMES
@@ -314,6 +315,49 @@ async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None)
             params={"org": org, "sub": subject},
         )
     return None if row is None else str(row["owner_email"])
+
+
+async def owned_by(
+    org: str, owners: Sequence[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """(namespace, owner) of every row of `org`, in any state, owned under one of `owners`
+    exactly as stored, in namespace order: what a person's removal erases is read from it.
+    Read past a row another replica just wrote."""
+    wanted = sorted(set(owners))
+    if not wanted:
+        return []
+    if pg.enabled():
+        # ASCII letters folded on both sides, as `folded` folds the column the owner index
+        # keys; then matched exactly below.
+        folded_owners = pg.storable(sorted({ascii_lower(o) for o in wanted}))
+        rows = await pg.fetch_rows(_PG_OWNED_BY, org, folded_owners)
+    else:
+        with own_write_reads(), decision_reads():
+            rows = await (ch or _default_client()).query_all(
+                """
+                SELECT namespace, owner_email FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND owner_email IN {owners:Array(String)}
+                ORDER BY namespace
+                """,
+                params={"org": org, "owners": wanted},
+            )
+    return [
+        (str(r["namespace"]), str(r["owner_email"])) for r in rows if r["owner_email"] in wanted
+    ]
+
+
+# `owned_by` on the registry's head: per folded owner (`each_spelling`), one probe of the
+# folded owner index.
+_PG_OWNED_BY = f"""
+SELECT n.namespace, n.owner_email
+FROM {each_spelling("$2::text[]")} AS s
+CROSS JOIN LATERAL (
+    SELECT n.namespace, n.owner_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND {equals(folded("n.owner_email"), "s.spelling")}
+    OFFSET 0
+) AS n
+ORDER BY n.namespace
+"""
 
 
 async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None) -> bool:

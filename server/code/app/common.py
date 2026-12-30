@@ -37,6 +37,11 @@ logger = logging.getLogger(__name__)
 _TRACE_TASKS: set[asyncio.Task[None]] = set()
 
 
+def optional_read_scale() -> float:
+    """Allow slower links and previews without spending a large deployment budget on them."""
+    return min(2.0, max(1.0, settings.latency_budget_multiplier))
+
+
 def repo_relative(path: str) -> str:
     """A path as the index stores it: `./src/x` and `/src/x` → `src/x`, and
     `.github/workflows/ci.yml` KEPT. `str.lstrip("./")` would strip characters, not a
