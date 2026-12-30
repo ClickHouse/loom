@@ -597,10 +597,12 @@ async def _target(
     copy_address = change.copy_address(part.origin)
     scope = item_scope(change.collection, mirror, copy_address, copy_address)
     key, other = await _part_keys(read.memory_key, scope.list_origin)
-    # A split begun under the other key form goes on from its copy there.
+    # A split begun under the other key form goes on from its copy there: one that holds
+    # records, as `_copied_before` asks, never a row with none, which a mining of the
+    # item's copy there leaves until its record lands.
     if other != key:
         earlier = await _read_target(org, mirror, other)
-        if not earlier.empty and _copy_of(part, wanted, earlier):
+        if earlier.copies and _copy_of(part, wanted, earlier):
             return earlier
     fork_key, _ = await recorded_key(org, key, scope)
     target = await _read_target(org, mirror, fork_key)
@@ -677,8 +679,10 @@ async def _fork(
     (`_whole`) as it is, copying only review records it lacks. Nothing is copied onto what
     a move of the decision whole left at that key (`_move_left`), which the run removes
     first (`_moves_left`), so no row of the mirror keeps the decision's memory id while
-    the collection holds it: `busy` while any of it is there. ('', the key), or (why,
-    '')."""
+    the collection holds it: `busy` while any of it is there. Nor is a first copy written
+    at a key a decision's link names, or while those links cannot be read
+    (`decision_lineage_links.key_named`), as a purge there confirmed with a holder's set
+    not sent leaves one: `busy`. ('', the key), or (why, '')."""
     wanted = _wanted(part, held)
     if wanted is None:
         return "changed", ""
@@ -691,6 +695,10 @@ async def _fork(
     if target.head is not None and _whole(part, wanted, target):
         await _copy_reviews(change, read, wanted, target.key, str(target.head.memory_id))
         return "", target.key
+    if target.empty and await decision_lineage_links.key_named(
+        change.org, change.mirror, target.key
+    ):
+        return "busy", ""
     left = await _copy_part(change, read, part, wanted, target)
     return (left, "") if left else ("", target.key)
 
@@ -889,10 +897,13 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
     decision's row stands at the key, a tombstone too. Where only its history, records or
     edges are, what a removal not confirmed or a memory retention window left with no row,
     the key is purged whole first (`_remove_moved`), and the decision is `busy` until that
-    is confirmed. A move `refused` at a key another decision took since `_keeper_key` read
-    it, before the move's lease, is `busy` instead, for the next run to move it to the key
-    it reads then. '' or why it stopped (`busy`, `changed`, `refused`, or the move's
-    reason)."""
+    is confirmed. Nor does a new move go to a key where the decision holds no rows while a
+    decision's link names that key, or while those links cannot be read
+    (`decision_lineage_links.key_named`): a purge there confirmed with a holder's set not
+    sent leaves such a link, which would then name this decision (`busy`). A move
+    `refused` at a key another decision took since `_keeper_key` read it, before the
+    move's lease, is `busy` instead, for the next run to move it to the key it reads then.
+    '' or why it stopped (`busy`, `changed`, `refused`, or the move's reason)."""
     theirs: list[LineageEdge] = []
     copy_address = change.copy_address(keeper)
 
@@ -901,11 +912,15 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
         theirs.extend(dropped)
         return left
 
-    to_key, left_at, why, at = await _keeper_key(change, read, keeper)
-    if left := await _remove_moved(change, read, left_at, at):
+    to_key, left_at, why, found = await _keeper_key(change, read, keeper)
+    if left := await _remove_moved(change, read, left_at, found):
         return left
     if why:
         return why
+    if to_key not in found.held and await decision_lineage_links.key_named(
+        change.org, change.mirror, to_key
+    ):
+        return "busy"
     moved = await decision_moves.move(
         change.org,
         read.memory_key,
@@ -935,7 +950,7 @@ class _KeeperKey(NamedTuple):
     to: str
     left: list[str]
     why: str
-    at: _AtKeys
+    found: _AtKeys
 
 
 async def _keeper_key(change: _Change, read: _Read, keeper: str) -> _KeeperKey:
@@ -972,17 +987,17 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> _KeeperKey:
     own = read.memory_key
     key, beside = _move_forms(change, own, keeper)
     forms = list(dict.fromkeys((own, key, beside)))
-    held, other, mine, every = await _rows_at(change, read, forms)
+    found = await _rows_at(change, read, forms)
     free: list[bool] = []
 
     async def key_free() -> bool:
         if not free:
-            free.append(await _key_free(change, own, key, taken=key in other))
+            free.append(await _key_free(change, own, key, taken=key in found.other))
         return free[0]
 
     to = None
     for at in forms:
-        if at in held and at not in other and (at != key or await key_free()):
+        if at in found.held and at not in found.other and (at != key or await key_free()):
             to = at
             break
     if to is None:
@@ -990,12 +1005,11 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> _KeeperKey:
             to = own
         else:
             to = key if await key_free() else beside
-    found = _AtKeys(held, other, mine, every)
-    left = [at for at in forms if at in held and (at != to or at in other)]
-    if to not in other:
+    left = [at for at in forms if at in found.held and (at != to or at in found.other)]
+    if to not in found.other:
         return _KeeperKey(to, left, "", found)
     there = (await decision_moves.extractor_heads(change.org, change.mirror, [to])).get(to)
-    if there is not None and str(there.memory_id) not in mine:
+    if there is not None and str(there.memory_id) not in found.mine:
         return _KeeperKey(to, left, "refused", found)
     return _KeeperKey(to, [*left, to] if to not in left else left, "", found)
 

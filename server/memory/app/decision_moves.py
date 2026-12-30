@@ -1401,21 +1401,26 @@ async def _finish_gone(
     until: float,
 ) -> dict[str, str]:
     """The moves of `memory_keys`, keys with no row left at the source: one whose copy
-    landed at the target (the target holds its head and a live or kept edge, at the key it
-    moves to (`_at`), under a memory id the source's edges of the key name) had its purge
-    sent and not confirmed, and only that purge is finished; any other is `gone`. A copy
-    writes its head before its edges, so edges with no head at the target are what a
-    removal of a copy left unconfirmed: that removal is finished, and the key is
-    `purging` until it is confirmed."""
+    landed at the target (the target holds a live or kept edge at the key it moves to
+    (`_at`) under a memory id the source's edges of the key name, and its head under one
+    of those ids) had its purge sent and not confirmed, and only that purge is finished;
+    any other is `gone`, a head there under another id included, which is no copy of the
+    move's and keeps its key. A copy writes its head before its edges, so edges with no
+    head at the target are what a removal of a copy left unconfirmed: that removal is
+    finished, and the key is `purging` until it is confirmed."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}
     with decision_reads(), own_write_reads():
         edged = await store.copied_keys(org, at, from_namespace=from_store, to_namespace=to_store)
     heads = await extractor_heads(org, to_store, [at[k] for k in edged])
-    landed = {k: heads[at[k]] for k in edged if at[k] in heads}
+    landed = {
+        k: heads[at[k]]
+        for k, ids in edged.items()
+        if at[k] in heads and str(heads[at[k]].memory_id) in ids
+    }
     out = dict.fromkeys(memory_keys, "gone")
-    if strays := {at[k]: k for k in edged if k not in landed}:
+    if strays := {at[k]: k for k in edged if at[k] not in heads}:
         removed, _ = await _purge(org, to_store, sorted(strays), until=until, moved_to=None)
         out |= dict.fromkeys((k for t, k in strays.items() if t not in removed), "purging")
     if landed:
@@ -1602,12 +1607,7 @@ async def purge_left(
         )
         if memory_key not in confirmed:
             return "busy"
-        try:
-            holders = await decision_lineage_links.link_holders(org, namespace, memory_key)
-        except Exception as e:  # noqa: BLE001 — an unread holder keeps the key: a link left would name the decision moved there
-            log.warning("decision key %s/%s: link holders not read: %s", namespace, memory_key, e)
-            return "busy"
-    return "busy" if holders else ""
+    return "busy" if await decision_lineage_links.key_named(org, namespace, memory_key) else ""
 
 
 async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) -> set[str]:
@@ -1683,8 +1683,10 @@ async def widen(
         residue: set[str] = set()
         if gone:
             with decision_reads(), own_write_reads():
-                residue = await store.copied_keys(
-                    org, {k: k for k in gone}, from_namespace=mirror, to_namespace=collection
+                residue = set(
+                    await store.copied_keys(
+                        org, {k: k for k in gone}, from_namespace=mirror, to_namespace=collection
+                    )
                 )
         keep = sorted({k for k, why in others.items() if why == "kept"} | residue)
         if not keep:

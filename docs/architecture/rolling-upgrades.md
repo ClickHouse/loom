@@ -28204,7 +28204,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       per-item key, and N's is `K~<16hex>`. A widened decision narrowed back to its own
       list origin derives its own key, which the collection holds, so N copies a part of
       it at that key with a `~s` suffix and moves it whole under its own key. Whatever the
-      gate, N goes on from a copy begun at either form, and from a move where it began
+      gate, N goes on from a copy begun at either form (at the form the gate does not
+      name, only from one that holds records), and from a move where it began
       while no other decision holds that key, by its rows or its live or kept edges: at
       the decision's own key, beside the part's key, or under it
       (`decision_narrowing._keeper_key`). A move at a key another decision took since goes
@@ -28218,7 +28219,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       under the review leases of the memory ids the key's versions and edges carry, only
       while the key holds no head but that move's copy, taking those ids' rows by id but
       an id a row at another key holds, and dropping each link to the key; N answers
-      `busy` until that purge is confirmed and no link names the key. N narrows the
+      `busy` until that purge is confirmed and no link names the key, and on every later
+      run it moves the decision or copies a part's first rows to a key that holds none of
+      the decision's rows only while no link names that key and its links' holders can
+      be read (`decision_lineage_links.key_named`). N narrows the
       decisions of one base key one after another, since they derive the same keys for a
       part of one list origin and a move judges the key it writes at under its own
       decision's review lease alone. Before it moves the decision or copies a part, N

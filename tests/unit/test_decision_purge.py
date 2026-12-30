@@ -456,6 +456,37 @@ async def test_an_id_a_decision_at_another_key_holds_keeps_its_rows_by_id(
     assert (again, world.by_id) == ([], [True])
 
 
+async def test_an_id_whose_head_stands_at_the_purged_key_is_purged_with_it(
+    world: _World,
+) -> None:
+    """The head at the purged key, the copy an earlier move of a decision made there, is
+    under `m-copy`, as the memory authority reads it, and that move also left history of
+    `m-copy` at another key of the namespace. Fails when that history keeps the id out of
+    the purge: under Postgres the delete by (namespace, id) then skips the head, the
+    residue check finds it at every call, and the key is never confirmed. The id is purged
+    with the key, its head in the authority too."""
+    world.instant = True
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
+    world.incarnations = {"decision:a": {"m-copy"}}
+    world.elsewhere = {"m-copy"}
+    world.pg_heads_at = {"m-copy": "decision:a"}
+    done = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={"decision:a": 7},
+        with_ids={"decision:a": {"m-copy", "m-left"}},
+    )
+    assert done == [_key("team", "decision:a")]
+    assert [sorted(pairs) for pairs in world.pg_pairs] == [[("team", "m-copy"), ("team", "m-left")]]
+    assert world.review_ids == [["m-copy", "m-left"]]
+    assert world.heads == {}
+
+
 async def test_mutations_behind_reads_each_table(monkeypatch: pytest.MonkeyPatch) -> None:
     real = store.unfinished_mutations
     for running, behind in (

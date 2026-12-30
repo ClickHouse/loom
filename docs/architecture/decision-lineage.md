@@ -2148,7 +2148,8 @@ what an earlier one left.
   lease busy) does not retire yet, since the retire drops the edges by which the next
   widening finds the copy, and is named `purging`. A key with no row in the mirror whose
   namespace edges have no head beside them is such a removal, finished there, never a
-  landed move.
+  landed move; one whose head there is under another memory id than those edges' is a
+  write made there since, which keeps the key, and the move is `gone`.
 - **Budget.** A widening starts retires and moves for 20 seconds (`SWITCH_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
@@ -2158,9 +2159,9 @@ what an earlier one left.
   the other copies land on the rows they wrote, as their tables keep one row a key and
   version or drop an insert of a block they hold. Only a key whose mirror row is gone is
   recognised by its edges, which are copied last, in one statement: a namespace that
-  holds its head and a live or kept edge of the key under a memory id the mirror's edges
-  of the key name holds the whole copy, so the key is only purged from the mirror
-  again.
+  holds a live or kept edge of the key under a memory id the mirror's edges of the key
+  name, and its head under one of those ids, holds the whole copy, so the key is only
+  purged from the mirror again.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
@@ -2246,11 +2247,13 @@ reader still reads, so it is split by version rather than moved whole.
   dropped the source's edges, after it purged versions whose copies stay or stripped
   versions whose copies keep their words, is finished by the next run. A split begun at
   the other key form, before or after the mark changed, goes on from its copy there (rule
-  1100). The mining of the item's copy derives the same key when the copy's list names no
-  origin, so a split run after the copies retired (an owed one, below) can find there the
-  decision the mirror mined from that copy, with its edge and no copy of the part, served
-  or retired by the cascade, which keeps its records and turns its edges `retired`: the
-  part's decision is then at that key disambiguated by the part's scope
+  1100), one that holds records: a row there with none is a mining of the item's copy
+  whose record has not landed, no copy of the part. The mining of the item's copy derives
+  the same key when the copy's list names no origin, so a split run after the copies
+  retired (an owed one, below) can find there the decision the mirror mined from that
+  copy, with its edge and no copy of the part, served or retired by the cascade, which
+  keeps its records and turns its edges `retired`: the part's decision is then at that key
+  disambiguated by the part's scope
   (`decision_scope.disambiguated`), beside the mined one, which only the item's list reads
   too. While the key under the part's list origin holds no copy of the part, the
   disambiguated key is the part's once it holds anything, so every later run finds the
@@ -2270,7 +2273,10 @@ reader still reads, so it is split by version rather than moved whole.
   `busy` while any of it is left, and `refused` while a write made at its key since keeps
   it, those rows staying; otherwise no row of the mirror keeps the decision's memory id
   while the collection holds it. A key the mirror holds otherwise leaves the decision as
-  it is, named `refused`.
+  it is, named `refused`. A part's first copy waits (`busy`) while a decision's
+  `restates` or `revises` link names its key, or those links cannot be read
+  (`decision_lineage_links.key_named`): a purge there confirmed with a holder's set not
+  sent leaves such a link, which would name the copy.
 - **Nothing stays.** When no version stays, the part holding every version, the
   originating item's first, keeps the decision's memory id: the other parts are copied,
   then the decision moves whole ([path changes](#path-changes)) to the decision's base key
@@ -2297,9 +2303,12 @@ reader still reads, so it is split by version rather than moved whole.
   is purged whole first (`decision_moves.purge_left`, as above), whatever else of the
   decision's own is there, and the decision is left `busy` until that purge is confirmed
   and no link names the key: nothing else may ever remove those leftovers once the removal
-  that left them is gone, or once a memory retention window took the rows and versions and left the
-  records and edges. What the decision's own move left elsewhere is removed before any of
-  this. A run narrows the decisions of one base key one after another: they derive the
+  that left them is gone, or once a memory retention window took the rows and versions
+  and left the records and edges. A move to a key that holds none of the decision's rows
+  waits (`busy`) on every later run too while a link names the key or its holders cannot
+  be read (`decision_lineage_links.key_named`), since a purge confirmed there leaves the
+  key empty. What the decision's own move left elsewhere is removed before any of this. A
+  run narrows the decisions of one base key one after another: they derive the
   same mirror keys for a part of one list origin, and a move judges the key it writes at
   under its own decision's review lease alone, so two at once could both find the key
   free.

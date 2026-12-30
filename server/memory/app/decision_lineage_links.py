@@ -505,14 +505,20 @@ def _holder_keys(found: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
     }
 
 
-async def link_holders(org: str, namespace: str, memory_key: str) -> set[tuple[str, str]]:
-    """The decisions whose `restates` or `revises` link names `memory_key` of `namespace`,
-    as a purge sends their sets (`_relink_holders`): (namespace, key) of each. Raises what
-    the read raises."""
+async def key_named(org: str, namespace: str, memory_key: str) -> bool:
+    """Whether a decision's `restates` or `revises` link names `memory_key` of `namespace`,
+    read as a purge reads the holders whose sets it sends (`_relink_holders`), or those
+    holders cannot be read (logged). A decision written at the key would be named by such
+    a link, which it never stated, so True keeps the key from one: a purge confirmed while
+    a holder's set was not sent (its lease busy, or the read failed) leaves such a link."""
     from server.knowledge.app import item_links_read
 
-    found = await item_links_read.lineage_holders(org, decision_address(namespace, memory_key))
-    return _holder_keys(found)
+    address = decision_address(namespace, memory_key)
+    try:
+        return bool(_holder_keys(await item_links_read.lineage_holders(org, address)))
+    except Exception as e:  # noqa: BLE001 — an unread holder keeps the key: a link left would name the decision written there
+        log.warning("decision key %s: lineage link holders not read: %s", address, e)
+        return True
 
 
 async def erase_purged(
@@ -562,7 +568,7 @@ __all__ = [
     "assert_set",
     "erase_purged",
     "holding",
-    "link_holders",
+    "key_named",
     "link_scope",
     "link_set",
     "owner",

@@ -8,10 +8,12 @@ statements: each filtered in an inner query and checked against its count."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -110,6 +112,8 @@ class _World:
 
     log: list[tuple[Any, ...]] = field(default_factory=list)
     target_edges: bool = False
+    # The memory id the target's live or kept edges of the key carry, the source's.
+    edge_id: str = ID
     target_versions: list[int] = field(default_factory=list)
     head: Any = field(default_factory=_row)
     head_later: Any = None
@@ -160,9 +164,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             return {}
         return {k: SimpleNamespace(**(vars(head) | {"memory_key": k})) for k in keys}
 
-    async def copied_keys(org: str, keys: Any, **kw: Any) -> set[str]:
+    async def copied_keys(org: str, keys: Any, **kw: Any) -> dict[str, set[str]]:
         assert (kw["from_namespace"], kw["to_namespace"]) == (MIRROR, COLLECTION)
-        return set(keys) if w.target_edges else set()
+        return {k: {w.edge_id} for k in keys} if w.target_edges else {}
 
     async def held_versions(org: str, namespace: str, key: str) -> list[Any]:
         return [SimpleNamespace(status="active", record_json='{"outcome": "x"}')]
@@ -678,6 +682,19 @@ def test_a_move_under_another_key_whose_source_is_gone_finishes_at_that_key(
     world.there = None
     assert _move(NEW_KEY) == decision_moves.Moved(KEY, "gone")
     assert world.log == [("undo", [NEW_KEY])]
+
+
+def test_a_head_under_another_id_at_the_target_is_no_landed_copy(world: _World) -> None:
+    """A move whose source rows went finds the decision's edges at the target key, but the
+    head there is under another memory id: a write over the copy since, not the copy.
+    Fails when that head is taken for the landed copy, which finishes the source's purge
+    as a move to it and names the other decision in each link to the moved one, or when
+    the key is purged at the target as edges a removal left, which takes that decision's
+    rows. Nothing is purged and the move reads `gone`."""
+    world.head, world.target_edges = None, True
+    world.there = _row(namespace=COLLECTION, memory_id=OTHER_ID)
+    assert _move(NEW_KEY) == decision_moves.Moved(KEY, "gone")
+    assert [e for e in world.log if e[0] in ("purge", "undo", "audit")] == []
 
 
 @dataclass
@@ -1413,9 +1430,9 @@ def widening(lineage: _Lineage, monkeypatch: pytest.MonkeyPatch) -> _Widening:
     async def opened() -> bool:
         return True
 
-    async def copied_keys(org: str, keys: Any, **kw: Any) -> set[str]:
+    async def copied_keys(org: str, keys: Any, **kw: Any) -> dict[str, set[str]]:
         w.log.append(("landed?", sorted(keys), kw["from_namespace"], kw["to_namespace"]))
-        return {"moved"} & set(keys)
+        return {k: {ID} for k in {"moved"} & set(keys)}
 
     @contextlib.asynccontextmanager
     async def lease(org: str, memory_id: str, **_: Any) -> AsyncIterator[None]:
@@ -1845,7 +1862,7 @@ class _Counting:
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.reads.append(dict(params))
-        return [{"memory_key": KEY, "source_key": KEY}]
+        return [{"memory_key": KEY, "source_key": KEY, "ids": [ID]}]
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
         table = sql.split()[2]
@@ -1919,7 +1936,7 @@ def test_a_landed_copy_is_read_by_the_memory_id_of_the_source_edges() -> None:
             ORG, {KEY: NEW_KEY}, from_namespace=MIRROR, to_namespace=COLLECTION, ch=client
         )
     )
-    assert got == {KEY}
+    assert got == {KEY: {ID}}
     (params,) = client.reads
     assert (params["ns"], params["to"], params["keys"]) == (MIRROR, COLLECTION, [KEY])
     assert params["to_keys"] == [NEW_KEY]
@@ -1931,7 +1948,7 @@ def test_a_landed_copy_is_read_by_the_memory_id_of_the_source_edges() -> None:
                 ORG, {}, from_namespace=MIRROR, to_namespace=COLLECTION, ch=client
             )
         )
-        == set()
+        == {}
     )
 
 
@@ -2367,3 +2384,36 @@ async def test_a_key_with_a_head_is_purged_only_over_the_copy_a_move_made(
         return
     assert [p["held_at"] for p in done.purges] == [{OTHER_KEY: 7}]
     assert done.deleted == [OTHER_KEY]
+
+
+def test_only_a_narrowing_moves_a_decision_into_a_store() -> None:
+    """`decision_moves.move` writes a decision's records at its target key before its
+    versions; a key purge judges that no other move copies there meanwhile because only a
+    narrowing calls it, which moves the decisions of one base key one after another
+    (`decision_narrowing._keeper_key`). Fails when another module calls `move`, by the
+    module or by an imported name."""
+    server = Path(__file__).resolve().parents[2] / "server"
+    callers: set[str] = set()
+    for path in server.rglob("*.py"):
+        tree = ast.parse(path.read_text(), str(path))
+        moved = {
+            alias.asname or alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            and (node.module or "").endswith("app.decision_moves")
+            for alias in node.names
+            if alias.name == "move"
+        }
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            by_module = (
+                isinstance(f, ast.Attribute)
+                and f.attr == "move"
+                and isinstance(f.value, ast.Name)
+                and f.value.id == "decision_moves"
+            )
+            if by_module or (isinstance(f, ast.Name) and f.id in moved):
+                callers.add(str(path.relative_to(server.parent)))
+    assert callers == {"server/memory/app/decision_narrowing.py"}

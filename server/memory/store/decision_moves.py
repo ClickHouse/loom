@@ -70,8 +70,8 @@ LIMIT {{lim:UInt32}}"""
 # same place, a live or kept edge under a memory id the source namespace's edges of the key
 # name: a copy that landed.
 _COPIED: Final = f"""
-SELECT DISTINCT transform(memory_key, {{to_keys:Array(String)}}, {{keys:Array(String)}}, '')
-  AS source_key
+SELECT transform(memory_key, {{to_keys:Array(String)}}, {{keys:Array(String)}}, '')
+  AS source_key, groupUniqArray(toString(memory_id)) AS ids
 FROM loom.decision_sources FINAL
 WHERE org = {{org:String}} AND namespace = {{to:String}} AND {EXTRACTOR_ROWS_SQL}
   AND memory_key IN {{to_keys:Array(String)}}
@@ -80,6 +80,7 @@ WHERE org = {{org:String}} AND namespace = {{to:String}} AND {EXTRACTOR_ROWS_SQL
     SELECT transform(memory_key, {{keys:Array(String)}}, {{to_keys:Array(String)}}, ''), memory_id
     FROM loom.decision_sources FINAL
     WHERE {_FROM} AND {EXTRACTOR_ROWS_SQL} AND memory_key IN {{keys:Array(String)}})
+GROUP BY source_key
 LIMIT {{lim:UInt32}}"""
 _EMBEDDINGS: Final = f"SELECT * FROM loom.memory_embeddings FINAL WHERE {_OWN_KEY}"
 # A long value's chunks carry the session of their memory.set and its key as their parent.
@@ -266,14 +267,14 @@ async def copied_keys(
     from_namespace: str,
     to_namespace: str,
     ch: _CHClient | None = None,
-) -> set[str]:
+) -> dict[str, set[str]]:
     """The extractor's keys of `memory_keys` (key -> the key a move writes it at in
     `to_namespace`) whose copy into `to_namespace` landed: the target holds a live or kept
     edge at the key it is written at, under a memory id the edges of the key in
-    `from_namespace` name."""
+    `from_namespace` name. Each with those memory ids."""
     keys = sorted(memory_keys)
     if not keys:
-        return set()
+        return {}
     rows = await (ch or _default_client()).query_all(
         _COPIED,
         {
@@ -286,7 +287,7 @@ async def copied_keys(
             "lim": len(keys),
         },
     )
-    return {str(r["source_key"]) for r in rows}
+    return {str(r["source_key"]): {str(i) for i in r["ids"]} for r in rows}
 
 
 async def embedding_rows(

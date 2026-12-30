@@ -23,6 +23,7 @@ import pytest
 
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.hashing import sha256_value
+from server.knowledge.domain.addresses import decision_address
 from server.memory.app import decision_narrowing as dn
 from server.memory.app import decision_rederive, decision_scope_keys
 from server.memory.app.decision_moves import Found
@@ -50,6 +51,23 @@ KEY = "decision:storage_retries"
 WIDE = (COLLECTION, "wiki/w")
 T0 = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 SOURCE_ID = "src-1"
+
+
+@pytest.fixture(autouse=True)
+def link_holders(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """No decision's link names a mirror key unless a case puts its holders in the map."""
+    from server.knowledge.app import item_links_read
+
+    holders: dict[str, Any] = {}
+
+    async def lineage_holders(_org: str, address: str) -> list[tuple[str, str]]:
+        found = holders.get(address, [])
+        if isinstance(found, Exception):
+            raise found
+        return list(found)
+
+    monkeypatch.setattr(item_links_read, "lineage_holders", lineage_holders)
+    return holders
 
 
 def _split(rid: str, action: Any, *origins: str, wide: tuple[Any, ...] = ()) -> VersionSplit:
@@ -1247,7 +1265,7 @@ async def test_the_keeper_moves_to_the_key_its_list_origin_derives(
     read = dn._Read(memory_key, head, [], [], frozenset(), plan)  # type: ignore[arg-type]
     got = await dn._keeper_key(CHANGE, read, "a")
     assert got[:3] == (want, left, why)
-    assert (None if why or want not in got.at.other else got.at.other[want]) == theirs
+    assert (None if why or want not in got.found.other else got.found.other[want]) == theirs
     # The collection is read for the key under the list origin only while no other
     # decision of the mirror holds it and the move may go there.
     assert asked == ([(COLLECTION, _UNDER)] if reads else [])
@@ -1517,6 +1535,49 @@ async def test_a_keeper_at_a_key_holding_its_own_and_another_decisions_leftovers
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
     assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == ""
     assert asked == [f"purge {_BESIDE} {ids}", f"move {_BESIDE}"]
+
+
+_HOLDER = (MIRROR, decision_address(MIRROR, "decision:holder"))
+
+
+async def test_a_key_a_link_still_names_after_its_purge_keeps_every_later_move_busy(
+    monkeypatch: pytest.MonkeyPatch, link_holders: dict[str, Any]
+) -> None:
+    """The key the keeper moves to held another decision's edges, and a decision's
+    `restates` link names it. The purge there confirms with that holder's set not sent
+    (its lease busy), so it answers `busy`; on the next run the key reads empty, with
+    nothing to clear. Fails when that run moves the decision there: the holder's link
+    would name a decision it never stated. The move waits while the link stands and while
+    the holders cannot be read, then goes on once the holder's set is sent."""
+    _keys_ready(monkeypatch, True)
+    address = decision_address(MIRROR, _BESIDE)
+    link_holders[address] = [_HOLDER]
+    plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
+    asked = _theirs_at(monkeypatch, _BESIDE, "edges", {}, purged="busy")
+    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "busy"
+    assert asked == [f"purge {_BESIDE} ['m-mined']"]
+    asked = _theirs_at(monkeypatch, _BESIDE, "nothing", {})
+    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "busy"
+    link_holders[address] = OverloadedError("lineage read refused")
+    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "busy"
+    assert asked == []
+    del link_holders[address]
+    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == ""
+    assert asked == [f"move {_BESIDE}"]
+
+
+async def test_a_move_going_on_where_its_own_rows_are_reads_no_links(
+    monkeypatch: pytest.MonkeyPatch, link_holders: dict[str, Any]
+) -> None:
+    """An earlier run's move of the decision stopped beside the part's key, where its rows
+    are: a link naming that key may be one the move renamed to its copy, so the move goes
+    on there whatever the links. Fails when such a link keeps the move `busy` for good."""
+    _keys_ready(monkeypatch, True)
+    link_holders[decision_address(MIRROR, _BESIDE)] = [_HOLDER]
+    asked = _theirs_at(monkeypatch, _BESIDE, "nothing", {_BESIDE: "rows"})
+    plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
+    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == ""
+    assert asked == [f"move {_BESIDE}"]
 
 
 async def test_decisions_of_one_base_key_narrow_one_after_another(
@@ -2726,9 +2787,9 @@ async def test_a_keeper_move_beside_a_key_the_mirror_mined_since_writes_its_edge
     `refused`, which leaves the decision unmoved at every later run, or purges the key."""
     under, beside = _mined_beside_edge(mirror)
     read, _ = _forked("r1", "r2")
-    to_key, left_at, why, at = await dn._keeper_key(CHANGE, read, "drive/a")
+    to_key, left_at, why, found = await dn._keeper_key(CHANGE, read, "drive/a")
     assert (to_key, left_at, why) == (beside, [under], "")
-    assert await dn._remove_moved(CHANGE, read, left_at, at) == ""
+    assert await dn._remove_moved(CHANGE, read, left_at, found) == ""
     assert (removal.deleted, removal.purged) == ([(under, "m-1")], [])
 
 
@@ -2778,6 +2839,45 @@ async def test_a_split_begun_at_the_other_key_form_goes_on_from_its_copy(
     assert await dn._fork(CHANGE, read, part, HELD) == ("", began)
     assert {r.memory_key for r in mirror.records.values()} == {began}
     assert _copied(mirror) == ["We retry three times.", "We retry five times."]
+
+
+async def test_a_part_is_not_copied_to_a_key_a_link_still_names(
+    mirror: _Mirror, link_holders: dict[str, Any]
+) -> None:
+    """The key a part's first copy goes to is named by a decision's `restates` link, as a
+    purge there confirmed with that holder's set not sent leaves it. Fails when the copy
+    is written: the link would name a decision it never stated. The part waits (`busy`)
+    while the link stands and while the holders cannot be read, writing nothing; once the
+    holder's set is sent it is copied, and a repeat over that copy reads no links, which
+    may name the copy itself."""
+    read, part, under, _after = _scoped_part()
+    address = decision_address(MIRROR, under)
+    link_holders[address] = [_HOLDER]
+    assert await dn._fork(CHANGE, read, part, HELD) == ("busy", "")
+    link_holders[address] = OverloadedError("lineage read refused")
+    assert await dn._fork(CHANGE, read, part, HELD) == ("busy", "")
+    assert (mirror.records, mirror.heads) == ({}, {})
+    del link_holders[address]
+    assert await dn._fork(CHANGE, read, part, HELD) == ("", under)
+    link_holders[address] = [_HOLDER]
+    assert await dn._fork(CHANGE, read, part, HELD) == ("", under)
+    assert {r.memory_key for r in mirror.records.values()} == {under}
+
+
+async def test_a_mined_head_with_no_record_at_the_other_key_form_is_no_copy_of_the_part(
+    mirror: _Mirror,
+) -> None:
+    """At the other key form a mining of the item's copy wrote a decision whose record has
+    not landed (its row comes first, or a Postgres record send is pending): a head and no
+    record. Fails when that is taken for a split begun there: the part's versions are
+    written over the mined decision and the decision's review records copied onto its id.
+    The part is copied at the key the run derives, and the mined decision is left as it
+    is."""
+    read, part, under, after = _scoped_part()
+    mirror.heads[after] = SimpleNamespace(memory_id="m-mined", value="served:mined")
+    assert await dn._fork(CHANGE, read, part, HELD) == ("", under)
+    assert {r.memory_key for r in mirror.records.values()} == {under}
+    assert mirror.heads[after].memory_id == "m-mined"
 
 
 @pytest.mark.parametrize("ready", [True, False], ids=["after the mark", "before it"])
