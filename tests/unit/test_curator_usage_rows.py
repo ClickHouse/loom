@@ -146,6 +146,15 @@ async def test_only_a_label_of_a_row_the_reader_reads_labels_the_namespace(
 
 
 USED = (_credit(X, "used", 1), _credit(X, "used", 4, SHADOW))
+SERVED = ("active", "conflicted")
+
+
+async def _pins_used(ch: LocalCH) -> dict[str, int]:
+    """The `used` labels of the pins the request reads, as the `unpin` section reads them:
+    the pinned rows, then the labels under each pin's stored name."""
+    pins = await curator.pinned_rows(ORG, NS, statuses=SERVED, limit=10, ch=ch)
+    found = [(str(r["namespace"]), str(r["id"])) for r in pins]
+    return await curator.used_since(ORG, found, days=30, ch=ch)
 
 
 async def test_a_pins_used_labels_are_its_own_copys(reader: None) -> None:
@@ -153,13 +162,12 @@ async def test_a_pins_used_labels_are_its_own_copys(reader: None) -> None:
     they share an id with: the read summed both names' labels by id (`{X: 5}`)."""
     served = LocalCH(*TABLES, SHARED, KEPT_COPY, *USED)
     missing = LocalCH(*TABLES, SHARED, USED[0])
-    assert await curator.used_since(ORG, NS, [X], days=30, ch=served) == {X: 1}
-    assert await curator.used_since(ORG, NS, [X], days=30, ch=missing) == {X: 1}
+    assert await _pins_used(served) == await _pins_used(missing) == {X: 1}
 
 
 async def test_the_persons_pin_counts_the_labels_of_both_copies(person: None) -> None:
     stored = LocalCH(*TABLES, SHARED, KEPT_COPY, *USED)
-    assert await curator.used_since(ORG, NS, [X], days=30, ch=stored) == {X: 5}
+    assert await _pins_used(stored) == {X: 5}
 
 
 # A removal the reader does not hold, on a row of the namespace itself.
@@ -208,7 +216,7 @@ async def test_a_version_only_a_request_admits_counts_for_nothing(holder: None) 
     stored = LocalCH(*TABLES, SHARED_VERSION, REQUESTED, *usage)
     assert await curator.harmed(ORG, NS, limit=10, ch=stored) == []
     assert await curator.usage_labelled(ORG, NS, ch=stored) is False
-    assert await curator.used_since(ORG, NS, [KEPT_ID], days=30, ch=stored) == {}
+    assert await _pins_used(stored) == {}
 
 
 def _served_on(memory_id: str, days_ago: int) -> str:
@@ -220,12 +228,17 @@ def _served_on(memory_id: str, days_ago: int) -> str:
 
 
 async def test_a_hidden_rows_served_days_are_not_counted(unremoved: None) -> None:
-    """A pin candidate is a row the reader reads: a row of the namespace that a removal
-    hides from it answers like a missing one. Fails when the hidden row's served days are
+    """A pin candidate is a row the reader reads, not pinned, with a served status: a row of
+    the namespace that a removal hides from it answers like a missing one, and so does a
+    row that is pinned already. Fails when the hidden or the pinned row's served days are
     counted, so its id is listed and takes a place under the section's bound."""
+    candidate = _memory_row(NS, "-", X, 0, "a" * 64, "shared")
     served = [_served_on(X, day) for day in range(3)] + [_served_on(W, day) for day in range(4)]
-    stored = LocalCH(*TABLES, ddl("memory_served_daily"), SHARED, REMOVED, *served)
-    missing = LocalCH(*TABLES, ddl("memory_served_daily"), SHARED, *served)
-    for ch in (stored, missing):
-        rows = await curator.served_days(ORG, NS, window_days=7, min_days=3, limit=1, ch=ch)
-        assert [(r["id"], int(r["days"])) for r in rows] == [(X, 3)]
+    stored = LocalCH(*TABLES, ddl("memory_served_daily"), candidate, REMOVED, *served)
+    missing = LocalCH(*TABLES, ddl("memory_served_daily"), candidate, *served)
+    pinned = LocalCH(*TABLES, ddl("memory_served_daily"), SHARED, *served)
+    for ch, listed in ((stored, [(X, 3)]), (missing, [(X, 3)]), (pinned, [])):
+        rows = await curator.served_days(
+            ORG, NS, window_days=7, min_days=3, statuses=SERVED, limit=1, ch=ch
+        )
+        assert [(r["id"], int(r["days"])) for r in rows] == listed

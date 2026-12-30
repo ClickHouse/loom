@@ -983,13 +983,13 @@ target's name for a row of its shadow counts for no row of the shadow. The check
 report sent again labels nothing twice reads a row's labels under its name, and a kept
 version's under its target's name too, where a build that recorded every label under the
 namespace's name put them. The curator's harm, use and served-day reads (`curator.harmed`,
-`curator.usage_labelled`, `curator.used_since`, `curator.served_days`) count a credit or a
-served day for the live row the request reads under the name it was recorded under
-(`curator._read_rows`), with no version an open publication request lets in: a kept
-version's credit, or a hidden row's credit or served day, neither lists an id, counts toward
-the read's bound nor decides whether the namespace labels usage. A retraction reads the
-namespace's labels under both names and cancels each under the name it was recorded under. A
-`bodies="source"`
+`curator.usage_labelled`, `curator.served_days`) count a credit or a served day for the live
+row the request reads under the name it was recorded under (`curator._read_rows`), and
+`curator.used_since` reads a pin's labels under the name `curator.pinned_rows` returned for
+it, each with no version an open publication request lets in: a kept version's credit, or a
+hidden row's credit or served day, neither lists an id, counts toward the read's bound nor
+decides whether the namespace labels usage. A retraction reads the namespace's labels under
+both names and cancels each under the name it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against

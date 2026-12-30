@@ -14,10 +14,13 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.memory.app import reinforcement as R
 from server.memory.app.retrieval import vector_search
 from server.memory.store.reads import Hold, hold_key
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FACT_READ, RecordedCH
+from tests.unit.test_fact_leg_dedup import _q as _fact_q
 from tests.unit.test_memory_search_service import StubCH, _q
 
 NOW = datetime(2026, 9, 16)
@@ -201,3 +204,35 @@ async def test_the_fact_leg_boosts_each_row_by_the_fold_of_the_memory_its_hold_n
     assert boost[("c", "-")] == pytest.approx(boost[("b", "s2")])
     assert boost[("b", "s1")] == pytest.approx(boost[("a", "-")])
     assert boost[("a", "-")] < 0.0
+
+
+def _stored(namespace: str, session: str, label_set: int = 0) -> str:
+    """One row of agent `a` and user `u1` under `namespace` and `session`, its vector the
+    query's."""
+    return (
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+        " embedding_model, embedding_dim, version, valid_at, created_at, last_reinforced_at,"
+        " label_set_id)"
+        f" SELECT 'o', '{namespace}', 'a', 'u1', '{session}', 'k', 'semantic', 'private',"
+        " 'text', arrayWithConstant(3072, toFloat32(0.1)),"
+        " arrayWithConstant(3072, toFloat32(0.1)), 'fake', 3072, 1, toDateTime(0),"
+        f" toDateTime(0), toDateTime(0), {label_set}"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_fact_reads_rows_name_the_identity_their_hold_and_fold_are_read_by() -> None:
+    """The holds read and the fold match a ranked row by `hold_key`: the namespace it is
+    stored in, its agent, user, session and key. Fails when the fact read's rows, as the
+    statement answers them, leave one of those out or name the namespace the search was
+    sent to in place of the stored one."""
+    ch = RecordedCH(*EMBEDDINGS, _stored("n", "s1"), _stored("n~derived", "s2", label_set=12))
+    label = LabelScope(targets=("n",), org="o", shadows={"n~derived": (12,)})
+    await vector_search(_fact_q(query_vec=[0.1] * 3072, label=label), ch=ch)
+    read = next(rows for sql, _, rows in ch.answers if FACT_READ in sql)
+    assert sorted(hold_key(r) for r in read) == [
+        ("n", "a", "u1", "s1", "k"),
+        ("n~derived", "a", "u1", "s2", "k"),
+    ]

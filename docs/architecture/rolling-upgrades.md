@@ -3048,16 +3048,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
      their totals and raise them again. N's fold also writes the memory's id and the totals
      it folds into the memory's `memory_reinforcement` row (migration
-     `164_reinforcement_usage_counters.sql`). N's `memory.list` by score and stack join that
-     row by the id for their order, so a row N-1's fold writes there, which names no memory,
-     joins none and N orders that memory by its `loom.memory` row. N's search, in the fact
-     leg's rank and in a hit's `reinforcement_count` under `include_usage`, takes the row
-     for a memory of the namespace when it names that memory, and a row that names no memory
-     by the memory's identity, as N-1's search takes every row: a memory whose row N-1's
-     fold wrote ranks alike on both builds until a refold names it (rule 711). The same
-     migration stamps the totals' `bumped_at` with the time an event arrived: N-1's fold
-     takes that as a memory's last activity, seconds after the event's own time and later
-     for an event that lands late, where N's takes the event's time. The authority mover
+     `164_reinforcement_usage_counters.sql`). N's `memory.list` by score and stack join
+     that row by the id for their order, so a row N-1's fold writes there, which names no
+     memory, joins none and N orders that memory by its `loom.memory` row. N's search, in
+     the fact leg's rank and in a hit's `reinforcement_count` under `include_usage`,
+     takes the row only for the memory of the namespace it names, so a row N-1's fold
+     wrote there boosts no memory on N, where N-1's search takes every row by its
+     identity, until a refold names its memory (rule 711). The same migration stamps the
+     totals' `bumped_at` with the time an event arrived: N-1's fold takes that as a
+     memory's last activity, seconds after the event's own time and later for an event
+     that lands late, where N's takes the event's time. The authority mover
      still lets N-1's counter `UPDATE` through without passing its scope back; the exemption
      and `tests/fixtures/previous_usage_fold.py` go once N-1 has no such fold. N no longer
      reads `memory_usage_fold_max_pending_mutations`, and a settings file that still sets it
