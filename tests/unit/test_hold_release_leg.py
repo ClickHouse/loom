@@ -2030,7 +2030,9 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
     assert next_interval_seconds(spec, ctx, partial=True) == 30
 
 
-def _content_part_pass(monkeypatch: pytest.MonkeyPatch, **steps: Any) -> pass_context.PassContext:
+def _content_part_pass(
+    monkeypatch: pytest.MonkeyPatch, *, holds: Any = None, waits: Any = None
+) -> pass_context.PassContext:
     """A pass under the Postgres authority whose other legs find nothing, with the content
     shards' part's two steps as given (`holds`, `waits`; one not given does nothing): the
     pass's context."""
@@ -2041,9 +2043,8 @@ def _content_part_pass(monkeypatch: pytest.MonkeyPatch, **steps: Any) -> pass_co
     async def nothing(result: Any, stop_at: float) -> None:
         return None
 
-    holds, waits = steps.get("holds", nothing), steps.get("waits", nothing)
-    monkeypatch.setattr(source_governance.content_holds, "release_holds", holds)
-    monkeypatch.setattr(source_governance.content_erasure, "finish_waits", waits)
+    monkeypatch.setattr(source_governance.content_holds, "release_holds", holds or nothing)
+    monkeypatch.setattr(source_governance.content_erasure, "finish_waits", waits or nothing)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     _sources_leg(monkeypatch, source_governance.source_governance.Tally())
     monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)

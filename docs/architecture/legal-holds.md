@@ -1186,7 +1186,8 @@ The leg marks the pass behind, so the next one runs
 once: a full page of holds, which more may follow, and holds or waiting rows the pass's time
 ran out on. A hold on a namespace being moved, restored or dropped, and a failure that stops
 either step, do not: each can last, and the worker would otherwise run every leg at the
-shorter interval for as long as it does.
+shorter interval for as long as it does. A full page counts whatever became of its holds, so
+a page or more of holds that stay in place keeps the pass at that interval.
 
 **A content restore** replays the batch logs, which carry the `held_keys` and waiting rows
 but no `erased` head of the rule, so it applies the rule again to each namespace it brings
