@@ -28433,15 +28433,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`upstream_not_live`, a departed decision). On the dependent's side, N reads a row
       whose newer kept version reached its end as live, its claim and state run dated by
       the versions its writers stored, so neither the end nor the expiry sweep's
-      tombstone after it settles a note. N-1 reads such a row as gone: it lists no notes
+      tombstone after an expiry settles a note, while its holder's delete after a stated
+      end does, as any delete of a kept version does. N-1 reads such a row as gone: it
+      lists no notes
       for it, leaves it out of other writers' counts of open notes and answers nothing
       for it in a still-changed check, until the sweep's tombstone of an expired version,
       from which N-1 reads the row as live again with its claim restarted there. Each
       build stores what it reads. A `memory.link` re-point to the successor of another
       row at such a key re-affirms the old edge on N (`kept_old_edge` with
       `live_rows_remain`); N-1 moves each author's live row of the old edge to every
-      replacement where that author holds no position and removes every author's row
-      from the key, though the row they rest on is live there. Such a removal stays, and
+      replacement where that author holds no position and, once every replacement is
+      rested on, removes every author's row from the key, though the row they rest on is
+      live there. Such a removal stays, and
       an author who still rests on the key links it again. A document's `decisions:`
       entry N-1 resolves for such a reader reads the decision as not live and stays
       unlinked, and N links it at the document's next write. A confirm of a document's

@@ -104,9 +104,8 @@ class Version:
     the change, and one it puts where a stated end or expiry passed (`lapse`) is numbered
     and stamped at the end and names no actor; either stands for the alive version
     (`text_source`). `lapse` marks that copy, and one put in place of a version that
-    ends a line whose newest version had already reached its end (the expiry sweep's
-    tombstone): neither is anyone's act, so a dependent's own claim is read without
-    them."""
+    ends a line after its newest version's expiry passed (the expiry sweep's tombstone):
+    neither is anyone's act, so a dependent's own claim is read without them."""
 
     memory_key: str
     memory_id: str
@@ -308,8 +307,9 @@ def standing_lines(versions: Sequence[Version], now: datetime) -> list[Version]:
     version past its stated end or expiry; `memory.get` drops one past its expiry alone
     and keeps serving one past its stated end. One that passes while no other name's line
     is alive ends the row there, as the version's own end. A version that ends a line
-    whose newest version had already reached its end, such as the expiry sweep's
-    tombstone, ends nothing more: the copy put in its place is marked as a lapse too."""
+    after its newest version's expiry passed, the expiry sweep's tombstone, ends nothing
+    more: the copy put in its place is marked as a lapse too (`_swept`). A delete after a
+    stated end is its holder's act, since the sweep never acts on one."""
     out: list[Version] = []
     by_id: dict[str, list[Version]] = {}
     for v in sorted(versions, key=lambda v: v.version):
@@ -332,8 +332,7 @@ def standing_lines(versions: Sequence[Version], now: datetime) -> list[Version]:
                 line.append(v)
                 continue
             h = max(others, key=lambda h: h.version)
-            # The name's line already ended where its newest version reached its end.
-            lapsed = before is not None and standing(before) and not live(before, v.stamped_at)
+            lapsed = before is not None and _swept(before, v.stamped_at)
             line.append(
                 replace(
                     h,
@@ -385,6 +384,14 @@ def _lapses(
         )
         out.append(served)
     return out
+
+
+def _swept(before: Version, at: datetime) -> bool:
+    """`before`, a name's newest version, stands but its expiry passed by `at` (one the
+    sweep does not demote): a version that ends the name's line at `at` is read as the
+    expiry sweep's tombstone, not a person's act. The sweep never acts on a stated end."""
+    expiry = before.expires_at
+    return standing(before) and expiry is not None and before.on_expire != "demote" and expiry <= at
 
 
 def _stamp_of(at: datetime) -> int:

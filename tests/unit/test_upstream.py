@@ -289,20 +289,24 @@ def test_the_sweep_s_marker_that_takes_the_row_reads_as_its_expiry(swept: str) -
     assert kinds(changes(EDGE, at(0), {"up": row}, SameClaims(), NOW)) == [("expired", at(30))]
 
 
-@pytest.mark.parametrize("expired", [True, False])
-def test_a_delete_of_a_line_past_its_end_is_marked_as_the_lapse_it_follows(expired: bool) -> None:
-    """The kept version, the newer, is deleted at 20 beside the alive shared version: by
-    the expiry sweep after its expiry at 10, or by its holder while it is live. Fails when
-    the sweep's tombstone reads as a person's act (`lapse` unset): a dependent's own claim
-    then restarts where nobody acted. The holder's delete stays unmarked."""
-    ends = {"expires_at": at(10)} if expired else {}
+@pytest.mark.parametrize("ended", ["expires_at", "valid_to", ""])
+def test_only_a_delete_after_an_expiry_is_marked_as_the_lapse_it_follows(ended: str) -> None:
+    """The kept version, the newer, is deleted at 20 beside the alive shared version: after
+    its expiry at 10, as the expiry sweep does; after its stated end at 10, which the sweep
+    never acts on, so its holder deleted it; or while it is live. Fails when the sweep's
+    tombstone reads as a person's act (`lapse` unset), where a dependent's own claim then
+    restarts where nobody acted, or when the holder's delete reads as a lapse, which then
+    settles nothing."""
+    ends = {ended: at(10)} if ended else {}
     shared = v(-30, namespace=SHARED_NAME)
     kept = v(-20, "h2", namespace=KEPT_NAME, **ends)
     gone = v(20, "h2", namespace=KEPT_NAME, tombstoned_at=at(20))
     copies = [c for c in standing_lines([shared, kept, gone], NOW) if c.text_of is not None]
-    assert [(c.stamped_at, c.text_of, c.lapse) for c in copies] == (
-        [(at(10), shared, True), (at(20), shared, True)] if expired else [(at(20), shared, False)]
-    )
+    assert [(c.stamped_at, c.text_of, c.lapse) for c in copies] == {
+        "expires_at": [(at(10), shared, True), (at(20), shared, True)],
+        "valid_to": [(at(10), shared, True), (at(20), shared, False)],
+        "": [(at(20), shared, False)],
+    }[ended]
 
 
 # --- the dependent side: what moves the reference time --------------------------------

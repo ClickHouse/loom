@@ -1245,37 +1245,20 @@ _DEP_ENDS = {
 _KEPT_ENDINGS = ("valid_to", "expires_at_swept")
 
 
-@pytest.mark.parametrize("ending", _KEPT_ENDINGS)
-@pytest.mark.parametrize("held", sorted(_DEP_ENDS))
-async def test_a_dependent_whose_kept_version_reaches_its_end_stands_where_its_writers_left_it(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, held: str, ending: str
-) -> None:
-    """Alice's shared version of the dependent and Bob's kept version beside it, the newer,
-    rest on `KEY`, which changed at V2; the kept version's stated end passes later, while
-    the shared one is alive, so the row stays live. Carol's row at the dependent's key
-    rests on `KEY` too. Fails when the end restarts the dependent's claim, which then reads
-    as saying the shared text, or holding the shared version's refuted state, from the end
-    on: nobody wrote or attested anything there, yet the change at V2 reads as settled for
-    a write, a search hit, Carol's count of other writers' open notes and a still-changed
-    check. Fails too when the row is read as gone where its claim's newest version ended:
-    its notes are then left out of Carol's count and the check answers nothing. The
-    sweep's tombstone of a version whose expiry passed is no one's act either: it restarts
-    nothing. The passing of an end revises no belief, so the dependent's claim and its
-    state run are dated by its stored versions alone, and the row is live while its line
-    serves an alive version."""
+async def _heard_by_dependent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, held: str, ends: dict[str, Any], *after: str
+) -> tuple[Any, ...]:
+    """What a reader of both names hears of the dependent, whose kept version, ending as
+    `ends` says, is followed by the versions `after`: its notes, its search hit's flag,
+    Carol's count of other writers' open notes at its key, and a still-changed check's
+    reference time and change."""
     _both(monkeypatch)
-    (shared, shared_tags), (kept, kept_tags), stood = _DEP_ENDS[held]
+    (shared, shared_tags), (kept, kept_tags), _ = _DEP_ENDS[held]
     dep = partial(_row, key=DEP, agent="d", memory_id=DEP_ID, memory_type="hypothesis")
-    ends: dict[str, Any] = {"valid_to": END2} if ending == "valid_to" else {"expires_at": END2}
-    swept = (
-        (dep(SHADOW, V3, kept, tags=kept_tags, actor=BOB, deleted=True),)
-        if ending == "expires_at_swept"
-        else ()
-    )
     history = (
         dep(NS, V0, shared, tags=shared_tags, actor=ALICE),
         dep(SHADOW, V1, kept, tags=kept_tags, actor=BOB, **ends),
-        *swept,
+        *after,
         _row(NS, V0, "C", key=DEP, agent="c", memory_id=OTHER_ID, actor=CAROL),
         _row(NS, V0, "A"),
         _row(NS, V2, "B"),
@@ -1296,9 +1279,72 @@ async def test_a_dependent_whose_kept_version_reaches_its_end_stands_where_its_w
     )
     answer = (await upstream.still_changed(ORG, [ask], scope=WHOLE_NAMESPACE)).get(ask)
     checked = answer and (answer.stood, answer.change and answer.change.kind)
-    assert (_changes(notes), flags, counted[carol].others, checked) == (
+    return (_changes(notes), flags, counted[carol].others, checked)
+
+
+def _kept_tombstone(held: str) -> str:
+    """The kept version's tombstone at V3, as the expiry sweep or its holder stores it."""
+    _, (kept, kept_tags), _ = _DEP_ENDS[held]
+    return _row(
+        SHADOW,
+        V3,
+        kept,
+        key=DEP,
+        agent="d",
+        memory_id=DEP_ID,
+        memory_type="hypothesis",
+        tags=kept_tags,
+        actor=BOB,
+        deleted=True,
+    )
+
+
+@pytest.mark.parametrize("ending", _KEPT_ENDINGS)
+@pytest.mark.parametrize("held", sorted(_DEP_ENDS))
+async def test_a_dependent_whose_kept_version_reaches_its_end_stands_where_its_writers_left_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, held: str, ending: str
+) -> None:
+    """Alice's shared version of the dependent and Bob's kept version beside it, the newer,
+    rest on `KEY`, which changed at V2; the kept version's stated end passes later, while
+    the shared one is alive, so the row stays live. Carol's row at the dependent's key
+    rests on `KEY` too. Fails when the end restarts the dependent's claim, which then reads
+    as saying the shared text, or holding the shared version's refuted state, from the end
+    on: nobody wrote or attested anything there, yet the change at V2 reads as settled for
+    a write, a search hit, Carol's count of other writers' open notes and a still-changed
+    check. Fails too when the row is read as gone where its claim's newest version ended:
+    its notes are then left out of Carol's count and the check answers nothing. The
+    sweep's tombstone of a version whose expiry passed is no one's act either: it restarts
+    nothing. The passing of an end revises no belief, so the dependent's claim and its
+    state run are dated by its stored versions alone, and the row is live while its line
+    serves an alive version."""
+    stood = _DEP_ENDS[held][2]
+    swept = ending == "expires_at_swept"
+    ends = {"expires_at": END2} if swept else {"valid_to": END2}
+    after = (_kept_tombstone(held),) if swept else ()
+    assert await _heard_by_dependent(monkeypatch, tmp_path, held, ends, *after) == (
         ("changed", ["revised"]),
         [("changed", UpstreamFlag(key=KEY, change="revised", changed_at=_version_at(V2)))],
         {(KEY, "depends_on"): 1},
         (_version_at(stood), "revised"),
+    )
+
+
+@pytest.mark.parametrize("held", sorted(_DEP_ENDS))
+async def test_a_holder_s_delete_after_the_kept_version_s_stated_end_restarts_the_claim(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, held: str
+) -> None:
+    """Bob's kept version of the dependent reaches its stated end, and Bob deletes it at V3,
+    after the end: the sweep never acts on a stated end, so the delete is Bob's act. Fails
+    when it is read as a lapse: the change at V2 then stays open though the dependent stood
+    behind the shared text again from V3. From the delete the dependent says the shared
+    text, or holds the shared version's refuted state, as a person's delete of their kept
+    version leaves them: the change at V2 reads as settled, and a still-changed check is
+    dated at the delete, or reads the row as refuted."""
+    ends = {"valid_to": END2}
+    checked = (_version_at(V3), "revised") if held == "text" else None
+    assert await _heard_by_dependent(monkeypatch, tmp_path, held, ends, _kept_tombstone(held)) == (
+        ("unchanged", []),
+        [("unchanged", None)],
+        {},
+        checked,
     )

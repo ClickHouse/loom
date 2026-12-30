@@ -1230,17 +1230,18 @@ The other labelled tables follow the same placement:
   when, and as, its last line leaves: a delete or an end of the other line dates the
   departure, and the expiry sweep's anonymize marker a reader of both names is then
   served reads as `expired`, dated by the marker. An end that passes while no other
-  name's line is alive ends the row there. A version that ends a line whose newest
-  version had already reached its end, such as the expiry sweep's tombstone, ends
-  nothing more: the copy put in its place is marked as a lapse too. The passing of an
-  end is no one's act, so a dependent's own claim is read without those copies
-  (`upstream._own_claim`): an end on the dependent's own line, or the sweep's tombstone
-  after it, moves neither when the dependent last stood behind its claim nor when its
-  state run started, and settles no note on its edges, while the row reads as live by
-  the version its line serves. A reader of one name reads that line alone, so an end on
-  a version it may not read changes nothing it hears, counts or sends. A same-key
-  supersession can end the shared version's line beside a live kept one: a write reads
-  the live rows of its key under the name it lands in alone
+  name's line is alive ends the row there. A version that ends a line after an expiry
+  passed on its newest version, the expiry sweep's tombstone, ends nothing more: the
+  copy put in its place is marked as a lapse too. The sweep never acts on a stated end,
+  so a delete after one is its holder's act and ends the line as any delete does. The
+  passing of an end is no one's act, so a dependent's own claim is read without those
+  copies (`upstream._own_claim`): an end on the dependent's own line, or the sweep's
+  tombstone after an expiry, moves neither when the dependent last stood behind its
+  claim nor when its state run started, and settles no note on its edges, while the row
+  reads as live by the version its line serves. A reader of one name reads that line
+  alone, so an end on a version it may not read changes nothing it hears, counts or
+  sends. A same-key supersession can end the shared version's line beside a live kept
+  one: a write reads the live rows of its key under the name it lands in alone
   (`key_supersession.live_rows`), so it supersedes the shared version and leaves the
   kept one live, which `memory.get` still serves its person.
   The worklist's change read, which picks the keys the ladder then judges, reads by the
