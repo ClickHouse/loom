@@ -295,6 +295,8 @@ CARRIED_OUTCOME_TEXT: Final = (
     "moved row stored over it would reach other readers than the row it renames does. "
     "Nothing was stored; move it to another key."
 )
+# The reason of memory.move's refusal of a value its row's readers would not all read.
+RENAMED_READERS: Final = "renamed_readers"
 RENAMED_READERS_TEXT: Final = (
     "This move was refused: with its value, the moved row would be read by other readers "
     "than the row it renames, which the move retires: kept for one person or withheld for "
@@ -1793,11 +1795,11 @@ def refuse_renamed_readers(
     the renamed row for it, so every other reader would lose the fact at both keys. A
     person entry alone changes neither: a row under that person's user that gains one,
     as a bot reading for them labels it, is stored in place of the row as memory.set over
-    its key stores it. 422 (`RENAMED_READERS_TEXT`), as a move without a value is refused
-    another outcome than its row's (`_carried_over`); nothing is stored."""
+    its key stores it. 422 `renamed_readers` (`RENAMED_READERS_TEXT`), as a move without a
+    value is refused another outcome than its row's (`_carried_over`); nothing is stored."""
     entries = label.entries if label is not None else ()
     if user_id != renamed_user or _kept_entries(entries) != _kept_entries(renamed[0]):
-        raise ValidationError(RENAMED_READERS_TEXT)
+        raise ValidationError(RENAMED_READERS_TEXT, reason=RENAMED_READERS)
 
 
 def _kept_entries(entries: Iterable[str]) -> frozenset[str]:

@@ -155,7 +155,17 @@ under the user it would land under, once the version at the new key has settled 
 redirected to a row only one person reads, every other reader would lose the fact at
 both keys. A person entry alone changes neither: a bot reading for the person whose row
 it moves labels the row with their entry and leaves it under their user, which
-`memory.set` over the key stores in place of the row too. A decision, requirement,
+`memory.set` over the key stores in place of the row too. The old key's redirect names the
+new row, so where the new row's label is narrower than the row's, the redirect takes it
+and is stored where the new row is (`move._redirect_source`): the row's version under the
+target's other name is tombstoned in the same insert, as `memory.set` tombstones a key's
+version under the other name than the row it stores (`labels.SUPERSEDED_TRACE`, with no
+webhook). A reader of the row who does not read the new label then finds the old key
+missing, with `follow` or without, as after `memory.set` of the text over it, and is sent
+no id of the new row; its readers follow the redirect to it. Where the identity holds
+another version of the old key under that name, such as a person's kept version beside
+the shared row, that version stays as it is and the old key holds no redirect
+(`redirected: false`). A decision, requirement,
 hypothesis or experiment of the namespace itself keeps its record only beside a row of
 that namespace, so a value whose label would store it in the shadow is refused as the
 decision and record ops refuse text drawn from restricted documents, 422
@@ -165,7 +175,7 @@ stands on an implicit `labels: []` when no run of the request recorded a read: a
 read nothing is not refused `derivation_required`, and its text takes the row's label
 alone. A stored label's counters (`labels.count_stored`) name `memory.move`:
 `loom.write.label_declared_empty` for such a move, and `loom.write.token_run_excluded`
-for a bot's whose label left out what only its token run read. A `tags` or `entities`
+for a bot's move whose label left out what only its token run read. A `tags` or `entities`
 override without a `value` is stored under the row's label. Either way a rename
 that adds no namespace is held to its row's width, not to a lower
 `write_label_max_namespaces` set since the row was stored (`MemorySetInput._renamed_label`).
