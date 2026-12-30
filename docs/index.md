@@ -1,14 +1,14 @@
 ---
 seo:
-  description: ClickHouse Loom is memory for coding agents, linked to your code. Install the self-hosted server, connect a team's agents, and read the guides.
-  title: "ClickHouse Loom: memory for coding agents, linked to your code"
+  description: "ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. A lesson that names a function or file follows that code and is flagged when it changes."
+  title: "ClickHouse Loom: the context plane for coding agents"
 mode: center
 pagination: false
 ---
 
-# ClickHouse Loom: memory for coding agents, linked to your code
+# ClickHouse Loom: the context plane for coding agents
 
-ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share. A lesson that names a function or file is linked to that code. Set up the server and connect agents to shared memory, cited documents, and indexed code.
+ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. A lesson that names a function or file follows that code and is flagged when it changes. Set up the server and connect agents to shared memory, cited documents, and indexed code.
 
 > **This is not an officially supported ClickHouse product.** [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 

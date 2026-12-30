@@ -150,19 +150,43 @@ def test_the_pin_tool_hides_citations() -> None:
     assert "citations" in listed["properties"]
 
 
-async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a proposal every reader of the namespace reads keeps a reference to
-    another namespace's document or to one user's, or when a cited address with no
-    document is refused instead of counted as missed."""
-    heads: dict[str, Any] = {}
+KEPT = 7  # the label set of alice's kept version of a document, under the shadow of `kb`
+LABELLED = 8  # the label set of a labelled document of alice's, under the shadow of `kb`
 
-    async def document_heads(
-        org: str, namespace: str, keys: list[str], **_k: Any
-    ) -> dict[str, Any]:
-        assert (org, namespace) == ("o", "kb")
-        return {k: heads[k] for k in keys if k in heads}
+
+REMOVAL = "finance#0:default_label"  # a removal entry the writer of `_reads` may not hold
+
+
+def _head(
+    namespace: str, user: str, *, version: int = 1, label: int = 0, removed: bool = False
+) -> dict[str, Any]:
+    """A live head as `documents.share_heads` reads it; `KEPT` gives it alice's kept entry,
+    as the version alice keeps of a shared document carries, and `removed` the removal
+    entry `REMOVAL`."""
+    entries = {KEPT: ["user:alice#kept"], LABELLED: ["user:alice"]}.get(label, [])
+    return {
+        "source_uri": "handbook",
+        "version": version,
+        "superseded_at": None,
+        "namespace": namespace,
+        "user_id": user,
+        "label_set_id": label,
+        "input_namespaces": entries,
+        "reach_removed": [REMOVAL] if removed else [],
+    }
+
+
+def _shared_world(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[tuple[str, str], Any], list[str]]:
+    """The heads `share_heads` answers, by (name, address), and the names it read, under a
+    check that counts every citation missed. The writer reads no shadow set until a test
+    gives it one (`_reads_kept`)."""
+    heads: dict[tuple[str, str], Any] = {}
+    asked: list[str] = []
+
+    async def share_heads(org: str, namespace: str, keys: list[str], **_k: Any) -> dict[str, Any]:
+        assert org == "o"
+        asked.append(namespace)
+        return {k: heads[(namespace, k)] for k in keys if (namespace, k) in heads}
 
     async def served(org: str, namespace: str, keys: Any, **_k: Any) -> list[str]:
         return list(keys)
@@ -171,10 +195,51 @@ async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
         answers = [CitationAnswer(verdict="unchecked", reason="missing") for _ in cited]
         return type("Out", (), {"citations": answers})()
 
-    monkeypatch.setattr(citations.documents_repo, "document_heads", document_heads)
+    monkeypatch.setattr(citations.documents_repo, "share_heads", share_heads)
     monkeypatch.setattr(citations.copy_freshness, "served", served)
     monkeypatch.setattr(citations, "check_citations", check_citations)
     monkeypatch.setattr(citations, "current_auth", lambda: None)
+    return heads, asked
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch, *labels: int, unheld: bool = False) -> None:
+    """The writer's scope reads `labels` under the shadow of `kb`, `KEPT` as alice's kept
+    set; with none, it reads no shadow set, as the writer of `_shared_world` starts. With
+    `unheld`, the writer does not hold the removal entry `REMOVAL` of `kb`."""
+    from server.core import label_scope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        kept = {"kb~derived": frozenset({KEPT})} if KEPT in labels else {}
+        shadows = {"kb~derived": labels} if labels else {}
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows=shadows,
+            kept=kept,
+            unheld={"kb": (REMOVAL,)} if unheld else {},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+async def _refused(write: MemorySetInput) -> int | None:
+    """The index a write is refused `citation_not_shared` at; None when it is stored."""
+    try:
+        await proposal_citations.attach(write)
+    except ValidationError as refused:
+        assert refused.extra["reason"] == "citation_not_shared"
+        return int(refused.extra["index"])
+    return None
+
+
+async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a proposal every reader of the namespace reads keeps a reference to
+    another namespace's document, to one user's under the namespace, or to one user's
+    under its derived shadow that the writer is served, or when a cited address with no
+    document, or with one under the shadow the writer is not served, is refused instead of
+    counted as missed. Both names are read, whatever the writer may read."""
+    heads, asked = _shared_world(monkeypatch)
     here = {"ref": {"key": "handbook", "version": 1}, "quote": QUOTE}
     elsewhere = {"ref": {"key": "runbook", "version": 1, "namespace": "ops"}, "quote": QUOTE}
 
@@ -183,13 +248,34 @@ async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
             await proposal_citations.attach(_write(proposed=True, citations=cited))
         assert refused.value.extra == {"reason": "citation_not_shared", "index": index}
 
-    heads["handbook"] = type("Head", (), {"user_id": "alice"})()
-    with pytest.raises(ValidationError) as refused:
-        await proposal_citations.attach(_write(proposed=True))
-    assert refused.value.extra == {"reason": "citation_not_shared", "index": 0}
+    for other in (None, "kb~derived"):
+        # One user's document under the namespace, alone or beside a shared one.
+        heads.clear()
+        heads[("kb", "handbook")] = _head("kb", "alice")
+        if other:
+            heads[(other, "handbook")] = _head(other, "-")
+        asked.clear()
+        assert await _refused(_write(proposed=True)) == 0
+        assert sorted(asked) == ["kb", "kb~derived"]
+
+    for beside in (False, True):
+        # One user's labelled document under the shadow, alone or newer than a shared one
+        # under the namespace: hidden from the writer, it answers as no document.
+        heads.clear()
+        heads[("kb~derived", "handbook")] = _head("kb~derived", "alice", version=2, label=LABELLED)
+        if beside:
+            heads[("kb", "handbook")] = _head("kb", "-")
+        hidden = _write(proposed=True)
+        assert await _refused(hidden) is None
+        [kept] = citation_pointer.parse(CITED, hidden._evidence, "kb")
+        assert (kept["key"], kept["missed"]) == ("handbook", 1)
+        # Served it, the writer is refused.
+        _reads(monkeypatch, LABELLED)
+        assert await _refused(_write(proposed=True)) == 0
+        _reads(monkeypatch)
 
     # No document at the address: stored, and counted as missed.
-    del heads["handbook"]
+    heads.clear()
     absent = _write(proposed=True)
     await proposal_citations.attach(absent)
     assert absent._grounding == CITED
@@ -202,6 +288,60 @@ async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
     await proposal_citations.attach(own)
     [kept] = citation_pointer.parse(CITED, own._evidence, "kb")
     assert kept["namespace"] == "ops"
+
+
+async def test_a_one_user_document_the_writer_does_not_read_answers_as_no_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a one-user document under the namespace that a removal entry hides from
+    the writer refuses the proposal: the check answers it missing, and a refusal would
+    tell the writer it is there. Stored and counted as missed; a writer who holds the
+    entry is refused."""
+    heads, _ = _shared_world(monkeypatch)
+    heads[("kb", "handbook")] = _head("kb", "alice", removed=True)
+    _reads(monkeypatch, unheld=True)
+    hidden = _write(proposed=True)
+    assert await _refused(hidden) is None
+    [kept] = citation_pointer.parse(CITED, hidden._evidence, "kb")
+    assert (kept["key"], kept["missed"]) == ("handbook", 1)
+    _reads(monkeypatch)
+    assert await _refused(_write(proposed=True)) == 0
+
+
+async def test_a_kept_version_beside_the_shared_document_refuses_only_its_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a person's kept version of a shared document refuses another writer's
+    citation of it: that writer is served the shared document under the namespace and
+    cites that, and a refusal would tell them the person keeps a version. The person,
+    served their kept version, is refused. With no shared document under the namespace,
+    the kept version refuses its person alone, and answers as no document to anyone
+    else."""
+    heads, _ = _shared_world(monkeypatch)
+    heads[("kb", "handbook")] = _head("kb", "-")
+    heads[("kb~derived", "handbook")] = _head("kb~derived", "alice", version=2, label=KEPT)
+    stored = _write(proposed=True)
+    assert await _refused(stored) is None
+    assert stored._grounding == CITED
+
+    _reads(monkeypatch, KEPT)
+    assert await _refused(_write(proposed=True)) == 0
+
+    # The person's older kept version: the person is served the shared document.
+    heads[("kb~derived", "handbook")] = _head("kb~derived", "alice", version=0, label=KEPT)
+    assert await _refused(_write(proposed=True)) is None
+    # Of the same version, the person is served the shared document too.
+    heads[("kb~derived", "handbook")] = _head("kb~derived", "alice", version=1, label=KEPT)
+    assert await _refused(_write(proposed=True)) is None
+
+    # The kept version alone, with no shared document under the namespace.
+    del heads[("kb", "handbook")]
+    assert await _refused(_write(proposed=True)) == 0
+    _reads(monkeypatch)
+    alone = _write(proposed=True)
+    assert await _refused(alone) is None
+    [kept] = citation_pointer.parse(CITED, alone._evidence, "kb")
+    assert (kept["key"], kept["missed"]) == ("handbook", 1)
 
 
 @pytest.mark.parametrize("named", ["@me", "acl-" + "0" * 24, "crs-" + "0" * 24])
