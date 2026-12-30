@@ -17,7 +17,8 @@ parameters that each fit one form field. A reader of a set of the shadow sends t
 whatever the shadow holds, so its statements are the same with and without another person's
 kept set, and a reader of no set of the shadow, which reads none of its rows, sends none. A
 kept set past a capped shadow's read is left out where the label sets are stored in
-ClickHouse, and still hides the key where they are stored in Postgres.
+ClickHouse, and is judged as a hidden version where they are stored in Postgres: it hides
+the key where no version the reader may read stands beside it.
 
 A defect these fail on: a version, bounds, reduction, change, history, ladder, holder or
 fence statement that reads a key's versions across the namespace and its shadow with another
@@ -617,26 +618,28 @@ async def test_a_kept_set_past_a_capped_shadows_read_is_left_out(served_by: Any)
     assert held.serves_value and held.row is not None and held.row.version == V2
 
 
-async def test_a_kept_set_past_the_cap_still_hides_where_postgres_stores_the_sets(
+async def test_a_kept_set_past_the_cap_where_postgres_stores_the_sets_is_judged_as_hidden(
     served_by: Any,
 ) -> None:
     """Where the sets are stored in Postgres a capped shadow's term binds the sets the
-    loader read, so a kept set past the cap is judged as any hidden version is: it hides
-    the key for a reader who does not hold it, which fails closed. Once loaded it is left
-    out. Fails when the residual changes: the term reads sets it was not given, or a
-    loaded kept set is not left out."""
-
+    loader read, so a kept set past the cap is judged as any hidden version is. Beside a
+    shared version the reader may read, it does not stand (`standing_lines`): the reader
+    is served the shared version, as once the set is loaded and as a read with no time
+    field serves it. Alone it hides the key, which fails closed. Fails when the residual
+    changes: the term reads sets it was not given, a loaded kept set is not left out, or
+    a version the reader may not read stands over one it may."""
     kept = _row(SHADOW, V2, "B", label=CAPPED_KEPT, entries=KEPT_ENTRIES)
 
-    async def read(label: LabelScope) -> Any:
-        served_by(_store((SHARED, kept), (SHARED, kept)), label)
+    async def read(history: tuple[str, ...], label: LabelScope) -> Any:
+        served_by(_store(history, history), label)
         return (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))).answers[KEY]
 
     past_cap = _capped("r", stored_in_clickhouse=False)
-    hidden = await read(past_cap)
-    assert not hidden.serves_value and hidden.row is None
-    loaded = await read(replace(past_cap, kept={SHADOW: frozenset({CAPPED_KEPT})}))
+    loaded = await read((SHARED, kept), replace(past_cap, kept={SHADOW: frozenset({CAPPED_KEPT})}))
     assert loaded.serves_value and loaded.row is not None and loaded.row.version == V1
+    assert await read((SHARED, kept), past_cap) == loaded
+    alone = await read((kept,), past_cap)
+    assert not alone.serves_value and alone.row is None
 
 
 def _query() -> ScopeQuery:
