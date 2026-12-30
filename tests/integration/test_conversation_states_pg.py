@@ -28,6 +28,7 @@ import pytest
 from server.cli.sql_access import _login_check
 from server.core import ch, mode_steps, pg, pg_code_repos, pg_lease
 from server.core.datetimes import to_naive_utc
+from server.core.errors import ErasureUnfinished
 from server.core.schema import mode_views
 from server.erasure.store import mutations, steps_ledgers, steps_pg
 from server.insights.app import sql_access
@@ -218,6 +219,80 @@ async def test_an_unfinished_erasure_that_took_a_key_refuses_its_save(stores: st
     # The erasure's evidence goes with its ledger row.
     await pg.execute("DELETE FROM loom.erasure_ledger WHERE org = $1", org)
     assert await pg.fetchval("SELECT count(*) FROM loom.erased_messages WHERE org = $1", org) == 0
+
+
+async def _record_erasure(
+    org: str,
+    scope_type: str,
+    scope_value: str,
+    *,
+    completed: bool = False,
+    abandoned: bool = False,
+) -> uuid.UUID:
+    erasure = uuid.uuid4()
+    await pg.execute(
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at, "
+        "completed_at, abandoned_at) VALUES ($1, $2, $3, $4, now(), $5, $6)",
+        org,
+        erasure,
+        scope_type,
+        scope_value,
+        _now() if completed else None,
+        _now() if abandoned else None,
+    )
+    return erasure
+
+
+async def test_a_save_waits_for_an_unfinished_erasure_that_may_reach_its_thread(
+    stores: str,
+) -> None:
+    """The save's read of Postgres's ledger (`stored_hold.PG_OPEN`): an unfinished erasure
+    of its namespace, of a list that names it or of its thread refuses it, retryably, with
+    no head written; one of another namespace or thread, a user's, and a completed or
+    abandoned one of its namespace let it land."""
+    org = unique_org("states")
+    session = json.dumps({"namespace": NS, "session_id": "t"})
+    await _record_erasure(org, "namespace", "other")
+    await _record_erasure(org, "user_id", "u")
+    await _record_erasure(org, "session", json.dumps({"namespace": NS, "session_id": "t2"}))
+    await _record_erasure(org, "namespace", NS, completed=True)
+    await _record_erasure(org, "namespace", NS, abandoned=True)
+    assert await _save(org, ("t", "a", "m1"), "u")
+    for scope_type, scope_value in [
+        ("session", session),
+        ("namespace_list", json.dumps(["other", NS])),
+        ("namespace", NS),
+    ]:
+        erasure = await _record_erasure(org, scope_type, scope_value)
+        with pytest.raises(ErasureUnfinished):
+            await _save(org, ("t", "a", "m2"), "u")
+        assert await _head(org, ("t", "a", "m2")) is None
+        await pg.execute("DELETE FROM loom.erasure_ledger WHERE org = $1 AND id = $2", org, erasure)
+    assert await _save(org, ("t", "a", "m2"), "u")
+    await pg.execute("DELETE FROM loom.erasure_ledger WHERE org = $1", org)
+
+
+async def test_a_namespace_erasure_page_waits_for_a_first_save_under_way(stores: str) -> None:
+    """A first save inserts a head that an erasure page cannot see while the save's
+    transaction is open: the page waits on the namespace's heads lock, which the save holds
+    shared from before its upsert, and deletes the head once the save commits."""
+    org = unique_org("states")
+    async with pg.transaction() as save:
+        await save.execute(states._HEADS_SHARED, org, NS)
+        row = await save.fetchrow(states._CLAIM, org, NS, "t", "a", "m1", "u", _now(), _now())
+        assert row is not None
+        erasing = asyncio.create_task(steps_pg.delete_pg_conversation_states_by_namespace(org, NS))
+        pid = await save.fetchval("SELECT pg_backend_pid()")
+        for _ in range(200):  # until the erasure's page waits on the save's lock
+            if await pg.fetchval(
+                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", pid
+            ):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("the erasure page does not wait for the save")
+    assert await erasing == 1
+    assert await _head(org, ("t", "a", "m1")) is None
 
 
 async def test_tombstones_skip_saved_and_tombstoned_messages_and_keep_the_newer_ts(

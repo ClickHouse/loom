@@ -28445,11 +28445,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reports as `retained_from`, over the versions the caller's label condition admits,
       after `FINAL` when it reads a label column, less the versions of each active record
       whose writer's memory row carries a removal the caller does not hold, which the read
-      drops after it; N-1 reads it over every version of the namespace itself. So while
-      both builds serve, one request can get records, a gap or a start time from N that
-      N-1 does not give. The change stores nothing, so a rollback needs no step.
-      `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      drops after it; N-1 reads it over every version of the namespace itself. Under the
+      Postgres memory authority, for a caller whose label condition leaves out a removal,
+      N first waits at the namespace's delivery barrier for memory rows, and answers 503
+      `PROJECTION_BEHIND` when the wait runs out or a memory delivery of the namespace is
+      parked, where N-1 answers. So while both builds serve, one request can get records,
+      a gap, a start time or that 503 from N that N-1 does not give. The change stores
+      nothing, so a rollback needs no step. `tests/unit/test_record_query_per_writer.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 1108. **An answer files each item's read receipt by the name the item is stored under**
       (no migration, no setting, no wire field; no stored row changes shape;
@@ -28775,7 +28778,61 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1118. **A review record names the version it was made on** (migration
+1118. **A read of memory at a past time dates the namespace's history from the oldest
+      version the caller may read, and widens past an identity that holds none** (no
+      migration, no setting, no wire field; `past_time.oldest_version`,
+      `before_retained_history`, `_holds`). A read of memory at a past time,
+      `memory.changes` and `namespace.history_coverage` report `before_retained_history`,
+      and `retained_from` where they report it. N reads both over the versions of the
+      namespace and its readable derived shadow that the caller's label condition admits,
+      runs those statements as private work, and treats a read that found only versions
+      the condition leaves out at the time asked as one that found none. N-1 reads them
+      over every version under those names and counts them in `Server-Timing`. A
+      `memory.get` at a past time whose own identity's newest version at the record time
+      under each of the namespace's names is one the caller may not read widens on N to
+      another identity of the same user, as a read with no time field does; N-1 stays on
+      that identity and answers from its versions there, where a hidden version that
+      decides answers as a key never written. So while both builds serve, a caller who may
+      not read an older version gets a gap or a later start from N that N-1 does not give,
+      and may get another agent's version from N where N-1 answers from the caller's own
+      identity; a reader of every version gets the same answer from both.
+      `namespace.rollback` bounds `as_of` by the same version on both builds. The change
+      stores nothing, so a rollback needs no step.
+      `tests/unit/test_memory_history_start_readable.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1119. **A document, a working-memory block, a context offload and a conversation turn wait
+      for an unfinished erasure that may reach them, on N only** (no migration, no stored
+      form, no wire field; a write N-1 stores, N may answer 503). N reads the erasure
+      ledger right before it stores a document's row (under the Postgres authority its
+      head, on the commit's transaction), a working-memory block or its ClickHouse
+      tombstone, a context offload, and a conversation turn, its vector or its save's
+      head, and refuses the write with the retryable 503 `BACKEND_UNAVAILABLE`
+      (`ErasureUnfinished`) while an erasure of the target of the namespace it stores
+      under, of a list that names that target, of a scope type N cannot read, or of the
+      turn's own session is unfinished ([memory consent](memory-consent.md)). N's document
+      delete, bulk delete and move, and its ClickHouse working-memory delete, read the
+      ledger before they record a removal, and N's move reads it again under its claims
+      before it copies. A source sync file N holds back keeps the wait reason
+      `erasure_unfinished`, which N reads as class `dependency` and N-1 as `item`, so a
+      retry of dependency failures that N-1 serves leaves it given up until the next full
+      listing. N's save takes the namespace's conversation heads lock shared, and N's
+      erasure page of a namespace's or a session's heads takes it alone. Under the
+      Postgres authority N reads the ledger for a context offload, a turn and its vector
+      on a pooled connection, which no lock orders with the erasure's step, so such a
+      write whose read came before the erasure was recorded can land after that step, as
+      any write can on ClickHouse. N-1 reads no ledger on those paths and its save takes
+      no heads lock, so a write an N-1 replica admits while an erasure runs can land after
+      the step that erases its table too. The residue census counts such a row and the
+      saga does not complete while one is left, as beside every build. An N-1 erasure page
+      takes no heads lock, so an N save it does not wait for may commit a first head after
+      that page; the census counts it the same way. An N speaker run whose rewrite N's
+      funnel holds back gives its attempt back. No row changes shape, so a rollback needs
+      no step and no operator step is needed.
+      `tests/unit/test_erasure_hold_stored_rows.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1120. **A review record names the version it was made on** (migration
       `533_decision_review_version.sql`): `loom.decision_reviews` gains `reviewed_version`,
       `UInt64 DEFAULT 0`. N stores the version of the decision row each record was made on
       (the head `decision.review`, `memory.verify` or `stewardship.review` acted on; for a
@@ -28819,7 +28876,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_review_op.py` check N's side, and the mixed-version gate
       does not check this rule.
 
-1119. **The review queue and change requests serve a decision or a pin stored in the
+1121. **The review queue and change requests serve a decision or a pin stored in the
       namespace's derived shadow** (no migration, no wire change, no stored form). A
       labelled write can store a decision's or a pin's row in the shadow. N's
       `decision.review_queue` lists such a decision to a caller whose label scope reads

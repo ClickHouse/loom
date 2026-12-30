@@ -544,6 +544,24 @@ Every erasure deletes the rows it reaches and tombstones none. `memory.clear` to
 one agent's or user's memories in one namespace only
 ([delete is not erase](#delete-is-not-erase)).
 
+While a `namespace` or `namespace_list` erasure is unfinished (a failed one until the
+recovery worker ends it), a write it may reach answers 503 `BACKEND_UNAVAILABLE`,
+retryable, and stores nothing: memory intake, and a document, a working-memory block, a
+context offload or a conversation turn, its vector or its save, written to a namespace the
+erasure names or to that namespace's derived shadow. So do `knowledge.delete` and
+`knowledge.bulk_delete` of a document there, and on ClickHouse a `working_memory.delete`,
+whose tombstone copies the block; `knowledge.move` leaves such a document where it is and
+answers it `erased`. A `session` erasure holds back the turns of its own session, their
+vectors and their saves. Send the write again once the erasure finishes
+(`erasure.status`). A queued `knowledge.ingest` job runs again 30 seconds later on its
+own, its attempt not counted. A write that read the ledger before the erasure was recorded
+can still land after the step that erases its table: under ClickHouse any of them, and
+under Postgres a context offload, a turn or its vector, whose reads no lock orders with
+the step. So can a write of the previous build during an upgrade. The erasure's final
+census counts such a row, and the erasure does not complete while one is left. A `user_id`
+erasure holds back memory intake alone ([memory
+consent](../../architecture/memory-consent.md)).
+
 | `scope_type`     | `scope_value`                                                                  | Who may request it                               |
 | ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
 | `user_id`        | The user id, across every namespace of the org                                 | The org-wide view                                |
@@ -770,8 +788,9 @@ hashed terms and turn counts, no words, and a session erasure does not reduce th
 session id is never `-`, which means no session.
 
 While a session erasure is unfinished (a failed one until the recovery worker ends it),
-memory intake holds back the late writes of that session only: other sessions of the
-namespace, and other namespaces, keep writing. It sends no `memory.erased` event, since
+memory intake, and the conversation turns of that session's thread with their vectors and
+saves, hold back the late writes of that session only: other sessions of the namespace,
+and other namespaces, keep writing. It sends no `memory.erased` event, since
 no memory row goes, and pauses no background work: conflict resolution, projection
 repair and the code-link sweeps keep running. Like every erasure, it drops the org's
 stored instance-transfer bundles and fails a running transfer, whose refusal names

@@ -608,6 +608,61 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     assert [s.split(": ")[:2] for s in out.skipped] == [["projection", "PROJECTION_BEHIND"]]
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reads", ["set", "own_rows"])
+async def test_a_validation_waits_for_publication_in_the_shadows_it_reads(
+    monkeypatch: pytest.MonkeyPatch, reads: str
+) -> None:
+    """The caller reads label set 7 of the target's derived shadow, on every row of it or
+    on the rows it wrote alone (`LabelScope.own_only`), and the checks read the shadow's
+    rows of that set: a memory stored there with no vector is reported. Fails when the
+    wait for ClickHouse names the target alone, or leaves out a shadow the checks read on
+    the caller's own rows: a labelled memory just committed under Postgres would be missing
+    from the report."""
+    from server.core.naming import shadow_of
+    from server.memory.app.search import pg_validation
+
+    shadow = shadow_of("ns")
+    writer = "agent:a"
+    seen: list[str] = []
+    scope = (
+        label_scope.LabelScope(targets=("ns",), shadows={shadow: (7,)})
+        if reads == "set"
+        else label_scope.LabelScope(
+            targets=("ns",), own_only={shadow: frozenset({7})}, own_actor=writer
+        )
+    )
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        assert targets == scope.targets
+        return scope
+
+    async def published(_org: str, names: list[str]) -> bool:
+        seen.extend(names)
+        return True
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_validation, "admit", published)
+    ch = _CH({})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    await nv.handle_namespace_validate(_inp())
+    assert seen == ["ns", shadow]
+    # The statement the report sent for `unembedded` reads the shadow's row.
+    hour_ago = "now() - INTERVAL 1 HOUR"
+    local = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl_less_vector_codec("memory_embeddings"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "version, value, created_at, updated_at, actor, label_set_id) VALUES "
+        f"('o', '{shadow}', 'a', '-', '-', 'labelled', 1, 'v', {hour_ago}, {hour_ago}, "
+        f"'{writer}', 7)",
+    )
+    marker = "a high row is never embedded, by design"
+    [(sql, params)] = [(q, p) for q, p in zip(ch.sqls, ch.params, strict=True) if marker in q]
+    assert [r["memory_key"] for r in await local.query_all(sql, params=params)] == ["labelled"]
+
+
 @pytest.mark.asyncio
 async def test_stale_code_links_are_named_skipped_while_the_code_registry_is_unread(
     monkeypatch: pytest.MonkeyPatch,
