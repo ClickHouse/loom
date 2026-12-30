@@ -515,7 +515,7 @@ module ClickHouse
         "org.admin.remove" => OpSpec.new("org.admin.remove", "org", "admin_remove", true, false, "org_admin", "experimental", %w[org subject].freeze, %w[org subject].freeze),
         "org.apply_ontology" => OpSpec.new("org.apply_ontology", "org", "apply_ontology", true, false, "org_admin", "experimental", %w[audience org document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status expect include_per_item].freeze, %w[org].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name owner_email].freeze, %w[name].freeze, false),
-        "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze, false),
+        "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason reissue_receipt].freeze, %w[name].freeze, false),
         "org.domain.add" => OpSpec.new("org.domain.add", "org", "domain_add", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.domain.list" => OpSpec.new("org.domain.list", "org", "domain_list", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),

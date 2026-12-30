@@ -888,6 +888,10 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
     # What a write's label reads of the documents it cites.
     await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
+    # A citation check's identifier read: the served head with its text's size.
+    await D.head_reach(ORG, NS, ["doc://a"], sized=True, ch=ch)
+    # Whether a row every reader of a namespace reads may cite a document.
+    await D.share_heads(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The addresses of the documents at a list of address hashes: the words-kept-out
     # list's count of the documents an entry keeps out whole.
@@ -1882,8 +1886,9 @@ async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A citation check's identifier read. Under the Postgres authority it reads deleted
-    rows too and then asks Postgres for the heads, which this drive answers with none."""
+    """A document read of revisions without text (a report's references, a decision
+    stratum, a read at a past time). Under the Postgres authority it reads deleted rows
+    too and then asks Postgres for the heads, which this drive answers with none."""
     from server.knowledge.store import documents as D
     from server.knowledge.store import pg_documents
 
@@ -4001,7 +4006,8 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     of each value kind so every term renders over both the field rows and the record JSON,
     then the erasure fence and the start of the record history. In the `at_fenced` case
     the fence holds a user, and the history start leaves that user's records out. The
-    decision schema picks the record that applied by its interval, any other by its start."""
+    decision schema picks the record that applied by its interval, a requirement's in each
+    writer's line, any other by its start."""
     from server.core.past_time import Instants
     from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
     from server.memory.app import past_time_records
@@ -4023,8 +4029,9 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time_records.query_at(query, Instants("world", record_ns, world=_DT))
 
 
-# The decision schema and one other: `query_at` picks each one's decider by its schema.
-_RECORD_SCHEMAS = ("decision", "vendor")
+# The decision schema, a per-writer kind's and one other: `query_at` picks each one's
+# decider by its schema.
+_RECORD_SCHEMAS = ("decision", "requirement", "vendor")
 
 # An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
 _USER_ERASURE_ROWS = rows_by_substring(

@@ -3,13 +3,13 @@ records (`record_query._build_record_query_at`, `record_history_start`).
 
 A requirement, hypothesis or experiment record is its writer's own: a write supersedes only
 that writer's records of the key, so several writers' records of one key stand side by
-side. About a world time the query serves one record a key, chosen across writers. A record
-carries the removals of its writer's memory row, so a reader who lacks one of them cannot
-read it. The record each writer's line ends in is chosen first and judged by the label
-condition, so a hidden one drops that writer's line, and only then is the key's record
-chosen across the writers left: another writer's hidden record never hides the key, and
-the answer is the one a world without that record gives. Where the record history starts
-counts the versions the reader may read alone."""
+side, and the query with no time field serves each. About a world time the query serves
+the record that applied in each writer's line, as it serves them now. A record carries the
+removals of its writer's memory row, so a reader who lacks one of them cannot read it, and
+one written before that row took the removal is dropped after the read. A hidden record
+drops its writer's line alone, and a record another writer deleted serves nothing in its
+own line alone: neither hides the key. Where the record history starts counts the
+versions the reader may read alone."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import past_time, past_time_records
 from server.memory.app import records as h
-from server.memory.store import record_query
+from server.memory.store import record_query, records
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, RecordedCH, ddl, view
 
@@ -121,11 +121,12 @@ async def test_another_writers_hidden_record_never_hides_the_key_at_a_world_time
     kept: tuple[KeptCH, list[LabelScope]],
 ) -> None:
     """agent-a writes the key's requirement, then agent-b, whose memory row carries the
-    removal. Both records stand. A reader of both is served agent-b's about a later world
-    time, the one first written last; the reader who lacks the removal is served
-    agent-a's, as before agent-b wrote. Fails when the key's record is chosen across
-    writers before the label condition: agent-b's record is chosen and then hidden, and
-    that reader is served nothing."""
+    removal. Both records stand. A reader of both is served both about a later world time,
+    as now; the reader who lacks the removal is served agent-a's, as before agent-b
+    wrote. Fails when the key's record is chosen across writers before the label
+    condition: agent-b's record is chosen and then hidden, and that reader is served
+    nothing. Fails as well when one record is served for the key: a reader of both is
+    served agent-b's alone."""
     store, reader = kept
     await store.insert("loom.memory", [_writer_row("agent-a", 1)])
     await store.insert("loom.memory", [_writer_row("agent-b", 1, (REMOVAL,))])
@@ -134,8 +135,7 @@ async def test_another_writers_hidden_record_never_hides_the_key_at_a_world_time
     without = await _served()
     reader[0] = PLAIN
     second = await _write("agent-b", "two")
-    assert await _served(as_of=None) == sorted([first, second])
-    assert await _served() == [second]
+    assert await _served() == await _served(as_of=None) == sorted([first, second])
     reader[0] = LACKING
     assert await _served() == without == [first]
 
@@ -145,8 +145,8 @@ async def test_a_writers_hidden_newest_record_drops_its_line_and_brings_back_non
 ) -> None:
     """agent-b writes a requirement the reader may read, its memory row then takes the
     removal, and its next record of the key carries it and supersedes the first. The
-    hidden record ends agent-b's line for that reader, so agent-a's record answers the
-    key. Fails when the label condition applies before each writer's line is chosen:
+    hidden record ends agent-b's line for that reader, who is served agent-a's record
+    alone. Fails when the label condition applies before each writer's line is chosen:
     agent-b's superseded record, ended by its successor, is chosen in its place and serves
     nothing. Fails as well when the key's record is chosen across writers first."""
     store, reader = kept
@@ -155,9 +155,47 @@ async def test_a_writers_hidden_newest_record_drops_its_line_and_brings_back_non
     await _write("agent-b", "two")
     await store.insert("loom.memory", [_writer_row("agent-b", 2, (REMOVAL,))])
     newest = await _write("agent-b", "three")
-    assert await _served() == [newest]
+    assert await _served() == sorted([first, newest])
     reader[0] = LACKING
     assert await _served() == [first]
+
+
+async def test_a_record_written_before_its_writers_row_took_a_removal_drops_its_line_alone(
+    kept: tuple[KeptCH, list[LabelScope]],
+) -> None:
+    """agent-a writes the key's requirement, then agent-b, and agent-b's memory row takes
+    the removal after that. agent-b's record carries no removal and passes the label
+    condition; the read drops it after, by its writer's row. The reader who lacks the
+    removal is served agent-a's about a later world time, as now. Fails when the key's
+    record is chosen across writers: agent-b's is chosen, then dropped, and that reader
+    is served nothing."""
+    store, reader = kept
+    await store.insert("loom.memory", [_writer_row("agent-a", 1), _writer_row("agent-b", 1)])
+    first = await _write("agent-a", "one")
+    second = await _write("agent-b", "two")
+    await store.insert("loom.memory", [_writer_row("agent-b", 2, (REMOVAL,))])
+    reader[0] = LACKING
+    assert await _served() == await _served(as_of=None) == [first]
+    reader[0] = PLAIN
+    assert await _served() == sorted([first, second])
+
+
+async def test_another_writers_deleted_record_never_hides_the_key_at_a_world_time(
+    kept: tuple[KeptCH, list[LabelScope]],
+) -> None:
+    """agent-a writes the key's requirement, then agent-b, and agent-b deletes its memory
+    row, which closes its record (`records.tombstone_kind_records`). Every reader is
+    served agent-a's record about a later world time, as now. Fails when the key's record
+    is chosen across writers: agent-b's closed record is chosen, serves nothing, and every
+    reader is served nothing."""
+    store, _ = kept
+    await store.insert("loom.memory", [_writer_row("agent-a", 1), _writer_row("agent-b", 1)])
+    first = await _write("agent-a", "one")
+    await _write("agent-b", "two")
+    deleted = {**_writer_row("agent-b", 2), "tombstoned_at": datetime(2026, 1, 1)}
+    await store.insert("loom.memory", [deleted])
+    await records.tombstone_kind_records(ORG, NS, [KEY], schema=SCHEMA, version=0, ch=store)
+    assert await _served() == await _served(as_of=None) == [first]
 
 
 # The rows a record write stores for a requirement: agent-a's, written first, and agent-b's,
@@ -259,8 +297,11 @@ async def test_the_history_start_counts_only_the_versions_the_reader_may_read(
 
 async def test_the_history_start_is_read_under_the_label_condition() -> None:
     """`record_history_start` answers the oldest version a reader may read: agent-a's for
-    a reader of every version, agent-b's for one who lacks agent-a's removal."""
+    a reader of every version, agent-b's for one who lacks agent-a's removal. Only the
+    read whose condition reads a label column merges versions."""
     ch = RecordedCH(*_setup({_A: (REMOVAL,), _B: ()}))
     assert await record_query.record_history_start(ORG, NS, PLAIN, ch=ch) == _STAMPS[0]
     assert await record_query.record_history_start(ORG, NS, LACKING, ch=ch) == _STAMPS[1]
-    assert "reach_removed" in ch.answers[-1][0]
+    (plain, _, _), (lacking, _, _) = ch.answers
+    assert "FINAL" not in plain
+    assert "FINAL" in lacking and "reach_removed" in lacking
