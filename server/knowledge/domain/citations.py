@@ -82,13 +82,20 @@ def _holds_kept(text: str) -> bool:
     return _kept().search(rest.decode("utf-8", "surrogatepass")) is not None
 
 
-def compared_text(text: str) -> str:
-    """`text` in the form quotes are compared in."""
+def folded_text(text: str) -> str:
+    """`text` with its compatibility forms folded (NFKC), superscript and subscript
+    characters left as written: the fold of `compared_text`, by which
+    `corpus_synthesis` also reads a bracket of an answer."""
     parts = _kept().split(text) if _holds_kept(text) else [text]
     # The kept characters are the odd items. Each piece between them is normalised by
     # itself: a kept character is a starter, so nothing composes or reorders across it.
     parts[::2] = [unicodedata.normalize("NFKC", part) for part in parts[::2]]
-    return " ".join("".join(parts).split())
+    return "".join(parts)
+
+
+def compared_text(text: str) -> str:
+    """`text` in the form quotes are compared in."""
+    return " ".join(folded_text(text).split())
 
 
 def text_sha256(canonical: str) -> str:

@@ -541,6 +541,20 @@ MECHANISMS: tuple[Mechanism, ...] = (
         workers=("knowledge_source_governance",),
         owner="legal-holds-on-content-shards",
     ),
+    # An org deletion's steps on content shards, whose case (cases.PLAN) lands with the
+    # content profile.
+    Mechanism(
+        name="org deletion on content shards",
+        protects=(
+            "a deleted org's sealed bytes open nowhere from one commit, and its content rows,"
+            " dedicated databases and directory rows go, a deletion stopped anywhere resuming"
+        ),
+        code=("server/erasure/app/org_delete_content.py",),
+        tests=(),
+        cases={},
+        workers=("org_delete",),
+        owner="erasure-at-pb",
+    ),
     # The backups of the shards Loom backs up, whose cases (cases.PLAN) land with the
     # restore.
     Mechanism(
