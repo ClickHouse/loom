@@ -1561,7 +1561,8 @@ async def _item_precedents(
         search = _precedent_search(input, mirror, per_key_fetch(pool), decision_filter)
         search._merged_into_parent, search._kept_hits = True, input.top_k
         res = await handle_memory_search(search)
-        if not res.results and res._looked.failed:
+        # A supplemental hit can still be private. It must not suppress the warning.
+        if res._looked.failed:
             degradations.partial("decision.precedents", decision_mirror.DROPPED, "vector_leg_empty")
         return one_per_key(res.results, mirror, pool)
 

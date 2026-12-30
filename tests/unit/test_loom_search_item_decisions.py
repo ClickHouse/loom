@@ -387,6 +387,31 @@ def test_only_a_private_ranking_keeps_its_notes_out_of_the_answer(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("supplement", [None, P, Q])
+def test_a_supplemental_match_does_not_change_a_vector_warning(
+    mirror: dict[str, Any], monkeypatch: pytest.MonkeyPatch, supplement: str | None
+) -> None:
+    """An independent lookup may still find a decision after the main vector pass failed."""
+    from server.memory.app.loom_search import repo_decisions
+    from server.memory.app.search import handler
+
+    async def search(inp: MemorySearchInput) -> MemorySearchOutput:
+        out = _output([h for h in mirror["found"] if h.memory_key == supplement])
+        out._looked.failed.append(inp.namespace)
+        degradations.partial("clickhouse", "vector_leg_empty")
+        return out
+
+    monkeypatch.setattr(handler, "_memory_search", search)
+    monkeypatch.setattr(
+        item_decisions, "search_repo_decisions", repo_decisions.search_repo_decisions
+    )
+    with degradations.scoped():
+        out = _fold(_output([]))
+        assert [h.memory_key for h in out.results] == ([Q] if supplement == Q else [])
+        assert not degradations.keepable()
+        assert degradations.current() == ["loom_search: item_decisions_dropped (vector_leg_empty)"]
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_a_clean_mirror_ranking_is_cacheable_and_a_failed_search_still_reports_it(
     monkeypatch: pytest.MonkeyPatch, fails: bool

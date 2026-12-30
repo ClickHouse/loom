@@ -89,6 +89,52 @@ async def test_an_unadmitted_decision_leaves_no_trace_on_either_read(
 
 
 @pytest.mark.parametrize("mcp", TRANSPORTS)
+async def test_a_subquery_match_does_not_reveal_itself_in_a_vector_warning(
+    unmined: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mcp: bool,
+) -> None:
+    from server.memory.app import retrieval
+    from server.memory.domain.search_types import SearchHit
+
+    await unmined.mine()
+    held = await unmined.decisions()
+    key = next(k for k, r in held.items() if r["scope"] == CA)
+    query = "did I adopt the cat or buy the couch first?"
+    search = retrieval.vector_search
+
+    async def partial(q: Any, **kwargs: Any) -> Any:
+        if q.namespace != unmined.mirror:
+            return await search(q, **kwargs)
+        if q.query_text == query:
+            raise RuntimeError(
+                "Code: 10. DB::Exception: Not found column org: in block memory_key String String(size = 0)"
+            )
+        if q.query_text == "i adopt the cat":
+            return [
+                SearchHit(
+                    memory_key=key,
+                    memory_type="decision",
+                    content_excerpt="adopt the cat",
+                    distance=0.01,
+                    rank_score=0.99,
+                )
+            ]
+        return []
+
+    monkeypatch.setattr(retrieval, "vector_search", partial)
+    body = {"namespace": ENG, "query": query, "sections": ["memory"]}
+    for who, expected in (("r", []), ("x", [key])):
+        found = await unmined.call(who, "search.query", body, mcp=mcp)
+        related = await unmined.precedents(who, mcp=mcp, query=query)
+        assert [h["memory_key"] for h in found["memory"].get("results", [])] == expected
+        assert [h["memory_key"] for h in related.get("precedents", [])] == expected
+        for answer, op in ((found, "loom_search"), (related, "decision.precedents")):
+            assert answer.get("degraded") == [f"{op}: item_decisions_dropped (vector_leg_empty)"]
+            assert unmined.mirror not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("mcp", TRANSPORTS)
 async def test_a_failed_decision_search_reports_an_incomplete_answer_even_without_matches(
     unmined: ItemDecisions,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
