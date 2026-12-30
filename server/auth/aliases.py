@@ -491,11 +491,11 @@ def _tied(subject: str, rows: list[dict[str, Any]]) -> list[str]:
 def invalidate(org: str, subjects: Iterable[str]) -> None:
     """Drop the cached reads of `org` that asked about, or found, one of
     `subjects`: a row naming them changed."""
-    lowered = {s.lower() for s in subjects if s}
+    named = {s.lower() for s in subjects if s}
     _GENERATION[org] = _GENERATION.get(org, 0) + 1
     _CACHE.pop_where(
         lambda key, spellings: (
-            key[0] == org and bool(lowered & {s.lower() for s in (key[1], *spellings)})
+            key[0] == org and bool(named & {s.lower() for s in (key[1], *spellings)})
         )
     )
 
@@ -632,8 +632,8 @@ async def alias_holder(org: str, address: str, *, ch: object | None = None) -> s
 
 
 def _alias_holder(address: str, held: list[dict[str, Any]]) -> str | None:
-    lowered = address.lower()
-    return next((str(r["owner_email"]) for r in held if r["contact_email"] == lowered), None)
+    low = address.lower()
+    return next((str(r["owner_email"]) for r in held if r["contact_email"] == low), None)
 
 
 async def login_handle(org: str, subject: str, *, ch: object | None = None) -> str | None:
@@ -1121,11 +1121,11 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     return bool(rows)
 
 
-async def _account_held(org: str, lowered: str) -> bool:
+async def _account_held(org: str, low: str) -> bool:
     """`held_by_loom_principal`'s account branch on the registry's and the links' heads: an
-    account of `org` whose handle, or whose verified contact email, is `lowered` in any
-    case, folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy
-    has passed: a command run beside a booting server would find no link."""
+    account of `org` whose handle, or whose verified contact email, is `low` in any case,
+    folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy has
+    passed: a command run beside a booting server would find no link."""
     from server.auth import pg_sso_links
     from server.core import mode_steps, pg, pg_grants
     from server.core.pg_registry import folded_or_wide
@@ -1137,11 +1137,11 @@ async def _account_held(org: str, lowered: str) -> bool:
         f" AND ({folded_or_wide('n.owner_email', '$2')}"
         f" OR (n.contact_email <> '' AND {folded_or_wide('n.contact_email', '$2')}))",
         org,
-        lowered,
+        low,
     )
     return any(
-        str(r["owner_email"]).lower() == lowered
-        or (r["verified"] and str(r["contact_email"]).lower() == lowered)
+        str(r["owner_email"]).lower() == low
+        or (r["verified"] and str(r["contact_email"]).lower() == low)
         for r in rows
     )
 
