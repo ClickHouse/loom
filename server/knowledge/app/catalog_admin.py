@@ -29,7 +29,12 @@ from pydantic_core.core_schema import ErrorType
 from server.auth import authz, machines
 from server.core import ch, governance_journal
 from server.core.ch import sequential_reads
-from server.core.errors import BadConfigError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BadConfigError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.core.naming import fits_namespace
 from server.core.read_envelope import Applied
@@ -375,9 +380,7 @@ async def require_cards_fleet(sent: Mapping[str, Any] | None = None) -> None:
 
 async def _require_card_admin(org: str, namespace: str) -> None:
     if not await authz.row_in_scope(org, namespace, Role.ADMIN):
-        raise await authz.scope_refusal(
-            "a namespace administrator sets a source's card", Role.ADMIN, org, namespace
-        )
+        raise AuthInsufficientError("a namespace administrator sets a source's card")
 
 
 @functools.cache

@@ -441,7 +441,7 @@ class CodeRepoAddInput(BaseModel):
     # The TypeScript projects (directories) when the tree's root is not one.
     scip_ts_projects: list[str] = Field(default_factory=list, fail_fast=True)
     # Every member of the org reads the index, as `org_readable` does for an operator's
-    # entry; never a restricted one's. Only a platform admin may set it.
+    # entry; never a restricted one's. Only an org admin of `org` may set it.
     org_readable: bool = False
     # Globs of the remote's branches the mirror carries besides the indexed one
     # (`release/*`), comma-separated; fetched at each pass, never indexed by this entry.
@@ -556,7 +556,7 @@ class CodeRepoAddBranchInput(BaseModel):
     scip_extra_producers: list[_Producer] | None = Field(default=None, fail_fast=True)
     scip_ts_projects: list[str] | None = Field(default=None, fail_fast=True)
     # A branch is org-readable only when told so here, never one of a restricted index.
-    # Only a platform admin may set it, as for `code.repo.add`.
+    # Only an org admin of `org` may set it, as for `code.repo.add`.
     org_readable: bool = False
     # The branch is its repository's trunk, as for `code.repo.add`, and refused as there.
     trunk: bool = False
@@ -590,7 +590,7 @@ class CodeRepoRemoveInput(BaseModel):
 class CodeRepoUpdateInput(BaseModel):
     """Change what a repository added from the page (a registry entry) says about itself
     without changing what is indexed: where its pull requests are read from, the namespaces
-    it depends on, whether the whole org reads it (a platform admin's) and its access token
+    it depends on, whether the whole org reads it (an org admin's) and its access token
     (a rotation: the new token is checked against the remote, then stored sealed). Name the
     fields to change; None keeps a field. An operator's entry (listed in the deployment's
     configuration) changes there. What decides what is indexed (the remote, the branch, the
@@ -605,8 +605,8 @@ class CodeRepoUpdateInput(BaseModel):
     forge: _Forge | None = None
     # Applies at once (the entry is read per request); `[]` clears.
     depends_on: list[str] | None = Field(default=None, fail_fast=True)
-    # Applies at once; only a platform admin may set it, and a restricted index is never
-    # org-readable.
+    # Applies at once; only an org admin of `org` may set it, and a restricted index is
+    # never org-readable.
     org_readable: bool | None = None
     # A new token for a private HTTPS remote: checked with `git ls-remote` of the entry's
     # branch before it is stored, sealed, never returned. Applies at the next fetch.

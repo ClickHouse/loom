@@ -781,13 +781,14 @@ class Runner:
 
     async def wait_f4_done(self) -> None:
         """Every erasure completed, org D deleted, each owed retirement done and a compaction
-        pass through its tables since B and C restarted; or org D's deletion ended short of
-        `done`, an I2 violation."""
+        pass through its tables since B and C restarted; or, each an I2 violation, org D's
+        deletion ended short of `done`, or past the wait only failed erasures are open."""
         org = schedule.ORGS[3]
         d = self._replicated()
         end = time.monotonic() + 3000
         while True:
-            pending = [e for e in self.wl.ledger.erasures if e.state == "in_progress"]
+            late = time.monotonic() > end
+            pending = [e for e in self.wl.ledger.erasures if e.open()]
             step = await self.blocking(d.org_deletion_step, org)
             owed = await self.blocking(d.retirements_owed)
             [(passes,)] = await self.blocking(
@@ -797,14 +798,16 @@ class Runner:
                 " AND status IN ('ok', 'idle')"
                 f" AND pass_finished > toDateTime({int(self.reclaim_from)})",
             )
-            if not pending and step == org_deletions.DONE and owed == 0 and passes:
+            # Past the wait, the oracle reports each failed erasure as an I2 violation.
+            erased = not pending or (late and all(e.state == "failed" for e in pending))
+            if erased and step == org_deletions.DONE and owed == 0 and passes:
                 break
             if step in (org_deletions.STUCK, org_deletions.CANCELLED):
                 # A defect the gate found, not a harness failure: the run goes on to its
                 # quiesce and oracle. Nothing re-activates org D, so `cancelled` is one too.
                 self.violations.append(oracle.Violation("I2", "org D deletion", f"ended {step}"))
                 break
-            if time.monotonic() > end:
+            if late:
                 raise GateError(
                     f"F4 not done: {len(pending)} erasures open, org D at {step}, "
                     f"{owed} retirements owed, {passes} compaction passes"
@@ -818,10 +821,12 @@ class Runner:
 
     async def quiesce(self) -> None:
         await self.wl.stop()
+        # A request its client gave up on may commit until its own timeout.
+        stopped = time.time() + TIMEOUT_S
         bound = await self.quiesce_bound()
         start = time.monotonic()
         while True:
-            owed = await self.blocking(self.d.owed, self.wl.orgs)
+            owed = await self.blocking(self.d.owed, self.wl.orgs, stopped)
             open_sagas = [t for t in self.background if not t.done()]
             if owed == 0 and not open_sagas:
                 break
@@ -862,18 +867,9 @@ class Runner:
             "orgs": list(schedule.ORGS),
             "deleted": sorted(self.deleted),
             "watched": sorted(covered),
-            "erasures": [
-                {
-                    "id": e.id,
-                    "scope_type": e.scope_type,
-                    "org": e.org,
-                    "value": e.value,
-                    "contended": e.contended,
-                }
-                for e in wl.ledger.erasures
-                if e.state != "refused"
-            ],
+            "erasures": [e.scope() for e in wl.ledger.erasures if e.state != "refused"],
             "ch_ports": list(self.d.ch_ports),
+            "rewritten": oracle.rewritten(wl.ledger.writes, readback),
         }
         snap = child.load(await self.blocking(self.d.child, "snapshot", payload))
         for e in wl.ledger.erasures:

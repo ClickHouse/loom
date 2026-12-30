@@ -7,7 +7,8 @@ import { useStore } from "../lib/state";
 import { render, screen } from "./rtl";
 
 /** A caller by what they hold: a grant on the namespace, or an org or platform claim with a
- *  viewer's grant on it. */
+ *  viewer's grant on it. The platform claim counts on no namespace: that caller is a viewer
+ *  there. */
 export type TestRole = "viewer" | "writer" | "admin" | "org_admin" | "platform_admin";
 
 /** The namespace the matrix grants its roles on. */
@@ -33,7 +34,8 @@ export function roleState(role: TestRole): { whoami: WhoAmI; myNamespaces: MyNam
       subject: `${role}@example.com`,
       org: "dev",
       roles: claim ? [role] : ["USER"],
-      reads_org: claim,
+      // whoami's `reads_org`: an org admin's own reach.
+      reads_org: role === "org_admin",
     },
     myNamespaces: [grant(claim ? "viewer" : role)],
   };
