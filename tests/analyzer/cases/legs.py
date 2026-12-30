@@ -636,8 +636,8 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
 
 
-# A hypothesis version the ladder reads, and the request may read (no removal), so
-# `ladder_versions` reads the kind versions' states with its second statement.
+# A hypothesis version the ladder reads, and the request may read (`readable`, no
+# removal), so `ladder_versions` reads the kind versions' states with its second statement.
 _LADDER_ROWS = rows_by_substring(
     {
         "AS aside": [
@@ -645,6 +645,7 @@ _LADDER_ROWS = rows_by_substring(
                 "namespace": NS,
                 "reach_removed": [],
                 "label_set_id": 0,
+                "readable": 1,
                 "agent": AGENT,
                 "user_id": "-",
                 "session_id": "-",
