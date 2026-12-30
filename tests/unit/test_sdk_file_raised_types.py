@@ -80,6 +80,26 @@ def test_two_raised_classes_with_the_same_handler_topic_compete() -> None:
     _check(files, _QUERY, (), links=())
 
 
+def test_a_partial_topic_match_can_compete_but_cannot_select_a_raise() -> None:
+    query = (
+        "My handler for failed connections runs when a shared record changes. "
+        "What does the update hook raise for a failed connection? "
+        "Why does my exception handler catch it?"
+    )
+    files = _FILES | {
+        _ACTION: _FILES[_ACTION].replace("ReservedKeyError", "RemoteConnectionRefusedError"),
+        _TYPES: (
+            "class RemoteConnectionRefusedError(ConnectionRefusedError): pass\n"
+            "class InvalidConnectionError(ConnectionRefusedError): pass\n"
+        ),
+    }
+    _check(files, query, (), links=())
+    files["lib/deletes.py"] = (
+        "from .errors import InvalidConnectionError\ndef forbid(): raise InvalidConnectionError\n"
+    )
+    _check(files, query, (), links=())
+
+
 def test_competing_raises_leave_the_choice_open() -> None:
     files = _FILES | {"lib/deletes.py": _FILES[_ACTION].replace("prohibit", "forbid")}
     _check(files, _QUERY, (), links=())
@@ -285,6 +305,32 @@ def test_large_and_incomplete_snapshots_skip_parsing() -> None:
 def test_a_constructor_cannot_require_more_arguments_or_replace_the_error(constructor: str) -> None:
     files = _FILES | {_TYPES: _FILES[_TYPES].replace("pass", constructor, 1)}
     _check(files, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize("suffix", ["", "()"])
+@pytest.mark.parametrize(
+    ("topic", "base"),
+    [
+        ("decode", "UnicodeDecodeError"),
+        ("encode", "UnicodeEncodeError"),
+        ("translate", "UnicodeTranslateError"),
+        ("group", "ExceptionGroup"),
+    ],
+)
+def test_inherited_builtin_constructors_can_require_arguments(
+    topic: str, base: str, suffix: str
+) -> None:
+    name = f"Payload{topic.title()}Error"
+    files = _FILES | {
+        _ACTION: f"from .errors import {name}\ndef prohibit(): raise {name}{suffix}\n",
+        _TYPES: f"class {name}({base}): pass\n",
+    }
+    query = (
+        f"My handler for {topic} errors runs when a shared record changes. "
+        f"What does the update hook raise for a payload {topic} failure? "
+        "Why does my exception handler catch it?"
+    )
+    _check(files, query, (), links=())
 
 
 def test_a_base_can_supply_its_own_default_message() -> None:

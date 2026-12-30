@@ -24,6 +24,12 @@ _Digest = Callable[[str], bytes]
 _MAX_RAISES = 32
 _MAX_CLASSES = 4
 _COMMON = _parts("error exception")
+_REQUIRES_ARGUMENTS = (
+    UnicodeDecodeError,
+    UnicodeEncodeError,
+    UnicodeTranslateError,
+    ExceptionGroup,
+)
 _RAISE = re.compile(
     r"(?:what|which)(?: (?:error|exception))? (?:does|did|can|could|will|would) "
     r"(?:[a-z-]+ ){1,5}raise(?: (?:for|on) ([a-z -]+))?",
@@ -120,7 +126,11 @@ class _Module:
             preceding = cls.lineno
             if not self.names[name]:
                 root = getattr(builtins, name, None)
-                if isinstance(root, type) and issubclass(root, Exception):
+                if (
+                    isinstance(root, type)
+                    and issubclass(root, Exception)
+                    and root not in _REQUIRES_ARGUMENTS
+                ):
                     return (*chain, name)
                 return ()
         return ()
@@ -266,8 +276,9 @@ def paths(
         else:
             words.intersection_update(_parts(raised[1]))
     wanted = set(map(digest, words))
-    matches = [site for site in facts if site.subject <= wanted]
-    if len(matches) != 1:
+    # A partial match can make another raise ambiguous.
+    matches = [site for site in facts if not site.subject.isdisjoint(wanted)]
+    if len(matches) != 1 or not matches[0].subject.issubset(wanted):
         return ()
     site = matches[0]
     selected = (site.origin, site.definition)
