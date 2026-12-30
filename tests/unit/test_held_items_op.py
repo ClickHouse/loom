@@ -508,6 +508,8 @@ async def test_a_purge_a_hold_covers_before_its_delete_keeps_every_version_and_a
         await call(**confirmed)
     assert caught.value.to_detail()["code"] == "LEGAL_HOLD"
     assert world.events("holds") == [("acme", "docs", [URI], "delete", True)] * 2
+    # A namespace source has no proof: the held row is not read again for the refusal.
+    assert len(world.events("item")) == 1
     ((decision,),) = world.events("insert")
     assert decision["state"] == "purged" and len(world.events("upsert")) == 1
     assert world.events("removal") == world.events("purge") == world.events("drop") == []
