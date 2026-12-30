@@ -1481,11 +1481,16 @@ memory authority the key's held head and the pending `record.publish` rows of th
 are rewritten first, under the key's record lock, and a record the authority holds at
 another version than the one read, or one made active while the head is a record the call
 leaves, is left for its caller to read again; a record made active on a key that holds no
-head becomes its head. `decision_sources.stamp_versions` empties the quotes that support
-only some versions (a quote naming no version supports its edge's versions, or the key's
-active record on an edge that names none) and, on an edge left with no quote or supporting
-no other version, the speaker and its person keys; an edge the stamp would not change is not
-rewritten.
+head becomes its head. In either form a value a change brings is judged as a write's, and
+one the stored record already holds that its field refuses is carried, not refused: a field
+row that holds it is written again as stored, and with no field row the value is written
+`absent` and null in the record's JSON, so one such value never leaves a key's records
+unwritten. The JSON a record write or a rewrite stores holds an infinity or a NaN as its
+text, which keeps it text ClickHouse's JSON functions read.
+`decision_sources.stamp_versions` empties the quotes that support only some versions (a
+quote naming no version supports its edge's versions, or the key's active record on an edge
+that names none) and, on an edge left with no quote or supporting no other version, the
+speaker and its person keys; an edge the stamp would not change is not rewritten.
 
 A writer settles a key's pending proposal with `decision.review`
 (`server/memory/app/decision_review.py`), under the decision's review lease, and only
