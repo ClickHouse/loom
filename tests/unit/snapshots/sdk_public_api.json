@@ -2726,6 +2726,10 @@
             "alias_remove": [
               "body",
               "options"
+            ],
+            "remove": [
+              "body",
+              "options"
             ]
           }
         },

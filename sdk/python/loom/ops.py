@@ -597,6 +597,7 @@ OpName = Literal[
     "person.alias_add",
     "person.alias_confirm",
     "person.alias_remove",
+    "person.remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -1248,6 +1249,7 @@ OP_NAMES: tuple[str, ...] = (
     "person.alias_add",
     "person.alias_confirm",
     "person.alias_remove",
+    "person.remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -7651,6 +7653,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         False,
+        replays=False,
     ),
     "org.owner.set": OpSpec(
         "org.owner.set",
@@ -7663,6 +7666,7 @@ OPS: dict[str, OpSpec] = {
         400,
         True,
         False,
+        replays=False,
     ),
     "org.plan_ontology": OpSpec(
         "org.plan_ontology",
@@ -7895,6 +7899,19 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+    ),
+    "person.remove": OpSpec(
+        "person.remove",
+        "PersonRemoveInput",
+        "PersonRemoveBody",
+        "PersonRemoveOutput",
+        False,
+        "org_admin",
+        "experimental",
+        5000,
+        True,
+        False,
+        replays=False,
     ),
     "policy.check": OpSpec(
         "policy.check",
@@ -11678,7 +11695,9 @@ class AuditListBody(TypedDict, total=False):
 class AuditListOutput(TypedDict, total=False):
     rows: Required[list["AuditListRow"]]
     next_cursor: NotRequired[Optional[str]]
+    document_hmacs: NotRequired[Optional[list[str]]]
     document_sha256s: NotRequired[Optional[list[str]]]
+    document_sha256_of: NotRequired[Optional[dict[str, str]]]
 
 
 class AuditListRow(TypedDict, total=False):
@@ -11705,6 +11724,7 @@ class AuditMirrorPurgesInput(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
+    document: NotRequired[Optional[str]]
 
 
 class AuditMirrorPurgesBody(TypedDict, total=False):
@@ -11719,6 +11739,7 @@ class AuditMirrorPurgesBody(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
+    document: NotRequired[Optional[str]]
 
 
 class AuditReadsInput(TypedDict, total=False):
@@ -48784,6 +48805,40 @@ class PersonAliasRemoveBody(TypedDict, total=False):
 
 class PersonAliasRemoveOutput(TypedDict, total=False):
     removed: Required[bool]
+
+
+class PersonRemoveInput(TypedDict, total=False):
+    "Remove a person from the org: their org admin row, tokens, sign-in sessions, the"
+
+    org: Required[str]
+    subject: Required[str]
+    erase_rows: NotRequired[bool]
+    dry_run: NotRequired[bool]
+
+
+class PersonRemoveBody(TypedDict, total=False):
+    "Remove a person from the org: their org admin row, tokens, sign-in sessions, the"
+
+    org: NotRequired[str]
+    subject: Required[str]
+    erase_rows: NotRequired[bool]
+    dry_run: NotRequired[bool]
+
+
+class PersonRemoveOutput(TypedDict, total=False):
+    org: Required[str]
+    subject: Required[str]
+    org_admin_revoked: Required[bool]
+    subjects: Required[list[str]]
+    sessions: Required[int]
+    tokens: Required[int]
+    grants_revoked: Required[int]
+    released: Required[list[str]]
+    erased_namespaces: Required[list[str]]
+    shared_owned: Required[list[str]]
+    erasure_ids: Required[list[str]]
+    memories_written_left: NotRequired[Optional[list["MemoriesWrittenLeft"]]]
+    memories_written_left_truncated: NotRequired[bool]
 
 
 class PolicyCheckInput(TypedDict, total=False):

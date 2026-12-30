@@ -89,10 +89,12 @@ def current_semi_join(
 ) -> str:
     """`is_current` as a term of a statement over the documents: those of `org`'s
     `namespaces` whose current record also holds `where` (a predicate over the record's
-    columns, its values already in `params`). It binds the org and namespaces it reads, so
-    it needs no parameter of the statement it is nested in. Matching the text's hash keeps
-    a document after a metadata-only write, which moves its version but leaves its hash; a
-    document stored without a hash matches by version."""
+    columns, its values already in `params`). `namespaces` is every name the statement
+    reads documents under, a readable shadow included (`label_scope.read_names`): a
+    labelled document's record is stored under the shadow. It binds the org and namespaces
+    it reads, so it needs no parameter of the statement it is nested in. Matching the
+    text's hash keeps a document after a metadata-only write, which moves its version but
+    leaves its hash; a document stored without a hash matches by version."""
     params["parsed_org"], params["parsed_ns"] = org, list(namespaces)
     records = (
         f"FROM {TABLE} FINAL WHERE org = {{parsed_org:String}}"
@@ -460,15 +462,34 @@ async def repos_of_namespaces(
     limit: int = REPOS_OF_NAMESPACES_MAX,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The repositories (ids) the live records of `namespaces` are scoped to, readable or
-    not: the first `limit` by id, so a cut list is the same at every read."""
+    """The repositories (ids) the live records of `namespaces` are scoped to, whether or
+    not the caller reads the repository: the first `limit` by id, so a cut list is the
+    same at every read. A record holds no label column and is stored under the name its
+    document is, a labelled one's under the target's shadow, so the records are read
+    under every name the request's label scope reads (`label_scope.key_sql`) and, for a
+    scope that leaves rows out, only those of the documents its condition admits: no
+    repository, nor the cut, depends on a document the caller cannot read. That read of
+    the documents is bounded by the addresses of the records scoped to a repository."""
     if not namespaces:
         return []
+    scope = await label_scope.scope(org, namespaces)
+    params: dict[str, Any] = {"org": org, "limit": int(limit)}
+    scoped = (
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
+        " AND tombstoned_at IS NULL AND notEmpty(repo_ids)"
+    )
+    admitted = ""
+    if not scope.plain:
+        admits = label_scope.namespaces_sql(scope, params, prefix="rd")
+        admitted = (
+            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+            f" FINAL WHERE org = {{org:String}} AND {admits} AND (namespace, source_uri) IN"
+            f" (SELECT namespace, source_uri {scoped}))"
+        )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
-        " AND tombstoned_at IS NULL ORDER BY repo_id LIMIT {limit:UInt32}",
-        {"org": org, "ns": list(namespaces), "limit": int(limit)},
+        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{admitted}"
+        " ORDER BY repo_id LIMIT {limit:UInt32}",
+        params,
     )
     return [str(r["repo_id"]) for r in rows if r["repo_id"]]
 

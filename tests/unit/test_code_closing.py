@@ -20,6 +20,7 @@ from server.clients.github import GitHubError
 from server.code.app import closing
 from server.code.domain import pr_links
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
+from server.core import naming, request_work
 from server.core.hashing import sha256_text
 from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.app.item_links_read import (
@@ -38,6 +39,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.observability import degradations
 from server.operations.base import Role
 from server.workers import pass_context
+from tests.fixtures.links.link_world import LinkWorld
 from tests.unit.code_closing_fakes import CFG, NS, ORG, REPO, World, issue, ledger_row, totals
 from tests.unit.code_closing_fakes import world as world  # the fixture
 from tests.unit.test_item_links_write import REMOVAL, Store, deleted, doc, labelled, stored
@@ -643,7 +645,7 @@ def ends(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         org: str, ns: str, at: Sequence[str], direction: str, scopes: closing.LinkScopes
     ) -> dict[str, Any]:
         seen["readable"].append((list(at), direction))
-        return {a: seen["theirs"][a] for a in at if a in seen["theirs"]}
+        return {a: [(e, ()) for e in seen["theirs"][a]] for a in at if a in seen["theirs"]}
 
     monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
     monkeypatch.setattr(closing, "_readable", readable)
@@ -853,11 +855,14 @@ async def test_the_audit_index_serves_a_sources_extractor_as_a_lead_and_the_own_
         # the stored rule: an extractor's row is a lead unless the scope lists its version
         strong = {pair[1] for pair in getattr(scope.downgraded, "pairs", ()) if pair[0] == NS}
         served = [
-            SimpleNamespace(other_address=pr_links.change_address(REPO, n))
+            SimpleNamespace(other_address=pr_links.change_address(REPO, n), owners=())
             for asserter, n in stored.items()
             if not asserter.startswith("extractor:") or asserter in strong
         ]
-        return {s: SimpleNamespace(links=served if s.address == issue(12) else []) for s in seeds}
+        return {
+            s: SimpleNamespace(links=served if s.address == issue(12) else [], owner_rows={})
+            for s in seeds
+        }
 
     async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
         assert "scope" not in kw and kw["authority"] is Authority.STRONG
@@ -884,3 +889,41 @@ async def test_the_audit_index_serves_a_sources_extractor_as_a_lead_and_the_own_
         assert pairs == (("fixes", "in"),)
         assert terms == authority_terms(scope, "strong")
         assert "startsWith(asserter, 'extractor:')" in terms.where
+
+
+async def test_a_closure_notes_the_rows_of_the_source_links_that_add_to_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a closure a labelled document's link adds a change to notes no row on the
+    run's record of the caller's reads: the caller is served change 9 from that document,
+    and a write drawn from the answer carries no label. A labelled document's link to the
+    change the code plane's own link already names adds nothing and is noted nowhere."""
+    shadow = naming.shadow_of("pub")
+    adds, repeats = 7, 8  # the label sets of the two documents, both readable
+    source = LinkWorld(shadows={shadow: (adds, repeats)})
+    source.doc("docs/x.md", ns=shadow, label_set_id=adds)
+    source.doc("docs/y.md", ns=shadow, label_set_id=repeats)
+    for owner, n in (("docs/x.md", 9), ("docs/y.md", 7)):
+        source.link(owner, pr_links.change_address(REPO, n), issue(12), ns=shadow, relation="fixes")
+    source.install(monkeypatch)
+
+    async def gate(migration: int) -> bool:
+        return True
+
+    async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
+        return {a: [_end(pr_links.change_address(REPO, 7))] if a == issue(12) else [] for a in at}
+
+    monkeypatch.setattr(closing, "fleet_at_cached", gate)
+    monkeypatch.setattr(closing, "load_relations", source.load_relations)
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
+    monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
+    set_current_auth(_reader())
+    try:
+        with request_work.collect_served() as served:
+            got = await closing.closing_changes(ORG, NS, [12])
+    finally:
+        set_current_auth(None)
+    assert got == {12: [7, 9]}
+    assert served.label_sets == {(shadow, adds)}

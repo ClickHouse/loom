@@ -617,6 +617,34 @@ async def names_by_id(
     return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
 
 
+async def registered_source_ids(
+    org: str, namespace: str, kind: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The id of each source the registry holds for the namespace, active or retired and
+    whatever its access now: of `kind`, no worker source among them, or of every kind when
+    `kind` is '', sorted, `limit` at most. A native source's copy in a mirror is stored at
+    its item's address followed by its source's id (`mirror_uri`); a worker's is stored at
+    an address the server builds (`assigned_source.copy_uri`), never at a link's. On
+    ClickHouse every version row is read, not FINAL's latest alone, so the earlier
+    registration of a name added again counts until a merge folds it; under Postgres one
+    row a name holds the newest; and a registration an owner's erasure deleted is in
+    neither. One statement on the registry's sorting-key prefix (org, namespace)."""
+    if pg.enabled():
+        return await pg_sources.registered_source_ids(org, namespace, kind, limit=limit)
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": limit}
+    of_kind = ""
+    if kind:
+        of_kind = f" AND {MERGED_KIND} = {{kind:String}} AND NOT {WORKER_HISTORY}"
+        params["kind"] = kind
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT toString(source_id) AS source_id FROM {TABLE} "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{of_kind} "
+        "ORDER BY source_id LIMIT {lim:UInt32}",
+        params=params,
+    )
+    return [str(r["source_id"]) for r in rows]
+
+
 async def reads_as_rows(
     org: str,
     labels: Sequence[str],

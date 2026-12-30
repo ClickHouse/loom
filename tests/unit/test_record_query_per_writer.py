@@ -21,7 +21,8 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg
+from server.core import ch as ch_module
+from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.past_time import record_bound_ns, resolve_instants
 from server.memory.api.models_records import (
@@ -151,9 +152,10 @@ async def test_another_writers_hidden_record_never_hides_the_key_at_a_world_time
 async def test_a_writers_hidden_newest_record_drops_its_line_and_brings_back_none(
     kept: tuple[KeptCH, list[LabelScope]],
 ) -> None:
-    """agent-b writes a requirement the reader may read, open until a far world time; its
-    memory row then takes the removal, and its next record of the key, stated to start at
-    a later world time, carries it and supersedes the first, whose end it keeps. About a
+    """agent-a writes the key's requirement, and agent-b one the reader may read, both
+    stated to start in the past, agent-b's open until a far world time; agent-b's memory
+    row then takes the removal, and its next record of the key, stated to start at a later
+    world time, carries it and supersedes the first, whose end it keeps. About a
     world time between that start and the first record's end, the hidden record ends
     agent-b's line for the reader who lacks the removal, who is served agent-a's record
     alone; before that start agent-b's first record applied and is served too. Fails when
@@ -162,8 +164,10 @@ async def test_a_writers_hidden_newest_record_drops_its_line_and_brings_back_non
     as well when the key's record is chosen across writers first."""
     store, reader = kept
     await store.insert("loom.memory", [_writer_row("agent-a", 1), _writer_row("agent-b", 1)])
-    first = await _write("agent-a", "one")
-    second = await _write("agent-b", "two", valid_to=datetime(2099, 1, 1))
+    first = await _write("agent-a", "one", valid_at=datetime(2020, 1, 1))
+    second = await _write(
+        "agent-b", "two", valid_at=datetime(2020, 1, 1), valid_to=datetime(2099, 1, 1)
+    )
     await store.insert("loom.memory", [_writer_row("agent-b", 2, (REMOVAL,))])
     newest = await _write("agent-b", "three", valid_at=datetime(2050, 1, 1))
     between, before = datetime(2060, 1, 1), datetime(2040, 1, 1)
@@ -255,13 +259,27 @@ def _setup(
     ]
 
 
+class _Noted(RecordedCH):
+    """A `RecordedCH` that notes, for each statement, the `log_comment` it is sent with and
+    whether its work counts in the request's (`request_work.current`)."""
+
+    def __init__(self, *setup: str) -> None:
+        super().__init__(*setup)
+        self.noted: list[tuple[str, str, bool]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        comment = str(ch_module.query_settings().get("log_comment", ""))
+        self.noted.append((sql, comment, request_work.current() is not None))
+        return await super().query_all(sql, params, **kw)
+
+
 async def _query_at(
-    monkeypatch: pytest.MonkeyPatch, setup: list[str], **asked: datetime
+    monkeypatch: pytest.MonkeyPatch, setup: list[str] | RecordedCH, **asked: datetime
 ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
     """The reader's memory.record.query at `asked` (`as_of` or `known_as_of`), every
-    statement run on clickhouse-local: the answer and the statements with their
-    parameters."""
-    ch = RecordedCH(*setup)
+    statement run on clickhouse-local, over the tables `setup` builds or by `setup` itself
+    when it is a client: the answer and the statements with their parameters."""
+    ch = setup if isinstance(setup, RecordedCH) else RecordedCH(*setup)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return replace(LACKING, targets=targets)
@@ -355,3 +373,119 @@ async def test_the_history_start_is_read_under_the_label_condition() -> None:
         (plain, _, _), (lacking, _, _) = ch.answers
         assert "FINAL" not in plain and "loom.memory " not in plain
         assert "FINAL" in lacking and "loom.memory FINAL" in lacking
+
+
+async def test_the_history_start_runs_as_private_work_named_for_its_op(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The history start reads past the versions of records the reader may not read, so
+    its statement runs as private work: it counts in none of the request's work
+    (`Server-Timing`), and its `log_comment` is the op alone, with no request id
+    (`ch.op_named`). The content statement before it counts and carries the request's
+    tag. Fails when the history start runs as the request's own work."""
+    noted = _Noted(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
+    request_work.begin()
+    try:
+        with ch_module.query_tag("memory.record.query req-1"):
+            await _query_at(monkeypatch, noted, known_as_of=datetime(2026, 1, 1, 12, tzinfo=UTC))
+    finally:
+        request_work._current.set(None)
+    content, *_, start = noted.noted
+    assert "AS oldest" in start[0] and "AS oldest" not in content[0]
+    assert content[1:] == ("memory.record.query req-1", True)
+    assert start[1:] == ("memory.record.query", False)
+
+
+# A second removal, of another namespace's label, that a writer's row can carry beside
+# `REMOVAL`.
+OTHER = "ops#1:default_label"
+
+
+async def test_the_history_start_judges_a_writers_row_by_every_removal_it_carries() -> None:
+    """agent-a's memory row carries `REMOVAL` and `OTHER`, its record neither. A reader who
+    holds `REMOVAL` but lacks `OTHER` may not read agent-a's record, so the history starts
+    at agent-b's; one who holds both starts it at agent-a's."""
+    setup = _setup({_A: (), _B: ()}, {"agent-a": (REMOVAL, OTHER)})
+    lacks_other = LabelScope(targets=(NS,), unheld={NS: (OTHER,)})
+    holds_both = LabelScope(targets=(NS,), unheld={NS: ("x#9:default_label",)})
+    ch = RecordedCH(*setup)
+    assert await record_query.record_history_start(ORG, NS, lacks_other, ch=ch) == _STAMPS[1]
+    assert await record_query.record_history_start(ORG, NS, holds_both, ch=ch) == _STAMPS[0]
+
+
+async def test_the_history_start_judges_a_writers_row_while_the_removals_are_unread() -> None:
+    """While the request's removal summary is unread, a row is read only when it carries
+    no removal or only removals the request holds (`allowed`). agent-a's memory row
+    carries `REMOVAL`, its record none: a request that holds `REMOVAL`'s holder starts the
+    history at agent-a's record, one that holds another's at agent-b's. Fails when the
+    writer rows' term is left out under the unread form."""
+    ch = RecordedCH(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
+    holds = LabelScope(targets=(NS,), summary_unread=True, allowed=frozenset({"hr#3"}))
+    other = LabelScope(targets=(NS,), summary_unread=True, allowed=frozenset({"ops#1"}))
+    assert await record_query.record_history_start(ORG, NS, holds, ch=ch) == _STAMPS[0]
+    assert await record_query.record_history_start(ORG, NS, other, ch=ch) == _STAMPS[1]
+    assert "arrayAll" in ch.answers[-1][0] and "loom.memory FINAL" in ch.answers[-1][0]
+
+
+async def test_the_history_start_reads_the_writers_rows_of_its_namespace_alone() -> None:
+    """The writers' memory rows are read in the request's namespace alone (its names, at
+    `/*key*/`), so a reader of one namespace never reads the org's other memory rows under
+    `FINAL`, and the writers' set goes to the primary index only up to
+    `_WRITER_INDEX_MAX_KEYS` writers. Fails when the read filters `loom.memory` by the org
+    and the writers' set alone, or keeps every set from the index."""
+    ch = RecordedCH(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
+    assert await record_query.record_history_start(ORG, NS, LACKING, ch=ch) == _STAMPS[1]
+    sql, params, _ = ch.answers[-1]
+    writers_read = sql.split("FROM loom.memory FINAL", 1)[1].split(" IN (", 1)[0]
+    assert "namespace IN {lk_n:Array(String)}" in writers_read and params["lk_n"] == [NS]
+    assert sql.endswith("use_index_for_in_with_subqueries_max_values = 1000")
+
+
+async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority ClickHouse's copy of a writer's memory row trails its
+    commit, so a reader who lacks a removal waits at the namespace's delivery barrier for
+    memory rows before the history start statement; a barrier that refuses (past the wait,
+    or under a parked delivery) answers 503 PROJECTION_BEHIND with no statement sent. A
+    reader who lacks none waits at no barrier. Fails when the statement is sent without
+    the wait: a writer's row whose removal is not published yet leaves its record
+    counted."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    events: list[str] = []
+
+    class _Logged(RecordedCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+            events.append("statement")
+            return await super().query_all(sql, params, **kw)
+
+    ch = _Logged(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
+    behind = False
+
+    async def admit(org: str, namespaces: list[str], **_: Any) -> bool:
+        events.append(f"barrier {org} {namespaces}")
+        if behind:
+            raise ProjectionBehindError("a memory row is not in ClickHouse yet")
+        return False
+
+    async def start(label: LabelScope) -> int:
+        fence = past_time.Fence()
+        held = await past_time_records._history_start(ORG, NS, label, _STAMPS[0], fence, held=False)
+        return held.oldest
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", admit)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(settings, "past_time_retained_from", True)
+    assert await start(LACKING) == _STAMPS[1]
+    assert events == [f"barrier {ORG} {[NS]}", "statement"]
+    events.clear()
+    assert await start(PLAIN) == _STAMPS[0]
+    assert events == ["statement"]
+    events.clear()
+    behind = True
+    with pytest.raises(ProjectionBehindError):
+        await start(LACKING)
+    assert events == [f"barrier {ORG} {[NS]}"]

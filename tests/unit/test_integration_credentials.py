@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,7 +50,7 @@ def check_token():
     else:
         claims = jwt.decode(token, options={"verify_signature": False})
         assert claims["exp"] > clock["now"]
-        assert claims["org"] == "*"
+        assert claims["org"] == "test-org"
         assert claims["roles"] == ["writer"]
 
 def test_first():
@@ -119,7 +120,7 @@ def test_client_signer_restores_exact_snapshot_on_every_exit(monkeypatch, provid
     with pytest.raises(BackendUnavailableError, match="stale"):
         keyring.signing_key()
 
-    lifecycle = _seed_test_api_key.__wrapped__(None)
+    lifecycle = _seed_test_api_key.__wrapped__(None, SimpleNamespace(module=None))
     next(lifecycle)
     assert keyring._view is not stale
     token = os.environ["LOOM_API_KEY"]
@@ -127,7 +128,7 @@ def test_client_signer_restores_exact_snapshot_on_every_exit(monkeypatch, provid
         assert token == "caller-token"
     else:
         assert jwt.get_unverified_header(token)["kid"] == "default"
-        assert jwt.decode(token, options={"verify_signature": False})["org"] == "*"
+        assert jwt.decode(token, options={"verify_signature": False})["org"] == "test-org"
     # A handler can replace its own snapshot; teardown still restores the original.
     keyring._view = dataclasses.replace(keyring._view, read_at=time.monotonic())
     if body_fails:

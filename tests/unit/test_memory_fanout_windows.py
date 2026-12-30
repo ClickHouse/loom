@@ -75,6 +75,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
         all_hits=[],
         query_shape="simple",
         endpoint="",
+        reports_vector_legs=True,
         stated_value_update=True,
         namespace_order="directory",
         entity_boost_by_key={},

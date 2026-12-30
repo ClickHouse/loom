@@ -316,6 +316,12 @@ EXEMPT: dict[str, str] = {
 
 PG_EXEMPT: dict[str, str] = {
     "loom.governance_outbox": _GOVERNANCE_OUTBOX,
+    "loom.permission_feeds": (
+        "a mirrored source's permission feed (a cursor and times, no content): each row names "
+        "the registry source id it was written for and every read passes the id of the source "
+        "it holds, so a later owner of the name reads none of an earlier source's row, and the "
+        "erasure of a content namespace deletes them"
+    ),
     "loom.cursors": (
         "a document source's sync state (stamps, statuses, counters, upstream ids) and the "
         "boot copy's record under org ''; each row names the registry source id it was "

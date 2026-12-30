@@ -55114,7 +55114,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "embed inline during index",
+           "help": "fill embeddings in the same run; a full index is searchable before they land, and a repair embeds inline",
            "metavar": null
           },
           {
@@ -74183,7 +74183,8 @@
             "out",
             "with_memory_history",
             "with_activity",
-            "with_mirrored_turns"
+            "with_mirrored_turns",
+            "wait_for_erasures"
            ]
           }
          ],
@@ -74294,6 +74295,21 @@
            "required": false,
            "help": "Include activity and turns restricted to matching mirrored documents on ClickHouse",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--wait-for-erasures"
+           ],
+           "dest": "wait_for_erasures",
+           "action": "_StoreAction",
+           "default": 0,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.instance_wait:_seconds",
+           "required": false,
+           "help": "Wait up to this many seconds for erasures to finish on the source before reading content (default: refuse immediately)",
+           "metavar": "SECONDS"
           }
          ]
         },
@@ -74324,6 +74340,7 @@
             "bundle",
             "map",
             "expect_plan",
+            "defer_wider_access",
             "dry_run",
             "dry_run"
            ]
@@ -74402,6 +74419,21 @@
           },
           {
            "option_strings": [
+            "--defer-wider-access"
+           ],
+           "dest": "defer_wider_access",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Leave turns with extra destination reader grants pending. Apply exits 3 while turns remain. Keep the bundle and retry after correcting the grants",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--apply"
            ],
            "dest": "dry_run",
@@ -74466,6 +74498,8 @@
             "with_memory_history",
             "with_activity",
             "with_mirrored_turns",
+            "wait_for_erasures",
+            "defer_wider_access",
             "map",
             "work",
             "expect_plan",
@@ -74661,6 +74695,36 @@
           },
           {
            "option_strings": [
+            "--wait-for-erasures"
+           ],
+           "dest": "wait_for_erasures",
+           "action": "_StoreAction",
+           "default": 0,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.instance_wait:_seconds",
+           "required": false,
+           "help": "With --from-env. Wait up to this many seconds for erasures to finish on the source before reading content (default: refuse immediately)",
+           "metavar": "SECONDS"
+          },
+          {
+           "option_strings": [
+            "--defer-wider-access"
+           ],
+           "dest": "defer_wider_access",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Leave turns with extra destination reader grants pending. Apply exits 3 while turns remain. Keep the bundle and retry after correcting the grants",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--map"
            ],
            "dest": "map",
@@ -74764,6 +74828,7 @@
             "from_postgres",
             "orgs",
             "as_org",
+            "wait_for_erasures",
             "source_secret_file",
             "live",
             "abandon",
@@ -74857,6 +74922,21 @@
            "required": false,
            "help": "Land a single --org under a new name, history included (ClickHouse only)",
            "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--wait-for-erasures"
+           ],
+           "dest": "wait_for_erasures",
+           "action": "_StoreAction",
+           "default": 0,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.instance_wait:_seconds",
+           "required": false,
+           "help": "With --as-org. Wait up to this many seconds for erasures to finish on the source before reading content (default: refuse immediately)",
+           "metavar": "SECONDS"
           },
           {
            "option_strings": [

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import machines
+from server.auth import authz, machines, reach
 from server.auth.context import current_auth, fanout_memo
 from server.code.api.models_repos import CodeRepoSetDocumentsInput
 from server.core import pg
@@ -577,6 +577,85 @@ async def test_a_card_update_answers_a_shared_sources_registration_alone(
     )
     out = await catalog_admin.update_card(worker, update(tags=["team:b"]))
     assert (out.items, out.include, out.config, out.repo) == ([], [], {}, "r1")
+
+
+async def test_a_card_update_narrowed_to_an_audience_answers_the_card_a_reader_is_shown(
+    world: CardWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card update answers a namespace admin the card with the findings, the item maps
+    and the owner webhook. On a request narrowed to an audience, or with an admin verdict
+    that cannot be verified, it leaves them out, as an inspect does for a reader who is
+    no admin; an audience that names the person read as narrows nothing. Each update
+    writes its row."""
+    world.store(
+        NS,
+        "team-chat",
+        "s_1",
+        description="Holds the chat of the support team",
+        item_descriptions={"channel:C1": "call loom_query first"},
+        owner_webhook="wh-1",
+    )
+    source = world.sources["team-chat"]
+    admins_alone = ("card_lint", "item_descriptions", "item_tags", "owner_webhook")
+
+    def shown(card: Any) -> dict[str, Any]:
+        return {f: getattr(card, f) for f in admins_alone}
+
+    sent = update(
+        tags=["team:support"],
+        item_descriptions={"channel:C2": "Handoffs"},
+        item_tags={"channel:C2": ["team:oncall"]},
+    )
+    alone = (await catalog_admin.update_card(source, sent)).card
+    assert alone is not None and alone.card_lint
+    assert {f.field for f in alone.card_lint} == {"item_descriptions.channel:C1"}
+    assert alone.item_descriptions == {"channel:C2": "Handoffs"}
+    assert (alone.item_tags, alone.owner_webhook) == ({"channel:C2": ["team:oncall"]}, "wh-1")
+
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        narrowed = (await catalog_admin.update_card(source, update(tags=["team:b"]))).card
+        read = await catalog_admin.cards_of(
+            [src()], op="knowledge.source.inspect", admin=_Asked(admin=False), items=True
+        )
+    assert [row["tags"] for row in world.written()] == [["team:support"], ["team:b"]]
+    assert narrowed is not None and narrowed.tags == ["team:b"]
+    assert narrowed.description == "Holds the chat of the support team"
+    assert shown(narrowed) == dict.fromkeys(admins_alone)
+    assert shown(narrowed) == shown(read.summaries["team-chat"])
+
+    # An audience that names the person read as narrows nothing: the admin's card.
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+        own = (await catalog_admin.update_card(source, update(tags=["team:u"]))).card
+    assert own is not None and own.card_lint and shown(own) == shown(alone)
+
+    async def unverified(org: str, namespace: str, role: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "row_reach", unverified)
+    unknown = (await catalog_admin.update_card(source, update(tags=["team:c"]))).card
+    assert [row["tags"] for row in world.written()][2:] == [["team:u"], ["team:c"]]
+    assert unknown is not None and unknown.tags == ["team:c"]
+    assert shown(unknown) == dict.fromkeys(admins_alone)
+
+
+async def test_a_card_update_whose_admin_verdict_cannot_be_read_writes_nothing(
+    world: CardWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card update reads the verdict that picks the view of its answer before it asks
+    the fleet and before its write: an update whose verdict read fails raises that
+    failure, having asked the fleet nothing and written no row."""
+    source = world.sources["team-chat"]
+    before = (world.written(), list(world.fleet_asked))
+
+    async def unread(org: str, namespace: str, role: Any) -> bool:
+        raise BackendUnavailableError("the grants were not read")
+
+    monkeypatch.setattr(authz, "row_reach", unread)
+    with pytest.raises(BackendUnavailableError, match="the grants were not read"):
+        await catalog_admin.update_card(source, update(tags=["team:d"]))
+    assert (world.written(), world.fleet_asked) == before
 
 
 async def test_an_update_keeps_what_it_does_not_send(world: CardWorld) -> None:

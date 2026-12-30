@@ -854,10 +854,17 @@ async def test_a_derived_document_is_not_listed_where_a_class_of_its_namespace_i
     """Fails when a preview lists a derived document, whose summary is its title and the
     start of its text, or records the blocks' derived rows, for a request a field class
     of the document's namespace is hidden from (each request with another party); when
-    it refuses the admin alone; or when the refusal names a party of the request."""
+    it refuses the admin alone; when the refusal names a party of the request; or when
+    it names the namespace of a derived document the caller does not administer, which
+    declares the class too and is not listed."""
     fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    fake.page("doc://made-up/one", f"Summary: {SAID}", PLANNING, ns="restricted")
     parties_world(
-        monkeypatch, [Declaration(WIKI, "customer", "customer_id", "facet:plans/customer")]
+        monkeypatch,
+        [
+            Declaration(ns, "customer", "customer_id", "facet:plans/customer")
+            for ns in ("restricted", WIKI)
+        ],
     )
 
     async def answer() -> tuple[SpeakerPreviewNamespace, _Record]:
@@ -878,7 +885,7 @@ async def test_a_derived_document_is_not_listed_where_a_class_of_its_namespace_i
     with acting_as(alone):
         block, _record = await answer()
     assert [(r.namespace, r.summary) for r in block.derived_rows] == [(WIKI, "Notes")]
-    assert recorded == [1]
+    assert recorded == [2]
 
     requests = await requests_with_another_party(
         monkeypatch, "erasure.speaker_preview", org=ORG, namespace=WIKI
@@ -891,8 +898,9 @@ async def test_a_derived_document_is_not_listed_where_a_class_of_its_namespace_i
         assert refused.value.extra == {"reason": "field_class_not_granted"}
         message = refused.value.message
         assert "erasure.speaker_preview" in message and "'customer_id'" in message
+        assert f"namespace '{WIKI}'" in message and "'restricted'" not in message
         assert not any(word in message for word in ("helper", "group:g", "u1", "gateway"))
-    assert recorded == [1, 0, 0, 0, 0, 0]
+    assert recorded == [2, 0, 0, 0, 0, 0]
 
 
 def test_the_preview_hash_covers_no_mirror_line_figure() -> None:

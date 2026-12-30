@@ -20,7 +20,8 @@ from tests.integration._resources import past_rate_limit
 from tests.integration.test_sdk_example_knowledge_factory import OWN, TEAM, Setup, read
 from tests.knowledge_factory_example import EXAMPLE, comparable, load_example
 
-pytestmark = pytest.mark.slow
+# The command runs in a process of its own, whose requests declare no session protection.
+pytestmark = [pytest.mark.slow, pytest.mark.undeclared]
 
 MODULE = "knowledge_factory_agent.py"
 # The stand-in as an operator names it: this interpreter, the module and its one flag.

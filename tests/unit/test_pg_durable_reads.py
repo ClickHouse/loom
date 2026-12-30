@@ -105,6 +105,8 @@ _CALLERS = {
     "read decides which job to take, and a run's read under its token decides a save, "
     "which commits",
     "server/knowledge/app/grep.py": "filters what a knowledge.grep page serves; sends nothing",
+    "server/knowledge/app/content_sync.py": "the age of an org's oldest open extraction job "
+    "decides whether a sync turn of its sources pauses; sends nothing",
     "server/knowledge/app/covering.py": "drops documents deleted at the head from what a "
     "knowledge.covering page serves; sends nothing",
     "server/knowledge/app/inspect.py": "a report to the caller; sends nothing",
@@ -192,8 +194,8 @@ _CALLERS = {
     "server/memory/app/search/overlay.py": "documents a search scores in a ClickHouse read; "
     "stores nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; "
-    "`admit_review_rows` only holds memory.proposals and memory.dedup_list until ClickHouse "
-    "has the queue's rows and refuses them while a delivery is parked; sends nothing",
+    "`admit_review_rows` only holds a read until ClickHouse has the namespaces' memory rows, "
+    "and refuses it while a delivery is parked; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
