@@ -103,7 +103,7 @@ async def _stream(batches: Iterable[Batch]) -> AsyncIterator[Batch]:
         yield b
 
 
-# -- the replay -----------------------------------------------------------------------------
+# -- step 3: one namespace back -------------------------------------------------------------
 
 
 async def test_every_buckets_batches_go_in_by_when_they_were_logged() -> None:
@@ -437,7 +437,7 @@ async def test_the_live_document_count_is_moved_to_an_exact_read_of_the_heads(
     assert len(inserted) == 1
 
 
-# -- the leases ---------------------------------------------------------------------------
+# -- step 1: the leases and the state check -----------------------------------------------
 
 
 async def test_the_leases_of_buckets_a_change_of_count_added_are_taken_too(
@@ -487,7 +487,7 @@ def test_a_refused_namespace_whose_name_cannot_be_listed_is_named_by_its_ids() -
     )
 
 
-# -- a whole shard's target ---------------------------------------------------------------
+# -- a whole shard ------------------------------------------------------------------------
 
 LOST = Shard(5, "pooled", "", "old", "shard_5", "closed", 1 << 40)
 
@@ -1065,7 +1065,7 @@ async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
     assert found.ended == {8: AT, 3: AT + SECOND}
 
 
-# -- a restore's status ---------------------------------------------------------------------
+# -- a restore's status and the postings' presence read -------------------------------------
 
 
 class _Admin:
