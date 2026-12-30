@@ -29534,6 +29534,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1136. **A startup pack's count of the caller's ended session and branch rows holds the
+      request's store figures back where its scan can take a row the caller is not
+      served** (no migration, no setting, no stored form, no wire field;
+      `request_work.withhold_store_parts_under`). Under either memory authority, N holds
+      back the statement count, rows and bytes read of a `context.pack` whose
+      `scoped_ended_since` count reads the caller's own rows (`scope_ended.own_scoped_rows`)
+      under a scope whose condition reads a label column, and, in an org that may hold a
+      labelled row, under the plain filter of its target, whose merged granule holds the
+      derived shadow's first rows beside the target's last. Its `Server-Timing` carries no
+      `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
+      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while both builds serve,
+      the figures N-1 reports for such a pack still grow with a row of the namespace that
+      the caller is not served. Both builds answer the same body and write the same rows. A
+      rollback needs no step. `tests/unit/test_unkeyed_scan_store_figures.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

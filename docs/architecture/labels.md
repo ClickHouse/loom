@@ -1108,7 +1108,11 @@ version of the whole shadow its counts are kept under (`query._shadow_version`, 
 on its own), for the ended sessions and branches that `applies: "ended"` reads first
 (`scope_ended.scoped_lines`), and for a list by score with its total and left-out count.
 The counts decide in `live_tally`, `identity_tally`, `live_row_count`,
-`live_row_counts_by_writer` and `set_row_counts`, the kept count's. Every vector leg of a
+`live_row_counts_by_writer` and `set_row_counts`, the kept count's. A startup `context.pack`
+decides for its count of the caller's session and branch rows that ended
+(`scope_ended.own_scoped_rows`): it selects them by their writer, which is no part of the
+sort key, so it reads every row at the names, as `scoped_lines` does, in ClickHouse under
+either memory authority. Every vector leg of a
 search, the main one of each namespace, a sub-query's, a set phrase's and the reads of
 other namespaces, loads its scope through `retrieval.label.labelled`, which decides for
 each statement of the leg: the fact, chunk, lexical, record and recency reads and the
@@ -1130,8 +1134,10 @@ entity names of the type (`type_check.settle`, and `widen` for the namespaces re
 the search). Each holds the figures back where the org may hold a labelled row
 (`request_work.withhold_store_parts_in`). A scan under the plain filter of its target holds
 them back there too, as a read at keys does: the granule that holds the target's last rows
-holds its shadow's first rows once their parts merge. In an org that holds no labelled row
-it keeps its figures.
+holds its shadow's first rows once their parts merge. While each part holds rows of one
+namespace, the scan reads the same rows whatever the shadow holds; after the merge, a
+hidden row among the shadow's first rows can add a row, and its bytes, to what the scan
+reads. In an org that holds no labelled row it keeps its figures.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
