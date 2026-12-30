@@ -93,16 +93,24 @@ def _record(key: str, owner: str, *, namespace: str = "n", label: int = 0) -> st
 
 
 def _review(
-    n: int, actor: str, sha: str, *, namespace: str, version: int, action: str = "confirm"
+    key: str,
+    n: int,
+    actor: str,
+    sha: str,
+    *,
+    namespace: str,
+    version: int,
+    action: str = "confirm",
 ) -> str:
-    """`actor`'s review `action` of the decision `_id(n)` stored in `namespace`, made on its
-    `version` holding `sha`."""
+    """`actor`'s review `action` of the decision `key` of the writer `bot` with the id
+    `_id(n)` stored in `namespace`, made on its `version` holding `sha`: a record names the
+    row key it was made on, as a review stores it."""
     return (
         "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent, "
         "memory_key, action, via, actor, participant, sha256_before, sha256_after, "
         "reviewed_version, note) "
         f"VALUES ('o', '{namespace}', '{_id(n)}', '2026-01-02 00:00:00', "
-        f"'rv{n}-{actor}', 'bot', 'k', '{action}', 'decision.review', '{actor}', 1, '{sha}', "
+        f"'rv{n}-{actor}', 'bot', '{key}', '{action}', 'decision.review', '{actor}', 1, '{sha}', "
         f"'{sha}', {version}, 'checked')"
     )
 
@@ -128,7 +136,7 @@ _VISIBLE = (
     _row("d1", 1, "Ship on Friday", _SHARED, verified_by=_BEN, version=2),
     _row("d1", 1, "Ship on Monday", _KEPT, namespace=_SHADOW, label=7, version=2),
     _KEPT_VERSION,
-    _review(1, _ANA, _KEPT, namespace=_SHADOW, version=2),
+    _review("d1", 1, _ANA, _KEPT, namespace=_SHADOW, version=2),
     _row("d4", 5, "Freeze on Monday", _SHARED),
     _row("d6", 6, "Hire in March", _SHARED),
     _record("d1", "Ana Ruiz"),
@@ -142,9 +150,9 @@ _VISIBLE = (
 # set, holding the same text, which that person marked wrong.
 _HIDDEN = (
     _version("d1", 1, 1, _KEPT, label=8),
-    _review(1, _MAL, _KEPT, namespace=_SHADOW, version=1, action="reject"),
+    _review("d1", 1, _MAL, _KEPT, namespace=_SHADOW, version=1, action="reject"),
     _row("d4", 5, "Freeze on Friday", _OTHERS, namespace=_SHADOW, label=8, verified_by=_MAL),
-    _review(5, _MAL, _OTHERS, namespace=_SHADOW, version=5),
+    _review("d4", 5, _MAL, _OTHERS, namespace=_SHADOW, version=5),
     _row("d6", 6, "Hire in May", _ASKED, namespace=_SHADOW, label=9, verified_by=_MAL),
     _record("d1", "Mal Hidden", namespace=_SHADOW, label=8),
 )
