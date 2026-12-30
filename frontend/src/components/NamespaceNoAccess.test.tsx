@@ -201,7 +201,11 @@ describe("NamespaceNoAccess", () => {
     expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
   });
 
-  it("reopens a confirmed viewer grant with the checked role and the original object", async () => {
+  it.each([
+    ["memories", "memories", "memory=k", { inspectedMemoryKey: "k" }],
+    ["sessions", "conversations", "thread=abc", { pendingConversationThread: { threadId: "abc" } }],
+    ["knowledge", "documents", "doc=note", { pendingDocSourceUri: "note" }],
+  ] as const)("reopens a confirmed viewer grant with the original %s object", async (view, path, query, opened) => {
     const namespace = pending.namespace;
     const who = {
       authenticated: true,
@@ -214,7 +218,16 @@ describe("NamespaceNoAccess", () => {
     const rows = Object.assign([{ ...pending, status: "active" as const, role: "viewer" as const }], {
       grantOnly: new Set([namespace]),
     });
-    useStore.setState({ whoami: who, reachRefused: namespace, myNamespaces: rows });
+    history.replaceState(null, "", `/${path}?namespace=${namespace}&${query}`);
+    useStore.setState({
+      whoami: who,
+      reachRefused: namespace,
+      myNamespaces: rows,
+      pendingConversationThread: null,
+      pendingDocSourceUri: null,
+    });
+    useStore.getState().bootView(view);
+    expect(useStore.getState()).not.toMatchObject(opened);
     expect(heldRole(who, rows, namespace)).toBe("viewer");
     render(<NamespaceNoAccess namespace={namespace} />);
     const before = location.href;
@@ -223,6 +236,7 @@ describe("NamespaceNoAccess", () => {
     expect(now.identity?.namespace).toBe(namespace);
     expect(now.deniedNamespace).toBeNull();
     expect(now.linkOpened).toBe(namespace);
+    expect(now).toMatchObject(opened);
     expect(heldRole(who, now.myNamespaces, namespace)).toBe("viewer");
     expect(location.href).toBe(before);
   });

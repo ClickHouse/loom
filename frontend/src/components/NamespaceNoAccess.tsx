@@ -72,7 +72,9 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   async function openOrRetry() {
     if (ready && identity) {
       // Reuse the checked grant limit and the exact object named in the URL.
-      useStore.getState().bootIdentity({ ...identity, namespace }, null, namespace);
+      const { bootIdentity, bootView, view } = useStore.getState();
+      bootIdentity({ ...identity, namespace }, null, namespace);
+      bootView(view);
       arriveAt();
       return;
     }
