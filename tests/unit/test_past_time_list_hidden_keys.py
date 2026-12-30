@@ -4,11 +4,12 @@ time asked.
 The statement that names a page's keys (`store.scope_reduction`) judges each key by the
 request's label condition on the version that may decide at the bound: about the record
 alone its head then, and about a world time its head too where the head starts by then
-and no version is a bounded correction, else any live version above the last delete. A
-key whose deciding version the reader may not read is then never named, walked or
+and no version is a bounded correction, else any live version not below the last delete.
+A key whose deciding version the reader may not read is then never named, walked or
 checked, so the statements the request counts, their parameters, the answer and its
-coverage are those of a namespace without that key. A key whose head starts after the
-world time, above a version the reader reads, is still named and listed."""
+coverage are those of a namespace without that key. A key whose hidden head does not
+decide, above a version the reader reads, is still named and listed. The heads the
+history holds no readable row of are read by the real statement (`store.heads_behind`)."""
 
 from __future__ import annotations
 
@@ -48,10 +49,13 @@ _WRITTEN, _BETWEEN, _ASKED, _LATER = (datetime(2026, 1, d, tzinfo=UTC) for d in 
 # Now, for the server's clock.
 _NOW = datetime(2026, 2, 1, tzinfo=UTC)
 
+# A world time before 1970, which no DateTime start is at or before.
+_BEFORE_1970 = datetime(1960, 1, 1, tzinfo=UTC)
+
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version,"
     " label_set_id, input_namespaces, reach_removed, created_at, updated_at, memory_id,"
-    " valid_at, expires_at"
+    " valid_at, valid_to, expires_at, tombstoned_at, source_trace"
 )
 
 
@@ -67,17 +71,22 @@ def _values(
     *,
     at: datetime = _WRITTEN,
     valid_at: datetime | None = None,
+    valid_to: datetime | None = None,
     expires_at: datetime | None = None,
+    deleted: bool = False,
+    trace: str = "",
 ) -> str:
     """A version of `key` in `namespace` recorded at `at`, of a life first written at
-    `_WRITTEN`, under an id of its key's own, stated to hold from `valid_at` and to
-    expire at `expires_at`."""
+    `_WRITTEN`, under an id of its key's own, stated to hold from `valid_at` until
+    `valid_to` and to expire at `expires_at`, a delete when `deleted`, written from
+    `trace`."""
     set_id, entries = label
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', 'semantic', 'v',"
         f" {record_bound_ns(at)}, {set_id}, {list(entries)}, {list(removed)},"
         f" {_at(_WRITTEN)}, {_at(at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, key)}',"
-        f" {_at(valid_at)}, {_at(expires_at)})"
+        f" {_at(valid_at)}, {_at(valid_to)}, {_at(expires_at)}, {_at(at if deleted else None)},"
+        f" '{trace}')"
     )
 
 
@@ -148,9 +157,9 @@ class _Recorded(KeptCH):
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     """Each read runs on clickhouse-local under the ClickHouse authority and the reader's
-    label scope, with no erasure unfinished, no deletion to probe and no head the history
-    lacks a row of beside the keys it names, on a clock that stands still at `_NOW`:
-    `world(setup)` installs a client over a database `setup` makes."""
+    label scope, with no erasure unfinished and no deletion to probe, on a clock that
+    stands still at `_NOW`: `world(setup)` installs a client over a database `setup`
+    makes."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return replace(READER, targets=targets)
@@ -161,14 +170,10 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     async def no_sizes(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
         return [], [[] for _ in probes]
 
-    async def none_behind(*_a: Any, **_k: Any) -> dict[Any, Any]:
-        return {}
-
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(past_time, "_fence", no_erasure)
     monkeypatch.setattr(past_time.store, "ledger_and_sizes", no_sizes)
-    monkeypatch.setattr(past_time.store, "heads_behind", none_behind)
     # Each page binds the second it started at, for the erasure fence, and judges the
     # retention window at now.
     monkeypatch.setattr(past_time.time, "time", ManualClock(t=_NOW.timestamp()).time)
@@ -184,13 +189,13 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     return install
 
 
-def _asked(world: bool, **fields: Any) -> MemoryListInput:
-    """The list at the record time asked, and about the same world time with `world`."""
-    times = {"known_as_of": _ASKED} | ({"as_of": _ASKED} if world else {})
+def _asked(world: datetime | None, **fields: Any) -> MemoryListInput:
+    """The list at the record time asked, and about the world time `world`."""
+    times = {"known_as_of": _ASKED} | ({"as_of": world} if world else {})
     return MemoryListInput(org=ORG, namespace=NS, agent="a", **times, **fields)
 
 
-async def _pages(world: bool, limit: int) -> list[tuple[Any, Any]]:
+async def _pages(world: datetime | None, limit: int) -> list[tuple[Any, Any]]:
     """Every page of the list, each as its answer less its cursor, and the key the cursor
     continues after: a cursor is sealed afresh on each page."""
     pages: list[tuple[Any, Any]] = []
@@ -216,13 +221,15 @@ def _listed(pages: list[tuple[Any, Any]]) -> list[str]:
 
 
 async def _list(
-    world: Any, setup: list[str], *, world_time: bool, limit: int
+    world: Any, setup: list[str], *, world_time: bool | datetime, limit: int
 ) -> tuple[list[tuple[Any, Any]], list[tuple[str, dict[str, Any]]]]:
     """Every page of the list over a namespace `setup` makes, and the statements the
-    request counted."""
+    request counted: about the time asked as a world time too with `world_time`, or
+    about the world time it names."""
     ch = world(setup)
+    about = world_time if isinstance(world_time, datetime) else _ASKED if world_time else None
     with request_work.http_owner({}):
-        pages = await _pages(world_time, limit)
+        pages = await _pages(about, limit)
     return pages, ch.counted()
 
 
@@ -230,24 +237,38 @@ async def _runs(
     world: Any,
     held: tuple[str, ...],
     *,
-    world_time: bool,
+    world_time: bool | datetime,
     limit: int,
     heads: tuple[str, ...] | None = None,
+    kept: tuple[str, ...] = (),
 ) -> tuple[Any, Any]:
     """Every page of the list and the statements the request counted, over a namespace
     whose history holds the readable keys and `held`, and whose heads are those versions
-    or the readable keys and `heads`, and over one that holds the readable keys alone.
-    Both list the readable keys alone."""
+    or the readable keys and `heads`, and over one whose history holds the readable keys
+    and `kept` alone, with the same heads. Both list the readable keys alone."""
     with_heads = None if heads is None else (*_READABLE, *heads)
     runs = [
         await _list(
             world, _setup(*_READABLE, *held, heads=with_heads), world_time=world_time, limit=limit
         ),
-        await _list(world, _setup(*_READABLE), world_time=world_time, limit=limit),
+        await _list(
+            world, _setup(*_READABLE, *kept, heads=with_heads), world_time=world_time, limit=limit
+        ),
     ]
     for pages, _ in runs:
         assert _listed(pages) == ["a", "z"]
     return runs[0], runs[1]
+
+
+def _behind(pages: list[tuple[Any, Any]]) -> list[tuple[str, int]]:
+    """The keys every page counts as left out by a history that is behind or a retention
+    window: a window in force also reports that keys may have left, with no count."""
+    return [
+        (gap["reason"], gap["count"])
+        for page, _ in pages
+        for gap in page["coverage"]["gaps"]
+        if gap["reason"] in ("pending", "retention_window") and gap["count"]
+    ]
 
 
 @pytest.mark.parametrize("limit", [1, 10])
@@ -270,6 +291,26 @@ async def test_a_list_beside_a_hidden_only_key_answers_and_counts_as_without_it(
     assert pages == pages_without
     assert len(counted) == len(counted_without)
     assert counted == counted_without
+
+
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_list_about_a_world_time_before_1970_answers_as_without_a_hidden_key(
+    world: Any, hidden: str
+) -> None:
+    """About a world time before 1970, which no stored start is at or before, the list
+    serves a key whose version holds from no known start until a stated end, and the
+    page answers and counts as one over a namespace without a hidden key of the same
+    shape. Fails when the statement that names the keys binds the world time as an
+    unsigned second: ClickHouse refuses the negative value and the request fails."""
+    ended = {"valid_to": _WRITTEN}
+    readable = _values(NS, "e", _SHARED, **ended)
+    runs = [
+        await _list(world, _setup(readable, *extra), world_time=_BEFORE_1970, limit=10)
+        for extra in ((_hidden(hidden, **ended),), ())
+    ]
+    for pages, _ in runs:
+        assert _listed(pages) == ["e"]
+    assert runs[0] == runs[1]
 
 
 @pytest.mark.parametrize("limit", [1, 10])
@@ -311,66 +352,74 @@ async def test_a_key_whose_hidden_head_starts_after_the_world_time_is_listed(
     assert (entry["memory_key"], entry["version"]) == ("m", record_bound_ns(_WRITTEN))
 
 
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_key_whose_hidden_head_follows_a_hidden_correction_is_listed(
+    world: Any, hidden: str
+) -> None:
+    """About a world time, a key whose hidden head at the time asked has a stored start
+    by the world time, directly above a hidden bounded correction whose span starts and
+    ends after the world time, above a version the reader reads that holds then, is
+    listed with that version: the head holds from the span's end at the earliest, so it
+    does not decide, the correction does not cover the world time, and the version below
+    serves. Fails when the statement that names the keys judges the head by its stored
+    start whatever the corrections counted then: the key is never named, and the list
+    leaves out a version the read serves."""
+    held = (
+        _values(NS, "m", _SHARED),
+        _hidden(
+            hidden,
+            at=_BETWEEN,
+            valid_at=_LATER,
+            valid_to=_LATER + timedelta(days=1),
+            trace="amend:fix",
+        ),
+        # The copy written above the correction, which keeps the life's first write as
+        # its start.
+        _hidden(hidden, at=_BETWEEN + timedelta(hours=12)),
+        # Today's head, which the reader reads.
+        _values(NS, "m", _SHARED, at=_LATER),
+    )
+    pages, _ = await _list(world, _setup(*_READABLE, *held), world_time=True, limit=10)
+    assert _listed(pages) == ["a", "m", "z"]
+    entry = pages[0][0]["entries"][1]
+    assert (entry["memory_key"], entry["version"]) == ("m", record_bound_ns(_WRITTEN))
+
+
 @pytest.mark.parametrize("world_time", [False, True])
 @pytest.mark.parametrize("verdict", ["pending", "not_retained"])
-async def test_a_key_hidden_at_the_bound_adds_no_gap_whatever_its_head_answers(
+async def test_a_key_hidden_at_the_bound_answers_as_without_its_hidden_version(
     world: Any, monkeypatch: pytest.MonkeyPatch, verdict: str, world_time: bool
 ) -> None:
     """A key whose one version at the time asked is hidden, and whose head today the
-    reader reads, adds nothing to the page's coverage, whatever that head answers: one the
-    history has not caught up with (`pending`), or one past its expiry under a retention
-    window (`not_retained`). The page answers and counts as one over a namespace without
-    the key. Fails when the statement that names the keys names it: the head check
-    answers before the label check, so the key adds a `pending` or `retention_window` gap
-    and the page reads its bounds and head."""
+    reader reads, answers and counts as in a namespace without that hidden version,
+    whatever that head answers: one the history holds no row of (`pending`), counted
+    once on both, or one in the history past its expiry under a retention window
+    (`not_retained`), counted on neither. Fails when the statement that names the keys
+    names the key, since the head check answers before the label check and the page
+    reads its bounds and head, or when the statement that reads the heads the history
+    lacks counts the hidden version as the key's history: the key adds no `pending` gap
+    where the namespace without that version adds one."""
     hidden = _hidden("under-a-removal")
     if verdict == "pending":
         # Today's head, which the history holds no row of.
-        heads = (hidden, _values(NS, "m", _SHARED, at=_LATER))
-        held: tuple[str, ...] = (hidden,)
+        heads: tuple[str, ...] = (_values(NS, "m", _SHARED, at=_LATER),)
+        kept: tuple[str, ...] = ()
     else:
         monkeypatch.setattr(settings, "retention_memory_days", 3650)
         expired = _values(NS, "m", _SHARED, at=_LATER, expires_at=_LATER + timedelta(days=1))
-        heads, held = (expired,), (hidden, expired)
-    (pages, counted), without = await _runs(
-        world, held, world_time=world_time, limit=10, heads=heads
+        heads, kept = (expired,), (expired,)
+    (pages, counted), (pages_without, counted_without) = await _runs(
+        world, (hidden, *kept), world_time=world_time, limit=10, heads=heads, kept=kept
     )
-    # A window in force reports that keys may have left, with no count; none counts a key.
-    gaps = [gap for page, _ in pages for gap in page["coverage"]["gaps"]]
-    assert not [g for g in gaps if g["reason"] in ("pending", "retention_window") and g["count"]]
-    assert (pages, counted) == without
+    assert _behind(pages) == ([("pending", 1)] if verdict == "pending" else [])
+    assert pages == pages_without
+    assert counted == counted_without
 
 
-# The rows that share a key's head version, one in the namespace and one in the shadow:
-# whether each is one the reader reads.
-_PAIRS = [(True, False), (False, True), (False, False)]
-
-
-@pytest.mark.parametrize("dated_after", [False, True])
-@pytest.mark.parametrize("world_time", [False, True])
-@pytest.mark.parametrize(("in_namespace", "in_shadow"), _PAIRS)
-async def test_a_key_is_named_when_a_row_of_its_head_version_is_readable(
-    world: Any,
-    in_namespace: bool,
-    in_shadow: bool,
-    world_time: bool,
-    dated_after: bool,
-) -> None:
-    """`store.keys_at` names a key whose head version at the bound has two rows, one in
-    the namespace and one in the shadow, when the reader reads either of them, and does
-    not name it when it reads neither: about the record alone, and about a world time
-    the head starts by or, stated to hold from after it, does not. Fails when the
-    statement judges one row of the head version, chosen by its state, alone: a key whose
-    other row the reader reads is left out, though the read may serve that row."""
-    starts = {"valid_at": _LATER} if dated_after else {}
-    ns_row = (
-        _values(NS, "m", _SHARED, **starts)
-        if in_namespace
-        else _values(NS, "m", _SHARED, (REMOVAL,), **starts)
-    )
-    shadow_row = _values(SHADOW, "m", _MINE if in_shadow else _THEIRS, **starts)
-    ch = world(_setup(ns_row, shadow_row))
-    query = past_time.store.ScopeQuery(
+def _query(world_time: bool) -> Any:
+    """The scope of the whole namespace, about the record alone or about the time asked
+    as a world time."""
+    return past_time.store.ScopeQuery(
         ORG,
         NS,
         "*",
@@ -379,8 +428,12 @@ async def test_a_key_is_named_when_a_row_of_its_head_version_is_readable(
         head=None if world_time else past_time.store.HeadFilters(list_served_statuses()),
         world=_ASKED if world_time else None,
     )
+
+
+async def _named(ch: Any, world_time: bool) -> list[str]:
+    """The keys `store.keys_at` names at the time asked."""
     named = await past_time.store.keys_at(
-        query,
+        _query(world_time),
         record_bound_ns(_ASKED),
         scope=WHOLE_NAMESPACE,
         after=None,
@@ -389,4 +442,65 @@ async def test_a_key_is_named_when_a_row_of_its_head_version_is_readable(
         margin_s=60,
         ch=ch,
     )
-    assert [r.key[3] for r in named] == (["m"] if in_namespace or in_shadow else [])
+    return [r.key[3] for r in named]
+
+
+# The rows that share a key's head version, one in the namespace and one in the shadow:
+# whether each is one the reader reads.
+_PAIRS = [(True, False), (False, True), (False, False)]
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize(("in_namespace", "in_shadow"), _PAIRS)
+async def test_a_key_is_named_when_a_row_of_its_head_version_is_readable(
+    world: Any, in_namespace: bool, in_shadow: bool, world_time: bool
+) -> None:
+    """`store.keys_at` names a key whose head version at the bound has two rows, one in
+    the namespace and one in the shadow, when the reader reads either of them, and does
+    not name it when it reads neither: about the record alone, and about a world time
+    the head starts by. Fails when the statement judges one row of the head version,
+    chosen by its state, alone: a key whose other row the reader reads is left out,
+    though the read may serve that row."""
+    ns_row = _values(NS, "m", _SHARED) if in_namespace else _values(NS, "m", _SHARED, (REMOVAL,))
+    shadow_row = _values(SHADOW, "m", _MINE if in_shadow else _THEIRS)
+    named = await _named(world(_setup(ns_row, shadow_row)), world_time)
+    assert named == (["m"] if in_namespace or in_shadow else [])
+
+
+async def test_a_key_is_named_about_a_world_time_for_a_live_row_tied_with_a_delete(
+    world: Any,
+) -> None:
+    """About a world time, `store.keys_at` names a key whose hidden head starts after the
+    world time, above a version with a row the reader reads and a hidden delete: the
+    rule orders the versions by version alone, so when the live row is read first it
+    serves. Fails when the statement asks for a live version above the last delete
+    rather than one not below it."""
+    held = (
+        _values(NS, "m", _SHARED),
+        _values(SHADOW, "m", _THEIRS, deleted=True),
+        _hidden("under-a-removal", at=_BETWEEN, valid_at=_LATER),
+    )
+    assert await _named(world(_setup(*held)), world_time=True) == ["m"]
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+def test_a_scope_with_nothing_to_leave_out_names_keys_with_the_plain_statement(
+    world_time: bool,
+) -> None:
+    """Under a label scope that reads no label column, every row the statement that names
+    the keys reads is one the condition admits, so it tests no version by label, reads
+    no start or trace for a world time and binds no world time. Fails when it renders
+    the label test whatever the scope: each list about a world time then reads the
+    start columns and the trace of every version for nothing."""
+    sql, params = past_time.store.scope_reduction(
+        _query(world_time),
+        record_bound_ns(_ASKED),
+        scope=WHOLE_NAMESPACE,
+        label=LabelScope(targets=(NS,)),
+        after=None,
+        limit=10,
+        since_s=int(_NOW.timestamp()),
+        margin_s=60,
+    )
+    assert "admitted" not in sql and "source_trace" not in sql
+    assert not {"w_s", "amend"} & params.keys()

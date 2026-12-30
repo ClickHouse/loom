@@ -30,6 +30,7 @@ read with `FINAL`.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -720,6 +721,9 @@ _HEAD_DECIDES = (
     " AND tupleElement(maxIf((version, coalesce(valid_at, temporal_anchor, created_at)),"
     f" {_COUNTED}), 2) <= toDateTime({{w_s:UInt32}}, 'UTC')"
 )
+# The last second a DateTime column holds: every stored start is at or before it.
+# not a setting: the end of ClickHouse's DateTime range
+_DATETIME_LAST_S = 2**32 - 1
 
 
 def _reduction_params(
@@ -786,9 +790,19 @@ def scope_reduction(
     version is hidden takes no place among the keys a page names and checks in the
     common shapes. About the record alone the version that decides is the head then.
     About a world time it is too, unless a counted version is a bounded correction or a
-    row of the head version starts after the world time, and then any live version above
-    the last delete may decide. The caller still judges each key it names over its
-    versions, read by the names alone with their label columns."""
+    row of the head version starts after the world time, and then any live version not
+    below the last delete may decide. Before 1970 no stored start is at or before the
+    world time, so every key takes the live-version test. A scope with nothing to leave
+    out admits every row the statement reads, so it renders the statement the plain
+    filter had. The caller still judges each key it names over its versions, read by the
+    names alone with their label columns.
+
+    The statement leaves out one kind of key the read lists. The retention window drops
+    a version whose first write it has passed before the rule runs (`app.past_time.judge`),
+    and a restore writes a snapshot's older first write at a new version. Where such a
+    restored version is hidden and is the head at the bound, and the window has passed
+    its first write but not that of a readable version below it, the read serves the
+    version below while the statement judges the restored head and leaves the key out."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
     where = _key_filters(query, scope, params)
@@ -822,17 +836,19 @@ def scope_reduction(
         if head.tag_filter is not None:
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
-    # Whether `label` admits a version of the key that may decide at the bound: about
-    # the record alone the head then; about a world time the head where it decides, and
-    # otherwise any live version above the last delete.
-    if head is not None:
+    world_s = None if query.world is None else math.floor(as_aware_utc(query.world).timestamp())
+    if not label.reads_labels:
+        admitted = ""
+    elif world_s is None:
         admitted = _ADMITTED_HEAD
-    elif query.world is None:
+    elif world_s < 0:
         admitted = _ADMITTED_LIVE
     else:
         params["amend"] = AMEND_TRACE
-        params["w_s"] = int(as_aware_utc(query.world).timestamp())
+        params["w_s"] = min(world_s, _DATETIME_LAST_S)
         admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
+    selected = f",\n               {admitted} AS admitted" if admitted else ""
+    kept = " AND admitted" if admitted else ""
     state = _state(tested.values())
     columns = ",\n               ".join(
         f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
@@ -842,13 +858,12 @@ def scope_reduction(
         SELECT {_KEY_COLS},
                {columns},
                {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
-               countIf({_COUNTED}) AS counted_rows,
-               {admitted} AS admitted
+               countIf({_COUNTED}) AS counted_rows{selected}
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{where}
           AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
         GROUP BY {_KEY_COLS}
-        HAVING counted_rows > 0 AND admitted AND (head_differs OR ({passes}))
+        HAVING counted_rows > 0{kept} AND (head_differs OR ({passes}))
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}}
         """
@@ -913,11 +928,13 @@ async def heads_behind(
     keeps: Callable[[Mapping[str, Any]], bool] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[KeyId, Head]:
-    """The heads of `query`'s scope whose key the history holds no row of, in key order
-    after `after` and up to `up_to`, at most `HEADS_BEHIND_MAX` of them: what a write
-    cut off between the head and its history row leaves. `scope_reduction` names keys
-    from the history alone, so it names none of these. With `keeps`, only the heads
-    whose row it keeps, by the row's namespace, label set and writer.
+    """The heads of `query`'s scope whose key the history holds no row of that the
+    request may read, in key order after `after` and up to `up_to`, at most
+    `HEADS_BEHIND_MAX` of them: what a write cut off between the head and its history
+    row leaves. `scope_reduction` names a key only for a history row the request may
+    read, so it names none of these, and a key whose history rows are all hidden counts
+    here as in a scope without those rows. With `keeps`, only the heads whose row it
+    keeps, by the row's namespace, label set and writer.
 
     A deleted head is left out, and so are a head first written later than the settle
     window after the bound, as the reduction leaves its partition out, and the keys of
@@ -951,7 +968,7 @@ async def heads_behind(
           AND ({_KEY_COLS}) NOT IN (
               SELECT {_KEY_COLS}
               FROM loom.memory_versions
-              WHERE org = {{org:String}} AND /*key*/{where})
+              WHERE org = {{org:String}} AND /*key*/ AND /*label*/{where})
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}}
         SETTINGS use_index_for_in_with_subqueries = 0

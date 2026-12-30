@@ -28802,24 +28802,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 1119. **A list of memory at a past time names no key whose deciding version the caller's
       labels hide, in the common shapes** (no migration, no setting, no wire field;
-      `past_time.scope_reduction`, `ScopeQuery.world`). N's statement that names the keys
-      of `memory.list` with `known_as_of` or `as_of` tests the caller's label condition on
-      each version, and names a key only when the condition admits a version of it that
-      may decide at the record time: the head then with `known_as_of` alone, and with
-      `as_of` the head too when it starts by the world time and no counted version is a
-      bounded correction, else any live version above the last delete. N-1 names such a
-      key by the namespace's names alone, reads its bounds and head, and judges it. The
-      entries are the same on both builds. For a caller who may not read every key N sends
-      fewer statements, with other parameters, and counts fewer in `Server-Timing`. The
-      page's coverage can differ too, with either time field: on N-1 a key hidden at the
-      record time whose head today the caller reads adds a `pending` gap when the history
-      lacks that head, or a `retention_window` gap when the window has passed it, since
-      the head check answers before the label check, and with `as_of` an all-hidden key of
-      256 or more versions adds a `cut` gap. Such a key also counts on N-1 toward the keys
-      a page judges without listing, so `complete`, the gap counts and where a page that
-      reaches that bound ends can differ between builds. A cursor holds a key position
-      either build continues after, so the pages of one list served by both builds skip no
-      key and list none twice. The change stores nothing, so a rollback needs no step.
+      `past_time.scope_reduction`, `past_time.heads_behind`, `ScopeQuery.world`). N's
+      statement that names the keys of `memory.list` with `known_as_of` or `as_of` tests
+      the caller's label condition on each version, and names a key only when the
+      condition admits a version of it that may decide at the record time: the head then
+      with `known_as_of` alone, and with `as_of` the head too when it starts by the world
+      time and no counted version is a bounded correction, else, and for any world time
+      before 1970, any live version not below the last delete. N's statement that reads
+      the heads the history lacks counts only the history rows the condition admits. N-1
+      names a key by the namespace's names alone, reads its bounds and head, and judges
+      it, and counts every history row. Each key answers the same on both builds. For a
+      caller who may not read every key N sends fewer statements, with other parameters,
+      and counts fewer in `Server-Timing`. The page's coverage can differ too, with either
+      time field. On N-1 a key hidden at the record time whose head today the caller reads
+      adds a `pending` gap when the history lacks that head, or a `retention_window` gap
+      when the window has passed it, since the head check answers before the label check;
+      N adds that gap only when the history holds no row of the key the caller may read.
+      With `as_of`, N-1 adds a `cut` gap for an all-hidden key of 256 or more versions
+      when none of its 256 newest decides, and keeps an all-hidden key none of whose
+      versions starts by the world time, since no version decides and the label check
+      never runs. Such keys count on N-1 toward the keys a page judges without listing, so
+      `complete`, the gap counts and where a page that reaches that bound ends can differ
+      between builds. A cursor holds a key position either build continues after, so the
+      pages of one list served by both builds skip no key and list none twice. The change
+      stores nothing, so a rollback needs no step.
       `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
       gate does not check this rule.
 
