@@ -148,9 +148,7 @@ async def run_unattended(
             org=org,
             namespace=namespace,
             actor=requester,
-            subject=copy_rules._run_subject(
-                answer, stored, trigger, made.labels, made.source_labels
-            ),
+            subject=copy_rules._run_subject(answer, stored, trigger, made.labels),
         )
     return UnattendedRun("recorded", answer, outcome, reason, rule=stored, made=made)
 
@@ -246,7 +244,6 @@ def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> copy_rules.E
         told=answer,
         labels=[],
         told_labels=[],
-        source_labels=[],
         applied_shared=0,
         replaced=0,
     )

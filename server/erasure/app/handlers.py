@@ -154,9 +154,9 @@ from server.insights.app import audit_pages, export_receipts
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
 from server.memory.app.copy_rule_audit import (
+    counted_sources,
     readable_names,
     scoped_ledger_row,
-    source_counts_served,
 )
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
@@ -828,7 +828,7 @@ async def _as_answered(
         ),
     )
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
-    counted = await source_counts_served(org, events, readable, op="erasure.export")
+    counted = await counted_sources(org, events, readable, op="erasure.export")
     audited = [
         {
             **r,
@@ -840,10 +840,10 @@ async def _as_answered(
                 readable_names=readable | {str(r.get("namespace"))},
                 listed_namespaces=listed,
                 names_admins=str(r.get("namespace")) in admin_of,
-                source_counts_served=served,
+                counted_sources=counted,
             ),
         }
-        for r, (event, subject), served in zip(aud_rows, events, counted, strict=True)
+        for r, (event, subject) in zip(aud_rows, events, strict=True)
     ]
     return ledger, audited
 

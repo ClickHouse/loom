@@ -39,8 +39,8 @@ from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
 from server.memory.app.copy_rule_audit import (
     audit_names,
+    counted_sources,
     held_names_shown,
-    source_counts_served,
 )
 from server.memory.app.namespace_types import declared_row
 from server.memory.app.provenance import writer_actor
@@ -157,8 +157,8 @@ async def handle_namespace_snapshot(
     )
     told = named | held | {input.namespace}
     # A run's counts over its source, only where the caller's label scope of the source
-    # admits every source row the run counted.
-    counted = await source_counts_served(input.org, events, told, op="namespace.snapshot")
+    # leaves none of its memories out.
+    counted = await counted_sources(input.org, events, told, op="namespace.snapshot")
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
             m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
@@ -180,11 +180,11 @@ async def handle_namespace_snapshot(
                 subject,
                 org=input.org,
                 readable_names=told,
-                source_counts_served=served,
+                counted_sources=counted,
                 withhold_items=True,
             ),
         )
-        for a, (event, subject), served in zip(audit_rows, events, counted, strict=True)
+        for a, (event, subject) in zip(audit_rows, events, strict=True)
     ]
 
     caller = _registry.resolve_subject(input.org)

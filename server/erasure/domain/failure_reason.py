@@ -99,7 +99,7 @@ def caller_audit_subject(
     readable_names: frozenset[str] = frozenset(),
     listed_namespaces: frozenset[str] = frozenset(),
     names_admins: bool = False,
-    source_counts_served: bool = False,
+    counted_sources: frozenset[str] = frozenset(),
     withhold_items: bool = False,
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
@@ -124,36 +124,35 @@ def caller_audit_subject(
     namespace in `from_namespace` (`SOURCE_NAMING_EVENTS`). A save's or a copy's is
     answered as stored, byte for byte, when its source is in `readable_names`, the
     namespaces the caller reads among those the answer's rows name, or when it names
-    none. A run's is answered so when `source_counts_served` says the caller is served
-    its counts: it reads the source and its label scope of the source admits every
-    source row the run counted (`copy_rule_audit.source_counts_served`). Otherwise the
-    fields that name the source are blank (`unnamed_source`) and a run's counts are
-    withheld (`scoped_run_subject`); a run subject that is not a JSON object is withheld
-    whole, since its source cannot be read from it. A label
-    settings change's subject names in its default label, before and after, only the
-    namespaces in `readable_names` and counts the others beside each list, and with a
-    name left out carries the hash that confirmed the change as its length alone
-    (`scoped_label_subject`). A document move's subject names the namespace at the move's
-    other end, and a declassification's the label namespaces it dropped, only when they
-    are in `readable_names`: the one name is blank otherwise, and the list keeps the
-    names the caller reads and counts the others, as a label settings change's does
-    (`scoped_naming_subject`). A restore's subject names the namespace its snapshot was
-    taken from, and a procedure fork's the namespace of the original, by the same rule
-    when that namespace is of `org`; one of another org is blank, with the org, for every
-    caller. The subject of a sign-in, an account link, a password link or a token mint
-    lists the namespaces the account or the token holds, and a bot's consent's the
-    namespaces it covers: it keeps those in `readable_names`, which for these rows are
-    the ones the caller's read of the whole org shows, and counts the others
-    (`audit_naming.Naming.org_read`). A group edit's subject, and a trunk access
-    change's, names only the namespaces in `listed_namespaces` and counts the others
-    (`scoped_audit_subject`). Each default withholds."""
+    none; a run's when its source is in `counted_sources` too, the sources whose counts
+    the caller is served (`copy_rule_audit.counted_sources`). Otherwise the fields that
+    name the source are blank (`unnamed_source`) and a run's counts are withheld
+    (`scoped_run_subject`); a run subject that is not a JSON object is withheld whole,
+    since its source cannot be read from it. A label settings change's subject names in
+    its default label, before and after, only the namespaces in `readable_names` and
+    counts the others beside each list, and with a name left out carries the hash that
+    confirmed the change as its length alone (`scoped_label_subject`). A document move's
+    subject names the namespace at the move's other end, and a declassification's the
+    label namespaces it dropped, only when they are in `readable_names`: the one name is
+    blank otherwise, and the list keeps the names the caller reads and counts the
+    others, as a label settings change's does (`scoped_naming_subject`). A restore's
+    subject names the namespace its snapshot was taken from, and a procedure fork's the
+    namespace of the original, by the same rule when that namespace is of `org`; one of
+    another org is blank, with the org, for every caller. The subject of a sign-in, an
+    account link, a password link or a token mint lists the namespaces the account or
+    the token holds, and a bot's consent's the namespaces it covers: it keeps those in
+    `readable_names`, which for these rows are the ones the caller's read of the whole
+    org shows, and counts the others (`audit_naming.Naming.org_read`). A group edit's
+    subject, and a trunk access change's, names only the namespaces in
+    `listed_namespaces` and counts the others (`scoped_audit_subject`). Each default
+    withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
     if event_type in NAMING_OPS:
         return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:
-        return _copy_subject(event_type, subject, readable_names, source_counts_served)
+        return _copy_subject(event_type, subject, readable_names, counted_sources)
     if event_type == LABEL_SETTINGS_EVENT:
         return scoped_label_subject(subject, readable_names, admins=names_admins)
     if event_type in NAMING_EVENTS:
@@ -209,7 +208,7 @@ def _kept(was: Any, now: Any) -> Iterator[str]:
 
 
 def _copy_subject(
-    event_type: str, subject: str, readable_names: frozenset[str], counts_served: bool
+    event_type: str, subject: str, readable_names: frozenset[str], counted: frozenset[str]
 ) -> str:
     """`caller_audit_subject` of a row of `SOURCE_NAMING_EVENTS`."""
     try:
@@ -225,9 +224,8 @@ def _copy_subject(
     source = parsed.get("from_namespace")
     if source in ("", None) and event_type != RUN_EVENT:
         return subject
-    if event_type != RUN_EVENT and isinstance(source, str) and source in readable_names:
-        return subject
-    if event_type == RUN_EVENT and counts_served and source in readable_names:
+    shown = readable_names & counted if event_type == RUN_EVENT else readable_names
+    if isinstance(source, str) and source in shown:
         return subject
     if event_type == RUN_EVENT:
         parsed = scoped_run_subject(parsed)

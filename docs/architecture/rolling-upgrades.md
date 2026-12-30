@@ -28070,56 +28070,55 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reads_record.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1098. **A copy rule's run with nobody present reads its source as the rule's owner reads it
-      now** (no migration, no setting; no wire field added or removed; a stored form: the
-      audit subject key `source_labels`). On N, a run with nobody present reads its candidates, and its write reads each
-      source again, in the owner's label scope (`copy_rule_standing.owner_scope`): a row
-      whose removal lapsed is a candidate only where the gate admits the owner to the
-      removed namespace, and no row that carries a removal is one while the org's removals
-      are past their bound. A run whose owner's label scope cannot be checked, its removals
-      unread or a gate check unverified, is recorded `failed`, `standing_unverified`, and
-      reads no row. A requested run reads in the requester's label scope too, and under the
-      Postgres memory authority a newer head the scope leaves out is no candidate. The
-      owner's standing takes the gate's label step: it asks viewer on each namespace the
-      source's or the destination's default label names, refused `owner_lost_access` when
-      the owner lacks one, and a restricted one answers `restricted`. The
-      `memory.copy_rule.run` audit row of every call carries the label of each candidate
-      that carries a removal under `source_labels`, apart from `row_labels`: N's
-      `audit.list`, namespace snapshot audit tail and `erasure.export` answer the row's
-      counts over the source only to a reader of the source whose label scope of it admits
-      every entry, serve every other reader of the destination the row without them, and
-      serve no reader the key. A match that carries no removal entry takes its key and its
-      place in the rule's bound before one that carries a removal. A requester who does not
-      read the source is answered only the proposals every reader of the destination reads
-      (`rows`, `applied`), and its `failed` is zero. A requested run whose label scope or label state is unverified, the
-      requester's of the source or the destination's, is recorded `failed`,
+1098. **A copy rule's run with nobody present reads its source as the rule's owner reads
+      it now** (no migration, no setting; no wire field added or removed; no stored row
+      changes shape). On N, a run with nobody present reads its candidates, and its write
+      reads each source again, in the owner's label scope
+      (`copy_rule_standing.owner_scope`): a row whose removal lapsed is a candidate only
+      where the gate admits the owner to the removed namespace, and no row that carries a
+      removal is one while the org's removals are past their bound. A run whose owner's
+      label scope cannot be checked, its removals unread or a gate check unverified, is
+      recorded `failed`, `standing_unverified`, and reads no row. A requested run reads in
+      the requester's label scope too, and under the Postgres memory authority a newer
+      head the scope leaves out is no candidate. The owner's standing takes the gate's
+      label step: it asks viewer on each namespace the source's or the destination's
+      default label names, refused `owner_lost_access` when the owner lacks one, and a
+      restricted one answers `restricted`. N's `audit.list`, namespace snapshot audit tail
+      and `erasure.export` answer a `memory.copy_rule.run` audit row's counts over the
+      source only to a reader of the source whose label scope of it leaves no row out, and
+      serve every other reader of the destination the row without them. A match that
+      carries no removal entry takes its key and its place in the rule's bound before one
+      that carries a removal. A requester who does not read the source is answered only
+      the proposals every reader of the destination reads (`rows`, `applied`), and its
+      `failed` is zero. A requested run whose label scope or label state is unverified,
+      the requester's of the source or the destination's, is recorded `failed`,
       `standing_unverified`. The run record's `failed` counts only the failed writes of
-      memories that carry no removal entry, and `memory.copy_rule.list` answers it only to a
-      reader of the source; `failed` is among the subject fields the audit projection
+      memories that carry no removal entry, and `memory.copy_rule.list` answers it only to
+      a reader of the source; `failed` is among the subject fields the audit projection
       withholds. A run is recorded `waiting` when the rule held its bound of undecided
-      proposals as it started. While both builds serve, N-1's standing takes no label step,
-      so a rule's last run can flip between `refused` and `ran` as the worker's leader or
-      the replica a request reaches changes build. The worker on an N-1 leader reads the
-      source in the plain filter, a requested run on an N-1 replica reads it in the
-      requester's label scope alone and names that requester every proposal it wrote, and an
-      audit row N-1 writes carries no candidate's label, so a run N-1 makes can propose a
-      row that N leaves out. N-1 takes keys and places in the bound in candidate order
-      alone. An N-1 replica serves a reader of the source the run rows N wrote as stored,
-      `source_labels` included, whatever its label scope of the source admits. No release
-      before N stores the key, and N is the first release after 1.4, whose upgrade is a full
-      stop (rule 825), so no released build serves it. An N-1 replica answers a requester who does not read the source
-      the run's whole `failed`. It records a requested run whose requester's label scope is
-      unverified as `ran`, and one whose label state went unread as `failed`, `error` or
-      `usage_unavailable`, where N records `failed`, `standing_unverified`. An N-1 run
-      records `failed` over every failed write, and `waiting` when it proposed nothing and
-      deferred a match, and that row is served until the rule's next run; N-1's list and
-      audit projection serve `failed` to every viewer of the destination, from a row either
-      build wrote. A run's copy keeps each removal its source carries on both builds
-      (`labels.label_for_copy`), so the copy is served to no reader the removal leaves out.
-      Every run follows the rule once every process runs N. No operator step is needed, and
-      a rollback needs none: the build rolled back to serves the rows N wrote as N-1 does.
-      `tests/unit/test_copy_rule_unattended.py`, `tests/unit/test_copy_rule_standing.py`,
-      `tests/unit/test_copy_rule_preview.py`,
+      proposals as it started. While both builds serve, N-1's standing takes no label
+      step, so a rule's last run can flip between `refused` and `ran` as the worker's
+      leader or the replica a request reaches changes build. The worker on an N-1 leader
+      reads the source in the plain filter, and a requested run on an N-1 replica reads it
+      in the requester's label scope alone and names that requester every proposal it
+      wrote, so a run N-1 makes can propose a row that N leaves out. N-1 takes keys and
+      places in the bound in candidate order alone, and an N-1 replica serves a run row's
+      counts over the source to every reader of the source, whatever its label scope of
+      the source leaves out. An N-1 replica answers a requester who does not read the
+      source the run's whole `failed`. It records a requested run whose requester's label
+      scope is unverified as `ran`, and one whose label state went unread as `failed`,
+      `error` or `usage_unavailable`, where N records `failed`, `standing_unverified`. An
+      N-1 run records `failed` over every failed write, and `waiting` when it proposed
+      nothing and deferred a match, and that row is served until the rule's next run;
+      N-1's list and audit projection serve `failed` to every viewer of the destination,
+      from a row either build wrote. A run's copy keeps each removal its source carries on
+      both builds (`labels.label_for_copy`), so the copy is served to no reader the
+      removal leaves out. Every run follows the rule once every process runs N. No release
+      before N holds copy rules or labels, and N's upgrade from 1.4 is a full stop ([the
+      first release after 1.4](#the-first-release-after-14-needs-a-full-stop)), so only
+      builds no release carries share this window. No operator step is needed. A rollback
+      is the full stop's restore. `tests/unit/test_copy_rule_unattended.py`,
+      `tests/unit/test_copy_rule_standing.py`, `tests/unit/test_copy_rule_preview.py`,
       `tests/unit/test_copy_rule_audit_projection.py` and `tests/unit/test_label_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 

@@ -397,18 +397,18 @@ async def _serves_set_7(org: str, targets: Any) -> label_scope.LabelScope:
 
 
 @needs_clickhouse
-async def test_the_audit_row_carries_apart_the_label_of_each_source_row_it_counts_that_carries_a_removal(
+async def test_the_audit_rows_counts_reach_only_a_reader_of_the_source_that_reads_all_of_it(
     preview: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The audit row counts the candidates its caller reads, and another reader of the
-    source may not read each of them: one whose removal lapsed for that reader. So the row
-    carries the label of each source row it counts that carries a removal, apart from the
-    labels that decide who is served the row: every viewer of the destination is served
-    it, and only a reader of the source whose label scope admits every such label is
-    answered its counts. Fails when the row counts such a row and carries no label of it,
-    or when the label withholds the row itself."""
+    source may not read each of them: one whose removal lapsed for that reader. The row
+    carries no label of a candidate, so every viewer of the destination is served it, and
+    its counts are answered only to a reader of the source whose label scope of it leaves
+    no memory out, whatever this run counted: `r9`'s lapsed removal, which no candidate
+    here carries, withholds them too. Fails when a candidate's label withholds the row, or
+    when the counts reach a reader of the source a removal leaves memories out of."""
     from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
-    from server.memory.app.copy_rule_audit import source_counts_served
+    from server.memory.app.copy_rule_audit import counted_sources
     from server.memory.domain.copy_rules import RUN_EVENT
 
     removal = "finance#0:default_label"
@@ -422,33 +422,24 @@ async def test_the_audit_row_carries_apart_the_label_of_each_source_row_it_count
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
         out.model_dump(mode="json"),
     )
-    assert (subject["matched"], subject[audit_label.SOURCE_FIELD]) == (
-        2,
-        [
-            {
-                "namespace": SOURCE,
-                "input_namespaces": [],
-                "label_set_id": 0,
-                "reach_removed": [removal],
-            }
-        ],
-    )
-    assert audit_label.FIELD not in subject
-    stored = json.dumps(subject)
+    assert (subject["matched"], audit_label.FIELD in subject) == (2, False)
+    rows = [(RUN_EVENT, json.dumps(subject))]
     readers = frozenset({SOURCE})
-    assert await audit_label.served(ORG, [stored]) == [True]
-    assert await source_counts_served(ORG, [(RUN_EVENT, stored)], readers, op="audit.list") == [
-        True
-    ]
+
+    async def reads_all(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets)
 
     async def finance_lapsed(org: str, targets: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, unheld={SOURCE: (removal,)})
 
-    monkeypatch.setattr(label_scope, "_loader", finance_lapsed)
-    assert await audit_label.served(ORG, [stored]) == [True]
-    assert await source_counts_served(ORG, [(RUN_EVENT, stored)], readers, op="audit.list") == [
-        False
-    ]
+    for loader, counted in (
+        (_serves_set_7, frozenset()),
+        (reads_all, readers),
+        (finance_lapsed, frozenset()),
+    ):
+        monkeypatch.setattr(label_scope, "_loader", loader)
+        assert await audit_label.served(ORG, [rows[0][1]]) == [True]
+        assert await counted_sources(ORG, rows, readers, op="audit.list") == counted, loader
 
 
 def _labelled_copy(key: str, label_set_id: int, **over: Any) -> str:
@@ -863,13 +854,15 @@ async def test_a_newer_head_is_evaluated_while_it_still_matches(
     assert out.matched == 2
 
 
-async def test_the_audit_row_carries_the_label_of_a_row_past_the_bound_that_it_counts(
+async def test_the_audit_row_counts_a_row_past_the_bound_and_carries_no_label_of_it(
     stubbed: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A preview that reads one row more than its bound answers `truncated`, which that row
-    decides though no outcome names it. So the row past the bound counts too: when it
-    carries a removal, its label rides the audit row, apart. Fails when the row carries the
-    labels of the evaluated rows alone."""
+    decides though no outcome names it, a row that carries a removal included. The audit
+    row carries no label of it, so it is served to every viewer of the destination, and
+    its counts are answered by the reader's label scope of the source alone
+    (`copy_rule_audit.counted_sources`). Fails when a candidate's label withholds the
+    row."""
     from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
 
     removal = "finance#0:default_label"
@@ -881,7 +874,7 @@ async def test_the_audit_row_carries_the_label_of_a_row_past_the_bound_that_it_c
         out.model_dump(mode="json"),
     )
     assert (subject["matched"], subject["truncated"]) == (1, True)
-    assert [e["reach_removed"] for e in subject[audit_label.SOURCE_FIELD]] == [[removal]]
+    assert audit_label.FIELD not in subject
 
 
 async def test_a_newer_head_the_caller_does_not_read_is_no_candidate(

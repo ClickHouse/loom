@@ -704,9 +704,7 @@ async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does
     assert (event, stored_before) == ("memory.copy_rule.run", 2)
     subject = named.pop("subject")
     assert named == {"org": ORG, "namespace": TEAM, "actor": "process:copy-rule-runs"}
-    assert subject == copy_rules._run_subject(
-        done.output, world.rules["runbooks"], "schedule", [], []
-    )
+    assert subject == copy_rules._run_subject(done.output, world.rules["runbooks"], "schedule", [])
     assert {name: subject[name] for name in ("trigger", "executed_as", "authorized_by")} == {
         "trigger": "schedule",
         "executed_as": "copy_rule:runbooks@3",
@@ -1015,13 +1013,10 @@ async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     assert (out.source_counts, out.applied, out.failed) == ("withheld", 1, 0)
     assert [r.memory_key for r in out.rows] == ["a"] and mid("b") not in out.model_dump_json()
     assert world.runs[-1]["failed"] == 1
-    # The stored audit row counts both failures and carries `c`'s label apart; a caller
+    # The stored audit row counts both failures and carries no label of `c`; a caller
     # that does not read the source is not told of them.
     subject = kept_subject(out)
-    assert subject["failed"] == 2
-    assert {"namespace": SOURCE, "input_namespaces": [], "label_set_id": 0} | {
-        "reach_removed": list(REMOVED["reach_removed"])
-    } in subject[audit_label.SOURCE_FIELD]
+    assert (subject["failed"], audit_label.FIELD in subject) == (2, False)
     assert "failed" not in scoped_run_subject(subject)
     for auth, failed in ((SCHEDULER, 0), (VIEWER, 0), (READER, 1)):
         assert (await last_run(world, monkeypatch, auth)).failed == failed, auth.subject
@@ -1038,51 +1033,59 @@ async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     [(VIEWER, False, False), (READER, False, False), (READER, True, True)],
     ids=["viewer_of_the_destination", "reader_of_the_source", "reader_of_both"],
 )
-async def test_a_run_row_that_counted_a_memory_its_viewer_does_not_read_is_served_without_its_counts(
+async def test_whether_a_run_row_is_served_whole_does_not_depend_on_what_the_run_counted(
     world: Any, monkeypatch: pytest.MonkeyPatch, auth: Any, reads_r9: bool, whole: bool
 ) -> None:
-    """The run counts `c`, which carries a removal, and writes `a`'s copy, which every
-    viewer of the destination reads. Its audit row carries `c`'s entry apart from the
-    labels that decide who is served the row, so `audit.list` serves the row to a viewer
-    of the destination who reads neither the source nor the removed namespace, without
-    the counts over the source, as it serves any viewer who does not read the source; a
-    reader of the source whose label scope leaves `c` out is served the same, and one
-    whose label scope admits `c` reads the row whole. Fails when `c`'s entry withholds the
-    row from a viewer of the destination, or a count over `c` reaches a reader who does not
-    read it."""
+    """Two runs write `a`'s copy, which every viewer of the destination reads, and the
+    first also counts `c`, which carries a removal. Neither audit row carries a label of
+    `c`, so `audit.list` serves both to a viewer of the destination who reads neither the
+    source nor the removed namespace, without the counts over the source, as it serves
+    any viewer who does not read the source. A reader of the source whose label scope
+    leaves `c` out is served both rows the same way, the one that never counted `c`
+    included, and one whose label scope leaves nothing out reads both whole. Fails when
+    `c` withholds a row from a viewer of the destination, when a count over `c` reaches a
+    reader who does not read it, or when which rows are served whole follows what a run
+    counted."""
     from server.insights.app import audit, audit_pages
     from server.insights.store.audit import AuditRow
 
     world.read = [_memory("a"), _memory("c", **REMOVED)]
     world.copies.update(undecided=MAX_PENDING - 1)
-    subject = kept_subject(await requested(READER))
+    counted_c = kept_subject(await requested(READER))
+    world.runs.clear()
+    world.rules["runbooks"] = _scheduled(schedule_consented_at=NOW)
+    world.read = [_memory("a")]
+    plain = kept_subject(await requested(READER))
+    assert (counted_c["matched"], plain["matched"]) == (2, 1)
 
     async def loader(org: str, targets: Any) -> label_scope.LabelScope:
         unheld = {} if reads_r9 else {t: REMOVED["reach_removed"] for t in targets}
         return label_scope.LabelScope(targets=tuple(targets), unheld=unheld)
 
     monkeypatch.setattr(label_scope, "_loader", loader)
-    row = AuditRow(
-        ts=NOW,
-        event_type=op.name,
-        org=ORG,
-        namespace=TEAM,
-        actor="sa:reader",
-        subject=json.dumps(subject),
-        request_id="r",
-    )
+    rows = [
+        AuditRow(
+            ts=NOW,
+            event_type=op.name,
+            org=ORG,
+            namespace=TEAM,
+            actor="sa:reader",
+            subject=json.dumps(subject),
+            request_id=f"r{n}",
+        )
+        for n, subject in enumerate((counted_c, plain))
+    ]
     with acting_as(auth):
-        assert await audit_pages.served(ORG, [row]) == [row]
-        [answered] = await audit._answered(ORG, [row])
-    stored = audit_label.without_labels(row.subject)
-    if whole:
-        assert answered.subject == stored
-    else:
-        projected = {**scoped_run_subject(subject), "from_namespace": ""}
-        assert json.loads(answered.subject) == projected
-        assert (projected["applied"], projected["applied_rows"][0]["memory_key"]) == (1, "a")
-    # `c`'s entry rides apart from the labels that decide who is served the row.
-    assert audit_label.FIELD not in subject and subject[audit_label.SOURCE_FIELD]
+        assert await audit_pages.served(ORG, rows) == rows
+        answered = await audit._answered(ORG, rows)
+    for row, subject, got in zip(rows, (counted_c, plain), answered, strict=True):
+        assert audit_label.FIELD not in subject
+        if whole:
+            assert got.subject == row.subject
+        else:
+            projected = {**scoped_run_subject(subject), "from_namespace": ""}
+            assert json.loads(got.subject) == projected
+            assert (projected["applied"], projected["applied_rows"][0]["memory_key"]) == (1, "a")
 
 
 @pytest.mark.parametrize(
@@ -1559,14 +1562,10 @@ async def test_a_scheduled_run_copies_no_row_whose_removal_lapsed_for_its_owner(
     copied = ["a/plain", "f/lapsed", "g/standing"] if owner_reads else ["a/plain", "g/standing"]
     assert (done.state, done.outcome, labels.written) == ("recorded", "ran", copied)
     assert (done.output.matched, done.output.applied) == (len(copied), len(copied))
-    # Its audit row carries the label of each source row it counts that carries a removal,
-    # apart from the labels that decide who is served the row.
-    entries = [LAPSED.entry, STANDING.entry] if owner_reads else [STANDING.entry]
+    # Its audit row carries no label of a source row it counts: its counts are answered
+    # by each reader's label scope of the source.
     [subject] = labels.audits
-    assert subject[audit_label.SOURCE_FIELD] == [
-        {"namespace": SOURCE, "input_namespaces": [], "label_set_id": 0, "reach_removed": [e]}
-        for e in entries
-    ]
+    assert (subject["matched"], audit_label.FIELD in subject) == (len(copied), False)
 
 
 @needs_clickhouse

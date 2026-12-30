@@ -2351,12 +2351,13 @@ were proposed, held back and failed. Kind reads "Preview", "Run" for the owner's
 "Scheduled" for a run the schedule started, or "Requested" for a run a service account
 asked for. By names who asked for a preview and the owner on whose authority a run was
 made; a requested run reads the owner, then "requested by" and the account. A preview's
-count reads as what it would have proposed. The counts of a rule's source namespace go only to a reader
-of that namespace: for anyone else the Held back and Failed cells read "withheld", and so
-does the Proposed cell of a preview, while a run's Proposed cell keeps its count, which
-records what was written into this namespace. A record the dashboard cannot read
-shows when and by whom alone. The list covers every rule of the namespace, a deleted rule's included, and has no
-filter by rule. A namespace that holds no rule shows it under the empty state.
+count reads as what it would have proposed. The counts of a rule's source namespace go
+only to a reader of that namespace who reads all of its memories: for anyone else the Held
+back and Failed cells read "withheld", and so does the Proposed cell of a preview, while a
+run's Proposed cell keeps its count, which records what was written into this namespace. A
+record the dashboard cannot read shows when and by whom alone. The list covers every rule
+of the namespace, a deleted rule's included, and has no filter by rule. A namespace that
+holds no rule shows it under the empty state.
 
 A repository index and a tracker namespace hold no copy rule: with one in the header the
 page says what the namespace holds instead. A server that does not serve the copy rule

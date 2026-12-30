@@ -335,6 +335,88 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
     assert not restored["cross_promoted_from_memory_id"]
 
 
+def test_the_audit_tail_answers_a_runs_counts_by_the_callers_label_scope_of_the_source(
+    monkeypatch,
+) -> None:
+    """The tail holds a copy rule run of `notes`, which the caller reads, and one of
+    `vault`, which it does not. The first is kept whole only while the caller's label
+    scope of `notes` leaves none of its memories out, and the second never. Fails when the
+    snapshot stops passing the sources whose counts the caller is served to the
+    projection, or passes one its label scope leaves memories out of."""
+    import asyncio
+    import json
+    from datetime import UTC, datetime
+
+    import server.identity.app.namespace as registry
+    import server.identity.app.namespace_snapshot as ns_handlers
+    import server.memory.app.namespace_types as types
+    from server.auth import authz
+    from server.core import label_scope
+    from server.identity.api.models import NamespaceSnapshotInput
+    from server.identity.app import restricted_access
+    from server.memory.app import snapshot_rows
+    from server.memory.domain.copy_rules import RUN_EVENT
+
+    def ran(source: str) -> dict:
+        subject = {"rule_id": "r", "from_namespace": source, "matched": 3, "applied": 1}
+        return {
+            "ts": datetime.now(UTC),
+            "event_type": RUN_EVENT,
+            "org": "o",
+            "namespace": "n",
+            "actor": "a",
+            "subject": json.dumps(subject),
+            "request_id": f"r-{source}",
+        }
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            return [ran("notes"), ran("vault")] if "loom.audit_log" in sql else []
+
+        async def query_one(self, sql, params=None):
+            return None
+
+        async def insert(self, *a, **k):
+            return None
+
+    async def _rows(*_a, **_k):
+        return snapshot_rows.NamespaceRows([])
+
+    async def _no_types(org, namespace):
+        return []
+
+    async def row_in_scope(org, namespace, *_a, **_k):
+        return namespace == "notes"
+
+    async def note(_auth, **_k):
+        return False
+
+    lapsed: list[bool] = []
+
+    async def loader(org, targets):
+        unheld = {t: ("r9#0:default_label",) for t in targets if lapsed[-1]}
+        return label_scope.LabelScope(targets=tuple(targets), unheld=unheld)
+
+    monkeypatch.setattr(ns_handlers, "get_client", lambda: _CH())
+    monkeypatch.setattr(snapshot_rows, "read_namespace", _rows)
+    monkeypatch.setattr(types, "list_type_configs", _no_types)
+    monkeypatch.setattr(registry, "resolve_subject", lambda *a: "alice")
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    projected = {"rule_id": "r", "from_namespace": "", "applied": 1, "source_counts": "withheld"}
+    for leaves_out in (False, True):
+        lapsed.append(leaves_out)
+        out = asyncio.run(
+            ns_handlers.handle_namespace_snapshot(
+                NamespaceSnapshotInput(org="o", namespace="n", include_audit_tail_n=5)
+            )
+        )
+        tail = [json.loads(a.subject_json) for a in out.audit_tail]
+        notes = projected if leaves_out else json.loads(ran("notes")["subject"])
+        assert tail == [notes, projected], leaves_out
+
+
 def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], Any]:
     """A restore of a payload holding `grants` alone: the grant rows it writes, the counts
     its audit row records, and its answer."""
