@@ -12,20 +12,29 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
-from server.knowledge.api.models_knowledge import KnowledgeListInput
-from server.knowledge.app import document_reads, document_rules, list_living
+from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeListInput
+from server.knowledge.app import (
+    copy_freshness,
+    document_reads,
+    document_rules,
+    list_living,
+    source_access,
+)
+from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import document_marks
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store.documents import DocumentListRow
+from server.knowledge.store.documents import DocumentListRow, DocumentRow
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import stewardship
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
@@ -224,6 +233,22 @@ async def test_a_stale_since_page_with_a_document_filter_reads_the_documents_onc
 
 
 @needs_clickhouse
+async def test_a_later_stale_since_page_reads_the_label_condition_past_its_cursor() -> None:
+    """A later page reads the label condition only over the marked documents past its
+    cursor: fails when that read is not bounded by the cursor, or when the page past the
+    target's served document keeps a hidden one under either name or drops the served
+    shadow document."""
+    ch = RecordedCH(*_local(*_every_document()).setup)
+    since = datetime(2026, 3, 1, 9, 0, 0)
+    page = await document_marks.stale_page(
+        ORG, [NS], repo_id="", after=(False, since, NS, "a.md"), limit=10, ch=ch
+    )
+    assert [(k.namespace, k.source_uri) for k in page] == [(SHADOW, "b.md")]
+    [(sql, _, _)] = ch.answers
+    assert sql.count("HAVING") == 2
+
+
+@needs_clickhouse
 async def test_a_stale_since_pages_label_read_takes_the_pages_address_filter() -> None:
     """With no document filter the page reads the label condition over the documents that
     hold a mark it keeps: fails when that read leaves the address filter out, so it reads
@@ -244,14 +269,23 @@ async def test_a_stale_since_pages_label_read_takes_the_pages_address_filter() -
 
 
 @needs_clickhouse
-async def test_a_page_read_at_shadow_addresses_serves_only_what_the_scope_admits() -> None:
-    """The stale_since order reads its page's rows at the addresses it found (`list_rows_at`):
-    fails when a shadow's address is read under a scope that names the shadow as its target,
-    whose plain filter serves a row of a label set the caller does not read."""
-    rows = await documents_repo.list_rows_at(
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(documents_repo.list_rows_at, id="list_rows_at"),
+        pytest.param(documents_repo.owner_rows_at, id="owner_rows_at"),
+        pytest.param(documents_repo.admitted_at, id="admitted_at"),
+    ],
+)
+async def test_a_read_at_shadow_addresses_serves_only_what_the_scope_admits(read: Any) -> None:
+    """The keyed reads at addresses (the stale_since order's page rows, the owner columns
+    `inspect` reads, and `admitted_at`, which callers decide access from) judge a shadow's
+    address under its target's scope: fails when the scope names the shadow as its target,
+    whose plain filter admits a row of a label set the caller does not read."""
+    found = await read(
         ORG, [(SHADOW, "b.md"), (SHADOW, "c.md"), (NS, "d.md")], ch=_local(*_every_document())
     )
-    assert _listed(rows) == {(SHADOW, "b.md")}
+    assert (found if isinstance(found, set) else _listed(found)) == {(SHADOW, "b.md")}
 
 
 @needs_clickhouse
@@ -306,6 +340,71 @@ def test_a_shadow_rows_protection_fields_name_its_targets_prefix() -> None:
         (True, "rfc/"),
         (None, None),
     ]
+
+
+def _stored(namespace: str, uri: str, protected_by: str) -> DocumentRow:
+    """A live document at `uri` stored under `namespace`, in the shadow under READ."""
+    return DocumentRow(
+        org=ORG,
+        namespace=namespace,
+        source_uri=uri,
+        doc_id="11111111-1111-1111-1111-111111111111",
+        title="T",
+        content="text",
+        version=1,
+        revision=1,
+        ingested_at=AT,
+        label_set_id=READ if namespace == SHADOW else 0,
+        protected_by=protected_by,
+        protected_at=AT if protected_by else None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("uri", "protected_by", "prefix"),
+    [("rfc/2.md", "", "rfc/"), ("notes/4.md", "human:dana", None)],
+    ids=["target prefix", "one by one"],
+)
+async def test_a_get_and_a_list_answer_one_protection_for_a_shadow_document(
+    monkeypatch: pytest.MonkeyPatch, uri: str, protected_by: str, prefix: str | None
+) -> None:
+    """A document stored in the shadow is judged by its target's rules: fails when
+    `knowledge.get` reads the shadow's rules, which no one sets, and answers a document
+    under the target's protected prefix as unprotected, with a write note that tells an
+    agent it may write it, while the list says it is protected."""
+    stored: dict[str, DocumentRow] = {}
+
+    async def get_one(org: str, namespace: str, at: str, **_: Any) -> DocumentRow | None:
+        return stored.get(namespace) if at == uri else None
+
+    async def shown(*_: Any) -> bool:
+        return False
+
+    async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        return {ns: RULES.get(ns, NO_RULES) for ns in namespaces}
+
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
+    monkeypatch.setattr(copy_freshness, "hidden", shown)
+    monkeypatch.setattr(
+        source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
+    )
+    monkeypatch.setattr(document_rules, "rules_for_reader", rules_for_reader)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "sa:writer")
+    answers = []
+    for namespace in (NS, SHADOW):
+        stored.clear()
+        stored[namespace] = _stored(namespace, uri, protected_by)
+        got = await document_reads.handle_knowledge_get(
+            KnowledgeGetInput(org=ORG, namespace=NS, source_uri=uri)
+        )
+        answers.append((got.protected, got.protected_prefix, got.write_note))
+    assert answers[1] == answers[0]
+    assert answers[0][:2] == (True, prefix)
+    row = cast(DocumentListRow, {**_list_row(SHADOW, uri), "protected_by": protected_by})
+    input = KnowledgeListInput(org=ORG, namespace=NS)
+    facts = document_reads.ListFacts(rules=RULES)
+    (listed,) = [e.model_dump() for e in document_reads.list_entries([row], input, facts)]
+    assert (listed["protected"], listed["protected_prefix"]) == (True, prefix)
 
 
 def test_a_shadow_rows_write_mode_is_judged_by_its_targets_rules(

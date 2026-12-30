@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
-from typing import Any, NamedTuple, TypedDict, cast
+from typing import Any, Final, NamedTuple, TypedDict, cast
 
 from server.code.domain.index.repo_documents import address_prefix
 from server.core import label_scope
@@ -712,6 +712,13 @@ class StaleKey(NamedTuple):
 # Where a stale list's first page starts: before every document.
 STALE_START: tuple[bool, datetime, str, str] = (False, datetime(1970, 1, 1), "", "")
 
+# A document's marks past a stale list's cursor, by its keyset, in a grouped read of the
+# marks with no alias over the columns.
+_PAST_CURSOR: Final = (
+    "(min(sorts_last), min(ifNull(oldest_alarm_at, opened_at)), namespace, source_uri)"
+    " > ({c_last:UInt8}, {c_since:DateTime64(3)}, {c_ns:String}, {c_uri:String})"
+)
+
 
 async def stale_page(
     org: str,
@@ -736,7 +743,8 @@ async def stale_page(
     leaves rows out only those of the documents it admits: no page, cursor or count
     depends on a document the caller cannot read. `documents_term` keeps only such
     documents already; with none, the label condition is read over the documents that
-    hold an open mark alone, whose addresses bound its read of `loom.documents`."""
+    hold an open mark the page keeps, past `after`, whose addresses bound its read of
+    `loom.documents`."""
     scope = await label_scope.scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
@@ -756,7 +764,8 @@ async def stale_page(
             " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
             f" FINAL WHERE org = {{org:String}} AND {admitted} AND (namespace, source_uri) IN"
             f" (SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
-            f" AND {names} AND tombstoned_at IS NULL{marked}))"
+            f" AND {names} AND tombstoned_at IS NULL{marked}"
+            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}))"
         )
     rows = await (ch or _default_client()).query_all(
         f"""

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from server.core import audit_label
+from server.core import audit_label, label_scope
 from server.knowledge.api.models_knowledge import (
     KnowledgeDedupListInput,
     KnowledgeDedupListOutput,
@@ -92,7 +92,8 @@ async def handle_knowledge_dedup_resolve(
     (`source_claims.document_pair`): the resolve retires the chunks of the one the caller
     is served, where it is stored, judged by the namespace's rules. With none served it
     runs as for a missing document, whose orphan chunks under the namespace go, unless a
-    document there the caller is not served holds them.
+    document there the caller is not served holds them; a deleted document there is
+    judged only when the caller's labels admit it.
     """
     from fastapi import HTTPException
 
@@ -134,10 +135,15 @@ async def handle_knowledge_dedup_resolve(
                 # A live document the caller is not served: the address's chunks there
                 # are its own, not orphans, and the call judges it as none.
                 head, retire = None, False
+            elif head is not None and not await label_scope.admits_row(
+                input.org, input.namespace, head
+            ):
+                # A deleted document the caller's labels hide is judged as none, as an
+                # empty address is; the address's orphan chunks still go.
+                head = None
             elif head is not None:
                 # The call's audit rows name a document it may read only to its label's
-                # readers; the read leaves no document out, so one it may not read is
-                # noted for none.
+                # readers.
                 await audit_label.note_admitted(input.org, input.namespace, head)
         await document_rules.judge(
             "knowledge.dedup_resolve",

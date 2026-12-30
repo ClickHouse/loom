@@ -1327,10 +1327,12 @@ async def _current_answer(
         # source evidence beside the marks, not after them.
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
-            here = row.namespace == input.namespace
+            # A document stored in a shadow is judged by its target's rules, as its writes are.
+            judged_by = naming.target_of(row.namespace)
+            here = judged_by == input.namespace
             page, rules, (output.discussion, turn_map), evidence, _, facets = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
-                _review_rules(input.org, row.namespace, rules_task if here else None),
+                _review_rules(input.org, judged_by, rules_task if here else None),
                 _discussion(input, row, start, persons=persons, cuts=output._hidden_cuts),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
@@ -1962,8 +1964,8 @@ async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
 async def _review_rules(
     org: str, namespace: str, started: asyncio.Task[dict[str, ReviewRules]] | None
 ) -> ReviewRules:
-    """The review rules of `namespace`, where the document is stored: from the read
-    `started` beside the row's, else read now (`rules_for_reader`)."""
+    """The review rules of `namespace`, the target of the name the document is stored
+    under: from the read `started` beside the row's, else read now (`rules_for_reader`)."""
     if started is not None:
         return (await started)[namespace]
     return (await document_rules.rules_for_reader(org, [namespace], op="knowledge.get"))[namespace]

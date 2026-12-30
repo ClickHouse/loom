@@ -186,11 +186,11 @@ async def owner_policy(org: str, namespace: str, tags: Sequence[str]) -> ScreenP
     # Imported here: the source controls build on the source ops, which screen.
     from server.knowledge.app import source_controls
 
-    name, namespace = source_name_of(tags), target_of(namespace)
-    key = (org, namespace, name)
+    name, target = source_name_of(tags), target_of(namespace)
+    key = (org, target, name)
     pol = _owner_policies.get(key, MISS)
     if pol is MISS:
-        src = await sources_store.get_source(org, namespace, name) if name else None
+        src = await sources_store.get_source(org, target, name) if name else None
         controls = None
         if src is not None:
             with contextlib.suppress(ControlsUnreadable):

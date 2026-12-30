@@ -819,6 +819,28 @@ async def test_a_dedup_resolve_of_a_protected_shadow_document_is_refused_to_an_a
     assert world.acted == []
 
 
+@pytest.mark.parametrize("hidden", [True, False], ids=["hidden", "read"])
+async def test_a_dedup_resolve_judges_a_deleted_document_only_when_the_caller_reads_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """A person protected the document, then deleted it. Fails when an agent's resolve at
+    its address is refused for a deleted document the caller's labels hide, where an
+    empty address is resolved (the refusal would confirm the document), or is resolved
+    for one the caller reads, which the person's protection still covers."""
+    _resolving(monkeypatch, world)
+    _scope(monkeypatch, served=False, unheld="r9")
+    empty = await _resolve()
+    retired = list(world.acted)
+    deleted = _doc(NS, 2, protected_by=PERSON, removed="r9" if hidden else "")
+    world.put(deleted.model_copy(update={"superseded_at": SET_AT}))
+    if not hidden:
+        with pytest.raises(DocumentLockedError):
+            await _resolve()
+        return
+    assert (await _resolve()).model_dump() == empty.model_dump()
+    assert world.acted == retired * 2  # the address's orphan chunks go, as for none
+
+
 @dataclass
 class Edits:
     stored: list[tuple[str, str]] = field(default_factory=list)  # (head's name, row's name)

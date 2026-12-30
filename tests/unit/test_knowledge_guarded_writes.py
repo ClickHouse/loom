@@ -517,6 +517,38 @@ def test_a_bulk_entry_conflict_names_no_head_the_caller_does_not_read(
 
 
 @pytest.mark.parametrize(("how", "named"), [("hidden", 0), ("served", 2)])
+def test_a_guarded_delete_names_no_head_stored_since_its_pair_read_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, how: str, named: int
+) -> None:
+    """Under the ClickHouse authority a writer that takes no claim (an older build's) can
+    store a head between the delete's read of the address under both names and its read
+    of the head it deletes. Fails when the guard's conflict names the revision of such a
+    head under a removal the caller does not hold, where a head the caller reads is
+    named."""
+    _caller_lacks_the_removal(monkeypatch)
+    count = knowledge_repo.count_active_for_doc
+
+    async def lands_first(org: str, namespace: str, uri: str) -> int:
+        if store.documents[URI].revision == 1:
+            held = store.documents[URI]
+            again: dict[str, Any] = {"version": held.version + 100, "revision": 2}
+            again["reach_removed"] = [REMOVAL] if how == "hidden" else []
+            store.documents[URI] = held.model_copy(update=again)
+        return await count(org, namespace, uri)
+
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", lands_first)
+    out = _delete(expected=1)
+    assert (out.outcome, out.revision, out.deleted, out.conflict) == (
+        "conflict",
+        named,
+        False,
+        True,
+    )
+    assert out.current is not None and out.current.revision == named
+    assert store.documents[URI].superseded_at is None
+
+
+@pytest.mark.parametrize(("how", "named"), [("hidden", 0), ("served", 2)])
 def test_a_redelete_written_again_meanwhile_names_no_head_the_caller_does_not_read(
     monkeypatch: pytest.MonkeyPatch, store: _Claimed, how: str, named: int
 ) -> None:

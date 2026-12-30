@@ -2217,8 +2217,8 @@ repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
 The ops that read a row with no label condition note it only when the request's label
 scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.restore`
 under ClickHouse, `memory.redact`, whose scrub writes no version row,
-`knowledge.dedup_resolve` at an address where `document_pair` serves no document, whose
-newest deleted one it judges, and `stewardship.assign` and
+`knowledge.dedup_resolve` of the target's deleted head where `document_pair` serves no
+document, which it judges only when the scope admits it, and `stewardship.assign` and
 `stewardship.review`, whose head read notes the rows their target is judged by (an assign
 that reads no head notes them from its label read alone): its live rows under the namespace
 and its shadow, else its newest deleted one, each read with its label columns whatever the
