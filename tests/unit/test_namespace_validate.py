@@ -696,7 +696,7 @@ async def test_a_validation_waits_for_publication_in_the_shadows_it_reads(
         assert targets == scope.targets
         return scope
 
-    async def published(_org: str, names: list[str]) -> bool:
+    async def published(_org: str, names: list[str], **_: object) -> bool:
         seen.extend(names)
         return True
 

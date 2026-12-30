@@ -2884,15 +2884,15 @@ wrote once its close names and counts them, and the run's replay reads its write
 session heading's sums count its closed runs only.
 
 By default, History hides closed runs with no reported memory use or writes, except runs
-marked **Off the record**. A hidden run may have received a memory without reporting that
-it used it. Select **Show runs with no reported memory use or writes** to include these
-runs, then open a run to check what it received. A link that names an agent includes these
-runs too. Picking a status shows them as well, and **Clear filters** shows every run. When
-the server answers a page without reading its runs' memory use (`stored_keys_unread`),
-closed runs may not be shown: the page says so over its runs and on an empty page, with
-**Show hidden runs** to list every run, and a search that finds nothing keeps **Clear
-filters** beside it. The
-page does not write its agent filter to the address: picking an agent, **Every agent** and
+marked **Off the record**. A hidden run may have received a memory without reporting that it
+used it. Select **Show runs with no reported memory use or writes** to include these runs,
+then open a run to check what it received. A link that names an agent includes these runs
+too. Picking a status shows them as well, and **Clear filters** shows every run. When the
+server answers a page without reading its runs' memory use (`stored_keys_unread`), closed
+runs may not be shown: the page says so over its runs and on an empty page, with
+**Show hidden runs** to list every run, and beside a search that finds nothing, whose row
+then says that nothing is shown for it rather than that no run matches. The page does not
+write its agent filter to the address: picking an agent, **Every agent** and
 **Clear filters** remove `agent`, and so does switching namespace.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the

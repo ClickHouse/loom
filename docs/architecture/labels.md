@@ -2864,19 +2864,19 @@ other sets, as for any hit judged by its name. Since a `memory_key IN` list narr
 repeat across granules, the first takes up to every row the namespace and its shadow hold,
 as private work. The work on the event loop between its awaits grows with the keys (their
 encoding, the rows they answer, each row's label test), and no deadline cuts it: on a loaded
-machine its longest stall of the loop was about 45 ms at 5,000 keys and 100 ms at 10,000.
-So a page of more than 5,000 distinct keys (`STORED_KEYS_JUDGED_MAX`) judges none and reads
+machine its longest stall of the loop was about 45 ms at 5,000 keys and 100 ms at 10,000. So
+a page of more than 5,000 distinct keys (`STORED_KEYS_JUDGED_MAX`) judges none and reads
 nothing: every list the fields serve answers empty and `degraded` names
-`stored_keys_unread`, and a smaller `limit` keeps a page under the bound. A
-request whose filter, order or fields read the lists waits for Postgres once, as private
-work, within what is left of `run.list`'s judged latency budget (`budgets.judged_budget_ms`,
-the budget with the gates' waits it does not price added back), at least 100 ms. The wait
-for ClickHouse stops 25 ms short of that (`_STORED_KEYS_WAIT_RESERVE_S`): room for the
-barrier's read before it and the two backlog reads after its last pause, which ends at its
-cap (`wait_searchable`), so a wait past it ends on its own and `loom.pg.search_wait_ms`
-records it. The deadline stays the backstop, chiefly for the barrier's read. The reserve's
-cost is lag the deadline alone would have waited out, which answers unread: at the default
-200 ms budget the wait gets about 165 ms where the deadline allowed about 190. Its fold's
+`stored_keys_unread`, and a smaller `limit` keeps a page under the bound. A request whose
+filter, order or fields read the lists waits for Postgres once, as private work, within what
+is left of `run.list`'s judged latency budget (`budgets.judged_budget_ms`, the budget with
+the gates' waits it does not price added back), at least 100 ms. The wait for ClickHouse
+stops 25 ms short of that (`_STORED_KEYS_WAIT_RESERVE_S`): room for the barrier's read
+before it and the two backlog reads after its last pause, which ends at its cap
+(`wait_searchable`), so a wait past it ends on its own and `loom.pg.search_wait_ms` records
+it. The deadline stays the backstop, chiefly for the barrier's read. The reserve's cost is
+lag the deadline alone would have waited out, which answers unread: at the default 200 ms
+budget the wait gets about 165 ms where the deadline allowed about 190. Its fold's
 check and its page's judgment both read after that one wait, and the judgment runs within
 what is left of the budget once the page is read, at least 100 ms too. When the wait fails
 or runs past its time, the judgment runs past its own, or the key read answers more rows
