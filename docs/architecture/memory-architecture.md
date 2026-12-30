@@ -3507,6 +3507,14 @@ principal, else the command's pipeline actor, else the body's `requester`, else 
 The saga's `erasure.started`, `erasure.failed` and `erasure.completed` rows name it, on
 a resumed run too (a row an older build checkpointed holds no actor, and its resume
 names the resuming process); the body's `requester` goes in their subject.
+On ClickHouse alone, after registration and before any step, the saga
+waits for an earlier import in its org to finish or lose its lease.
+New imports check the registered request under that same lease. If the
+wait uses up the call's budget, recovery resumes the request before
+the first step and counts the rows the importer wrote. An abandoned
+request stays failed if a manual resume cannot clear this wait. It
+needs another manual resume because recovery cannot pick it up.
+
 `erasure_recovery` replays sagas stuck `in_progress` and names itself on the
 `erasure.recovered` row; after `max_attempts` it marks the request `failed` and emits
 `erasure.abandoned`. A usage events step that finds a namespace's credit-retraction claim
