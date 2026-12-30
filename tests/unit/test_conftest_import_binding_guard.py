@@ -112,12 +112,6 @@ def test_a_module_imported_before_the_test_is_not_checked(probe) -> None:
     assert not _double_bound_at_import(before)
 
 
-def test_the_op_registry_is_imported_before_a_test_runs() -> None:
-    """`_op_registry_imported`: a run of this file alone, which does not import the registry,
-    holds its modules before any test, so no test first imports them inside its own window."""
-    assert sys.modules.get("server.operations.registry") is not None
-
-
 # The fixture itself, in a fresh process: scip_delta binds CodeRepo when first imported,
 # and scip_full holds scip_delta's apply_delta, which reads CodeRepo from scip_delta's
 # globals, so scip_full must go too; both were first imported in the leaking test, and
@@ -170,6 +164,39 @@ def test_a_module_imported_under_a_patch_is_imported_again_with_the_real_names(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
     )
     result.assert_outcomes(passed=3)
+
+
+# `_op_registry_imported` of tests/conftest.py, in a fresh process whose one test file imports
+# no registry, as in a run of a few files. A module-scoped fixture is set up after every
+# session-scoped one and before the first function-scoped one, where
+# `_test_double_bound_at_import_dropped` takes its snapshot: the registry it finds was
+# imported outside every test's window.
+_REGISTRY_TESTS = """
+import sys
+
+import pytest
+
+
+@pytest.fixture(scope="module")
+def registry_held():
+    return "server.operations.registry" in sys.modules
+
+
+def test_the_registry_is_held_before_the_first_function_scoped_fixture(registry_held):
+    assert registry_held
+"""
+
+
+def test_the_op_registry_is_imported_before_the_first_function_scoped_fixture(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest("from tests.conftest import _op_registry_imported  # noqa: F401\n")
+    pytester.makepyfile(test_inner=_REGISTRY_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=1)
 
 
 _PROVIDER_TESTS = """
