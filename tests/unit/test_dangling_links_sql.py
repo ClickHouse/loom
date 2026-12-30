@@ -104,7 +104,7 @@ async def test_an_end_that_is_no_gone_memory_is_not_counted(local: KeptCH) -> No
 async def test_a_deleted_memory_at_a_live_digests_key_leaves_the_digests_links_alone(
     local: KeptCH,
 ) -> None:
-    """With no memory present at `summary:<session>`, a link to the key names the digest."""
+    """With no undeleted memory at `summary:<session>`, a link to the key names the digest."""
     sessions = ("s1", "s2", "s3", "s4")
     await local.insert("loom.memory", [memory(f"summary:{s}", **GONE) for s in sessions])
     await local.insert(
@@ -126,6 +126,13 @@ async def test_a_deleted_memory_at_a_live_digests_key_leaves_the_digests_links_a
     expected = [("o", "team", "precedes", 3)]
     assert await _found(local) == expected
     assert await _found(local, org="o", namespace="team") == expected
+
+
+async def test_an_expired_memory_keeps_its_key_from_a_live_digest(local: KeptCH) -> None:
+    await local.insert("loom.memory", [memory("summary:s1", expires_at=PAST)])
+    await local.insert("loom.session_summaries", [digest("s1"), digest("s2")])
+    await local.insert("loom.operator_edges", [link("summary:s1", "summary:s2", "precedes")])
+    assert await _found(local) == [("o", "team", "precedes", 1)]
 
 
 async def test_a_moved_memory_is_gone_only_with_the_row_it_moved_to(local: KeptCH) -> None:

@@ -225,11 +225,12 @@ async def dangling_links(
     A key is gone when `loom.memory` holds rows at it, in the namespace or in its derived
     shadow, and none is present. A key no row holds is not judged: a link may name an
     entity, or a session's digest (`summary:<session>`), which another table holds. A digest
-    key can also be the key of a deleted memory: with no memory present there, the key names
-    the digest (`memory/app/link_ends.py`), and is gone only when no live digest is. Nor is a
-    key gone whose row names a present one in its place, since reads follow a link to the
-    memory that was moved. The named row is looked up in the same org and namespace, its
-    derived shadow included: two namespaces can hold one id, as after a snapshot restore.
+    key can also be the key of a deleted memory: with no undeleted row there, the key names
+    the digest (`memory/app/link_ends.py`), and is gone only when no live digest is. An
+    expired memory still holds its key. Nor is a key gone whose row names a present one in
+    its place, since reads follow a link to the memory that was moved. The named row is
+    looked up in the same org and namespace, its derived shadow included: two namespaces can
+    hold one id, as after a snapshot restore.
 
     Skip indexes are off: ClickHouse would test every link's end against the ngram index
     on `memory_key`, which takes far longer than reading the keys."""
@@ -267,7 +268,8 @@ async def dangling_links(
             WHERE f.hop < {{hops:UInt8}}
         ),
         gone AS (
-            SELECT org, {target} AS target, memory_key
+            SELECT org, {target} AS target, memory_key,
+                   countIf(tombstoned_at IS NULL) > 0 AS undeleted
             FROM loom.memory FINAL
             WHERE (org, target, memory_key) IN (
                 SELECT org, namespace, arrayJoin([from_key, to_key]) FROM links) {row_scope}
@@ -283,7 +285,8 @@ async def dangling_links(
         ),
         dangling AS (
             SELECT org, target, memory_key FROM gone
-            WHERE (org, target, memory_key) NOT IN (SELECT org, target, digest_key FROM digests)
+            WHERE undeleted
+               OR (org, target, memory_key) NOT IN (SELECT org, target, digest_key FROM digests)
         )
         SELECT org, namespace, relation, count() AS n
         FROM links
