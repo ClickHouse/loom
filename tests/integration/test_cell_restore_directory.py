@@ -199,7 +199,6 @@ class OfflineClickHouse:
 
 
 async def test_complete_offline_cli_repairs_stale_own_and_retries_noop(stores, monkeypatch):
-
     import asyncpg
 
     from server.cli import cell_restore_pg as local
@@ -239,7 +238,6 @@ async def test_complete_offline_cli_repairs_stale_own_and_retries_noop(stores, m
 
 
 async def test_wrong_directory_identity_precedes_every_schema_or_probe_write(stores, monkeypatch):
-
     from server.core import pg
     from server.settings import settings
 
@@ -260,7 +258,6 @@ async def test_wrong_directory_identity_precedes_every_schema_or_probe_write(sto
 async def test_pending_cell_postgres_file_applies_offline_before_repair(
     stores, monkeypatch, tmp_path
 ):
-
     from server.core import pg
     from server.core.schema import pg_migrate
     from server.settings import settings
@@ -371,7 +368,6 @@ async def test_offline_cli_cancellation_releases_its_actual_backend(stores, monk
 
 
 async def test_full_restore_restarts_count_growth_without_losing_its_session(stores, monkeypatch):
-
     from server.core import pg
     from server.settings import settings
 
@@ -426,7 +422,6 @@ async def command_loop(monkeypatch):
 def test_public_cli_uses_real_org_free_gate_before_repair(
     stores, command_loop, monkeypatch, capsys, shape
 ):
-
     import asyncpg
 
     from server.core import ch as ch_module
@@ -499,7 +494,6 @@ def test_public_cli_uses_real_org_free_gate_before_repair(
 async def test_retained_own_configuration_recovery_is_reported_without_changing_approval(
     stores, monkeypatch, own_case
 ):
-
     import asyncpg
 
     from server.settings import settings
@@ -582,7 +576,6 @@ async def test_retained_own_configuration_recovery_is_reported_without_changing_
 
 @pytest.mark.parametrize("failure", ["pair", "type", "claim_shape", "claim_ack"])
 async def test_full_restore_claim_refuses_before_any_repair_write(stores, monkeypatch, failure):
-
     import asyncpg
 
     from server.cli import cell_control, cell_restore_stores
@@ -636,7 +629,6 @@ async def test_full_restore_claim_refuses_before_any_repair_write(stores, monkey
 
 @pytest.mark.parametrize("moment", ["restart", "final"])
 async def test_delayed_prior_claim_invalidates_restore_without_reclaim(stores, monkeypatch, moment):
-
     from server.cli import cell_control
     from server.settings import settings
 
@@ -697,7 +689,6 @@ async def test_delayed_prior_claim_invalidates_restore_without_reclaim(stores, m
 
 
 async def test_lost_restore_session_never_reconnects_or_probes(stores, monkeypatch):
-
     import asyncpg
 
     from server.cli import cell_control
@@ -732,7 +723,6 @@ async def test_lost_restore_session_never_reconnects_or_probes(stores, monkeypat
 
 
 async def test_normal_restore_requires_owned_public_close_success(stores, monkeypatch):
-
     import asyncpg
 
     from server.core import pg

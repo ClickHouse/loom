@@ -71,6 +71,7 @@ from server.knowledge.app import (
     lexical_leg,
     search,
     source_access,
+    vector_index_read,
 )
 from server.knowledge.app.copy_freshness import Withheld, count_held
 from server.knowledge.domain.assigned_source import assigned_uri, counted_columns, stale_column
@@ -1016,16 +1017,17 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_its_cut_read(
         (("s", "t"), [], 16),
         (("s",), ["s~derived"], 16),
         (("s", "t", "u"), ["s~derived", "t~derived"], 32),
-        # Every part of every scan method, once the shadows can fill them.
-        (("s", "t"), [f"n{i}~derived" for i in range(20)], 16 + 54),
+        # Past them the count sends no more at once.
+        (("s", "t"), [f"n{i}~derived" for i in range(3)], 32),
+        (("s", "t"), [f"n{i}~derived" for i in range(20)], 32),
     ],
 )
 async def test_the_cut_read_reserves_slots_for_the_shadows_it_reads(
     monkeypatch: pytest.MonkeyPatch, cut: tuple[str, ...], shadows: list[str], slots: int
 ) -> None:
     """Fails when the cut read asks the pool for the statements of shadows the request
-    does not read: at a page of 500 rows they alone pass a pool of the default size, so no
-    count is ever sent and every answer for an audience is short of one."""
+    does not read, or for more than half a pool of the default size: at a page of 500 rows
+    no such count is ever sent, and the answer for an audience is short of one."""
     from server.settings import Settings
 
     async def scope(org: str, targets: Any) -> LabelScope:
@@ -1037,8 +1039,38 @@ async def test_the_cut_read_reserves_slots_for_the_shadows_it_reads(
         await search._cut_slots(dataclasses.replace(_query(audience_withheld=cut), top_k=500))
         == slots
     )
-    if len(shadows) <= 2:
-        assert slots <= Settings.model_fields["ch_pool_maxsize"].default // 2
+    assert slots <= Settings.model_fields["ch_pool_maxsize"].default // 2
+
+
+async def test_the_cut_read_keeps_to_the_slots_it_reserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count of a deep page over many namespaces has more statements in
+    flight than `_cut_slots` asks the pool for, or loses one that waited."""
+    flying = most = 0
+
+    class Counted:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            nonlocal flying, most
+            flying += 1
+            most = max(most, flying)
+            await asyncio.sleep(0)
+            flying -= 1
+            return []
+
+    sent = 3 * search._CUT_AT_ONCE
+
+    async def merged(_q: Any, ch: Any, *_: Any) -> tuple[list[Any], None, dict[str, Any]]:
+        pages = await asyncio.gather(*(ch.query_all("SELECT 1") for _ in range(sent)))
+        return [len(pages)], None, {}
+
+    async def plan(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(vector_index_read, "plan", plan)
+    monkeypatch.setattr(search, "_merged", merged)
+    assert await search._cut_nearest(_query(audience_withheld=("s",)), Counted()) == [sent]
+    assert most == search._CUT_AT_ONCE
 
 
 async def test_a_label_count_that_fails_leaves_the_page_and_its_shadow_uncounted(

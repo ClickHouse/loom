@@ -68,8 +68,8 @@ _INSERT_CHUNKS = (
 # them whatever order the graph visits them in, where on random vectors of this width a
 # search through a graph misses some.
 _INSERT_ONE_VECTOR = _INSERT_CHUNKS.replace("cityHash64(number, i, ", "cityHash64(i, ")
-# The fill statements of the staging table, where a build runs, that ran under the worker's tag since `t`,
-# with the priority each ran at.
+# The fill statements of the staging table, where a build runs, that ran under the
+# worker's tag since `t`, with the priority each ran at.
 _FILLS = (
     "SELECT log_comment, Settings['priority'] AS priority FROM system.query_log "
     "WHERE event_time >= toDateTime({t:UInt32}) AND type = 'QueryFinish' "

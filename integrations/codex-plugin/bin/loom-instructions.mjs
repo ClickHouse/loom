@@ -939,9 +939,10 @@ function offer(args) {
 
 /** SessionStart's detached offer plan: the job file holds
  *  {root, client, session_id}; it is read and removed first, then the
- *  count-only plan runs (lib/instructions.mjs maybeRefreshOffer). Only SessionStart starts it, so
- *  its plan is the plugin's own read, marked and held as the hooks' are.
- *  Nothing is printed: no one reads a detached process's output. */
+ *  count-only plan runs (lib/instructions.mjs maybeRefreshOffer). Only
+ *  SessionStart starts it, so its plan is the plugin's own read, marked and
+ *  held as the hooks' are. Nothing is printed: no one reads a detached
+ *  process's output. */
 async function offerRefresh(args) {
   hookRunsThisProcess();
   const file = args.args[0];
