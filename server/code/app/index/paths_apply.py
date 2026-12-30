@@ -456,17 +456,11 @@ async def _round_of(run: _Run, applied: int) -> tuple[list[PathSnapshot], bool]:
 
 async def _retire_path(reads: Any, run: _Run, path: str, files: list[dict[str, Any]]) -> None:
     """Tombstone every live row of `path`, which a delta deleted or a complete snapshot
-    no longer lists, but for its file row: what `tombstone_file` retires (its contract
-    facets among them), then the path's test facet rows, which that leaves: the facet
-    diff of the path against no record retires them all. The file row's tombstone is
+    no longer lists, but for its file row (`tombstone_file`). The file row's tombstone is
     appended to `files`, which the round writes after its other rows have landed
     (`_retire_files`)."""
     await tombstone_file(
         reads, run.org, run.ns, path=path, embedding_model=run.model, file_tombstones=files
-    )
-    commit = run.header.commit_sha
-    await _reconcile_facets(
-        reads, run.org, run.ns, path, [], commit, table="code_test_facets", snapshot=True
     )
 
 

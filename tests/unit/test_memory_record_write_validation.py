@@ -6,13 +6,16 @@ non-'value' state never records a concrete value, and the refusals of an
 undeclared field and of a missing required one, which name the schema as
 one quoted name. A refusal lists the undeclared fields together by the rule
 for a listed name or counts them, and quotes a value it refuses cut as an
-error's text is. The refusals are held through the record write handler over
-a recording ClickHouse fake. The coercion cases are pure functions — no CH.
+error's text is. A write refused for a value sends no statement that changes
+a row: those cases run through the record write handler, at a key and with no
+key, and through the write of a closed version, over a recording ClickHouse
+fake. The coercion cases are pure functions — no CH.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import patch
 
@@ -86,24 +89,59 @@ _DECLARED = [
 ]
 
 
-def _refused(
-    fields: dict[str, Any], *, schema: str = "invoice", declared: list[dict[str, Any]] | None = None
-) -> HTTPException:
-    """The refusal of a record write of `fields` to the active schema `schema`, which
-    declares `declared` (`_DECLARED` when None), through the record write handler."""
+_Write = Callable[[MemoryRecordWriteInput], Awaitable[Any]]
+
+
+def _attempt(
+    fields: dict[str, Any],
+    *,
+    schema: str = "invoice",
+    declared: list[dict[str, Any]] | None = None,
+    key: str = "",
+    write: _Write = records.handle_memory_record_write,
+) -> tuple[HTTPException | None, RecordingCH]:
+    """A record write of `fields` at `key` to the active schema `schema`, which declares
+    `declared` (`_DECLARED` when None), through `write`: its refusal, None when it was
+    stored, and the client it ran over."""
     held = _DECLARED if declared is None else declared
 
     async def active_schema(org: str, namespace: str, name: str) -> tuple[Any, ...]:
         return "s1", held, {str(f["field_name"]): f for f in held}, ""
 
-    record = MemoryRecordWriteInput(org="o", namespace="n", schema_name=schema, fields=fields)
+    ch = RecordingCH(strict=False)
+    record = MemoryRecordWriteInput(
+        org="o", namespace="n", schema_name=schema, memory_key=key, fields=fields
+    )
+    refusal = None
     with (
         patch.object(records, "_active_schema", new=active_schema),
-        patch.object(records, "get_client", return_value=RecordingCH(strict=False)),
-        pytest.raises(HTTPException) as refused,
+        patch.object(records, "get_client", return_value=ch),
     ):
-        asyncio.run(records.handle_memory_record_write(record))
-    return refused.value
+        try:
+            asyncio.run(write(record))
+        except HTTPException as refused:
+            refusal = refused
+    return refusal, ch
+
+
+def _refused(
+    fields: dict[str, Any], *, schema: str = "invoice", declared: list[dict[str, Any]] | None = None
+) -> HTTPException:
+    """The refusal of a record write of `fields` to the active schema `schema`, which
+    declares `declared` (`_DECLARED` when None), through the record write handler."""
+    refusal, _ch = _attempt(fields, schema=schema, declared=declared)
+    assert refusal is not None, "the write was stored"
+    return refusal
+
+
+def _changes(ch: RecordingCH) -> list[tuple[str, str]]:
+    """The statements `ch` was sent that change a row, in order: an insert with its table,
+    an executed statement with its first three words."""
+    return [
+        (s.kind, s.table or " ".join(s.sql.split()[:3]))
+        for s in ch.calls
+        if s.kind in ("insert", "execute")
+    ]
 
 
 @pytest.mark.parametrize(
@@ -197,6 +235,55 @@ def test_a_refused_value_is_quoted_within_the_bound_on_an_errors_text(
     refused = _refused({"f": {"value": value}}, declared=[{"field_name": "f"} | declared])
     assert refused.status_code == 400
     assert refused.detail == {"code": code, "message": f"field 'f': {told}", "field": "f"}
+
+
+# What each record write sends that changes a row: the record write handler at a key, which
+# supersedes the key's active record first; the handler with no key; and the write of a
+# closed version, which a decision's history places beside the active record.
+_SUPERSEDE = ("execute", "INSERT INTO loom.memory_records")
+_RECORD, _FIELDS = ("insert", "loom.memory_records"), ("insert", "loom.memory_record_fields")
+_WRITES: dict[str, tuple[_Write, str, list[tuple[str, str]]]] = {
+    "key": (records.handle_memory_record_write, "k1", [_SUPERSEDE, _RECORD, _FIELDS]),
+    "no-key": (records.handle_memory_record_write, "", [_RECORD, _FIELDS]),
+    "closed-version": (records.write_closed_record, "k1", [_RECORD, _FIELDS]),
+}
+
+
+@pytest.mark.parametrize("through", list(_WRITES))
+def test_a_stored_record_write_sends_its_statements_to_the_recorded_client(through: str) -> None:
+    """Fails when the statements of a record write stop reaching the client the refusal
+    cases below read, which would leave them holding nothing: a write at a key supersedes
+    the key's active record, and each write inserts the record and its field rows."""
+    write, key, sent = _WRITES[through]
+    refusal, ch = _attempt(
+        {"f": {"value": "yes"}}, declared=[{"field_name": "f"} | _BOOLEAN], key=key, write=write
+    )
+    assert refusal is None
+    assert sorted(_changes(ch)) == sorted(sent)
+
+
+@pytest.mark.parametrize("through", list(_WRITES))
+@pytest.mark.parametrize(
+    ("declared", "value", "code"),
+    [
+        pytest.param(_BOOLEAN, "maybe", _VALUE, id="type"),
+        pytest.param(_ENUM, "tea", _ENUMERATION, id="enum"),
+        pytest.param(_PATTERN, "7", _CONSTRAINT, id="constraint"),
+    ],
+)
+def test_a_write_refused_for_a_value_sends_no_statement_that_changes_a_row(
+    through: str, declared: dict[str, Any], value: Any, code: str
+) -> None:
+    """Fails when a record write checks its values after a statement that changes a row:
+    the caller reads a refusal while the key's active record is superseded, or while a
+    record row is stored that holds the refused value and has no field rows."""
+    write, key, _sent = _WRITES[through]
+    refusal, ch = _attempt(
+        {"f": {"value": value}}, declared=[{"field_name": "f"} | declared], key=key, write=write
+    )
+    assert refusal is not None, "the write was stored"
+    assert refusal.detail["code"] == code
+    assert _changes(ch) == []
 
 
 # A schema's name and how a refusal writes it (`quoted_name`): an ordinary one, one that

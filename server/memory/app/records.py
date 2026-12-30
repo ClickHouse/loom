@@ -983,6 +983,9 @@ async def _write_in_clickhouse(
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
     version = next_version()
+    # Built before the first statement that changes a row: a value its field refuses
+    # raises here, so a refused write supersedes nothing and stores nothing.
+    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
 
     record_json = _record_json(input)
     fold = _fold_onto_active_record(
@@ -1051,7 +1054,6 @@ async def _write_in_clickhouse(
             ],
         )
     request_work.note_accepted()
-    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     rows = await _carry_folded_fields(
         input, rows, fold, record_id=record_id, version=version, now=now
     )
@@ -1423,9 +1425,11 @@ async def write_closed_record(input: MemoryRecordWriteInput, removals: Sequence[
         now=now,
         source_class=_record_class(input),
     )
+    # Built before the record's insert: a value its field refuses raises here, so a
+    # refused version stores nothing.
+    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     removed = {"reach_removed": list(removals)} if removals else {}
     await get_client().insert("loom.memory_records", [row | removed])
-    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     return record_id
 

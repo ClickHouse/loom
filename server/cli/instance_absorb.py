@@ -531,6 +531,7 @@ def _absorb_checked(
     absorb_id = _pass_key(checked, named, request.as_org)
     if request.as_org:
         say(f"  {named[0]} lands here as {request.as_org}, history included")
+        say("  Pending owner claims expire. Reissue them with org.update on the destination.")
     if cc.abandon_begun(dst, target.database, absorb_id):
         raise AbsorbRefused(
             f"an abandon of the absorb {absorb_id} began here and did not end: finish it with "
@@ -1377,9 +1378,12 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         "discussion_turns": "notEmpty(person_keys)",
         "person_address_history": "1",
         "org_identity_people": "1",
-        "document_removals": "1",
-        "erasure_requests": "1",
-        "memory_projection_failures": "status != 'resolved'",
+        # Completed scope receipts name a user, namespace or session directly.
+        # Speaker scopes and pending work still need the original identities.
+        "erasure_requests": (
+            "status != 'completed' OR scope_type NOT IN "
+            "('user_id', 'session', 'namespace', 'namespace_list')"
+        ),
         # A rejection outlives the suggestion whose org, keys and kind produced
         # its fingerprint. The suggestion's public id uses that fingerprint too.
         "memory_suggestion_rejections": "1",
@@ -1388,7 +1392,6 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         "corrections": "1",
         # Replayed turns use the org to find the user's original decision.
         "memory_user_corrections": "1",
-        "org_directory": "owner_claim_sha256 != '' AND claimed_at IS NULL",
         "namespaces": (
             "attribution_opt_out NOT IN ('', '[]') OR startsWith(namespace, {personal:String})"
         ),
@@ -1398,7 +1401,7 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         ),
     }
     for table, predicate in checks.items():
-        final = " FINAL" if table in {"namespaces", "org_directory"} else ""
+        final = " FINAL" if table in {"namespaces", "erasure_requests"} else ""
         if src.query(
             f"SELECT 1 FROM {move_ch.quoted(database)}.{move_ch.quoted(table)}{final} "
             f"WHERE org = {{org:String}} AND ({predicate}) LIMIT 1",
