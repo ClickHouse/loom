@@ -18,6 +18,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.protection import protected_sql
 from server.memory.store import pg_memory
+from server.memory.store.reads import hold_figures_under
 from server.memory.store.rows import (
     MEMORY_PERSISTED_COLS,
     Identity,
@@ -237,8 +238,12 @@ async def list_history(
     # client wrote has a history too; each row names its writer.
     # Each version is judged by its own label columns: both tables hold one row a version
     # (`LIMIT 1 BY` drops the repeat), so a version the request may not read is absent.
+    # The versions the condition leaves out are read too, so a scope that can leave one out
+    # holds the request's store figures back.
     params: dict[str, Any] = {}
-    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    label = await label_scope.scope(identity.org, [identity.namespace])
+    await hold_figures_under(identity.org, label)
+    in_label = label_scope.namespaces_sql(label, params)
     if identity.agent == "*":
         ident_where = f"""org = {{org:String}} AND {in_label}
           AND memory_key = {{k:String}}"""
@@ -356,7 +361,9 @@ async def versions_by_hashes(
     label condition admits the rows of its shadow's sets the request reads: a shadow named
     as the target holds none of its sets and would read every row of it. A hash no version
     holds any longer (deleted by a purge, an erasure or a mutation), or only versions the
-    namespace's label scope leaves out, is absent."""
+    namespace's label scope leaves out, is absent. The condition is applied after the merge,
+    so a scope that can leave a version out holds the request's store figures back
+    (`reads.hold_figures_under`)."""
     wanted = sorted({h for h in hashes if h})
     if not wanted:
         return {}
@@ -368,7 +375,9 @@ async def versions_by_hashes(
         "k": memory_key,
         "hashes": wanted,
     }
-    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    label = await label_scope.scope(identity.org, [identity.namespace])
+    await hold_figures_under(identity.org, label)
+    in_label = label_scope.namespaces_sql(label, params)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT {_HISTORY_COLS}, value, toString(value_json) AS value_json, content_sha256
@@ -390,9 +399,12 @@ async def key_versions(
     """The newest `limit` versions of `memory_key` under every identity, newest first: each
     one's version, status and creation time (`memory.backlinks`). Each version is judged by
     its own label columns, as `list_history` judges them, so one the namespace's label scope
-    leaves out is absent."""
+    leaves out is absent, and a scope that can leave one out holds the request's store
+    figures back."""
     params: dict[str, Any] = {"org": org, "k": memory_key, "lim": limit}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await hold_figures_under(org, label)
+    in_label = label_scope.namespaces_sql(label, params)
     return await (ch or _default_client()).query_all(
         "SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions "
         f"WHERE org = {{org:String}} AND {in_label} AND memory_key = {{k:String}} "
