@@ -16,7 +16,7 @@ export function PendingRequestBanner() {
   const identity = useStore((s) => s.identity);
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
-  const [fallback, setFallback] = useState<{
+  const [latest, setLatest] = useState<{
     request: ReturnType<typeof sharedMine>;
     rows: MyNamespaceEntry[];
     who: typeof whoami;
@@ -27,29 +27,29 @@ export function PendingRequestBanner() {
   const namespace = identity?.namespace;
 
   useEffect(() => {
-    if (!org || !namespace || mine) {
-      setFallback(null);
+    // Browse can refresh the shared answer after a join or withdrawal without
+    // changing the selected namespace. Consult it again when switching.
+    if (!org || !namespace) {
+      setLatest(null);
       return;
     }
     let cancelled = false;
     const request = sharedMine(org);
     request.then(
       (rows) => {
-        if (!cancelled && currentMine(org, request)) setFallback({ request, rows, who: whoami, org });
+        if (!cancelled && currentMine(org, request)) setLatest({ request, rows, who: whoami, org });
       },
       () => {
-        if (!cancelled) setFallback(null);
+        if (!cancelled) setLatest(null);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [org, namespace, mine, whoami]);
+  }, [org, namespace, whoami]);
 
   if (!org || !namespace) return null;
-  const rows =
-    mine ??
-    (fallback?.org === org && fallback.who === whoami && currentMine(org, fallback.request) ? fallback.rows : null);
+  const rows = latest?.org === org && latest.who === whoami && currentMine(org, latest.request) ? latest.rows : mine;
   const entry = rows?.find((r) => r.namespace === namespace);
   if (!entry || entry === withdrawn || !(entry.pending_role || entry.status === "pending")) return null;
   return (

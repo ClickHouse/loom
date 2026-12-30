@@ -2,6 +2,7 @@
 // ships in the session card's chunk (which App fetches as it loads), not the shell's.
 import { type MyNamespaceEntry, ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
 import { openedOrg } from "./openedOrg";
+import { keepRoleLimits } from "./namespaceRole";
 import { checkingRoles, hasOwnReach, readsOrg } from "./role";
 import { reloadPage } from "./navigation";
 import { endSession, sessionEndedNote, whoamiWhenReady } from "./session";
@@ -104,9 +105,19 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
       denied = true;
     }
   }
+  // A successful read of a restricted namespace confirms access, not an
+  // org-wide admin role. Keep actions unavailable until its own grant arrives.
+  if (reached?.restricted) {
+    s().setMyNamespaces(Object.assign([], { denied: new Set([linked]), token_roles_read: false }));
+  }
+  const pendingRows = s().myNamespaces;
   s().setWhoami(now);
   if (denied) s().setReachRefused(linked);
-  if (reached && (s().deniedNamespace === linked || !now.namespaces?.includes(reached.namespace)))
+  if (
+    reached &&
+    !reached.restricted &&
+    (s().deniedNamespace === linked || !now.namespaces?.includes(reached.namespace))
+  )
     s().addReachedNamespace(reached);
   s().setSessionExpired(false);
   sessionEndedNote();
@@ -115,7 +126,10 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
     try {
       const request = sharedMine(org);
       const rows = await request;
-      if (current() && currentMine(org, request) && s().myNamespaces === null) s().setMyNamespaces(rows);
+      if (current() && currentMine(org, request) && s().myNamespaces === pendingRows) {
+        if (reached?.restricted) keepRoleLimits(org, now, rows);
+        s().setMyNamespaces(rows);
+      }
     } catch {
       /* The picker and the page can retry the membership read. */
     }

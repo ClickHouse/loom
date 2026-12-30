@@ -2,6 +2,7 @@ import { act, cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MyNamespaceEntry } from "../api";
+import { heldRole } from "../lib/role";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { NamespaceNoAccess } from "./NamespaceNoAccess";
@@ -82,6 +83,23 @@ describe("NamespaceNoAccess", () => {
     expect(history.length).toBe(before);
   });
 
+  it("offers Retry when the linked namespace could not be rechecked", () => {
+    const namespace = pending.namespace;
+    const mine = Object.assign([{ ...pending, status: "active" as const, role: "viewer" as const }], {
+      token_roles_read: true,
+      denied: new Set([namespace]),
+      reachUnread: namespace,
+    });
+    useStore.setState({
+      whoami: { authenticated: true, org: "dev", subject: "ada", roles: ["ORG_ADMIN"], reads_org: true },
+      reachRefused: namespace,
+      myNamespaces: mine,
+    });
+    render(<NamespaceNoAccess namespace={namespace} />);
+    expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+  });
+
   it("keeps Retry when a delegated role could not be checked", async () => {
     useStore.setState({
       myNamespaces: null,
@@ -134,6 +152,32 @@ describe("NamespaceNoAccess", () => {
     expect(screen.getByRole("button", { name: "Open original link" })).toBeVisible();
     act(() => useStore.getState().setMyNamespaces(Object.assign([pending], { denied: new Set([namespace]) })));
     expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
+  });
+
+  it("reopens a confirmed viewer grant with the checked role and the original object", async () => {
+    const namespace = pending.namespace;
+    const who = {
+      authenticated: true,
+      org: "dev",
+      subject: "ada",
+      roles: ["ORG_ADMIN"],
+      namespaces: [namespace],
+      reads_org: true,
+    };
+    const rows = Object.assign([{ ...pending, status: "active" as const, role: "viewer" as const }], {
+      grantOnly: new Set([namespace]),
+    });
+    useStore.setState({ whoami: who, reachRefused: namespace, myNamespaces: rows });
+    expect(heldRole(who, rows, namespace)).toBe("viewer");
+    render(<NamespaceNoAccess namespace={namespace} />);
+    const before = location.href;
+    await userEvent.click(screen.getByRole("button", { name: "Open original link" }));
+    const now = useStore.getState();
+    expect(now.identity?.namespace).toBe(namespace);
+    expect(now.deniedNamespace).toBeNull();
+    expect(now.linkOpened).toBe(namespace);
+    expect(heldRole(who, now.myNamespaces, namespace)).toBe("viewer");
+    expect(location.href).toBe(before);
   });
 
   it("opens an earlier refusal only after a confirmed direct grant", () => {

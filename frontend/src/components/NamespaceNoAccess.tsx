@@ -1,4 +1,9 @@
 import { Button } from "@clickhouse/click-ui/Button";
+import { useState } from "react";
+import type { MineRows } from "../api";
+import { recoverMemberships } from "../lib/recoverMemberships";
+import { forgetUnreadRoles } from "../lib/sharedReads";
+import { BusyButton } from "./ui/BusyButton";
 import { Link } from "@clickhouse/click-ui/Link";
 import { arriveAt } from "../lib/place";
 import { canAdministerOrgs, heldRole, rolePerRow } from "../lib/role";
@@ -16,7 +21,7 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   const platform = useStore((s) => canAdministerOrgs(s.whoami));
   const unchecked = useStore((s) => {
     if (orgFree) return false;
-    if (!s.myNamespaces) return true;
+    if (!s.myNamespaces || (s.myNamespaces as MineRows).reachUnread === namespace) return true;
     const row = s.myNamespaces.find((m) => m.namespace === namespace);
     return (
       !!s.whoami &&
@@ -51,7 +56,26 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
     const role = heldRole(s.whoami, s.myNamespaces, namespace);
     return role !== null && role !== "none";
   });
-  const ready = granted && !orgFree;
+  const [checking, setChecking] = useState(false);
+  const ready = granted && !orgFree && !!identity && !unchecked;
+  async function openOrRetry() {
+    if (ready && identity) {
+      // Reuse the checked grant limit and the exact object named in the URL.
+      useStore.getState().bootIdentity({ ...identity, namespace }, null, namespace);
+      arriveAt();
+      return;
+    }
+    if (!identity || !refused) return window.location.reload();
+    setChecking(true);
+    try {
+      forgetUnreadRoles(identity.org);
+      await recoverMemberships(identity.org);
+    } catch {
+      // The failed list still offers Retry.
+    } finally {
+      setChecking(false);
+    }
+  }
   const reopen = unchecked || ready;
   const copy = ready
     ? {
@@ -116,9 +140,9 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
         {(reopen || (orgFree && platform) || (identity && current)) && (
           <div className="mt-6 flex flex-wrap justify-center gap-2">
             {reopen && (
-              <Button type="primary" htmlType="button" onClick={() => window.location.reload()}>
-                {ready ? "Open original link" : "Retry"}
-              </Button>
+              <BusyButton type="primary" htmlType="button" busy={checking} onClick={() => void openOrRetry()}>
+                {checking ? "Checking access…" : ready ? "Open original link" : "Retry"}
+              </BusyButton>
             )}
             {orgFree && platform && (
               <Button type="primary" htmlType="button" onClick={() => navigate("admin:orgs")}>

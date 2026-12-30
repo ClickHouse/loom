@@ -12,6 +12,7 @@ export async function reachRow(org: string, namespace: string): Promise<MyNamesp
     const info = await getNamespace({ org, namespace });
     if (!info?.active) return null;
     return {
+      ...(info.classification === "restricted" ? { restricted: true } : {}),
       namespace,
       role: "jwt",
       kind: info.kind,

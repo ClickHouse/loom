@@ -10,14 +10,14 @@ import { useStore } from "./state";
 // on the linked namespace. A later check gets a new reach decision.
 const checking = new WeakMap<
   Promise<MyNamespaceEntry[]>,
-  { namespace: string; result: Promise<MyNamespaceEntry | null> }
+  { namespace: string; result: Promise<MyNamespaceEntry | null | undefined> }
 >();
 
 function recheck(request: Promise<MyNamespaceEntry[]>, org: string, namespace: string) {
   const pending = checking.get(request);
   if (pending?.namespace === namespace) return pending.result;
   const result = reachRow(org, namespace)
-    .catch(() => null)
+    .catch(() => undefined)
     .finally(() => {
       if (checking.get(request)?.result === result) checking.delete(request);
     });
@@ -66,6 +66,8 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
     // the shared answer and give subscribers a new list in that case.
     const checked = reachRefused ? sameAnswer(rows, [...rows]) : rows;
     keepRoleLimits(org, whoami, checked, confirmed?.namespace);
+    // A missing or refused row returns null. A failed check can be retried.
+    if (confirmed === undefined && reachRefused) checked.reachUnread = reachRefused;
     now.setMyNamespaces(checked, rows);
     return checked;
   }

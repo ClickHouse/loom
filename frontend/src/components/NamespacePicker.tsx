@@ -58,8 +58,8 @@ export function NamespacePicker() {
   const current = identity?.namespace || "—";
   const isCode = stored?.find((r) => r.namespace === current)?.kind === "code";
   // `*` is an access wildcard, never a namespace to switch into.
-  const allowed = (whoami?.namespaces || []).filter((ns) => ns !== WILDCARD_NAMESPACE);
-  if (!whoami || (allowed.length === 0 && !stored)) return null;
+  if (!whoami || (!stored && !whoami.reads_org && !whoami.namespaces?.some((ns) => ns !== WILDCARD_NAMESPACE)))
+    return null;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>

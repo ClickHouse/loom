@@ -51,6 +51,23 @@ describe("PendingRequestBanner", () => {
     expect(withdraw()).toBeNull();
   });
 
+  it.each([true, false])("uses a newer shared answer when switching after a request change (%s)", async (waiting) => {
+    const viewer = { ...pending, pending_role: null };
+    const here = { org: "dev", namespace: "other", agent: "loom-ui" };
+    vi.mocked(listMine).mockResolvedValue([waiting ? viewer : pending]);
+    useStore.setState({ identity: here, myNamespaces: await sharedMine(here.org) });
+    render(<PendingRequestBanner />);
+    await settle();
+    // Browse refreshed its list after requesting or withdrawing writer access.
+    invalidateShared("mine:dev");
+    vi.mocked(listMine).mockResolvedValue([waiting ? pending : viewer]);
+    await sharedMine(here.org);
+    act(() => useStore.getState().setIdentity({ ...here, namespace: pending.namespace }));
+    await settle();
+    expect(!!withdraw()).toBe(waiting);
+    expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
   it("drops the old request after a membership refresh", async () => {
     vi.mocked(listMine).mockResolvedValue([pending]);
     render(<PendingRequestBanner />);

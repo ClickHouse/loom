@@ -1580,6 +1580,8 @@ export interface ClaimReleaseResponse {
 }
 
 export interface MyNamespaceEntry {
+  /** Known from namespace.get when checking a link under a replacement token. */
+  restricted?: boolean;
   namespace: string;
   role: "viewer" | "writer" | "admin" | "jwt";
   /** The role the token holds there, as the server's gate answers it: on a `jwt` row, and on
@@ -1640,6 +1642,8 @@ export type MineRows = MyNamespaceEntry[] & {
   denied?: ReadonlySet<string>;
   /** A new direct grant on a previously restricted namespace limits any broader claim. */
   grantOnly?: ReadonlySet<string>;
+  /** A previously refused link whose new grant could not be verified yet. */
+  reachUnread?: string;
 };
 
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:

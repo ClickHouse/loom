@@ -69,6 +69,24 @@ describe("NamespacePicker withdraw", () => {
   });
   afterEach(() => cleanup());
 
+  it("keeps the picker available when a wildcard sign-in reaches a namespace but the list fails", async () => {
+    const here: MyNamespaceEntry = { ...pending, role: "jwt", added: true, pending_role: null };
+    useStore.setState({
+      whoami: { ...whoami, namespaces: ["*"], roles: ["ORG_ADMIN"], reads_org: true },
+      myNamespaces: null,
+      reachedNamespaces: [here],
+      orgNamespaces: [here],
+    });
+    try {
+      render(<NamespacePicker />);
+      fireEvent.click(screen.getByRole("button", { name: /team/ }));
+      await waitFor(() => expect(listMine).toHaveBeenCalledWith("dev"));
+      await waitFor(() => expect(useStore.getState().myNamespaces?.[0].role).toBe("viewer"));
+    } finally {
+      act(() => useStore.setState({ reachedNamespaces: [], orgNamespaces: [] }));
+    }
+  });
+
   it("shows the humanized reason and the request id of an API error", async () => {
     vi.mocked(cancelNamespaceRequest).mockRejectedValueOnce(
       new ApiError({ status: 500, message: "boom", requestId: "rid-42" }),
