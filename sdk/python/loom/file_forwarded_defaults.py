@@ -297,7 +297,7 @@ def _setup(
     return earlier
 
 
-def _computed(fn: _Function, name: str, writes: int) -> set[str]:
+def _computed(fn: _Function, name: str, writes: int, inputs: set[str]) -> set[str]:
     """A local can supply a measured value if all paths assign an attribute."""
     values: list[ast.expr | None] = []
     for step in fn.body[:-2]:
@@ -314,9 +314,18 @@ def _computed(fn: _Function, name: str, writes: int) -> set[str]:
                 writes -= sum(map(len, branches))
                 values = [branch[-1] for branch in branches]
     # A one-sided branch or a nested write leaves the value uncertain.
-    if writes or not all(isinstance(v, ast.Attribute) for v in values):
+    if writes:
         return set()
-    return {v.attr for v in values if isinstance(v, ast.Attribute)}
+    fields = set()
+    for result in values:
+        match result:
+            case ast.Attribute(ast.Name(obj), field) if obj in inputs:
+                fields.add(field)
+            case ast.Attribute(ast.Call(ast.Attribute(ast.Name(), _), [], []), field):
+                fields.add(field)
+            case _:
+                return set()
+    return fields
 
 
 class _Arguments(NamedTuple):
@@ -324,6 +333,7 @@ class _Arguments(NamedTuple):
     fields: set[str]
     earlier: set[str]
     imported: str
+    constructed_with_input: bool
 
 
 def _keyword_literals(
@@ -340,18 +350,25 @@ def _keyword_literals(
         return None
     left, right = _defaults(wrapper), _defaults(direct)
     params = {a.arg for a in wrapper.args.args + wrapper.args.kwonlyargs}
+    inputs = {
+        name
+        for name, arg in passed.items()
+        if (source := _name(arg)) in params
+        and source not in left
+        and outer[source] == inner[name] == 1
+    }
+    obj = _name(passed.get(_name(call.args[0])))
     fields = set()
     for kw in call.keywords:
         if isinstance(kw.value, ast.Attribute):
-            name = _name(kw.value.value)
-            source = _name(passed.get(name))
-            if inner[name] != 1 or source not in params or source in left or outer[source] != 1:
+            if _name(kw.value.value) not in inputs or kw.value.attr in fields:
                 return None
             fields.add(kw.value.attr)
     literals = {}
     for key, name in names.items():
         if name not in passed and name not in right:
-            if not (measured := _computed(direct, name, inner[name])):
+            measured = _computed(direct, name, inner[name], inputs)
+            if not measured or not measured.isdisjoint(fields):
                 return None
             fields.update(measured)
             continue
@@ -366,12 +383,14 @@ def _keyword_literals(
                 source not in params
                 or source in left
                 or outer[source] != 1
+                or supplied.attr in fields
                 or any(_name(n) == source for step in wrapper.body[:-1] for n in ast.walk(step))
             ):
                 return None
+            fields.add(supplied.attr)
             continue
         if isinstance(supplied, ast.Name):
-            if supplied.id not in params or outer[supplied.id] != 1:
+            if supplied.id == obj or supplied.id not in params or outer[supplied.id] != 1:
                 return None
             if supplied.id not in left:
                 continue
@@ -457,10 +476,13 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
                 return None
             arguments = _keyword_literals(wrapper, direct, passed, call, outer, inner)
             if arguments:
+                aliases = {k for k, arg in passed.items() if source and _name(arg) == source}
+                aliases.add(obj)
+                receives_input = any(_name(node) in aliases for node in ast.walk(expr))
                 return (
                     expr,
                     invocation,
-                    _Arguments(*arguments, before | setup, "" if source else obj),
+                    _Arguments(*arguments, before | setup, "" if source else obj, receives_input),
                 )
     return None
 
@@ -496,6 +518,22 @@ def _imports(trees: Mapping[str, ast.Module], path: str, owner: _Declaration) ->
             for node in tree.body
         )
     )
+
+
+def _initializer_fields(cls: ast.ClassDef) -> set[str]:
+    """A constructor can mutate a collection through an alias without assigning its field."""
+    fields: set[str] = set()
+    for fn in cls.body:
+        if not isinstance(fn, _Function) or fn.name != "__init__":
+            continue
+        args = fn.args.posonlyargs or fn.args.args
+        own = args[0].arg if args and not fn.decorator_list else ""
+        if own and _bindings(fn)[own] != 1:
+            own = ""
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Attribute) and (not own or _name(node.value) != own):
+                fields.add(node.attr)
+    return fields
 
 
 def _constructed(
@@ -926,6 +964,8 @@ def sites(
         return ()
     # Keep the cache local to this checkout. Expression identities distinguish
     # different literal arguments even when their Python values compare equal.
+    construction_check = cache(partial(_constructed, trees))
+    initializer_fields = cache(_initializer_fields)
     delegate_check = cache(partial(_delegate, catalog, trees))
     pending = []
     paths = set(sources)
@@ -951,14 +991,17 @@ def sites(
             or not _unique(trees[owner.path], cls.name)
             or _bindings(trees[owner.path])["len"]
             or not _imports(trees, outer.path, owner)
-            or not _constructed(trees, outer.path, owner, constructor)
+            or not construction_check(outer.path, owner, constructor)
             or arguments.imported
             and not _imported_input(trees, inner.path, arguments.imported)
             or not (rejection := delegate_check(row.path, method, frozenset(bound), items))
         ):
             continue
         delegate, subject, empty, fields, helper = rejection
-        if not arguments.earlier.isdisjoint(fields | arguments.fields | {row.name, delegate.name}):
+        # A keyword copied from a guard or the collection can rule out the failure.
+        if not arguments.fields.isdisjoint(fields) or not arguments.earlier.isdisjoint(
+            fields | arguments.fields | {row.name, delegate.name}
+        ):
             continue
         words = tuple(terms(subject))
         if len(words) == 1 and any(
@@ -978,7 +1021,12 @@ def sites(
                     bindings.add(arguments.imported)
                 if isinstance(constructor.func, ast.Attribute):
                     bindings.update((_name(constructor.func.value), constructor.func.attr))
-                pending.append((site, (outer, inner, row, delegate), bindings, arguments.fields))
+                watched_fields = arguments.fields
+                if arguments.constructed_with_input:
+                    watched_fields = watched_fields | fields
+                    if not watched_fields.isdisjoint(initializer_fields(cls)):
+                        continue
+                pending.append((site, (outer, inner, row, delegate), bindings, watched_fields))
     if not pending:
         return ()
     # Only check for replacements once the whole chain is known.
@@ -996,6 +1044,7 @@ def sites(
         for site, (outer, inner, row, delegate), bindings, fields in pending
         if bindings.isdisjoint(written)
         and fields.isdisjoint(scope.packages[_package(inner.path)])
+        and fields.isdisjoint(scope.packages[_package(row.path)])
         and not scope.replaced(Link(outer, inner, "calls"))
         and all(
             not scope.hidden(target) and not scope.replaced(Link(inner, target, "calls"))

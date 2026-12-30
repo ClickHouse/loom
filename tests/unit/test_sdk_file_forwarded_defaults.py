@@ -440,11 +440,12 @@ def _check_bindings(
     *,
     receiver: str = _RECEIVER,
     receiver_path: str = _PAIR[1],
+    constructor_body: str = "pass",
     query: str = _REPORT,
     **extra: str,
 ) -> None:
     receiver = receiver.replace(
-        "class Parcel:", "class Parcel:\n    def __init__(self, order): pass"
+        "class Parcel:", f"class Parcel:\n    def __init__(self, order): {constructor_body}"
     )
     files = {_PAIR[0]: source, receiver_path: receiver, "shop/__init__.py": initializer, **extra}
     for mode in "empty", "omitted":
@@ -595,14 +596,25 @@ def test_wrappers_sharing_one_call_check_the_delegate_once() -> None:
     wrapper = prefix[prefix.index("def ship_by_manifest") :]
     wrappers = "".join(wrapper.replace("manifest", suffix) for suffix in "abcdefghijklmnop")
     source = "from .parcel import Parcel\n" + wrappers + "def ship_order" + direct
-    files = {_PAIR[0]: source, _PAIR[1]: _RECEIVER}
+    source = "from .globals import shop\n" + source.replace("= Parcel(", "= shop.parcel_class(")
+    files = {
+        _PAIR[0]: source,
+        _PAIR[1]: _RECEIVER,
+        "shop/globals.py": "from .parcel import Parcel\nclass Shop:\n    parcel_class = Parcel\nshop = Shop()\n",
+    }
     catalog = _catalog(files, links=())
-    with patch.object(
-        file_forwarded_defaults, "_rejection", wraps=file_forwarded_defaults._rejection
-    ) as check:
+    with (
+        patch.object(
+            file_forwarded_defaults, "_rejection", wraps=file_forwarded_defaults._rejection
+        ) as check,
+        patch.object(
+            file_forwarded_defaults, "_constructed", wraps=file_forwarded_defaults._constructed
+        ) as construction,
+    ):
         eager = catalog.with_sources(files, expected_commit=_REV)
     assert eager
     check.assert_called_once()
+    construction.assert_called_once()
 
 
 def test_boolean_and_integer_literals_must_not_share_a_converter_result() -> None:
@@ -1083,3 +1095,112 @@ def test_distinct_attributes_on_the_same_child_can_be_checked(guard: str) -> Non
         'box = order.box\n        if box is None: return\n        if box.status != "open": return\n        if len(box.labels)',
     )
     _check_bindings(_SOURCE, receiver=receiver, expected=_PAIR)
+
+
+@pytest.mark.parametrize("field,expected", [("limit", ()), ("size", _PAIR)])
+@pytest.mark.parametrize("binding", ["direct", "local", "wrapper", "renamed", "branch"])
+def test_a_keyword_field_cannot_also_select_the_delegate(
+    binding: str, field: str, expected: tuple[str, ...]
+) -> None:
+    receiver = _RECEIVER.replace("if order.ready:", "if order.limit in (None,):")
+    source = _SOURCE.replace("limit=order.limit", f"limit=order.{field}")
+    if binding == "local":
+        source = source.replace("if verify:", f"cap = order.{field}\n    if verify:").replace(
+            f"limit=order.{field}", "limit=cap"
+        )
+    elif binding == "wrapper":
+        source = (
+            source.replace("verify=False", "verify=False, cap=None")
+            .replace("verify=verify)", f"verify=verify, cap=order.{field})")
+            .replace(f"limit=order.{field}", "limit=cap")
+        )
+    elif binding == "renamed":
+        source = (
+            source.replace("verify=False", "verify=False, *, other")
+            .replace("verify=verify)", "verify=verify, other=order)")
+            .replace(f"limit=order.{field}", f"limit=other.{field}")
+        )
+    elif binding == "branch":
+        source = source.replace(
+            "if verify:",
+            f"if order.active: cap = order.{field}\n    else: cap = order.weight\n    if verify:",
+        ).replace(f"limit=order.{field}", "limit=cap")
+    _check_bindings(source, expected=expected, receiver=receiver)
+
+
+@pytest.mark.parametrize("field,expected", [("labels", ()), ("items", _PAIR)])
+def test_a_keyword_check_can_rule_out_an_empty_collection(
+    field: str, expected: tuple[str, ...]
+) -> None:
+    receiver = _RECEIVER.replace("limit is None", "not limit").replace("> 1", "== 0")
+    _check_bindings(
+        _SOURCE.replace("limit=order.limit", f"limit=order.{field}"),
+        receiver=receiver,
+        expected=expected,
+        query=_REPORT.replace("several labels", "empty labels"),
+    )
+
+
+def test_the_delegate_can_read_the_keyword_field_through_an_alias() -> None:
+    receiver = _RECEIVER.replace(
+        "if len(order.labels)", "group = order.group\n        if len(group.labels)"
+    )
+    _check_bindings(_SOURCE.replace("order.limit", "order.group"), receiver=receiver)
+
+
+def test_a_measured_local_cannot_hide_an_overlapping_input() -> None:
+    source = _SOURCE.replace("limit=order.limit", "limit=cap").replace(
+        "if verify:", "cap = order.box.size\n    if verify:"
+    )
+    _check_bindings(source, receiver=_RECEIVER.replace("order.ready", "order.box == None"))
+
+
+@pytest.mark.parametrize("path", [_PAIR[1], "shop/models/parcel.py"])
+@pytest.mark.parametrize(
+    "statement,valid",
+    [
+        ("order.labels = []", False),
+        ("order.labels.clear()", False),
+        ("order.labels[:] = []", False),
+        ("labels = order.labels; labels.clear()", False),
+        ("order.ready = False", False),
+        ("setattr(order, 'ready', False)", False),
+        ("order.limit = None", False),
+        ("self.labels = []", True),
+        ("order.weight = 0", True),
+    ],
+)
+def test_construction_can_change_a_field_used_by_the_delegate(
+    path: str, statement: str, valid: bool
+) -> None:
+    source = _SOURCE if path == _PAIR[1] else _SOURCE.replace(".parcel", ".models.parcel")
+    _check_bindings(
+        source,
+        expected=(_PAIR[0], path) if valid else (),
+        receiver_path=path,
+        constructor_body=statement,
+        **{"shop/models/__init__.py": ""},
+    )
+
+
+@pytest.mark.parametrize("value,expected", [("order", ()), ("other", _PAIR)])
+def test_the_checked_object_cannot_itself_be_a_keyword(
+    value: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True, other")
+        .replace("verify=False", "verify=False, *, cap")
+        .replace("verify=verify)", f"verify=verify, cap={value})")
+        .replace("limit=order.limit", "limit=cap")
+    )
+    _check_bindings(source, expected=expected)
+
+
+def test_a_constructor_can_receive_the_input_by_another_name() -> None:
+    source = (
+        _SOURCE.replace("verify=False", "verify=False, *, backup")
+        .replace("verify=verify)", "verify=verify, backup=order)")
+        .replace("= Parcel(order)", "= Parcel(backup)")
+    )
+    _check_bindings(source, expected=_PAIR)
+    _check_bindings(source, constructor_body="order.ready = False")
