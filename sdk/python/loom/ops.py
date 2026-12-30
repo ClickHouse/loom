@@ -17993,6 +17993,7 @@ class ConflictRow(TypedDict, total=False):
     content_sha256: NotRequired[str]
     sensitivity: NotRequired[str]
     capture_origin: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class ClaimOrder(TypedDict, total=False):

@@ -104,16 +104,42 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     clamp refuses answered as `clamped`, each with that limit's name
     (`source_access.refused_collections`); None when an answer could not be verified (a
     namespace's reach unverified, a plan unread or a failed read), which admits none. A
-    failed read of the limits raises, which admits none too."""
+    failed read of the limits raises, which admits none too. The collections a platform
+    grant admitted the caller on are noted for the call, and named by item in the answer
+    (`ItemsChecked.platform`), so a caller that keeps the answer for the request notes them
+    again wherever it uses it."""
     by_mirror: dict[str, list[ItemRef]] = defaultdict(list)
     for item in dict.fromkeys(items):
         by_mirror[item.mirror].append(item)
     if not by_mirror:
         return ItemsChecked(frozenset())
     owners = await collections_of(org, by_mirror)
-    readable = await authz.reach_among(org, owners.values())
-    if readable is None:
-        return None
+    held: set[tuple[str, str]] = set()
+    try:
+        with request_work.platform_access_held() as held:
+            readable = await authz.reach_among(org, owners.values())
+            checked = (
+                None if readable is None else await _admitted(org, by_mirror, owners, readable)
+            )
+    finally:
+        for pair in sorted(held):
+            request_work.note_platform_access(*pair)
+    if checked is None or not held:
+        return checked
+    platform = {
+        i: owners[m]
+        for m, its in by_mirror.items()
+        if (org, owners.get(m, "")) in held
+        for i in its
+    }
+    return checked._replace(platform=platform)
+
+
+async def _admitted(
+    org: str, by_mirror: Mapping[str, list[ItemRef]], owners: Mapping[str, str], readable: set[str]
+) -> ItemsChecked | None:
+    """`check`'s answer for the items of each mirror of `by_mirror`, whose collections are
+    `owners`, of which the request reaches `readable`."""
     wanted = [i for m, held in sorted(by_mirror.items()) if owners.get(m) in readable for i in held]
     if not wanted:
         return ItemsChecked(frozenset())

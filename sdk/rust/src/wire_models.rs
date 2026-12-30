@@ -42398,6 +42398,12 @@ pub struct ConflictRow {
         deserialize_with = "present_value"
     )]
     pub capture_origin: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_class: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

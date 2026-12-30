@@ -2215,9 +2215,9 @@ The `stale_section` kind lists the namespace's document sections with an open ma
 alarms: code the section is anchored to changed, moved or went, or a document it was
 built from changed ([living documents](./living-documents.md#the-stale-list)). A mark
 whose open parts are all back to the text the section was written against is not listed.
-Every viewer is answered the same, the oldest mark first. Each one is an entry: its
-`target_key` is the document's address, `ref` the mark's id, `state` the mark's worst
-state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
+Every viewer is listed the same sections, the oldest mark first. Each one is an entry:
+its `target_key` is the document's address, `ref` the mark's id, `state` the mark's
+worst state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or
 `(whole document)`, and `waiting_since` when the mark first alarmed. An entry
 names no commit, author, path or name of the code; `knowledge.get` serves those to a
@@ -2237,9 +2237,17 @@ entry also carries `open_drafts`: the document's drafts that wait for review, ea
 the sections publishing it clears, which the writer leaves to the draft
 ([reviewing drafts](./living-documents.md#reviewing-drafts)). The headings in
 `open_drafts[].clears_marks` are section addresses, what a caller sends back to name a
-section, and are served as stored; a draft's `change_note` under an entry that names a
+section, and are never fenced; a draft's `change_note` under an entry that names a
 class is fenced by that class. `open_drafts` is null to a viewer and when the drafts
-could not be read, which the answer's `degraded` names as `open_drafts_unread`.
+could not be read, which the answer's `degraded` names as `open_drafts_unread`. A label
+that spells headings, and each open draft's `change_note` and `clears_marks`, read
+`masked` in place of each value of a
+[field class](../architecture/sharing.md#field-classes) the request does not read in the
+namespace, as the document's outline does, and an address that reads `masked` names no
+section when sent back. A label of 120 characters may be cut inside such a value, so it
+also reads `masked` where it ends with the first three or more characters of one. Where
+the classes cannot be read each reads `masked` whole, and `degraded` names
+`field_classes_unread`.
 
 #### Possibly stale terms in the worklist
 

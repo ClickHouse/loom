@@ -1044,6 +1044,88 @@ answer 423 `LEGAL_HOLD` naming the holds, read under the lock a placement writes
 (`namespace_under_legal_hold`), `tracker.source.remove` keeps and names held namespaces
 (`namespaces_under_legal_hold`), and `namespace_gc` skips them.
 
+## Holds on content shards
+
+Under the Postgres authority a namespace's documents may live on [content
+shards](content-shards.md), and the holds keep them there as they keep the cell's
+(`server/knowledge/app/content_holds.py`). ClickHouse-only and Loom Lite have no content
+shards and run none of this. A content namespace's holds are those of the namespace that
+owns it, read from the Postgres record of the holds: its own, its shadow's target's, or for
+a mirror its parent's `source` targets alone. Holds that do not parse, or more than 200
+active, hold everything: every step below, the release leg included, leaves the namespace as
+it is.
+
+A content namespace's versions are sealed under its source keys ([content shard
+keys](storage-authority.md#content-shard-keys)), which a namespace erasure deletes, so a
+hold keeps a version by keeping a key that opens it:
+
+- **`source` and `repository` targets.** The transaction that deletes a namespace's source
+  keys first re-wraps under the hold's key each source key that seals a version a target
+  names on the heads (`loom.content_hold_source_keys`, one row per hold and source key, none
+  per document), source 0 of direct writes and repository documents included. The heads are
+  read one writer bucket a statement on each shard. A read whose source key is gone opens it
+  through an active hold's row, by the key number the head records, as the embedding drain
+  does for a held version's queued chunks.
+- **`document` targets** keep document keys: before any key goes, the step writes each
+  `held_keys` row a named version lacks, its document key wrapped under a subkey of the
+  hold's key, through the namespace's writer under the leases the step holds, so the batch
+  log a restore replays holds it, and reads back the rows it wrote under sequential
+  consistency. A read, the embedding drain and a writer's sealed metadata change open a
+  version whose source key is gone through such a row.
+- Each hold has one key (`loom.content_hold_keys`), made by Postgres under the org's wrap
+  the first time a step needs it, and re-wrapped by a retirement of that wrap. A hold that
+  keeps a key another hold already re-wrapped re-wraps it from that hold's row, so each hold
+  reads through rows of its own.
+
+**A namespace erasure under a hold** keeps the namespace's `ns_id`. It takes every writer
+lease, marks the key step, so placements answer `ERASURE_RUNNING`, and turns the directory
+row `dropping`, so reads leave the namespace out and writes answer `ERASURE_RUNNING`. It
+writes the `held_keys` rows, then one transaction, under the claim a placement writes under,
+reads the holds again, deletes nothing when they hold a target the first read did not,
+re-wraps the kept source keys and deletes the namespace's source keys. An update that adds
+targets to a hold of the namespace waits out the key step with `ERASURE_RUNNING`, as a
+placement does. Then one `INSERT … SELECT` per writer bucket writes an `erased` head, with
+no key, for every version whose sealing key is gone and that no active hold keeps. A hold
+keeps a version only when it both names it and holds a key that opens it, so an unheld
+version sealed by a kept key is erased too, and a hold placed after the step keeps nothing
+it ended. The step marks the namespace for the [daily
+recount](content-shards.md#the-daily-recount), since the heads carry no count correction,
+and turns the row `active` again, its acknowledgement. The rule reads only current heads,
+keys and holds, so a step cut short runs again to the same end. The next write at an address
+whose keys went makes a key with the next number, so a held version still names the key that
+sealed it.
+
+**A user erasure** skips each version of a document an active hold names, with a
+`hold_waits` row per hold, naming the erasure's saga and the erased user, which the
+document's writer writes into the batch log as well as the shard. The erasure reports
+`completed` while such a row still waits: the hold fields of its status (`held_skipped`,
+`waiting_on_holds`) and the hold's waiting erasures (`legal_holds.waiting_by_hold`) count
+the cell's `erasure_hold_waits` alone, so a wait on a shard shows in none of them. **The
+masking and compaction passes** read no holds, and work on a held namespace, or one whose
+holds cannot be read, as on any other: a version whose newest head is `erased` or
+`withdrawn` is never held, and a superseded or deleted version keeps its segments.
+
+**The release leg** (`content_holds.release_holds`, run by the source governance worker)
+takes, each pass, up to `content_hold_release_page` holds with a key and no active record.
+For each it applies the rule above, under the writer leases, to every content namespace the
+hold covered, then deletes the hold's key and the source keys under it: what the hold alone
+kept is erased and unreadable, and the masking pass removes its rows and `held_keys` rows.
+It then runs the user step on each document whose `hold_waits` rows no active hold names any
+more, and writes the rows' done versions, `content_hold_release_page` waiting rows of a
+namespace a read until they or the pass's time run out. A shard that cannot be read, or a
+namespace whose holds cannot be read or whose step fails, waits for the next pass while the
+others run. A namespace being moved, restored or dropped leaves its holds for a later pass,
+and a pass cut short runs again to the same end. The [compaction
+pass](content-shards.md#the-compaction-pass) deletes a wait's rows, the user's id with them,
+90 days after its done row. A done row goes to the shard alone: a restore that loses it
+leaves the wait to the next pass, whose user step finds nothing left to end.
+
+**A content restore** replays the batch logs, which carry the `held_keys` and waiting rows
+but no `erased` head of the rule, so it applies the rule again to each namespace it brings
+back whose holds' owner has a hold record, active or released ([content shard
+restore](content-shards.md#restore)): a version a step or a release ended after the backup
+stays ended, and a held one stays readable.
+
 ## Erasure and a hold
 
 The namespace erasure's step `legal_holds.release_erased` runs after
@@ -1091,6 +1173,10 @@ store's own copies) before an org is deleted.
 - `server/erasure/app/hold_waits.py`: `record_waits`, the request gate, the hold fields,
   `RELEASE_RUNNERS` and `run_released`; `server/erasure/store/hold_waits.py`: every
   statement on `loom.erasure_hold_waits`.
+- `server/knowledge/app/content_holds.py`: the holds of a content namespace, the `held_keys`
+  rows, the re-wrap, the hold rule and the release; `server/knowledge/store/hold_keys.py`:
+  the hold keys in Postgres; `server/knowledge/store/shard_holds.py` and
+  `server/knowledge/domain/content_holds.py`: the shard statements.
 
 ## Invariants
 
