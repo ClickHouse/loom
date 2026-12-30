@@ -42,8 +42,9 @@ report a missing ID. Loom also omits them for `audit.list` when the filters allo
 `memory.sensitive_read`, even if the page is empty, for `memory.delete_version` when the key
 moved on after the caller's read, its recovery reads the key's head or the key holds no head
 the caller is served, and for a delete of one version of a key of a searchable type
-(`memory.delete_version`, and `memory.delete` where a caller names the version), whose
-put-back of the chunks that version shares reads rows the caller may not be served.
+(`memory.delete_version`, and the deletes `memory.apply` and `memory.set_from_messages` make
+at the version they read), whose put-back of the chunks that version shares reads rows the
+caller may not be served.
 A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points

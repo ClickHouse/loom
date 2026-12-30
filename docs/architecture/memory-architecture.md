@@ -3106,14 +3106,16 @@ retry of the same delete runs the owed check and answers as the delete would hav
 tombstone's insert is what failed, the retry finds the row live and deletes it again). It
 looks the check up under the namespace and under its derived shadow, since a check is filed
 under the name the removed version is stored in, and runs it only for a caller served that
-version: any other caller is answered `found=false`, as for no check. Otherwise the
-`delete_version_check` worker runs it under the key lock
-(`memory/workers/delete_version_check.py`), by default within about six minutes (a 60-second
-grace, then a pass at most 300 seconds later). Until the check runs, `memory.get` and the
-list ops read the key as deleted (as live, when the tombstone's insert failed), search can
-still return the removed value from its vectors and chunks, and a write the tombstone hid is
-not served; it comes back when the check runs. A write that lands under such a tombstone,
-aimed at an older version, writes itself again above it.
+version: any other caller is answered `found=false`, as for no check. During a backend
+failure or a publication lag before that is known, a retry answers `found=false` too, for
+every caller, and the worker finishes the check. Otherwise the `delete_version_check` worker
+runs it under the key lock (`memory/workers/delete_version_check.py`), by default within
+about six minutes (a 60-second grace, then a pass at most 300 seconds later). Until the
+check runs, `memory.get` and the list ops read the key as deleted (as live, when the
+tombstone's insert failed), search can still return the removed value from its vectors and
+chunks, and a write the tombstone hid is not served; it comes back when the check runs. A
+write that lands under such a tombstone, aimed at an older version, writes itself again
+above it.
 
 Expiry is the writer's choice. `ttl_seconds`, `valid_to`, a type's or namespace's
 `retention_days`, or `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS` set `expires_at` and

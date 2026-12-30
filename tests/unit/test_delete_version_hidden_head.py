@@ -1,7 +1,7 @@
-"""memory.delete_version's check over a key stored in a derived shadow, in a request
-whose label scope reads one of the shadow's label sets and not another. The check reads
-the key's newest version, and its recovery of a missing tombstone the key's head, under
-the shadow's name whatever its caller reads, so a write it did not see stays above its
+"""memory.delete_version's check over a key stored in a derived shadow, in a request whose
+label scope reads one of the shadow's label sets and not another. The check reads the
+key's newest version, and its recovery of a missing tombstone the key's head, under the
+shadow's name whatever its caller reads, so a write it did not see stays above its
 tombstone, and judges them by the request's label scope of the shadow's target, which
 also leaves out a version of the namespace itself that carries a removal entry the caller
 does not hold. A head that scope leaves out answers as no head, with the same statements;
@@ -12,14 +12,16 @@ or removal entry. A scope that cannot be loaded leaves the check owed. The worke
 finishes an owed check has no caller and judges every row. The recovery of a version of
 the namespace itself reads the namespace's own head, not a served shadow row at the same
 identity. A retry finds the check a deferred delete owes under the name its version is
-stored in, and runs it only for a caller served that version. The restore of the chunks a
-standing delete shares with a newer value holds its store figures back. The rows live in
-loom.memory on clickhouse-local; the Postgres authority's reads are answered by fakes."""
+stored in, and runs it only for a caller served that version; until that is known, a
+failure answers as for no check. The restore of the chunks a standing delete shares with
+a newer value holds its store figures back. The rows live in loom.memory on
+clickhouse-local; the Postgres authority's reads are answered by fakes."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -36,6 +38,7 @@ from server.auth.jwt import AuthInfo
 from server.core import label_scope, naming, pg, request_work
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope, RequestedRow
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryDeleteVersionOutput
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -844,20 +847,31 @@ async def test_under_postgres_a_copy_over_a_tombstone_of_the_namespace_reads_its
     itself, takes the request's label scope of the namespace, which reads the shadow rows
     the caller reads too and serves a live one of those before the namespace's own
     tombstone: the copy that keeps another writer's version above this delete's tombstone
-    would be left unwritten. The head read binds the namespace's own name alone."""
-    authority.head = _pg_head(_TOMBSTONE, 0, "Tuesdays", tombstoned=True)
+    would be left unwritten. The authority answers that served shadow row to a head read
+    that binds the shadow's name, and this delete's tombstone to one that binds the
+    namespace's own name alone."""
+    tombstone = _pg_head(_TOMBSTONE, 0, "Tuesdays", tombstoned=True)
+    served = _pg_head(_LATER, SEEN, "Fridays")
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        authority.statements.append((sql, args))
+        bound = [v for arg in args for v in (arg if isinstance(arg, list) else [arg])]
+        return _record(served if SHADOW in bound else tombstone)
+
     newer = _pg_row(_TOMBSTONE - 1_000, 0, "Thursdays")
     copies: list[tuple[list[dict[str, Any]], list[Any]]] = []
 
     async def over_heads(rows: list[dict[str, Any]], heads: list[Any], **_kw: Any) -> None:
         copies.append((rows, heads))
 
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", over_heads)
     await _as(CALLER, lambda: hm._write_above(newer, tombstone=_TOMBSTONE))
-    _read_whole_name(authority.statements, NS)
+    assert len(copies) == 1, "no copy over this delete's tombstone"
     (([copy], [over]),) = copies
     assert over.namespace == NS and over.version == _TOMBSTONE and over.tombstoned_at is not None
     assert copy["version"] > _TOMBSTONE and json.loads(copy["value"]) == newer.value
+    _read_whole_name(authority.statements, NS)
 
 
 # ---- a retry of a deferred delete -------------------------------------------------------
@@ -868,15 +882,16 @@ class _CheckFailed(Exception):
 
 
 async def _deferred_delete(
-    monkeypatch: pytest.MonkeyPatch, path: Path, *, label: int
+    monkeypatch: pytest.MonkeyPatch, path: Path, *, label: int, removed: tuple[str, ...] = ()
 ) -> tuple[_LoggedCH, int]:
     """memory.delete_version, under the namespace's name, of a version stored in its shadow
-    with label set `label`, by a caller whose scope reads both of the shadow's sets: the
-    tombstone is written and the check after it fails, so the call answers the deferred
-    503 and the check stays owed. The client and the version deleted."""
+    with label set `label` (0: under the namespace itself) and carrying the removal entries
+    `removed`, by a caller whose scope reads both of the shadow's sets and holds every
+    entry: the tombstone is written and the check after it fails, so the call answers the
+    deferred 503 and the check stays owed. The client and the version deleted."""
     ch = _world(monkeypatch, path)
     read = time.time_ns() - 10_000_000_000
-    await ch.insert("loom.memory", [_row(read, label, "Tuesdays")])
+    await ch.insert("loom.memory", [_row(read, label, "Tuesdays", removed=removed)])
     finish = hm.finish_delete_check
     failed: list[bool] = []
 
@@ -936,6 +951,93 @@ async def test_a_retry_runs_the_owed_check_of_a_version_stored_in_the_shadow(
         assert UNSEEN not in _labels_of(bag)
     assert "ch;dur" not in header
     assert "out_ch_statements" not in request_work_columns(bag)
+
+
+async def test_a_retry_leaves_owed_the_check_of_a_version_a_removal_hides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a retry runs the owed check of a version of the namespace itself that
+    carries a removal entry its caller does not hold, which the caller's read of the key
+    leaves out (`label_scope.removals_admit`): the answer would say the delete stands,
+    telling the caller the version exists. The retry answers `found=false`, as for no
+    check, leaves the check owed and notes no removal entry for the call's audit rows."""
+    ch, read = await _deferred_delete(monkeypatch, tmp_path / "run", label=0, removed=(_LAPSED,))
+    assert await _checks(ch) == [(NS, 0)]
+
+    async def lapsed(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={NS: (_LAPSED,)})
+
+    monkeypatch.setattr(label_scope, "_loader", lapsed)
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        request_work.note_ch_summary(dict(_SUMMARY))
+        out = await _as(CALLER, _delete(read))
+        header = server_timing_header(5, narrowed=False)
+    assert (out.tombstoned, out.found, out.reason) == (False, False, "")
+    assert await _checks(ch) == [(NS, 0)]
+    assert _removals_of(bag) == set()
+    assert "ch;dur" not in header
+
+
+class _Failed(Exception):
+    """A store failed while a retry ran an owed check."""
+
+
+@pytest.mark.parametrize("point", ["wait", "history", "close", "scope"])
+async def test_a_retry_that_fails_before_its_caller_is_known_served_answers_as_for_no_check(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    point: str,
+) -> None:
+    """Fails when a retry whose run of the owed check fails before its caller is known to
+    be served the removed version answers the deferred 503, with its `deferred` audit row,
+    its `check_deferred` degradation and its warning: the same call over no check answers
+    `found=false`, so for a caller the version is hidden from the 503 would tell the check
+    exists. The caller here is served the version, and gets `found=false` too; the check
+    stays owed to the worker. The failure is the wait for ClickHouse to hold the key's rows
+    (`wait`: under Postgres, a write ClickHouse has not received within it), the history
+    read (`history`), the close of the check of a version erased since (`close`), or the
+    load of the label scope the caller is judged by (`scope`)."""
+    ch, read = await _deferred_delete(monkeypatch, tmp_path / "run", label=0)
+    assert await _checks(ch) == [(NS, 0)]
+
+    async def fails(*_a: Any, **_kw: Any) -> Any:
+        raise _Failed
+
+    if point == "wait":
+        monkeypatch.setattr(hm, "_history_in_clickhouse", fails)
+    elif point == "history":
+        monkeypatch.setattr(memory_repo, "fetch_version_rows", fails)
+    elif point == "close":
+        await KeptCH.execute(ch, "TRUNCATE TABLE loom.memory_versions")  # erased since
+        monkeypatch.setattr(hm, "_close_check", fails)
+    else:
+        loads: list[tuple[str, ...] | None] = []
+
+        async def loads_once(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            loads.append(targets)
+            if len(loads) > 1:
+                raise _Failed
+            return LabelScope(targets=targets, shadows={SHADOW: (SEEN,)})
+
+        monkeypatch.setattr(label_scope, "_loader", loads_once)
+    deferred: list[Any] = []
+    noted: list[tuple[Any, ...]] = []
+
+    async def audit_deferred(input: Any) -> None:
+        deferred.append(input)
+
+    monkeypatch.setattr(hm, "_audit_deferred", audit_deferred)
+    monkeypatch.setattr(hm.degradations, "partial", lambda *a, **_kw: noted.append(a))
+    caplog.clear()  # the deferred call's own warning
+    with caplog.at_level(logging.INFO, logger=hm.log.name):
+        out = await _as(CALLER, _delete(read))
+    assert (out.tombstoned, out.found, out.reason) == (False, False, "")
+    assert await _checks(ch) == [(NS, 0)]
+    assert deferred == [] and noted == []
+    assert [r.levelno for r in caplog.records if r.name == hm.log.name] == [logging.INFO]
+    assert KEY not in caplog.text and str(read) not in caplog.text
 
 
 async def test_under_postgres_a_retry_finds_the_check_job_of_a_version_stored_in_the_shadow(
@@ -1021,7 +1123,7 @@ async def test_the_restore_of_shared_chunks_withholds_its_store_parts(
         await _as(
             CALLER,
             lambda: hm._restore_newer_chunks(
-                removed, tombstone=_TOMBSTONE, op="memory.delete_version", scope=hm.WHOLE_NAMESPACE
+                removed, tombstone=_TOMBSTONE, op="memory.delete_version", scope=WHOLE_NAMESPACE
             ),
         )
         header = server_timing_header(5, narrowed=False)

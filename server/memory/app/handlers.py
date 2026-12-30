@@ -62,7 +62,7 @@ from server.embedding import get_embedder
 from server.identity.app.per_item_facts import caller_own_kept
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
+from server.identity.domain.read_scope import ReadFilters, narrower
 from server.memory.api.models_crud import (
     MemoryClearInput,
     MemoryClearOutput,
@@ -2085,9 +2085,9 @@ async def _delete_version_locked(
     if existing is None:
         # A retry of a delete of this version whose check is owed (it answered 503)
         # runs the check now and answers as the delete would have. What it reads and
-        # sends depends on a check the caller may not be served, as the read above depends
-        # on a head it may not be served, so its store figures are held back whatever it
-        # finds.
+        # sends depends on a check of a version the caller may not be served, as the read
+        # above depends on a head it may not be served, so its store figures are held back
+        # whatever it finds.
         request_work.withhold_store_parts()
         # The lookup names this call's choice. A check of the other choice is another
         # removal's, left to its own retry or the worker: until it has run, this call
@@ -2109,7 +2109,7 @@ async def _delete_version_locked(
                 break
         if check is not None and not check["done"]:
             try:
-                answer = await rerun_delete_check(check, for_caller=True)
+                answer = await rerun_delete_check(check, as_caller=True)
             except Exception as e:  # still owed: the next retry or the worker runs it
                 raise _check_deferred(e) from e
             if answer is not None:
@@ -2298,7 +2298,7 @@ async def rerun_delete_check(
     *,
     deadline: float | None = None,
     owes_check: bool = False,
-    for_caller: bool = False,
+    as_caller: bool = False,
 ) -> MemoryDeleteVersionOutput | None:
     """Run an owed check (the caller holds the key lock) and answer as its delete would
     have, or close it and answer None when the removed version was erased since. When the
@@ -2312,10 +2312,60 @@ async def rerun_delete_check(
     `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`). `owes_check`:
     neither the check's job nor its row exists (its delete's tombstone was refused), so a
     tombstone written here writes it, after the removal's record; a retry and the worker
-    run a check that exists. `for_caller`: a retry's run, for a caller who may not be
-    served the removed version (`_caller_served`); one it is not served answers None, as an
-    erased one does, and leaves the check owed to the worker, and one it is served is
-    noted for the call's audit rows, as the delete's own call notes it."""
+    run a check that exists.
+
+    `as_caller`: a retry's run, for a caller who may not be served the removed version
+    (`_caller_served`). One it is not served answers None, as an erased one does, and
+    leaves the check owed to the worker; one it is served is noted for the call's audit
+    rows, as the delete's own call notes it. Until the caller is known to be served it, a
+    failure answers None too and leaves the check owed (the wait for ClickHouse, the
+    history read, the close of an erased version's check, the scope's load), for a served
+    caller as well: a 503 there would tell a check the caller is not served from none."""
+    if not as_caller:
+        owed = await _owed_versions(check, deadline=deadline)
+    else:
+        try:
+            owed = await _owed_versions(check, deadline=deadline, as_caller=True)
+        except Exception as e:  # noqa: BLE001 — must not tell a hidden check from none
+            # For operators, the error's type alone: the line names no key, version or row.
+            log.info(
+                "memory.delete_version: a retry left a check to the worker: %s", type(e).__name__
+            )
+            return None
+    if owed is None:
+        return None
+    removed, committed = owed
+    checked, tombstone = int(check["checked"]), int(check["tombstone"])
+    own = _own_trace(check)
+    # A retry and the worker run the check outside the delete's own block, whose removal its
+    # first call recorded: the tombstone the check writes again, the copy it writes back,
+    # what it retires and its done row go on that removal's path, as quorum writes.
+    with governance_journal.journalled_by("memory.delete_version"):
+        if committed is None:
+            recovered = await _recover_missing_tombstone(
+                removed, check, tombstone, owes_check=owes_check
+            )
+            if isinstance(recovered, MemoryDeleteVersionOutput):
+                return recovered
+            tombstone = recovered
+            if tombstone != int(check["tombstone"]):
+                committed = await _version_row(removed, tombstone)
+                if committed.tombstoned_at is None or committed.source_trace != own:
+                    raise BackendUnavailableError(
+                        "the recovered tombstone no longer matches its check"
+                    )
+                removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
+        return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
+
+
+async def _owed_versions(
+    check: dict[str, Any], *, deadline: float | None, as_caller: bool = False
+) -> tuple[Any, Any] | None:
+    """The version `check` removed and its own committed tombstone (None when the key's
+    history misses it), read once ClickHouse holds the key's rows; None, with the check
+    closed, when the removed version was erased since. With `as_caller`, None as well when
+    the caller is not served the removed version (`_caller_served`), the check left owed;
+    one it is served is noted for the call's audit rows."""
     import server.memory.store as memory_repo
 
     checked, tombstone = int(check["checked"]), int(check["tombstone"])
@@ -2339,32 +2389,16 @@ async def rerun_delete_check(
         # History can lose the checked state to a same-version collision. The
         # committed tombstone carries the content this deletion actually removed.
         removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
-    # A retry and the worker run the check outside the delete's own block, whose removal its
-    # first call recorded: the tombstone the check writes again, the copy it writes back,
-    # what it retires and its done row go on that removal's path, as quorum writes.
-    with governance_journal.journalled_by("memory.delete_version"):
-        if removed is None:
+    if removed is None:
+        # On the removal's path, as the rest of the check (`rerun_delete_check`).
+        with governance_journal.journalled_by("memory.delete_version"):
             await _close_check(check)
+        return None
+    if as_caller:
+        if not await _caller_served(removed):
             return None
-        if for_caller:
-            if not await _caller_served(removed):
-                return None
-            audit_label.note(removed)
-        if committed is None:
-            recovered = await _recover_missing_tombstone(
-                removed, check, tombstone, owes_check=owes_check
-            )
-            if isinstance(recovered, MemoryDeleteVersionOutput):
-                return recovered
-            tombstone = recovered
-            if tombstone != int(check["tombstone"]):
-                committed = await _version_row(removed, tombstone)
-                if committed.tombstoned_at is None or committed.source_trace != own:
-                    raise BackendUnavailableError(
-                        "the recovered tombstone no longer matches its check"
-                    )
-                removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
-        return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
+        audit_label.note(removed)
+    return removed, committed
 
 
 def _own_trace(check: dict[str, Any]) -> str:

@@ -4177,12 +4177,16 @@ tombstoned one included.
   namespace and under its derived shadow, where the check of a labelled version is filed,
   and runs it only when the caller is served the removed version, whose label it then
   notes; for any other caller it answers `found=false`, as for no check, and leaves the
-  check owed. A delete that stands puts back the chunks the removed version shares with
-  the key's other values, read whatever the caller reads, so a value the caller is not
-  served keeps its chunks, which search serves by the label columns each chunk keeps. Such
-  a call and the restore hold their store figures back whatever they find, as a check of a
-  key that moved on does. The `delete_version_check` worker, which finishes an owed check
-  for the system, has no caller and judges every row it reads.
+  check owed. Until the caller is known to be served that version, a failure (a backend
+  that fails, or a write ClickHouse has not received within the wait) answers
+  `found=false` the same way, for a served caller too, with no `deferred` audit row, and
+  the worker finishes the check: a 503 there would tell such a check from none. A delete
+  that stands puts back the chunks the removed version shares with the key's other values,
+  read whatever the caller reads, so a value the caller is not served keeps its chunks,
+  which search serves by the label columns each chunk keeps. Such a call and the restore
+  hold their store figures back whatever they find, as a check of a key that moved on
+  does. The `delete_version_check` worker, which finishes an owed check for the system,
+  has no caller and judges every row it reads.
 - **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
   caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
   `loom.memory`), so the writer of a row its reach no longer admits may revise or delete

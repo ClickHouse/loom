@@ -28806,28 +28806,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stored in** (no migration, no setting, no stored form, no wire field;
       `handlers._delete_version_locked`, `handlers.rerun_delete_check`,
       `handlers._strong_head`, `handlers._restore_newer_chunks`). A call that finds no
-      head it is served looks up the check a deferred delete of the version owes: N
-      under the namespace and under its derived shadow, N-1 under the namespace alone. So
-      a retry of a deferred delete of a labelled version runs its check on N and answers
-      as the delete would have, and on N-1 answers `found: false` and leaves the check to
-      the `delete_version_check` worker. N runs a check it finds only for a caller served
-      the removed version and answers any other caller `found: false`, leaving the check
-      owed; N-1 runs every check it finds. The recovery that writes a missing tombstone
-      again reads the key's head: N under the name the version is stored in, whatever
-      the caller reads, judged by the request's label scope of the target; N-1 reads a
-      version of the namespace itself under the request's scope of the namespace, which
-      also reads the shadow rows the caller reads, so where a newer such row is served at
-      the same identity N-1 answers `version_changed` and closes the check, and the
-      version stays live, while N writes the tombstone. Under the Postgres authority, while
-      such a row is served, N-1 leaves unwritten the copy of another writer's version over
-      this delete's tombstone of the namespace, and N writes it. N holds the store figures back on every
-      call that finds no served head and on every restore of the chunks a standing
-      delete shares with the key's other values: its `Server-Timing` and its ledger row
-      carry no statement count, rows or bytes read. N-1 sends them. Both builds write the
-      same check rows and jobs, and the worker, which has no caller, runs a check alike on
-      both. So during the upgrade a retry, and a recovery over a key held under both
-      names, answers by the build that serves it. A rollback needs no step, and the
-      upgrade needs no operator step. `tests/unit/test_delete_version_hidden_head.py`
+      head it is served looks up the check a deferred delete of the version owes: N under
+      the namespace and under its derived shadow, N-1 under the namespace alone. So a
+      retry of a deferred delete of a labelled version runs its check on N and answers as
+      the delete would have, and on N-1 answers `found: false` and leaves the check to the
+      `delete_version_check` worker. N runs a check it finds only for a caller served the
+      removed version and answers any other caller `found: false`, leaving the check owed;
+      N-1 runs every check it finds. When the retry fails before it knows the caller is
+      served the removed version (a backend failure, or a write ClickHouse has not
+      received within the wait), N answers `found: false` for every caller, writes no
+      `deferred` audit row and leaves the check to the worker; N-1 answers the deferred
+      503 and writes that audit row. The recovery that writes a missing tombstone again
+      reads the key's head: N under the name the version is stored in, whatever the caller
+      reads, judged by the request's label scope of the target; N-1 reads a version of the
+      namespace itself under the request's scope of the namespace, which also reads the
+      shadow rows the caller reads, so where a newer such row is served at the same
+      identity N-1 answers `version_changed` and closes the check, and the version stays
+      live, while N writes the tombstone. Under the Postgres authority, while such a row
+      is served, N-1 leaves unwritten the copy of another writer's version over this
+      delete's tombstone of the namespace, and N writes it. N holds the store figures back
+      on every call that finds no served head and on every restore of the chunks a
+      standing delete shares with the key's other values: its `Server-Timing` and its
+      ledger row carry no statement count, rows or bytes read. N-1 sends them. Both builds
+      write the same check rows and jobs, and the worker, which has no caller, runs a
+      check alike on both. So during the upgrade a retry, and a recovery over a key held
+      under both names, answers by the build that serves it. A rollback needs no step, and
+      the upgrade needs no operator step. `tests/unit/test_delete_version_hidden_head.py`
       checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
