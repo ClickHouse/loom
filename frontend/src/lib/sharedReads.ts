@@ -58,6 +58,11 @@ export function sharedMine(org: string): Promise<MineRows> {
   return shared(`mine:${org}`, 30_000, () => listMine(org));
 }
 
+/** An invalidated request must not refill the page's memberships. */
+export function currentMine(org: string, request: Promise<MineRows>): boolean {
+  return cache.get(`mine:${org}`)?.p === request;
+}
+
 /** The org's repositories (name, branch, classification, standing). */
 export function sharedCodeRepos(org: string): Promise<CodeRepoSummary[]> {
   return shared(`repos:${org}`, 120_000, () => listCodeRepos(org));

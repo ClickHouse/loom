@@ -16,7 +16,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { listMine, isAuthDisabled, type MyNamespaceEntry, type WhoAmI } from "../api";
-import { invalidateShared, sharedMine } from "../lib/sharedReads";
+import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { withdrawRequest } from "../lib/membership";
 import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withReached } from "../lib/namespace";
@@ -26,6 +26,7 @@ import { isSystemKind } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { isNamespaceAdmin } from "../lib/role";
 import { roleOnNamespace } from "../lib/namespaceRole";
+import { recoverMemberships } from "../lib/recoverMemberships";
 import { holdsDirectRow, manageLine, ROLE_LOADING, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
@@ -157,7 +158,7 @@ export function NamespacePickerList({
   useEffect(() => {
     if (!identity) return;
     const n = ++reads.current.started;
-    sharedMine(identity.org)
+    recoverMemberships(identity.org)
       .then((r) =>
         answer(n, () => {
           setRows(r);

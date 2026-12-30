@@ -68,6 +68,39 @@ describe("NamespacePicker invite", () => {
   });
   afterEach(() => cleanup());
 
+  it("shares the picker's fresh membership check after the first one failed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listMine).mockResolvedValueOnce(rows);
+    showPicker("team", null);
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    await act(() => vi.dynamicImportSettled());
+    await waitFor(() => expect(useStore.getState().myNamespaces).toEqual(rows));
+    expect(listMine).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares the picker's answer only while the membership list is still missing", async () => {
+    const user = userEvent.setup();
+    let release!: (r: MyNamespaceEntry[]) => void;
+    const pending = new Promise<MyNamespaceEntry[]>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(listMine).mockReturnValueOnce(pending);
+    showPicker("team", null);
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    await act(() => vi.dynamicImportSettled());
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(1));
+    const fresh = [row("team", "viewer")];
+    act(() => useStore.getState().setMyNamespaces(fresh));
+    await act(async () => {
+      release([row("team", "admin")]);
+      await pending;
+    });
+    expect(useStore.getState().myNamespaces).toEqual(fresh);
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    expect(invite).toHaveAttribute("aria-disabled", "true");
+    expect(invite).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+  });
+
   it("opens the members dialog on the add field for a namespace you administer", async () => {
     const user = userEvent.setup();
     showPicker("alerts");

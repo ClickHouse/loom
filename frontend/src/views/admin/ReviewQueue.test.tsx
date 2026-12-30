@@ -9448,6 +9448,97 @@ describe("ReviewQueue", () => {
     expect(listAutoResolved).not.toHaveBeenCalled();
   });
 
+  describe("a failed membership check", () => {
+    async function open() {
+      const { listMine } = await import("../../api");
+      const mine = vi.mocked(listMine);
+      mine.mockClear().mockRejectedValueOnce(new Error("down"));
+      vi.mocked(readReviewWork).mockResolvedValue(counted({ duplicate: 3 }));
+      window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+      act(() => {
+        useStore.setState({
+          identity: { org: ORG, namespace: "ns-a", agent: "loom-ui" },
+          whoami: person,
+          myNamespaces: null,
+        });
+      });
+      render(<ReviewQueue />);
+      await screen.findByText("Couldn't check your access to ns-a.", {}, WAIT);
+      expect(listMemoryDuplicates).not.toHaveBeenCalled();
+      expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      expect(listMemoryAgents).not.toHaveBeenCalled();
+      expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveTextContent(/^Duplicates$/);
+      return { mine, retry: screen.getByRole("button", { name: "Retry access check" }) };
+    }
+
+    it.each(["admin", "writer", "viewer"] as const)("reopens only the lists for the %s role", async (role) => {
+      const { mine, retry } = await open();
+      mine.mockResolvedValueOnce([member("ns-a", role)]);
+      await userEvent.click(retry);
+      await waitFor(() => expect(retry).not.toBeInTheDocument(), WAIT);
+      selected(/Duplicates/);
+      expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+      expect(mine).toHaveBeenCalledTimes(2);
+      if (role === "admin") {
+        await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+        expect(listDocumentDuplicates).toHaveBeenCalled();
+      } else {
+        if (role === "writer") {
+          expect(await screen.findByText("Near-duplicates to merge", {}, WAIT)).toBeVisible();
+        } else {
+          expect(await screen.findByText(/^Needs writer on ns-a\./, {}, WAIT)).toBeVisible();
+          expect(listMemoryAgents).not.toHaveBeenCalled();
+        }
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      }
+      expect(readReviewWork).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the retry after another failure and leaves access closed", async () => {
+      const { mine, retry } = await open();
+      mine.mockRejectedValueOnce(new Error("down"));
+      await userEvent.click(retry);
+      expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+      expect(mine).toHaveBeenCalledTimes(2);
+      expect(listMemoryDuplicates).not.toHaveBeenCalled();
+      expect(listMemoryAgents).not.toHaveBeenCalled();
+      mine.mockResolvedValueOnce([member("ns-a", "admin")]);
+      await userEvent.click(retry);
+      await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+      expect(retry).not.toBeInTheDocument();
+    });
+
+    it.each(["person", "namespace", "newer roles", "invalidation"])(
+      "drops a late admin answer after a change of %s",
+      async (change) => {
+        const { mine, retry } = await open();
+        let release!: (rows: MyNamespaceEntry[]) => void;
+        const pending = new Promise<MyNamespaceEntry[]>((resolve) => {
+          release = resolve;
+        });
+        mine.mockReturnValueOnce(pending);
+        await userEvent.click(retry);
+        await userEvent.click(retry);
+        expect(mine).toHaveBeenCalledTimes(2);
+        act(() => {
+          if (change === "newer roles") useStore.getState().setMyNamespaces([member("ns-a", "viewer")]);
+          if (change === "person") useStore.setState({ whoami: { ...person, subject: "another" } });
+          if (change === "namespace")
+            useStore.setState({ identity: { org: ORG, namespace: "ns-b", agent: "loom-ui" } });
+          if (change === "invalidation") resetNamespaceRoleCache();
+        });
+        await act(async () => {
+          release([member("ns-a", "admin")]);
+          await pending;
+        });
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+        expect(useStore.getState().myNamespaces?.some((row) => row.role === "admin")).not.toBe(true);
+      },
+    );
+  });
+
   it("says on the Auto-resolved tab a link opens that the role could not be read, and reads nothing", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     const api = await import("../../api");
