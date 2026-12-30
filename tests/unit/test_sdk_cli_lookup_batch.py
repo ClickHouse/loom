@@ -168,6 +168,10 @@ def test_definition_and_path_requests_keep_the_repository_search(
         "Where is the file that handles invoices?",
         "Where can I find the file that handles invoices?",
         "What is the repository path for the invoice service?",
+        "Where is the Reader class?",
+        "Please locate Reader.",
+        "Where can I find Reader?",
+        "Where is  Reader?",
     )
     status, out, err = _run(
         capsys, "batch", "--extension", ".py", "--search-misses", "--json", *questions

@@ -22,7 +22,9 @@ import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom import file_passages
 from loom.file_catalog import FileCatalog, catalog_request, from_files
+from loom.file_intent import _COMMAND, sentences
 from loom.file_preview_lines import _display_files
 from loom.file_selection import (
     _OTHER_INTENT,
@@ -122,17 +124,50 @@ def _catalog_hits(catalog: FileCatalog, preview: dict[str, Any]) -> set[str]:
     return set(_display_files(catalog.namespace, preview, catalog.commit, org=catalog.org))
 
 
-_LOCATION_WORD = re.compile(
-    r"\b(?:files?|(?:file)?paths?|(?:file|path)names?|locations?|folders?|director(?:y|ies))\b",
-    re.I,
+# Require an actor and an action on an object, or a concrete operation in passive voice.
+_BEHAVIOR = re.compile(
+    r"(?i:(?:how|why|when|where|what) (?:do|does|did)) "
+    r"(?!(?:i|we|you|one|anyone|someone)\b)(?:(?:an?|the|my|our|its) )?+"
+    r"(?:[a-z][a-z'-]* ){2,}[a-z0-9][a-z0-9'-]*"
+    r"|(?i:(?:how|why|when|where) (?:is|are|was|were)) (?:[a-z][a-z'-]* )+"
+    r"(?:added|calculated|checked|computed|converted|decoded|encoded|filtered|formatted|"
+    r"generated|handled|normalized|parsed|processed|read|removed|rounded|saved|sent|set|"
+    r"sorted|stored|updated|validated|written)"
 )
-# A location can be the object of an operation in a single behavior question.
-_PATH_HANDLING = re.compile(
-    r"(?:how|why|when) (?:do|does|did) (?:the )?"
-    r"(?!(?:i|we|you|one|anyone|someone|an?|the)\b)\w+ \w+ "
-    rf"(?:(?:an?|the|its|their) )?(?:\w+ )?{_LOCATION_WORD.pattern}\??",
-    re.I,
-)
+
+
+def _asks_about_behavior(query: str) -> bool:
+    query = " ".join(query.split())
+    parts = sentences(query)
+    if len(parts) == 1:
+        return len(file_passages._ASK.findall(query)) == 1 and bool(
+            _BEHAVIOR.fullmatch(parts[0].text)
+        )
+    if not parts:
+        return False
+    report = parts[0]
+    if (
+        report.asked
+        or len(report.words) < 4
+        or _COMMAND.search(report.text)
+        or file_passages._DIRECTIVE.search(report.text)
+        or file_passages.restricted_report(query)
+    ):
+        return False
+    # A contrast in a symptom can describe what failed. Apply the pair
+    # parser's exclusions to the requests themselves.
+    from loom.file_linked_preview import _questions
+
+    questions = _questions(query[len(report.text) + 1 :].strip())
+    if not questions:
+        return False
+    operations = [q for q in questions if _BEHAVIOR.fullmatch(q)]
+    # A question about the outcome can accompany an action. A request
+    # for the location of another name cannot.
+    return bool(operations) and all(
+        q in operations or re.fullmatch(r"(?i:which|what|why) (?:[a-z][a-z'-]* )+[a-z][a-z'-]*", q)
+        for q in questions
+    )
 
 
 def _retry_paths(
@@ -150,10 +185,9 @@ def _retry_paths(
         and not _OTHER_INTENT.search(query)
         and (DOC_WORDS | TEST_WORDS).isdisjoint(_intent_lexemes(query))
         and not re.search(r"[/\\]|\.[A-Za-z_]|::|`|\(\)", query)
-        and not re.fullmatch(r"(?:where is|find|locate|show) \w+[.?]?", query, re.I)
         and not _DEFINITION.search(query)
-        and (not _LOCATION_WORD.search(query) or _PATH_HANDLING.fullmatch(query))
         and not _requested_count(query)
+        and _asks_about_behavior(query)
     ):
         return ()
     hits = _catalog_hits(catalog, preview)

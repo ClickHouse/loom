@@ -167,6 +167,12 @@ def _scope_reply(*paths: str, **changes: Any) -> dict[str, Any]:
         "How does checkout find the file path?",
         "How does the parser normalize a filename?",
         "When does checkout reject an empty path?",
+        "How does the file parser validate the header.",
+        "Where is the output path calculated?",
+        "How is the   input file normalized.",
+        "Where is the parcel weight added?",
+        "A report appears on the console but not in the archive. "
+        "When does the output writer switch destinations? Which channels qualify?",
     ],
 )
 async def test_only_a_blocked_preview_retries_and_keeps_both_traces(
@@ -291,6 +297,14 @@ async def test_preview_does_not_retry_an_invalid_or_inspectable_response(
         ("How does pytest check the tariff?", {}),
         ("Where is the tariff implemented and documented?", {}),
         ("Where is Reader defined?", {}),
+        ("Where is the Reader class?", {}),
+        ("Please locate Reader.", {}),
+        ("Where can I find Reader?", {}),
+        ("Where is  Reader?", {}),
+        ("Where is the Reader class located?", {}),
+        ("Where does the reader live?", {}),
+        ("A report shows a failure. How does checkout add the charge? Where is Reader?", {}),
+        ("The response is unexpectedly empty. Where is Reader? Please locate Parser.", {}),
         ("Where is the Reader class defined?", {}),
         ("Which file contains the definition of Reader?", {}),
         ("Show me the declaration for the Reader class.", {}),
