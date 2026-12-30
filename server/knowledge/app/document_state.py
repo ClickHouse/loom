@@ -1,7 +1,8 @@
 """The state of a namespace's documents by address: what a reader that holds a stored
 reference to a document compares it with. `head_states` answers shared documents alone,
-`head_facts` every owner's, `stored_at` the address hashes whose live head the label
-condition keeps, and `removal_events` how an address last left. No text is read."""
+`head_facts` every owner's, `admitted_head_facts` those of them the label condition keeps,
+`stored_at` the address hashes whose live head the label condition keeps, and
+`removal_events` how an address last left. No text is read."""
 
 from __future__ import annotations
 
@@ -104,6 +105,22 @@ async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str,
             rows = await documents_repo.head_facts(org, namespace, part)
             facts.update((uri, _facts(row)) for uri, row in rows.items())
     return facts
+
+
+async def admitted_head_facts(
+    org: str, namespace: str, keys: Iterable[str]
+) -> dict[str, HeadFacts]:
+    """`head_facts` less the addresses whose newest row, a deleted one included, the
+    request's label condition leaves out (`documents.label_hidden`): each answers as an
+    address with no row, for a count its caller reads. Every head is read whatever the
+    condition keeps, and the condition's own read is decided by the scope alone: none
+    while it leaves no row of the namespace out."""
+    from server.knowledge.store import documents as documents_repo
+
+    wanted = sorted(set(keys))
+    facts = await head_facts(org, namespace, wanted)
+    hidden = await documents_repo.label_hidden(org, namespace, wanted)
+    return {uri: f for uri, f in facts.items() if uri not in hidden}
 
 
 async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) -> frozenset[str]:

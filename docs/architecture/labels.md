@@ -2296,14 +2296,24 @@ person. Who reads such a decision is the current list of the item it governs fro
   pass. The pass goes on past the wait of a document that carries its own label, of one
   written again, or of a candidate (`ExtractReport.label_wait_own`).
 - **Removal counts.** What a removal of documents would do to the decisions mined from
-  them (`knowledge.inspect` `decisions_of`, a source's or a legal hold's preview), and
-  what a restore of a deleted document brings back (`knowledge.list` `deleted_only`),
-  count a decision only when the caller's scope of its target admits its row
-  (`decision_lineage._served_heads`: `admits` on `loom.memory`'s rules, with no
-  requested version). The scope of each target is read before the heads; a row it leaves
-  out counts as a key with no row, and the reads after the heads (the decision's other
-  edges, the documents they name, the author of its text) do not ask for it, so the
-  answer, the notes and the statements are those of a decision with no row.
+  them (`knowledge.inspect` `decisions_of`, a source's or a legal hold's preview), what a
+  restore of a deleted document brings back (`knowledge.list` `deleted_only`), and what
+  `knowledge.restore` counts, count a decision only when the caller's scope of its target
+  admits its row (`decision_lineage._admitted_heads`: `admits` on `loom.memory`'s rules,
+  with no requested version, as `reads.kind_heads` and `decision_sources.source_decisions`
+  judge their rows). The scope of each target is read before the heads, a namespace the
+  caller may not read included, which the loader builds as any other. A row it leaves
+  out counts as a key with no row, and nothing after the heads (the decision's other
+  edges, the documents they name, the author of its text, its writer record, its
+  memory.restore) asks for it, so the answer, the notes and the statements, with what
+  each asks, are those of a decision with no row. A restore restores none of such a
+  decision, as memory.restore under the same scope would not; the cascade revives it
+  later (R3). The other documents that keep a decision live are judged by the same
+  condition (`document_state.admitted_head_facts`, `documents.label_hidden`): one the
+  caller is not served reads as an address with no row, so a count can say a removal
+  retires a decision that such a document keeps live. That happens only while the
+  decision's row lacks a removal entry of that document (**Revisions** above); otherwise
+  the caller is not served the decision either.
 
 ## Derived rows
 
