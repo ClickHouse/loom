@@ -213,15 +213,13 @@ class _Writes:
 OTHER_HOLD = HeldSet({}, {"other://doc": (9,)})
 
 
-def _gate(
-    person: sm.HashedPerson | None, holds: dict[str, tuple[int, ...]], **entry: Any
-) -> source_gate.Gate:
-    """A turn's gate holding the person's entry (`_suppressor`; none without a person) and
-    the namespace's holds."""
+def _gate(person: sm.HashedPerson | None, **entry: Any) -> source_gate.Gate:
+    """A turn's gate holding the person's entry (`_suppressor`; none without a person);
+    its held set is empty."""
     return source_gate.Gate(
         SRC,
         Controls(SRC.source_id, 0, "all"),
-        HeldSet({}, holds),
+        HeldSet({}, {}),
         AT,
         kept_before={},
         known={},
@@ -229,12 +227,12 @@ def _gate(
     )
 
 
-def _write(person: sm.HashedPerson, holds: dict[str, tuple[int, ...]]) -> DiscussionItem:
-    """`_thread()` written by `write_item` under `_gate(person, holds)`."""
+def _write(person: sm.HashedPerson) -> DiscussionItem:
+    """`_thread()` written by `write_item` under `_gate(person)`."""
     item = _thread()
 
     async def go() -> None:
-        with source_gate.bound(_gate(person, holds)):
+        with source_gate.bound(_gate(person)):
             assert await WRITE_ITEM(
                 SRC, {"id": "x", "modifiedTime": "t"}, item, ingested_format="slack"
             )
@@ -252,7 +250,7 @@ def test_a_slack_write_replaces_the_persons_messages_and_records_one_row(
     monkeypatch: pytest.MonkeyPatch, person: dict[str, list[str]]
 ) -> None:
     w = _Writes(monkeypatch)
-    item = _write(_person(**person), {})
+    item = _write(_person(**person))
     [text] = w.stored
     assert text.count(PLACEHOLDER) == 2 and "ship on Friday" not in text
     [(event, [row])] = w.audits
@@ -266,7 +264,7 @@ def test_a_held_slack_write_keeps_the_persons_messages_and_records_a_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = _Writes(monkeypatch, holds=(4,), held=OTHER_HOLD)
-    item = _write(_person(slack_user_ids=[ANA]), {})
+    item = _write(_person(slack_user_ids=[ANA]))
     [text] = w.stored
     assert "ship on Friday" in text and PLACEHOLDER not in text  # a hold wins
     assert w.held_sets == ["eng"]  # the write's own read of the holds
@@ -287,15 +285,12 @@ def _stripping(monkeypatch: pytest.MonkeyPatch, pattern: str) -> None:
 
 
 def _as_stored(
-    person: sm.HashedPerson | None,
-    holds: dict[str, tuple[int, ...]],
-    item: DiscussionItem | None = None,
-    **entry: Any,
+    person: sm.HashedPerson | None, item: DiscussionItem | None = None, **entry: Any
 ) -> tuple[bool, str | None, int]:
     """`keeps_out` and `as_stored` of `item` (`_thread()` by default) under `_gate`."""
 
     async def go() -> tuple[bool, str | None, int]:
-        with source_gate.bound(_gate(person, holds, **entry)):
+        with source_gate.bound(_gate(person, **entry)):
             stored, dropped = await discussion_writes.as_stored(SRC, item or _thread())
             return await discussion_writes.keeps_out(SRC), stored, dropped
 
@@ -306,8 +301,8 @@ def test_as_stored_answers_the_text_the_write_stores_and_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = _Writes(monkeypatch)
-    keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {})
-    _write(_person(slack_user_ids=[ANA]), {})
+    keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]))
+    _write(_person(slack_user_ids=[ANA]))
     assert keeps and stored is not None and dropped == 2
     assert w.stored == [stored] and stored.count(PLACEHOLDER) == 2
     # Only the write left its row: the read stored, audited and waited on nothing.
@@ -316,7 +311,7 @@ def test_as_stored_answers_the_text_the_write_stores_and_writes_nothing(
 
 def test_as_stored_under_a_hold_answers_the_item_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     w = _Writes(monkeypatch, holds=(4,), held=OTHER_HOLD)
-    _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {})
+    _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]))
     assert (stored, dropped) == (_thread().text, 0)
     assert w.held_sets == ["eng"]  # the read the write makes
     assert w.stored == [] and w.audits == [] and w.waits == []
@@ -330,9 +325,9 @@ def test_as_stored_answers_none_where_an_entry_erased_the_document_whole() -> No
         "added": frozenset({address_sha256(item.meta.address)}),
         "forms": keep_out.form_sha256(ORG, keep_out.Identifiers(), ["Ana Lima"]),
     }
-    assert _as_stored(_person(slack_user_ids=[ANA]), {}, item, **erased)[1:] == (None, 0)
+    assert _as_stored(_person(slack_user_ids=[ANA]), item, **erased)[1:] == (None, 0)
     # Without her name in Ben's reply the version writes no form of hers, and is stored.
-    _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {}, **erased)
+    _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), **erased)
     assert stored is not None and dropped == 2
 
 
@@ -347,16 +342,16 @@ def test_as_stored_strips_the_text_before_the_keep_out_test(
         "added": frozenset({address_sha256(item.meta.address)}),
         "forms": keep_out.form_sha256(ORG, keep_out.Identifiers(), ["Ana Lima"]),
     }
-    assert _as_stored(_person(slack_user_ids=[ANA]), {}, item, **erased)[1:] == (None, 0)
+    assert _as_stored(_person(slack_user_ids=[ANA]), item, **erased)[1:] == (None, 0)
     _stripping(monkeypatch, r" \[footer:[^\]]*\]")
-    _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {}, item, **erased)
+    _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), item, **erased)
     assert stored is not None and dropped == 2
     assert "Ben Ode (14:07 UTC): Agreed\n" in stored and "Ana Lima" not in stored
 
 
 def test_keeps_out_answers_whether_the_namespace_holds_an_entry() -> None:
-    assert _as_stored(None, {})[0] is False
-    assert _as_stored(_person(slack_user_ids=["U0999ZZZZ"]), {})[0] is True
+    assert _as_stored(None)[0] is False
+    assert _as_stored(_person(slack_user_ids=["U0999ZZZZ"]))[0] is True
 
 
 def test_the_rotation_does_not_rewrite_a_thread_the_suppressor_changed(
