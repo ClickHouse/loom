@@ -1187,10 +1187,11 @@ async def test_a_hidden_document_at_the_key_changes_no_counted_work(
         _document(_SHADOW, "k", _READ_SET),
     )
     hidden = _document(_SHADOW, "k", _HIDDEN_SET, model="old")
-    without = await _collapse(monkeypatch, *duplicate)
-    beside = await _collapse(monkeypatch, *duplicate, hidden)
-    assert beside[3] == without[3]
-    assert beside[0] == without[0] and beside[2] == without[2] == [(_SHADOW, "a", "k", "m")]
+    dry_without, _, restamped_without, work_without = await _collapse(monkeypatch, *duplicate)
+    dry_beside, _, restamped_beside, work_beside = await _collapse(monkeypatch, *duplicate, hidden)
+    assert work_beside == work_without
+    assert dry_beside == dry_without
+    assert restamped_beside == restamped_without == [(_SHADOW, "a", "k", "m")]
 
 
 def test_collapse_is_a_writer_op_hidden_from_mcp() -> None:
