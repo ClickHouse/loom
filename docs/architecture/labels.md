@@ -2541,10 +2541,13 @@ Other reads take the scope of the name a row is stored under, a shadow's own nam
 included, and so keep every row stored there: a key read by `get_by_key`
 (`reads._get_by_key`, `pg_memory.head_by_key`) and a history read by
 `history.list_history`. Of the callers that pass them a shadow's name, the delete-version
-worker's recheck of a delete and a speaker erasure's end of a derived row act for the
-system, which must find the row whatever its label. In a request, the recheck of a delete
+worker's recheck of a delete acts for the system, which must find the row whatever its
+label. A speaker erasure's end of a derived row (`derived_erasure._head`) reads the head
+with `get_by_key_for_write` under the name the row is stored in, the namespace or its
+shadow, whatever its requester reads. In a request, the recheck of a delete
 (`handlers._strong_head`) and the undo of `memory.apply_everywhere` (`_undo_tags`) read
-the same way, so each may decide on a shadow version the caller does not read.
+the same way as the worker's recheck, so each may decide on a shadow version the caller
+does not read.
 
 A namespace the caller reads and a narrowed audience does not is noted as cut by the
 audience. A set of no items whose every entry the caller holds under no audience (each
