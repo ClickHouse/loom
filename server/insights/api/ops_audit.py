@@ -11,7 +11,7 @@ from server.insights.api.models_reads import AuditReadsInput, AuditReadsOutput
 from server.insights.app.audit import handle_audit_list, handle_audit_mirror_purges
 from server.insights.app.reads import handle_audit_reads
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import DEFAULT_SHAPE, ReplyShape
 
 audit_list = Operation(
     name="audit.list",
@@ -65,6 +65,10 @@ audit_mirror_purges = Operation(
     required_role=Role.PLATFORM_ADMIN,
     skip_namespace_authz=True,
     audit=False,  # querying audit shouldn't itself flood the audit log
+    # Past the read-only floor by its role alone, so it names the shape `audit.list` takes
+    # by default: a reply past its budget drops rows from the end, and a replay reads on
+    # from the cut.
+    reply_shape=DEFAULT_SHAPE,
 )
 
 

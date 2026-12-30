@@ -52,6 +52,7 @@ WHOLE_ONLY = {
 }
 # The ops past the read-only floor that take `reply_chars`, each with why.
 WRITES_WITH_THE_FIELD = {
+    "audit.mirror_purges": "a platform admin's read, fitted as audit.list",
     "erasure.speaker_preview": "its preview is refused rather than served past the budget",
     "org.export_ontology": "an org admin's read, fitted over MCP as namespace.export_ontology",
     "org.list_ontology": "an org admin's read, fitted over MCP as namespace.list_ontology",
@@ -686,6 +687,14 @@ def test_a_read_op_with_no_declared_shape_takes_the_measured_default():
         assert shape is not None
         default = dataclasses.replace(shape, spare=(), spare_left_out="") == DEFAULT_SHAPE
         assert shape.paths or name in NOT_REPLAYED or default, name
+
+
+def test_the_mirror_purges_read_is_cut_as_audit_list_is():
+    """`audit.mirror_purges` is past the read-only floor by its role alone, so it names the
+    shape `audit.list` takes by default: both cut a page of the same output model."""
+    purges, listing = BY_NAME["audit.mirror_purges"], BY_NAME["audit.list"]
+    assert not purges.read_only and purges.output_model is listing.output_model
+    assert shape_of(purges) is shape_of(listing) is DEFAULT_SHAPE
 
 
 def test_the_wire_maximum_is_the_ceiling_setting_maximum():
