@@ -1,9 +1,9 @@
 """A page of a listing that leaves out some of the items it reads.
 
 A read that serves only the items beside rows the caller reads (`memory.export_evidence`,
-the link lists of `memory.backlinks`) reads on past the items it leaves out until it holds
-`limit` items or the listing ends (`filled`): a short page that says more follow would count
-the items left out, and a cursor cut at one would name it.
+the link lists of `memory.backlinks` and `memory.provenance`) reads on past the items it
+leaves out until it holds `limit` items or the listing ends (`filled`): a short page that
+says more follow would count the items left out, and a cursor cut at one would name it.
 """
 
 from __future__ import annotations

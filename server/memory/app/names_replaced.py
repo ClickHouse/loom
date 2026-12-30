@@ -595,10 +595,16 @@ async def marks(
     decision that dropped several names a row uses marks it once. `short`, for a row among
     others: its newest mark alone, in the form its line opens with. A private note is marked
     by the decisions of the team it is about, never by those of the namespace that holds it.
+    A row stored in a derived shadow (a labelled row, or a person's kept version beside the
+    shared one) is marked by the list of the shadow's target, and its history and links are
+    read under the target's name and label scope (`RowRef.under_target`). No list is built
+    for a shadow, which would hold its decisions of every label set. Each row is answered
+    under its own ref with the marks of its own text, so a kept version and the shared one
+    at one key are marked apart.
     Never raises: what cannot be read marks nothing and is named in `op`'s `degraded`."""
     judged_by: dict[tuple[str, str], list[Noted]] = {}
     for row in filter(_can_be_marked, rows):
-        home = row.ref.namespace
+        home = row.ref.under_target().namespace
         judged_by.setdefault((home, private_to(row.tags) or home), []).append(row)
     form, shown = (SHORT, 1) if short else (NOTE, SHOWN_MAX)
 
@@ -627,11 +633,11 @@ async def marks(
 async def _page_marks(
     org: str, namespace: str, rows: Sequence[Noted], scope: ReadFilters, op: str
 ) -> dict[RowRef, list[Candidate]]:
-    """The candidates that mark each of `rows`, all held by one namespace, by the decisions
-    of `namespace`: that one, or the team they are private notes about, which marks nothing
-    for a caller who may not read it. The first `ROWS_MAX` rows that name something are
-    confirmed."""
-    if rows[0].ref.namespace != namespace and not await private_notes.allowed(
+    """The candidates that mark each of `rows`, all held by one namespace or its derived
+    shadow, by the decisions of `namespace`: that one, or the team they are private notes
+    about, which marks nothing for a caller who may not read it. The first `ROWS_MAX` rows
+    that name something are confirmed."""
+    if rows[0].ref.under_target().namespace != namespace and not await private_notes.allowed(
         current_auth(), Role.VIEWER, org, namespace
     ):
         return {}
@@ -665,7 +671,8 @@ async def confirm(
 ) -> tuple[dict[RowRef, list[Candidate]], bool]:
     """The candidates that mark each row of `asked` (`_confirmed`) by `held`, the list of
     `namespace`; a row with none is absent. And whether a name or a text was left unread.
-    Reads as its caller reads and raises a failed read."""
+    A row stored in a derived shadow is read under the shadow's target, where its edges are
+    stored (`_ask`). Reads as its caller reads and raises a failed read."""
     answers, edges, _ = await asyncio.gather(
         upstream.still_changed(
             org,
@@ -674,7 +681,9 @@ async def confirm(
         ),
         # No edge leaves its namespace, so a private note has none to its team's decision.
         operator_edges.counted_edges(
-            org, namespace, [ref.memory_key for ref in asked if ref.namespace == namespace]
+            org,
+            namespace,
+            [ref.memory_key for ref in asked if ref.under_target().namespace == namespace],
         ),
         _read_uses(org, namespace, held, itertools.chain(*asked.values())),
     )
@@ -756,7 +765,9 @@ def tells(c: Candidate, use: Uses) -> bool:
 
 
 def _ask(ref: RowRef, r: Replacement) -> Ask:
-    return Ask(ref, r.decision, r.memory_id, r.version, since=r.stood)
+    """The ask of a row read under its target (`RowRef.under_target`): a read of the target
+    reads the key under both names and judges each version by the request's label scope."""
+    return Ask(ref.under_target(), r.decision, r.memory_id, r.version, since=r.stood)
 
 
 def _confirmed(

@@ -4,7 +4,9 @@ author's row is, and `other_authors` counts the live rows of the caller's namesp
 A listing of one author's own edges answers the edges that author's row holds live, with
 that row's fields, and the export answers it for the calling token's subject. A key's
 links in or out are listed newest first, each at its newest live author row's write, and a
-page goes on strictly after the link it ended on.
+page goes on strictly after the link it ended on. The live author rows of the links that
+touch a key, both ways, are listed newest write first, and a page goes on strictly after
+the row it ended on, past another author's row of the same write second.
 The migration that adds `author` to the sort key first tombstones, on the old key, each
 author's link that a removal under that key retracted, changing no read under the old key,
 and a rerun writes nothing; copied as the rebuild tool copies, the new key reads live the
@@ -22,7 +24,7 @@ from scripts.ops import table_rebuild as tool
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
-from server.memory.app import evidence_transfer
+from server.memory.app import evidence_reads, evidence_transfer
 from server.memory.domain.upstream import WATCHED
 from server.memory.store import operator_edges
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration
@@ -172,6 +174,57 @@ async def test_a_keys_links_are_listed_newest_first_past_a_cursor(local: KeptCH)
     assert await listed("in", after=first) == every[1:]
     assert await listed("in", after=every[1]) == every[2:]
     assert await listed("in", after=every[2]) == []
+
+
+async def test_the_author_rows_touching_a_key_are_paged_newest_first_past_a_cursor(
+    local: KeptCH,
+) -> None:
+    """Fails when the paging condition of `touching_rows` compares the wrong way, or compares
+    the write time in another form than the cursor carries it (`evidence_reads._link_row_at`,
+    the cursor memory.provenance reads past): a page would end, repeat a row, or skip the
+    second author's row written in the same second as the row before the cursor. Fails too
+    when the rows out of `k` and into it, read apart, are merged out of write order, or a
+    link from `k` to itself is read once each way."""
+    await local.insert(
+        "loom.operator_edges",
+        [
+            # into `k`, the newest
+            edge("fresh", "k", "ana", DEC),
+            # out of `k`, held by two authors who wrote it in one second
+            edge("k", "plan", "ana", NOV),
+            edge("k", "plan", "bo", NOV),
+            # into `k`
+            edge("notes", "k", "ana", OCT),
+            # out of `k` and into it, in the second of the link before
+            edge("k", "k", "bo", OCT),
+            # out of `k`, removed
+            edge("k", "old", "ana", OCT, gone=True),
+            # touching another key
+            edge("x", "y", "ana", DEC),
+        ],
+    )
+
+    async def page(limit: int, after: Any = None) -> list[tuple[str, str, str, str, str]]:
+        rows = await operator_edges.touching_rows(
+            "o", "team", "k", limit=limit, after=after, ch=local
+        )
+        return [evidence_reads._link_row_at(r) for r in rows]
+
+    dec, nov, oct = "2026-12-01 10:00:00", "2026-11-01 10:00:00", "2026-10-01 10:00:00"
+    every = [
+        (dec, "fresh", "k", "depends_on", "ana"),
+        (nov, "k", "plan", "depends_on", "bo"),
+        (nov, "k", "plan", "depends_on", "ana"),
+        (oct, "notes", "k", "depends_on", "ana"),
+        (oct, "k", "k", "depends_on", "bo"),
+    ]
+    assert await page(10) == every
+    # A page goes on strictly after the row it ended on, across the second both authors wrote in.
+    assert await page(1) == every[:1]
+    assert await page(1, every[0]) == every[1:2]
+    assert await page(1, every[1]) == every[2:3]
+    assert await page(2, every[2]) == every[3:]
+    assert await page(1, every[4]) == []
 
 
 # Held by two authors; removed by ana, held by bo; held by bo alone; written with no token.
