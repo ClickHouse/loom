@@ -28260,7 +28260,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       active. A rollback needs no other step. `tests/unit/test_duplicates_not_served.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1103. **A namespace's graph link format** (`206_graph_writes_link_format.sql` under the
+1103. **A failed evidence link is linked again under its capture's identity alone, and a
+      repair that cannot read a capture's session writes nothing** (no migration, no
+      setting, no wire field; the payload of a `memory_belief_sources`, `memory_chunks`
+      or `memory_chunks_apart` failure also holds `session_id`, and a repair gives a
+      failure up as `unread_session`). N records the capture's session in the payload of
+      a failed `memory_belief_sources` link and of a failed chunk write
+      (`memory_chunks`, `memory_chunks_apart`), as a `memory_chunk_sources` failure
+      already records it. N's repair of these failures reads the session from the
+      payload, or for a failure N-1 recorded from its source name
+      (`memory.set_from_messages:<session>:<run>`) when that name splits into exactly
+      those three parts. Otherwise it reads and writes nothing and gives the failure up
+      as `unread_session`: the source name does not tell the session apart, and the
+      repair gives it up rather than guess. So a failure N-1 recorded for a capture
+      whose session or run id holds `:` is given up. A chunk write's repair reads the
+      source's turns under the capture's session alone. N links the turns of a
+      `memory_belief_sources` failure to the live rows of its keys under the capture's
+      agent, user and session, one row a key. N-1 reads no `session_id` there: it
+      replays every `memory_belief_sources` failure, N's too, by linking every live row
+      of its keys under the agent, across users and sessions, and it reads the session
+      of a chunk write's failure from the text between the first two `:` of its source
+      name. So on N-1 a row the capture did not write takes the capture's turns as its
+      evidence, and since those links share the table's sort key (`org`, `namespace`,
+      `memory_key`, `evidence_id`) and their `created_at`, the table keeps one of them
+      under FINAL and after a merge, which can name another user's row in place of the
+      capture's; and the chunks of a capture whose session id holds `:` are stored again
+      under part of that id, or under `-`. While an N-1 replica runs the repair, a
+      failure it replays can still do so; once only N replays, each failure is replayed
+      under its capture's session or given up. No pass removes a link or a chunk an
+      earlier repair wrote. A rollback restores N-1's replay, which reads N's failures
+      as its own and leaves a failure N gave up abandoned, and needs no step.
+      `tests/unit/test_belief_source_retry_scope.py`,
+      `tests/unit/test_projection_failures.py` and
+      `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1104. **A namespace's graph link format** (`206_graph_writes_link_format.sql` under the
       Postgres authority; one more key per namespace in `loom.graph_projections` under the
       ClickHouse authority; `533_graph_link_formats.sql` under both): before its first key link or row
       link into a namespace, N records the namespace's link format once, `LINK_FORMAT`

@@ -132,7 +132,8 @@ _ADMITTED = (
 )
 _JUDGED_HEADS = (
     "reads the heads beside the upstream ladder by the names alone, with their label fields, "
-    "and `upstream_reads.pg_head_versions` judges each, so a hidden head reads as cut"
+    "and `upstream_reads.pg_head_versions` judges each, so the list a hidden head is under "
+    "answers as missing"
 )
 _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
