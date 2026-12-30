@@ -15,7 +15,12 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import audit_label, label_scope, pg, request_work, usage_counters
-from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
+from server.core.ch import (
+    decision_reads,
+    query_step_tag,
+    sequential_reads_active,
+    uncounted_in_request,
+)
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.final_reads import keys_holding
@@ -265,9 +270,9 @@ async def get_by_key_for_write(
     live data (a redaction's live version and lock, the key a summary may take), must see
     the head whatever its caller may read, so it keeps the head's memory_id and label
     columns and answers to its lock and pin. What it reads, and what the write does next,
-    follow a head its caller may not be served, so the request holds its store figures
-    back (`request_work.withhold_store_parts`). A read that serves the row calls
-    `get_by_key`."""
+    follow a head its caller may not be served, so in an org that may hold one the request
+    holds its store figures back (`request_work.withhold_store_parts_in`). A read that
+    serves the row calls `get_by_key`."""
     return await _get_by_key(
         identity,
         memory_key,
@@ -298,7 +303,7 @@ async def _get_by_key(
     ch = ch or _default_client()
     if for_write:
         label = label_scope.every_row(identity.namespace)
-        request_work.withhold_store_parts()
+        await request_work.withhold_store_parts_in(identity.org)
     else:
         label = await label_scope.scope(identity.org, [identity.namespace])
         _hold_figures_under(label)
@@ -425,8 +430,9 @@ async def live_heads_of_key(
     scope, then as `get_by_key` does: there a deleted head can come before a live proposal.
     What it reads, and what the write does next (it supersedes a version under the other
     name, and is refused over a protected one), follow a head its caller may not be served,
-    so the request holds its store figures back (`request_work.withhold_store_parts`)."""
-    request_work.withhold_store_parts()
+    so in an org that may hold one the request holds its store figures back
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(identity.org)
     target = target_of(identity.namespace)
     if pg.enabled():
         heads = await pg_memory.live_heads_of_key(
@@ -523,7 +529,6 @@ async def statuses_by_ids(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     label = await label_scope.scope(org, [namespace])
-    # A person's kept version shares the shared row's id (`_hold_figures_under`).
     _hold_figures_under(label)
     sql = _newest_by_ids_sql(_STATUSES_SQL, label, scope, params)
     return [
@@ -563,7 +568,7 @@ async def versions_by_ids(
     of them. Each mode reads the store `get_by_id` reads, so a version compares with one
     read by id."""
     label = await label_scope.scope(org, [namespace])
-    _hold_figures_under(label)  # as `statuses_by_ids`
+    _hold_figures_under(label)
     if pg.enabled():
         return await pg_memory.live_versions_by_ids(org, namespace, ids, scope=scope)
     ch = ch or _default_client()
@@ -728,7 +733,14 @@ async def live_heads(
       While that scope leaves rows out, the heads carry their label columns and each is
       judged by its own namespace's scope (`_readable`). An org-wide read serves no shadow
       row, so an id held in a shadow is read again under its target's names
-      (`_org_wide`)."""
+      (`_org_wide`).
+
+    What the statements read follows rows the caller may not be served. An org-wide read
+    takes every namespace's heads of the ids, a shadow's and those of a namespace the
+    caller cannot reach too, so inside a request it runs uncounted in it, both statements
+    under either authority (`ch.uncounted_in_request`). A read of `namespaces` under a
+    scope that can leave a head out holds the request's store figures back
+    (`_hold_figures_under`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
     wanted: set[str] = set()
@@ -739,8 +751,26 @@ async def live_heads(
             continue
     if not wanted or (namespaces is not None and not namespaces):
         return []
+    if namespaces is not None:
+        return await _live_heads(org, wanted, namespaces, strong, ch, own_actor, label)
+    with uncounted_in_request():
+        return await _live_heads(org, wanted, None, strong, ch, own_actor, label)
+
+
+async def _live_heads(
+    org: str,
+    wanted: set[str],
+    namespaces: Sequence[str] | None,
+    strong: bool,
+    ch: _CHClient | None,
+    own_actor: str,
+    label: LabelScope | None,
+) -> list[IdHead]:
+    """`live_heads`' read of `wanted`, the ids asked in their dashed form."""
     if label is None:
         label = await label_scope.scope(org, namespaces)
+    if label.targets is not None:
+        _hold_figures_under(label, own_actor)
     if pg.enabled():
         heads = await pg_memory.live_heads(org, sorted(wanted), label, own_actor=own_actor)
         if label.targets is not None:
@@ -881,8 +911,7 @@ async def get_by_id(
 
     The row found is noted for the request's audit rows that name it (`audit_label.note`),
     a writer's own shadow row too, as the row builders note it when it is written. A
-    scope that can leave a row holding the id out, such as a person's kept version that
-    shares the shared row's id, holds the request's store figures back
+    scope that can leave a row holding the id out holds the request's store figures back
     (`_hold_figures_under`).
     """
     ch = ch or _default_client()
@@ -999,9 +1028,12 @@ async def heads_by_ids(
 ) -> dict[str, MemoryRow]:
     """`heads_by_ids_for_write`, less the heads the namespace's label scope leaves out
     (`label_scope.admits`). Each head served is noted for the request's audit rows that
-    name it (`audit_label.note`)."""
-    heads = await heads_by_ids_for_write(org, namespace, memory_ids, ch=ch, strong=strong)
+    name it (`audit_label.note`). The heads are read whatever the scope admits, so a scope
+    that can leave one out holds the request's store figures back
+    (`_hold_figures_under`)."""
     label = await label_scope.scope(org, [namespace])
+    _hold_figures_under(label)
+    heads = await _heads_by_ids(org, namespace, memory_ids, ch=ch, strong=strong)
     served = {given: head for given, head in heads.items() if label_scope.admits(head, label)}
     for head in served.values():
         audit_label.note(head)
@@ -1024,14 +1056,15 @@ async def served_heads_by_ids(
     sequential consistency, for a write that acts on the heads.
 
     The heads are found in one statement under `label` (`live_heads`), and only those it
-    admits are read whole, under their names (`heads_by_ids_for_write`), so a head the
-    caller may not read costs no statement of its own: the statements depend on the heads
-    served alone. Each head served is noted for the request's audit rows that name it
-    (`audit_label.note`). An id held under two keys of one name answers with that name's
-    newest head of it, as a write by id lands on it: a newer one `label` leaves out leaves
-    the id out. The second result names served IDs held by more than one live key in
-    either scoped read. A restore during the full read can change the winning writer
-    even for a client that sent no comparison revision."""
+    admits are read whole, under their names (`heads_by_ids_for_write`'s read), so a head
+    the caller may not read costs no statement of its own. The first statement reads the
+    heads `label` leaves out too, so a scope that can leave one out holds the request's
+    store figures back (`live_heads`). Each head served is noted for the request's audit
+    rows that name it (`audit_label.note`). An id held under two keys of one name answers
+    with that name's newest head of it, as a write by id lands on it: a newer one `label`
+    leaves out leaves the id out. The second result names served IDs held by more than one
+    live key in either scoped read. A restore during the full read can change the winning
+    writer even for a client that sent no comparison revision."""
     heads = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch, label=label)
     counts: Counter[str] = Counter()
     by_name: dict[str, set[str]] = {}
@@ -1041,7 +1074,7 @@ async def served_heads_by_ids(
             by_name.setdefault(head.namespace, set()).add(head.memory_id)
     served: dict[str, MemoryRow] = {}
     for name, ids in sorted(by_name.items()):
-        rows = await heads_by_ids_for_write(org, name, sorted(ids), ch=ch, strong=strong)
+        rows = await _heads_by_ids(org, name, sorted(ids), ch=ch, strong=strong)
         for mid, row in rows.items():
             # Judged again: the head may have moved since it was found.
             if label_scope.admits(row, label, table="loom.memory") and (
@@ -1080,7 +1113,22 @@ async def heads_by_ids_for_write(
     rows calls `heads_by_ids`. A person erasure's added rows read through it too
     (`id_namespace.heads_with_admission`), which judges each head's admission itself. On
     ClickHouse, a statement per slice of ids locates their keys and one per slice of keys
-    reads those keys' heads under FINAL."""
+    reads those keys' heads under FINAL. What it reads, and what the write does next,
+    follow heads its caller may not be served, so in an org that may hold one the request
+    holds its store figures back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
+    return await _heads_by_ids(org, namespace, memory_ids, ch=ch, strong=strong)
+
+
+async def _heads_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None,
+    strong: bool,
+) -> dict[str, MemoryRow]:
+    """`heads_by_ids_for_write`'s read, which holds no figure back."""
     canonical: dict[str, str] = {}  # each spelling given -> the id
     for mid in map(str, memory_ids):
         try:
@@ -1197,9 +1245,13 @@ async def label_heads_by_identity_keys(
     A caller tests only whether the deletion time is None. Keyed by the six-tuple; a key
     with no such head is absent. Under Postgres, the authority's heads. The heads pick
     the version a write revises and the label it keeps, so each statement is a decision
-    statement."""
+    statement. The heads are read whatever the request's label scope admits, so in an org
+    that may hold a head its caller is not served the request holds its store figures back
+    (`request_work.withhold_store_parts_in`)."""
     if not keys:
         return {}
+    for org in sorted({k[0] for k in keys}):
+        await request_work.withhold_store_parts_in(org)
     with query_step_tag("label_heads"), decision_reads():
         if pg.enabled():
             return await pg_memory.label_heads_by_identity_keys(
@@ -1836,7 +1888,10 @@ async def kind_heads_for_write(
     request's label scope: a hypothesis's status is the namespace's, so its recompute
     (`kind_status`) reads every row it sets and every experiment that may assess it,
     whoever asked, and counts an experiment for a row by the removal entries both carry
-    (`record_kinds.assesses`). A read that serves rows calls `kind_heads`."""
+    (`record_kinds.assesses`). A read that serves rows calls `kind_heads`. What it reads
+    follows rows its caller may not be served, so in an org that may hold one the request
+    holds its store figures back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     return await _kind_heads(
         org,
         namespace,
@@ -2368,7 +2423,7 @@ async def head_versions_by_keys(
         return []
     ch = ch or _default_client()
     label = await label_scope.scope(identity.org, [identity.namespace])
-    _hold_figures_under(label)  # as `get_many_by_keys`
+    _hold_figures_under(label)
     body, params = _keys_locate(
         identity,
         memory_keys,
@@ -2410,7 +2465,7 @@ async def label_heads_by_keys(
             rows = await get_many_by_keys(identity, memory_keys, scope=scope, strong=True)
             return [{c: getattr(r, c) for c in _LABEL_HEAD_COLUMNS} for r in rows]
         label = await label_scope.scope(identity.org, [identity.namespace])
-        _hold_figures_under(label)  # as `get_many_by_keys`
+        _hold_figures_under(label)
         body, params = _keys_locate(
             identity,
             memory_keys,

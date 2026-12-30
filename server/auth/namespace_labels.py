@@ -796,10 +796,12 @@ _bot_of: Callable[[AuthInfo], str] = _no_bot
 
 def install(bot_of: Callable[[AuthInfo], str]) -> None:
     """Make `request_scope` the loader of `label_scope.scope` in this process, reading a
-    request's bot family with `bot_of`."""
+    request's bot family with `bot_of`, and `may_hold_labelled_rows` the check of
+    `label_scope.may_hold_labelled_rows`."""
     global _bot_of
     _bot_of = bot_of
     label_scope.install(request_scope)
+    label_scope.install_labels_possible(may_hold_labelled_rows)
 
 
 async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:

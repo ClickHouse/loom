@@ -1019,19 +1019,41 @@ leaves out: a version of another label set in the shadow, or a person's kept ver
 holds the shared row's id. `Server-Timing` and the request's ledger row would tell such a
 key from a key with no version. So `reads.get_by_key`, `get_by_id`, `get_many_by_keys`,
 the reads built from its locate (`head_versions_by_keys`, `label_heads_by_keys`),
-`statuses_by_ids` and `versions_by_ids` hold the request's store figures back
-(`request_work.withhold_store_parts`) when the scope they read under can leave such a row
-out: its condition reads a label column (`LabelScope.reads_labels`), it is the scope of a
-derived shadow's own name, which keeps every row there, or a write's own-writer clause
-reads every shadow. Under either memory authority such a `memory.get`, `memory.get_by_id`,
-`memory.bulk_get` or `memory.statuses` carries no `ch` or `pg` part in `Server-Timing`, and
-its ledger row no statement count, rows or bytes read. The scope decides before the read,
-whatever it finds. A read under the plain filter names no shadow and leaves out no row of
-its target, so it keeps them. A read of a key's head or versions whatever its caller reads
-holds them back in every request: a write's head read (`get_by_key_for_write`) and the read
-of a key's versions under both names (`live_heads_of_key`, `labels.key_pairs`,
-`records.active_records_of_key`), since what the write does next follows a version its
-caller is not served too. Private work counts no statement and holds nothing back.
+`statuses_by_ids`, `versions_by_ids`, `heads_by_ids` and `live_heads` over named
+namespaces, which `served_heads_by_ids` finds the pair of `memory.dedup_resolve` by, hold
+the request's store figures back (`request_work.withhold_store_parts`) when the scope they
+read under can leave such a row out: its condition reads a label column
+(`LabelScope.reads_labels`), it is the scope of a derived shadow's own name, which keeps
+every row there, or a write's own-writer clause reads every shadow. Under either memory
+authority such a `memory.get`, `memory.get_by_id`, `memory.bulk_get`, `memory.statuses`
+or `memory.dedup_resolve` carries no `ch` or `pg` part in `Server-Timing`, and its ledger
+row no statement count, rows or bytes read. The scope decides before the read, whatever it
+finds. A read under the plain filter names no shadow and leaves out no row of its target,
+so it keeps them.
+
+The org-wide read of an id's holders takes every namespace's heads of the id, a kept
+version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
+namespace, which `id_namespace.namespace_for_id` resolves an op addressed by id through,
+and `past_time.namespaces_of_id`, which a read by id at a past time looks in. Inside a
+request it runs uncounted (`ch.uncounted_in_request`), both statements under either
+authority, so a `memory.get_by_id` under the plain filter keeps its figures, the same with
+and without either row.
+
+A read of a key's or an id's heads whatever its caller reads holds the figures back in an
+org that may hold a labelled row (`request_work.withhold_store_parts_in`, which asks
+`namespace_labels.may_hold_labelled_rows`, a yes when the org's label state cannot be
+read): a write's head read (`get_by_key_for_write`, `heads_by_ids_for_write`,
+`kind_heads_for_write`), the read of a key's versions under both names
+(`live_heads_of_key`, which `labels.key_pair` reads for `memory.set`,
+`memory.update_by_id`, `memory.unpin` and `memory.delete` alike;
+`label_heads_by_identity_keys`, which `labels.key_pairs` reads for `memory.bulk_set`;
+`records.active_records_of_key`) and a Postgres `memory.record.write` of a key, whose
+transaction reads the key's head. What the write does next follows a version its caller is
+not served too. In an org with no label set and no removal entry no row is hidden from any
+reader, and those requests keep their figures. Whether a write's answer carries them then
+tells one fact of the org, that it has held a labelled row, which does not clear, as a
+keyed call's ledger row arguments tell it (`gates.note_key_org`). Private work counts no
+statement and holds nothing back.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
@@ -4083,8 +4105,9 @@ declassification lifts namespace entries, which no turn carries, so it reaches n
 A memory key, a record key and a memory id are each one logical row across a target and
 its shadow. A write reads the key's live versions under both names (`labels.key_pair`,
 `labels.record_pair`; one statement over the two names, the only read of a shadow that
-does not take the label condition, so the request holds its store figures back, as in
-[reading labelled rows](#reading-labelled-rows)) and splits them by the request's label scope
+does not take the label condition, so in an org that may hold a labelled row the request
+holds its store figures back, as in [reading labelled rows](#reading-labelled-rows)) and
+splits them by the request's label scope
 (`server.memory.domain.labels.Pair`): `served` is the newest version the scope admits,
 under either name, and `hidden` holds the rest. After a rollback both names may hold a
 live version; the newest served one wins. Under the Postgres authority the head a write's

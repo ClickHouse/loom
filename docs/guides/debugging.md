@@ -42,7 +42,8 @@ report a missing ID. Loom also omits them for `audit.list` when the filters allo
 `memory.sensitive_read`, even if the page is empty, and for `memory.delete_version` when the
 key moved on after the caller's read or its recovery reads the key's head. They are omitted
 too when a read by key or id runs under a label scope that can leave a version at the key
-out, and when a write reads a key's versions under both of its names
+out, and, in an org that may hold a labelled row, when a request reads a key's head or
+versions for a write
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A missing run in a named namespace can still show counts.
 
@@ -65,8 +66,8 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`,
 `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
-namespace, `audit.list`, `memory.delete_version`, a label scope or a write's read of a key
-(above) is a held request, over HTTP and
+namespace, `audit.list`, `memory.delete_version`, a label scope or a read of a key's head
+or versions for a write (above) is a held request, over HTTP and
 MCP alike. Its ledger row leaves out the statement figures: it has no `out_ch_statements`,
 `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`,
 `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each refused statement and

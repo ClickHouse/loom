@@ -804,8 +804,9 @@ async def active_records_of_key(
     caller judges each by the request's label scope. On ClickHouse alone: under Postgres
     a record write reads the key's head in its own transaction (`pg_records.write`). What
     it reads, and what the write does next, follow a record its caller may not be served,
-    so the request holds its store figures back (`request_work.withhold_store_parts`)."""
-    request_work.withhold_store_parts()
+    so in an org that may hold one the request holds its store figures back
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     names = naming.key_names(namespace)
     ch = ch or _default_client()
     sql = _ACTIVE_RECORDS_OF_KEY.replace("/*writer*/", _OF_WRITER if identity else "")

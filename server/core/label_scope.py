@@ -2378,6 +2378,28 @@ def installed() -> bool:
     return _loader is not None
 
 
+# Whether an org may hold a row not every reader of its namespace reads
+# (`namespace_labels.may_hold_labelled_rows`): the platform installs it with the loader.
+LabelsPossible = Callable[[str], Awaitable[bool]]
+_labels_possible: LabelsPossible | None = None
+
+
+def install_labels_possible(check: LabelsPossible) -> None:
+    """Set the check `may_hold_labelled_rows` asks in this process."""
+    global _labels_possible
+    _labels_possible = check
+
+
+async def may_hold_labelled_rows(org: str) -> bool:
+    """Whether a row of `org` may be one that not every reader of its namespace reads, as
+    the installed check answers it (True when it cannot read the org's label state). With
+    no check installed, whether a loader is: a process without one reads every row under
+    the plain filter, so none is hidden from any reader."""
+    if _labels_possible is None:
+        return installed()
+    return await _labels_possible(org)
+
+
 def readiness_check() -> readiness.CheckResult:
     """A process that serves requests has its loader: without one, every read would take
     the plain namespace filter and serve rows whose removal lapsed."""

@@ -1,19 +1,23 @@
 """A read of memory at keys or ids prunes by the namespace names alone and applies the
 label condition after the merge (`reads._get_by_key`, `_row_by_id`, `_keys_locate`,
-`_newest_by_ids_sql`), so the rows and bytes it reads grow with a row at the key that the
-caller is not served: another label set's version of the key in the derived shadow. Those
-figures reach the caller in the `ch` part of `Server-Timing` and the request's ledger row.
-So a request whose label scope can leave such a row out holds its store figures back
-(`request_work.withhold_store_parts`), decided by the scope and never by what the read
-found, and a read of a key's head or versions whatever its caller reads (a write's head
-read, the pair read under both names) holds them back in every request.
+`_newest_by_ids_sql`, `live_heads`), so the rows and bytes it reads grow with a row at the
+key that the caller is not served: another label set's version of the key in the derived
+shadow. Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and
+the request's ledger row. So a request whose label scope can leave such a row out holds
+its store figures back (`request_work.withhold_store_parts`), decided by the scope and
+never by what the read found. A read of a key's or an id's heads whatever its caller reads
+(a write's head read, the pair read under both names, a Postgres record write's head)
+holds them back in an org that may hold a labelled row, and an id's org-wide holder lookup
+runs uncounted in the request.
 
 A defect these fail on: a read at keys or ids under a scope that reads a label set of the
 shadow, that leaves rows of the namespace out by their removals, or that names a shadow,
 or a write's own-writer read, whose request keeps its store figures, under either memory
-authority; a write's head read or a read of a key's versions under both names that keeps
-them; a read under the plain filter that holds them back; and a choice that follows
-whether the read found a row.
+authority; a write's head read that keeps them in an org that may hold a labelled row, or
+holds them back in one that holds none; a read under the plain filter that holds them
+back; a choice that follows whether the read found a row; and a `memory.get_by_id`,
+`memory.dedup_resolve` or Postgres `memory.record.write` whose figures tell a row its
+caller is not served from no row.
 """
 
 from __future__ import annotations
@@ -21,26 +25,41 @@ from __future__ import annotations
 import dataclasses
 import tempfile
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
+from server.auth import authz, namespace_labels
 from server.core import label_scope, pg, request_work
 from server.core.diagnostics import private_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
-from server.memory.app import labels
-from server.memory.store import pg_memory, records
+from server.memory.api.models_crud import MemoryGetByIdInput
+from server.memory.api.models_graph import MemoryDedupResolveInput
+from server.memory.api.models_records import MemoryRecordWriteInput
+from server.memory.app import dedup, handlers, id_namespace, labels, query, record_publish
+from server.memory.app import records as records_app
+from server.memory.app.decision_trust import RowTrust
+from server.memory.store import past_time as past_time_store
+from server.memory.store import pg_memory, pg_records, records
+from server.memory.store.reads import kind_heads_for_write
+from server.memory.store.rows import IdHead
+from server.observability import audit
+from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
 from tests.unit.memory_rows import projection_row
+from tests.unit.test_memory_get_if_version import _row
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
 MID = "00000000-0000-0000-0000-000000000001"
+DUP = "00000000-0000-0000-0000-000000000002"
 IDENTITY = memory_repo.Identity(org=ORG, namespace=NS, agent="a")
 ANY_AGENT = memory_repo.Identity(org=ORG, namespace=NS, agent="*")
 
@@ -76,7 +95,15 @@ READS: dict[str, Read] = {
     "versions_by_ids": lambda ch: memory_repo.versions_by_ids(
         ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch
     ),
+    "heads_by_ids": lambda ch: memory_repo.heads_by_ids(ORG, NS, [MID], ch=ch),
+    "live_heads": lambda ch: memory_repo.live_heads(ORG, [MID], [NS], strong=True, ch=ch),
+    "served_heads_by_ids": lambda ch: _served_heads(ch),
 }
+
+
+async def _served_heads(ch: RecordingCH) -> Any:
+    label = await label_scope.scope(ORG, [NS])
+    return await memory_repo.served_heads_by_ids(ORG, NS, [MID], label, strong=True, ch=ch)
 
 
 @pytest.fixture
@@ -96,6 +123,30 @@ def scope_of(monkeypatch: pytest.MonkeyPatch) -> Callable[[LabelScope], None]:
 def clickhouse_authority(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(pg, "enabled", lambda: False)
     yield
+
+
+@pytest.fixture
+def org_labels(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], list[str]]:
+    """Install the check of whether an org may hold a labelled row, answering `possible`;
+    the orgs it was asked about."""
+    asked: list[str] = []
+
+    def install(possible: bool) -> list[str]:
+        async def check(org: str) -> bool:
+            asked.append(org)
+            return possible
+
+        monkeypatch.setattr(label_scope, "_labels_possible", check, raising=False)
+        return asked
+
+    return install
+
+
+@contextmanager
+def _request() -> Iterator[request_work.RequestWork]:
+    """An HTTP request's context and its bag, as the transports bind them."""
+    with request_work.http_owner({}):
+        yield request_work.begin()
 
 
 async def _withheld(read: Read, ch: RecordingCH | None = None) -> bool:
@@ -181,7 +232,7 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
         assert await _withheld(READS[name]) is (scope is READS_A_SET), name
 
 
-# The reads of a key's head or versions whatever the caller reads: a write's head read and
+# The reads of a key's or an id's heads whatever the caller reads: a write's head read and
 # the pair read under both names, whose statements, and the write's after them, follow a
 # version the caller is not served.
 WRITE_READS: dict[str, Read] = {
@@ -192,30 +243,63 @@ WRITE_READS: dict[str, Read] = {
     "active_records_of_key": lambda ch: records.active_records_of_key(
         ORG, NS, "schema", "k", ch=ch
     ),
+    "heads_by_ids_for_write": lambda ch: memory_repo.heads_by_ids_for_write(ORG, NS, [MID], ch=ch),
+    "kind_heads_for_write": lambda ch: kind_heads_for_write(ORG, NS, ["k"], ch=ch),
+    "label_heads_by_identity_keys": lambda ch: memory_repo.label_heads_by_identity_keys(
+        [(ORG, NS, "a", "-", "-", "k")], ch=ch
+    ),
 }
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize("name", sorted(WRITE_READS))
-async def test_a_read_whatever_the_caller_reads_holds_its_figures_back_under_any_scope(
-    name: str, scope_of: Callable[[LabelScope], None]
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_read_whatever_the_caller_reads_holds_its_figures_back_where_labels_may_be(
+    name: str,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
 ) -> None:
+    """Under the plain scope too, which reads the shadow's rows here: the org decides. In an
+    org that holds no label set and no removal entry, no row is hidden from any reader."""
     scope_of(PLAIN)
-    assert await _withheld(WRITE_READS[name])
+    asked = org_labels(possible)
+    assert await _withheld(WRITE_READS[name]) is possible
+    assert set(asked) == {ORG}
 
 
-async def test_a_bulk_writes_pair_read_holds_its_figures_back(
-    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_bulk_writes_pair_read_holds_its_figures_back_where_labels_may_be(
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def no_heads(*_: Any, **__: Any) -> dict[Any, Any]:
-        return {}
-
-    monkeypatch.setattr(memory_repo, "label_heads_by_identity_keys", no_heads)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(
+        "server.memory.store.reads._default_client", lambda: RecordingCH(strict=False)
+    )
     scope_of(PLAIN)
+    org_labels(possible)
     work = request_work.RequestWork()
     with request_work.bind(work):
         assert await labels.key_pairs(IDENTITY, ["k"]) == {}
-    assert work.store_parts_withheld
+    assert work.store_parts_withheld is possible
+
+
+async def test_the_platform_installs_the_orgs_label_check_beside_its_loader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process with no loader reads every row under the plain filter, so it hides none;
+    one with a loader and no check counts every org as one that may hold labelled rows."""
+    monkeypatch.setattr(label_scope, "_loader", None)
+    monkeypatch.setattr(label_scope, "_labels_possible", None, raising=False)
+    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
+    assert not await label_scope.may_hold_labelled_rows(ORG)
+    namespace_labels.install(lambda _auth: "")
+    assert label_scope._labels_possible is namespace_labels.may_hold_labelled_rows
+    monkeypatch.setattr(label_scope, "_labels_possible", None)
+    assert await label_scope.may_hold_labelled_rows(ORG)
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -289,3 +373,252 @@ async def test_a_hidden_version_at_the_key_grows_the_rows_a_point_read_reads(
     (alone, n_alone), (beside, n_beside) = read["alone"], read["beside a hidden version"]
     assert [r["value"] for r in alone] == [r["value"] for r in beside] != []
     assert n_beside > n_alone, read
+
+
+def _summary(rows: int) -> dict[str, Any]:
+    """A statement's response summary that read `rows` rows, 100 bytes each."""
+    return {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+
+
+class _HeadsCH:
+    """A ClickHouse client over the heads of MID in `heads`, (namespace, label set) pairs.
+    `live_heads`' statement answers those inside the names it binds (every namespace for
+    an org-wide read), and any other statement no row. Each statement's summary is folded
+    into the request as the client folds it, its rows read one more than it answers."""
+
+    def __init__(self, heads: list[tuple[str, int]]) -> None:
+        self.heads = heads
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        if "toString(argMax(memory_id, version)) AS id" in sql:
+            names = (params or {}).get(label_scope.names_param())
+            rows = [
+                {
+                    "namespace": ns,
+                    "id": MID,
+                    "deleted_at": None,
+                    "head_status": "active",
+                    "redacted": False,
+                    "label_set_id": label,
+                    "input_namespaces": [NS] if label else [],
+                }
+                for ns, label in self.heads
+                if names is None or ns in names
+            ]
+        request_work.note_ch_summary(_summary(len(rows) + 1))
+        return rows
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> dict[str, Any] | None:
+        rows = await self.query_all(sql, params, **kw)
+        return rows[0] if rows else None
+
+
+# The holders of MID: the namespace the caller reads alone, beside a person's kept version
+# in its shadow, which shares the id, and beside a copy restored into a namespace the
+# caller cannot reach.
+HOLDERS = {
+    "alone": [(NS, 0)],
+    "beside a kept version": [(NS, 0), (SHADOW, 7)],
+    "beside a copy it cannot reach": [(NS, 0), ("restored", 0)],
+}
+
+
+@pytest.fixture
+def by_id(monkeypatch: pytest.MonkeyPatch, scope_of: Callable[[LabelScope], None]) -> None:
+    """memory.get_by_id by a caller that reads NS under the plain filter and reaches no
+    other namespace; the row's own read counts one statement under either authority."""
+    scope_of(PLAIN)
+
+    async def reach(org: str, namespace: str, *_: Any) -> bool:
+        return namespace == NS
+
+    async def no_namespace(org: str) -> frozenset[str]:
+        return frozenset()
+
+    async def row(memory_id: str, *, org: str, namespace: str, **_: Any) -> Any:
+        if pg.enabled():
+            request_work.note_pg_statement(1.0)
+        else:
+            request_work.note_ch_summary(_summary(1))
+        return _row().model_copy(
+            update={"memory_id": memory_id, "org": org, "namespace": namespace}
+        )
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    def row_trust(*_: Any, **__: Any) -> Any:
+        async def read() -> RowTrust:
+            return RowTrust()
+
+        return read()
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    monkeypatch.setattr(id_namespace, "soft_deleted", no_namespace)
+    monkeypatch.setattr(memory_repo, "get_by_id", row)
+    monkeypatch.setattr(audit, "emit", nothing)
+    monkeypatch.setattr(query, "_record_read_exposure", lambda *_: None)
+    monkeypatch.setattr(handlers, "row_trust", row_trust)
+
+
+async def _get_by_id() -> tuple[Any, ...]:
+    """memory.get_by_id of MID in a request: what it answers, the request's store figures
+    and whether it holds them back."""
+    with _request() as work:
+        out = await handlers.handle_memory_get_by_id(MemoryGetByIdInput(org=ORG, memory_id=MID))
+    figures = (work.ch_statements, work.ch_read_rows, work.ch_read_bytes, work.pg_statements)
+    return (out.found, out.namespace), figures, work.store_parts_withheld
+
+
+@pytest.mark.usefixtures("by_id")
+async def test_a_read_by_id_tells_no_kept_version_or_unreachable_copy_on_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lookup of the id's holders reads every namespace's heads of it: a kept version
+    in the shadow adds a row and a second statement that reads the shadow's id under its
+    target, and a restored copy a row. A caller under the plain filter keeps its figures,
+    the same with and without either."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    got = {}
+    for case, heads in HOLDERS.items():
+        ch = _HeadsCH(heads)
+        monkeypatch.setattr("server.memory.store.reads._default_client", lambda ch=ch: ch)
+        monkeypatch.setattr("server.core.ch.get_client", lambda ch=ch: ch)
+        got[case] = await _get_by_id()
+    assert got["alone"][0] == (True, NS)
+    assert got["alone"][2] is False and got["alone"][1][0] > 0
+    assert got["beside a kept version"] == got["alone"]
+    assert got["beside a copy it cannot reach"] == got["alone"]
+
+
+@pytest.mark.usefixtures("by_id")
+async def test_a_read_by_id_tells_no_kept_version_or_unreachable_copy_on_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same lookup from the Postgres authority, a statement for each read of heads."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: RecordingCH(strict=False))
+    got = {}
+    for case, heads in HOLDERS.items():
+
+        async def pg_heads(
+            org: str, ids: Any, label: LabelScope, *, own_actor: str = "", heads: Any = heads
+        ) -> list[IdHead]:
+            request_work.note_pg_statement(1.0)
+            names = None if label.targets is None else set(label.targets)
+            return [
+                IdHead(ns, MID, None, "active", False, label_set_id=label_set)
+                for ns, label_set in heads
+                if names is None or ns in names
+            ]
+
+        monkeypatch.setattr(pg_memory, "live_heads", pg_heads)
+        got[case] = await _get_by_id()
+    assert got["alone"][0] == (True, NS)
+    assert got["alone"][2] is False and got["alone"][1][3] > 0
+    assert got["beside a kept version"] == got["alone"]
+    assert got["beside a copy it cannot reach"] == got["alone"]
+
+
+@pytest.mark.usefixtures("clickhouse_authority")
+async def test_a_read_of_the_past_finds_an_ids_holders_uncounted(
+    scope_of: Callable[[LabelScope], None],
+) -> None:
+    """memory.get_by_id at a past time looks for the id's holders across the org's
+    history, the versions of namespaces its caller cannot reach too."""
+    scope_of(PLAIN)
+    with _request() as work:
+        await past_time_store.namespaces_of_id(ORG, MID, ch=_HeadsCH([]))
+    assert (work.ch_statements, work.ch_read_rows) == (0, 0)
+
+
+@pytest.mark.usefixtures("clickhouse_authority")
+@pytest.mark.parametrize("scope", [READS_A_SET, PLAIN], ids=["reads a set", "plain"])
+async def test_dedup_resolves_pair_read_tells_no_hidden_head(
+    scope: LabelScope, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """memory.dedup_resolve reads the two ids under the namespace and the shadow's names
+    its scope reads, and judges each head after: a head of a set the caller does not read
+    that holds an id grows what that statement reads. Under a scope that reads a set the
+    answer holds the store figures back; under the plain filter the statement reads the
+    namespace alone and the answer keeps them."""
+    scope_of(scope)
+    asked = MemoryDedupResolveInput(
+        org=ORG,
+        namespace=NS,
+        canonical_id=MID,
+        duplicate_id=DUP,
+        decision="keep_canonical",
+        confirm_canonical_key="k",
+    )
+    timing = {}
+    for case, heads in {"alone": [(NS, 0)], "beside a hidden head": [(NS, 0), (SHADOW, 2)]}.items():
+        ch = _HeadsCH(heads)
+        monkeypatch.setattr("server.memory.store.reads._default_client", lambda ch=ch: ch)
+        with _request():
+            label = await label_scope.scope(ORG, [NS])
+            with pytest.raises(HTTPException) as refused:
+                await dedup._checked_pair(asked, label)
+            assert refused.value.status_code == 404
+            timing[case] = server_timing_header(1, narrowed=False)
+    assert timing["alone"] == timing["beside a hidden head"]
+    assert ("ch;" in timing["alone"]) is (scope is PLAIN)
+
+
+def _record_write(monkeypatch: pytest.MonkeyPatch, head: dict[str, bool]) -> None:
+    """Postgres record writes of a key under the plain scope, whose transaction reads the
+    key's head and, when `head["held"]`, a head the caller is not served, its fields and
+    its deletion: two more statements."""
+
+    async def write(build: Any, **_: Any) -> tuple[None, Any, bool]:
+        for _statement in range(4 if head["held"] else 2):
+            request_work.note_pg_statement(1.0)
+        return None, build(None, 13, label_scope.head_defaults()), False
+
+    async def schema(*_: Any) -> tuple[str, list[Any], dict[str, Any], str]:
+        field = {"field_name": "name", "field_type": "string", "enum_values": []}
+        return "11111111-1111-1111-1111-111111111111", [field], {"name": field}, ""
+
+    async def sent(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(records_app, "_active_schema", schema)
+    monkeypatch.setattr(records_app, "_check_record_fields", lambda *_: None)
+    monkeypatch.setattr(pg_records, "write", write)
+    monkeypatch.setattr(record_publish, "send_held", sent)
+
+
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_postgres_record_write_beside_a_hidden_head_tells_none(
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In an org that may hold a labelled row the keyed write's answer holds its store
+    figures back, the same with and without a head it is not served; in one that holds
+    none, where no head is hidden from any reader, it keeps them."""
+    scope_of(PLAIN)
+    org_labels(possible)
+    head = {"held": False}
+    _record_write(monkeypatch, head)
+    asked = MemoryRecordWriteInput(
+        org=ORG,
+        namespace=NS,
+        schema_name="contact",
+        memory_key="k",
+        agent="a",
+        fields={"name": {"value": "Ada"}},
+    )
+    timing = {}
+    for held in (False, True):
+        head["held"] = held
+        with _request() as work:
+            await records_app.write_record(asked)
+            timing[held] = (server_timing_header(1, narrowed=False), work.store_parts_withheld)
+    if possible:
+        assert timing[False] == timing[True] == ("app;dur=1", True)
+    else:
+        assert not timing[False][1] and "pg;" in timing[False][0]

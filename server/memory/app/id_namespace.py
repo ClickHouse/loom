@@ -76,7 +76,9 @@ async def read_holders(org: str, memory_id: str) -> list[str]:
 async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "") -> list[str]:
     """The live namespaces holding a head of `memory_id`, sorted: a shadow's head counted
     as its target's, soft-deleted ones left out. `strong` and `own_actor` as
-    `namespace_for_id` takes them."""
+    `namespace_for_id` takes them. The heads are read across the org, those of a kept
+    version and of a namespace the caller cannot reach too, so the read counts in none of
+    the request's figures (`memory_repo.live_heads`)."""
     import server.memory.store as memory_repo
 
     stored = await memory_repo.namespaces_of_id(org, memory_id, strong=strong, own_actor=own_actor)

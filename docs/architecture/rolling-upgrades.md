@@ -28855,23 +28855,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_instructions_sync.py` and `tests/unit/test_instructions_plan.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1121. **A read of memory at keys or ids under a label scope that can leave a row at the key
-      out holds the request's store figures back** (no migration, no setting, no stored
-      form, no wire field; `reads._hold_figures_under`). N holds back the statement
-      count, rows and bytes read of a request whose `reads.get_by_key`, `get_by_id`,
-      `get_many_by_keys`, `head_versions_by_keys`, `label_heads_by_keys`,
-      `statuses_by_ids` or `versions_by_ids` reads under a scope whose condition reads a
-      label column, under a derived shadow's own name or with a write's own-writer
-      clause, and of every request that reads a key's head for a write
-      (`get_by_key_for_write`) or a key's versions under both names (`live_heads_of_key`,
-      `labels.key_pairs`, `records.active_records_of_key`): `memory.get`,
-      `memory.get_by_id`, `memory.bulk_get`, `memory.statuses`, `memory.set`,
-      `memory.pin`, `memory.update_by_id`, `memory.unpin` and `memory.bulk_set` among
+1121. **A read of memory at keys or ids that can take a row its caller is not served holds
+      the request's store figures back** (no migration, no setting, no stored form, no
+      wire field; `reads._hold_figures_under`, `request_work.withhold_store_parts_in`). N
+      holds back the statement count, rows and bytes read of a request whose
+      `reads.get_by_key`, `get_by_id`, `get_many_by_keys`, `head_versions_by_keys`,
+      `label_heads_by_keys`, `statuses_by_ids`, `versions_by_ids`, `heads_by_ids` or
+      `live_heads` over named namespaces reads under a scope whose condition reads a label
+      column, under a derived shadow's own name or with a write's own-writer clause; and,
+      in an org that may hold a labelled row, of a request that reads a key's or an id's
+      heads whatever its caller reads (`get_by_key_for_write`, `heads_by_ids_for_write`,
+      `kind_heads_for_write`, `live_heads_of_key`, `label_heads_by_identity_keys`,
+      `records.active_records_of_key`, a Postgres keyed `memory.record.write`):
+      `memory.get`, `memory.get_by_id`, `memory.bulk_get`, `memory.statuses`,
+      `memory.dedup_resolve`, `memory.set`, `memory.pin`, `memory.update_by_id`,
+      `memory.unpin`, `memory.delete`, `memory.bulk_set` and `memory.record.write` among
       them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
-      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
-      sends them, so while both builds serve, the rows and bytes N-1 reports for such a
-      read still grow with a version at the key that the caller is not served. Both
-      builds answer the same body and write the same rows. A rollback needs no step.
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N runs an
+      id's org-wide holder lookup (`reads.live_heads` with no namespace,
+      `past_time.namespaces_of_id`) uncounted in the request, so a `memory.get_by_id`
+      reports fewer statements, rows and bytes than N-1 does. N-1 counts all of them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with
+      a version at the key or a holder of the id that the caller is not served. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 

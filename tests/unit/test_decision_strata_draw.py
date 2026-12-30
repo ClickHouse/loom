@@ -1520,7 +1520,7 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
         at = datetime(2027, 1, 5)
         return [DecisionRecord(k, "{}", at, False, k, seen["writer"].get(k, MINED)) for k in keys]
 
-    async def heads_by_ids_for_write(org: str, namespace: str, ids: Sequence[str], **_: Any):
+    async def stored_heads(org: str, namespace: str, ids: Sequence[str], **_: Any):
         seen.setdefault("heads", []).append((namespace, list(ids)))
         out: dict[str, SimpleNamespace] = {}
         for mid in ids:
@@ -1563,7 +1563,8 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
     monkeypatch.setattr(app.documents, "admitted_at", admitted_at)
     monkeypatch.setattr(app, "known_documents", known_documents)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
-    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads_by_ids_for_write)
+    # The heads `heads_by_ids` reads whatever the scope admits, before it judges them.
+    monkeypatch.setattr(reads, "_heads_by_ids", stored_heads)
     monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     return seen
