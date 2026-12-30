@@ -5,8 +5,8 @@ lookup, the near-duplicate check and the `hnsw` build's recall check read the ve
 every namespace but a derived shadow from `loom.chunk_ivf`, and a readable shadow's own
 vectors, which its copy may lack until a fill copies them, from its chunks beside the copy.
 Every statement this guard lists is such a read, an access mirror's read, a copy of a
-revision's vectors from the copy rows of the chunk rows it picks, into the copy or the
-index, or out of a derived shadow from those chunk rows, the clear pass's count of the
+revision's vectors from the copy rows of the chunk rows it picks, into the copy, the index
+or the cutover, or out of a derived shadow from those chunk rows, the clear pass's count of the
 vectors the chunks still hold, the upgrade's fill of the copy rows a namespace's chunks
 lack, which completes before migration 441 is applied, or the fill of those a derived
 shadow's chunks lack. The guard finds every string of the server, an f-string's text with
@@ -111,6 +111,16 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/store/vector_index.py", "_BUILD_READS"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "WALK_READS"): _INDEX_FILL,
     ("server/knowledge/store/chunk_vector_clear.py", "PENDING"): _CLEAR,
+    # The cutover copies and counts the same vectors. A shadow's copy can lack rows.
+    ("server/knowledge/store/content_cutover.py", "_PICK_OWN"): _SHADOW,
+    ("server/knowledge/store/content_cutover.py", "_OWN_VECTORS"): _SHADOW,
+    ("server/knowledge/store/content_cutover.py", "_OWN_EMBEDDED"): _SHADOW,
+    ("server/knowledge/store/content_cutover.py", "_VECTORS"): (
+        "copies the vectors from chunk_ivf for the chunk keys selected for cutover"
+    ),
+    ("server/knowledge/store/content_cutover.py", "_EMBEDDED"): (
+        "counts the same copy rows independently to verify the cutover"
+    ),
     # The fill `copy_backfill_complete` runs before the migration it guards.
     ("server/core/schema/prechecks.py", "FILL_COPY"): _UPGRADE_FILL,
     # The fill of a derived shadow's copy (`shadow_copy`).
@@ -242,6 +252,20 @@ def test_every_listed_read_still_reads_a_chunks_vector() -> None:
     """Fails on an entry that names no reader left: a converted, renamed or deleted
     statement leaves the list."""
     assert sorted(ALLOWED.keys() - _server_readers()) == []
+
+
+def test_cutover_reads_and_counts_vectors_from_the_same_store() -> None:
+    """A cleared chunk has no vector and a shadow's copy can lack one."""
+    from server.knowledge.store import content_cutover as cutover
+
+    for sql in (cutover._VECTORS, cutover._EMBEDDED):
+        assert "FROM loom.chunk_ivf AS c" in sql
+        assert "length(c.embedding)" in sql
+        assert not _EMBEDDING.search(sql.replace("c.embedding", ""))
+    for sql in (cutover._OWN_VECTORS, cutover._OWN_EMBEDDED):
+        assert "loom.chunk_ivf" not in sql
+        assert "FROM loom.chunks" in sql
+        assert "length(k.embedding)" in sql
 
 
 def test_the_guard_finds_a_statement_in_a_function_and_at_module_level() -> None:
