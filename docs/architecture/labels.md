@@ -1085,13 +1085,26 @@ The other labelled tables follow the same placement:
   (`label_scope.kept_unread`, `past_time.unkept_and`) before they group a key's versions.
   Such a reader is answered, with the same statements, as from a namespace that never held
   the kept version: it is no head, delete, bound or `high` version of the key. Its holder
-  reads the newer of it and the shared version. Every other hidden version stays among
+  reads the newer of it and the shared version. A key's versions under the namespace and
+  under a shadow the request reads are two lines, one row of the key under each name, and
+  a delete ends its own line alone: at a bound where one name's newest version is a delete
+  and the other's is not, the deleted name's versions decide nothing
+  (`domain.past_time.standing_lines`), as a read with no time field serves the live head
+  first. So a holder who deleted their kept version reads the shared one, a holder whose
+  shared version was deleted reads their kept one, and the tombstone a labelled write
+  stamps on the version it moved away from, above the version it wrote
+  (`labels.supersede_other_name`), is no delete of the key for a reader of the moved
+  version. A reader of no shadow set reads that tombstone as the key's delete, as a read
+  with no time field finds no version. Every other hidden version stays among
   the key's versions, hides the key where it decides and labels it `high` when it is. A
   kept set the loader did not reach (a shadow read short, a set stored since the copy was
   loaded) is not left out, and its version is judged as any hidden one is. A request whose
   shadow holds no kept set it does not read sends the statements it sent without the
   term. The change feed judges the two versions a change
-  compares and counts only the versions the condition admits. The upstream ladder ends a
+  compares and counts only the versions the condition admits. It compares the versions
+  that stand at each bound, so a delete under one name with the key standing under the
+  other changes nothing, and dates a change back to an older version under the other name
+  by the delete that ended the newer one. The upstream ladder ends a
   key's list above its first hidden version, which then reads as cut, and selects and
   judges the label columns only while the condition reads them. Under the Postgres
   authority the heads the ladder is checked against are read by the names alone and judged
@@ -3817,7 +3830,8 @@ function under `server/` that calls `pair_of` without either.
   take a keyed read of every hit's versions on each search. At a past time, a reader who
   does not read the kept set reads the key's other versions alone: the kept version is
   left out of its versions, its bounds and the keys a list or a search names ([reading
-  labelled rows](#reading-labelled-rows)).
+  labelled rows](#reading-labelled-rows)). Its holder is served there as at present: a
+  delete of either version leaves the other.
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.

@@ -82,7 +82,7 @@ from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.app import per_item_marks
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
+from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide, standing_lines
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import history as history_store
 from server.memory.store import past_time as store
@@ -299,10 +299,11 @@ def head_verdict(
 
 
 def _since(row: MemoryRow, bounds: KeyBounds) -> Since:
-    """`deleted` when a delete of the key lies above the version; `current` when none
-    does and the key's newest version has its content and status (a touch, a
-    verification or an entity re-emit is not a change); `changed` otherwise."""
-    if bounds.last_delete is not None and bounds.last_delete > row.version:
+    """`deleted` when a delete of the key lies above the version (`KeyBounds.key_delete`:
+    not one that left the key standing under the other name); `current` when none does
+    and the version a read with no time field serves has its content and status (a
+    touch, a verification or an entity re-emit is not a change); `changed` otherwise."""
+    if bounds.key_delete is not None and bounds.key_delete > row.version:
         return "deleted"
     same = bounds.newest_sha256 == str(row.content_sha256) and bounds.newest_status == row.status
     return "current" if same else "changed"
@@ -368,8 +369,12 @@ def judge(
     and `label`, the request's label scope of the namespace, judges the version that
     decides, one withheld for its unstated start too: one it leaves out answers as a key
     that never existed. A delete decides as the delete it is, which serves no version,
-    so a hidden version never gives its place to the version below it."""
-    newest = max(rows, key=lambda r: r.version, default=None)
+    so a hidden version never gives its place to the version below it. A delete under one
+    name with the key standing under the other at the bound ends that name's versions
+    alone (`standing_lines`), as a read with no time field serves the other name's live
+    head; a read of one exact version reads every name's."""
+    standing = rows if instants.version is not None else standing_lines(rows, instants.record_ns)
+    newest = max(standing, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
         if verdict is None:
@@ -396,7 +401,7 @@ def judge(
     # newer version; the answer there is still `not_retained`, which serves nothing.
     if truncated and aged_out(min(rows, key=lambda r: r.version).created_at, window, now):
         truncated = False
-    rows = [r for r in rows if not aged_out(r.created_at, window, now)]
+    rows = [r for r in standing if not aged_out(r.created_at, window, now)]
     decision = decide(
         rows,
         instants.record_ns,

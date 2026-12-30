@@ -156,6 +156,35 @@ def _counts(row: HeldVersion, record_ns: int) -> bool:
     )
 
 
+class NamedVersion(HeldVersion, Protocol):
+    """A held version with the name its row lies under: a namespace, or its derived
+    shadow."""
+
+    @property
+    def namespace(self) -> str: ...
+
+
+def standing_lines[R: NamedVersion](rows: Iterable[R], record_ns: int) -> list[R]:
+    """`rows`, a key's versions under one or two names, less those of a name whose newest
+    version that counts at K is a delete while another name's is not. Each name holds one
+    row of the key at a time, so its versions are a line of their own, and a delete ends
+    only its own line: a person's delete of their kept version leaves them the shared
+    version, and the tombstone a keyed write leaves on the version under the other name
+    leaves the key to the row it wrote. A read with no time field serves the live head of
+    either name the same way. With every name's newest version a delete, or one name, the
+    rows are returned whole."""
+    held = list(rows)
+    heads: dict[str, R] = {}
+    for r in held:
+        head = heads.get(r.namespace)
+        if _counts(r, record_ns) and (head is None or r.version > head.version):
+            heads[r.namespace] = r
+    if all(h.tombstoned_at is not None for h in heads.values()):
+        return held
+    gone = {name for name, h in heads.items() if h.tombstoned_at is not None}
+    return [r for r in held if r.namespace not in gone]
+
+
 def _removed(row: HeldVersion, anonymized_through: int | None) -> bool:
     return row.redacted_at is not None or (
         anonymized_through is not None and row.version <= anonymized_through

@@ -24,6 +24,17 @@ and the search's as-of set) leave out the rows of the kept sets the request does
 decides nothing a reader is answered: no head, delete, `high` label or bound. Every other
 hidden version stays, and still hides the key where it decides and labels it `high`.
 
+A key's versions under the namespace and under a shadow the request reads are two lines,
+one row of the key under each name, and a delete ends only its own line: at a bound where
+one name's newest counted version is a delete and the other's is not, the deleted name's
+versions decide nothing (`domain.past_time.standing_lines`), as a read with no time field
+serves the live head first (`_HEAD_BY_KEY`). So a holder who deleted their kept version
+reads the shared one, and the tombstone a labelled write leaves on the version under the
+other name, above its own, is no delete of the key for a reader of the version it wrote.
+The bounds, the reduction, the search's as-of set and the change statement pick each
+key's line where they read two names (`_shadow_stands`); a request that reads no shadow
+reads one line, the namespace's.
+
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, holding the head the history had at the record
 bound. It reads without `FINAL` (measured at an eighth more time with it over 2,500,000
@@ -150,26 +161,128 @@ _VERSION_ROWS_SQL = (
         """
 )
 
+# A key's versions lie under the namespace and, for a request that reads its derived
+# shadow, under the shadow too. Each name holds one row of the key at a time, so the
+# versions under one name are a line of their own, and a delete ends only its own line
+# (`domain.past_time.standing_lines`): a person's delete of their kept version leaves them
+# the shared version, and the tombstone a keyed write leaves on the version under the
+# other name (`labels.supersede_other_name`) leaves the key to the row it wrote. A
+# statement that reads both names judges a key at a bound by the line that stands there
+# (`_shadow_stands`) and reads the key's version then from that line alone (`_of_line`).
+_IN_NAMESPACE = "namespace = {ln_ns:String}"
+_IN_SHADOW = "namespace != {ln_ns:String}"
+
+
+def _and(*tests: str) -> str:
+    """`tests` joined by `AND`, those that are '' left out."""
+    return " AND ".join(t for t in tests if t)
+
+
+def _shadow_stands(test: str = "", order: str = "version") -> str:
+    """Whether the key's line under the shadow decides among the versions that pass
+    `test` (every version for ''): of each name's newest such version by `order`, the one
+    that is not a delete, else the newer. A name that holds no such version never decides,
+    so with the namespace alone read this is false."""
+    head = "(tombstoned_at IS NULL, version)"
+    return (
+        f"argMaxIf({head}, {order}, {_and(test, _IN_SHADOW)})"
+        f" > argMaxIf({head}, {order}, {_and(test, _IN_NAMESPACE)})"
+    )
+
+
+def _of_line(aggregate: Callable[[str], str], shadow: str) -> str:
+    """`aggregate`, an aggregate over the versions that pass the test it is given, over
+    those of the line `shadow` (`_shadow_stands`) says decides."""
+    return f"if({shadow}, {aggregate(_IN_SHADOW)}, {aggregate(_IN_NAMESPACE)})"
+
+
+def _two_names(label: LabelScope, namespace: str, params: dict[str, Any]) -> bool:
+    """Whether a statement of `namespace` under `label` reads the namespace's shadow beside
+    it, so a key's versions may lie on two lines; its name is then bound in `params`."""
+    if not label_scope.reads_shadows(label, [namespace]):
+        return False
+    params["ln_ns"] = namespace
+    return True
+
+
+def _first(a: str, b: str) -> str:
+    """The lower of two versions, where 0 is none."""
+    return f"if({a} = 0 OR ({b} != 0 AND {b} < {a}), {b}, {a})"
+
+
+def _key_delete() -> str:
+    """The newest delete that ended the key: under the names whose newest version stands
+    now, or under either when neither's does. A delete that left the key standing under the
+    other name ended its own line alone."""
+    live = {
+        n: f"argMaxIf(tombstoned_at IS NULL, version, {n})" for n in (_IN_NAMESPACE, _IN_SHADOW)
+    }
+    gone = {n: f"maxIf(version, tombstoned_at IS NOT NULL AND {n})" for n in live}
+    ns, shadow = _IN_NAMESPACE, _IN_SHADOW
+    return (
+        f"if({live[ns]} OR {live[shadow]},\n"
+        f"                  greatest(if({live[ns]}, {gone[ns]}, 0),"
+        f" if({live[shadow]}, {gone[shadow]}, 0)),\n"
+        f"                  greatest({gone[ns]}, {gone[shadow]}))"
+    )
+
+
+def _next_above() -> str:
+    """The first version above the bound that changes the version the key's lines decide:
+    the next version of the line that decides at the bound, or the first live version of
+    the other line, whichever is lower."""
+    above = "version > {k:UInt64}"
+
+    def nxt(line: str) -> str:
+        return f"minIf(version, {above} AND {line})"
+
+    def live(line: str) -> str:
+        return f"minIf(version, {above} AND tombstoned_at IS NULL AND {line})"
+
+    return (
+        f"if({_shadow_stands('version <= {k:UInt64}')},\n"
+        f"                  {_first(nxt(_IN_SHADOW), live(_IN_NAMESPACE))},\n"
+        f"                  {_first(nxt(_IN_NAMESPACE), live(_IN_SHADOW))})"
+    )
+
+
 # One row per key over its whole range, with no value column, read by the namespace's
 # names: a fact of the key's whole history, so a hidden version still counts as
 # `high`; another person's kept version is no version of the key and counts for nothing
 # (`unkept_and`). `first_write` is the first write of the key's earliest retained life:
 # a key deleted and written again carries a later `created_at` on its later versions. The
-# two NULL columns are the head leg's, under names of their own: a select alias
+# key's lines decide what a read with no time field serves now: `last_delete` is the
+# newest delete under either name, which a deleted head must be (`app.past_time.
+# head_verdict`), and `key_delete` the newest that ended the key (`_key_delete`);
+# `newest_state` is of the newest version of the line that stands, and `next_above`
+# (`_next_above`) of the line that decides at the bound. The namespace's own name is bound
+# whatever names the request reads: with the namespace alone, its line is every version.
+# The two NULL columns are the head leg's, under names of their own: a select alias
 # shadows the column of its name, and `tombstoned_at` here would make `last_delete`
 # count nothing.
-_BOUNDS_SQL = """
+_BOUNDS_SQL = (
+    """
         SELECT 0 AS head, agent, user_id, session_id, memory_key,
                max(version) AS newest,
                maxIf(version, tombstoned_at IS NOT NULL) AS last_delete,
-               minIf(version, version > {k:UInt64}) AS next_above,
+               """
+    + _key_delete()
+    + """ AS key_delete,
+               """
+    + _next_above()
+    + """ AS next_above,
                max(sensitivity = 'high') AS high,
                maxIf(version, startsWith(redaction_reason, {anonymized:String}))
                    AS anonymized_through,
                argMaxIf(redacted_at, version,
                         startsWith(redaction_reason, {anonymized:String})) AS anonymized_at,
                min(created_at) AS first_write,
-               argMax((toStringCutToZero(content_sha256), status), version) AS newest_state,
+               """
+    + _of_line(
+        lambda line: f"argMaxIf((toStringCutToZero(content_sha256), status), version, {line})",
+        _shadow_stands(),
+    )
+    + """ AS newest_state,
                NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.memory_versions
         WHERE org = {org:String} AND /*key*/
@@ -177,6 +290,7 @@ _BOUNDS_SQL = """
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*//*unkept*/
         GROUP BY agent, user_id, session_id, memory_key
         """
+)
 
 # The head of each key, which decides whether its history may be served, in the columns
 # of the bounds leg: `newest` is the head's version and `first_write` its `created_at`. A
@@ -185,7 +299,8 @@ _BOUNDS_SQL = """
 _HEADS_LEG_SQL = f"""
         UNION ALL
         SELECT 1 AS head, agent, user_id, session_id, memory_key,
-               version AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
+               version AS newest, 0 AS last_delete, 0 AS key_delete, 0 AS next_above,
+               0 AS high,
                0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, tombstoned_at, expires_at
         FROM loom.memory FINAL
@@ -204,7 +319,7 @@ _DIRECTORY_LEG_SQL = """
                if(retention_days > 0, retention_days,
                   (SELECT any(retention_days) FROM loom.org_retention FINAL
                    WHERE org = {org:String})) AS newest,
-               0 AS last_delete, 0 AS next_above, 0 AS high,
+               0 AS last_delete, 0 AS key_delete, 0 AS next_above, 0 AS high,
                0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.namespaces FINAL
@@ -234,19 +349,24 @@ class KeyBounds:
     """What the history holds for one key over its whole range."""
 
     newest: int
-    # The newest delete of the key, the newest version an expiry anonymized, and the
-    # first version above the record bound; None when there is none.
+    # The newest delete of the key under either name, the newest version an expiry
+    # anonymized, and the first version above the record bound that changes the version
+    # the key's names decide (`_next_above`); None when there is none.
     last_delete: int | None
     next_above: int | None
     anonymized_through: int | None
     # Any version of the key is labelled `high`.
     high: bool
     first_write: datetime
-    # The content hash and status of the key's newest version.
+    # The content hash and status of the version a read with no time field serves: the
+    # newest of the name whose newest version stands (`_shadow_stands`).
     newest_sha256: str
     newest_status: str
     # When the expiry anonymized `anonymized_through`; None when there is none.
     anonymized_at: datetime | None = None
+    # The newest delete that ended the key (`_key_delete`): not one under a name while
+    # the key stood under the other. None when there is none.
+    key_delete: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -511,6 +631,7 @@ def _key_bounds(r: Any) -> KeyBounds:
         newest_sha256=str(sha),
         newest_status=str(status),
         anonymized_at=r["anonymized_at"],
+        key_delete=int(r["key_delete"]) or None,
     )
 
 
@@ -531,7 +652,12 @@ async def _bounds(
     record_ns: int,
     scope: ReadFilters,
 ) -> dict[KeyId, KeyBounds]:
-    params = {**_base(org, ids), "k": int(record_ns), "anonymized": ANONYMIZED_REASON}
+    params = {
+        **_base(org, ids),
+        "k": int(record_ns),
+        "anonymized": ANONYMIZED_REASON,
+        "ln_ns": namespace,
+    }
     sql = await scope_filled(_BOUNDS_SQL, scope, params, org=org, namespace=namespace)
     return {_key_id(r): _key_bounds(r) for r in await query_all_sliced(ch, sql, params, "ids")}
 
@@ -583,6 +709,7 @@ async def bounds_and_heads(
         params = {
             **_base(org, ids),
             "ns": namespace,
+            "ln_ns": namespace,
             "k": int(record_ns),
             "anonymized": ANONYMIZED_REASON,
         }
@@ -718,10 +845,16 @@ def _state(tested: Iterable[str]) -> str:
     )
 
 
-def _head_of(column: str, order: str) -> str:
+def _head_of(column: str, order: str, shadow: str = "") -> str:
     """`column` of the key's newest counted version. Where rows share that version, the
-    one with the highest `order`, so every column is read from one row."""
-    return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
+    one with the highest `order`, so every column is read from one row. With `shadow`,
+    the test of whether the shadow's line decides at the bound (`_shadow_stands`), the
+    newest counted version of the line that does."""
+    if not shadow:
+        return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
+    return _of_line(
+        lambda line: f"argMaxIf({column}, (version, {order}), {_COUNTED} AND {line})", shadow
+    )
 
 
 def _reduction_params(
@@ -783,9 +916,12 @@ def scope_reduction(
     is returned whatever its head passes: the caller judges it over the versions it
     reads with `FINAL`. The namespace is read by the names of `label` alone, less the kept
     sets it does not read (`unkept_and`): the versions of a key it names are read again
-    under the whole condition."""
+    under the whole condition. Where those names are the namespace and its shadow, the
+    head is that of the name whose line stands at the bound (`_shadow_stands`), so a delete
+    under one name with the key standing under the other is no head."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
+    two = _two_names(label, query.namespace, params)
     where = _key_filters(query, scope, params) + unkept_and(label, query.namespace, params)
     if after is not None:
         where += _AFTER
@@ -818,14 +954,16 @@ def scope_reduction(
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
     state = _state(tested.values())
+    shadow = _shadow_stands(_COUNTED, f"(version, {state})") if two else ""
     columns = ",\n               ".join(
-        f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
+        f"{_head_of(c, state, shadow)} AS {name}" for name, c in (heads | tested).items()
     )
     passes = " AND ".join(having[1:])
+    differs = f"{_head_of(state, state, shadow)} != {_head_of(state, f'bitNot({state})', shadow)}"
     sql = f"""
         SELECT {_KEY_COLS},
                {columns},
-               {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
+               {differs} AS head_differs,
                countIf({_COUNTED}) AS counted_rows
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{where}
@@ -1176,6 +1314,9 @@ class ChangedKey:
     # The content hashes of the two versions differ.
     text_changed: bool
     versions_in_window: int
+    # The delete that ended the before version under its name, where the after version
+    # lies under the other name and is older: the change took effect then. None otherwise.
+    ended: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1254,6 +1395,66 @@ def _change_range(
     return label_scope.fill(f"org = {{org:String}} AND /*key*/{where}", label, params), params
 
 
+@dataclass(frozen=True, slots=True)
+class _ChangeLines:
+    """The columns of the change statement that read a key's version at each bound, the
+    deletes between and the after version's first write, for a key's versions under one
+    name or two (`_shadow_stands`)."""
+
+    before: str
+    after: str
+    # The newest delete that ended the key between the two versions, which the kind's
+    # `restored` reads.
+    last_delete: str
+    # The delete that ended the before version's line where the after version is older
+    # than it and lies under the other name: the change took effect then. 0 otherwise.
+    ended: str
+    after_born: str
+
+
+# A version of a change read, as the statement compares it: its stamp, status, whether it
+# is a delete, and whether the request may read it (`_READ`).
+_CHANGE_VERSION = f"(version, toString(status), isNotNull(tombstoned_at), {_READ})"
+
+
+def _change_lines(two: bool) -> _ChangeLines:
+    """The version-reading columns of the change statement (`_ChangeLines`). Under one name
+    each bound's version is the newest that counts there, and a delete between is any
+    delete the request may read. Under two, each bound's version is of the line that
+    stands there; a delete between ended the key when it is the after line's, or the
+    before line's while the after line stood nowhere at `since_ns` and before the after
+    version was written: a delete that left the key standing under the other name
+    ended its own line alone."""
+
+    def newest(bound: str, line: str = "") -> str:
+        return f"argMaxIf({_CHANGE_VERSION},\n                        version, {_and(bound, line)})"
+
+    def deleted(line: str = "") -> str:
+        test = f"{_AT_UNTIL} AND tombstoned_at IS NOT NULL AND {_READ}"
+        return f"maxIf(version, {_and(test, line)})"
+
+    def born(line: str = "") -> str:
+        return f"argMaxIf(created_at, version, {_and(_AT_UNTIL, line)})"
+
+    if not two:
+        return _ChangeLines(newest(_AT_SINCE), newest(_AT_UNTIL), deleted(), "0", born())
+    at_since, at_until = _shadow_stands(_AT_SINCE), _shadow_stands(_AT_UNTIL)
+    after_deleted, before_deleted = _of_line(deleted, at_until), _of_line(deleted, at_since)
+    after_stood = _of_line(
+        lambda line: f"argMaxIf(tombstoned_at IS NULL, version, {_AT_SINCE} AND {line})", at_until
+    )
+    return _ChangeLines(
+        before=_of_line(lambda line: newest(_AT_SINCE, line), at_since),
+        after=_of_line(lambda line: newest(_AT_UNTIL, line), at_until),
+        last_delete=(
+            f"greatest({after_deleted}, if(NOT {after_stood} AND {before_deleted} > before.1"
+            f" AND {before_deleted} < after.1, {before_deleted}, 0))"
+        ),
+        ended=f"if(rows_before > 0 AND before.1 > after.1, {before_deleted}, 0)",
+        after_born=_of_line(born, at_until),
+    )
+
+
 def _changes(
     query: ChangeQuery,
     *,
@@ -1293,6 +1494,11 @@ def _changes(
     (`_change_details`). The aggregate's time is that of the keys in its range, so a
     page bounds the range (`changed_keys`) and only the counts read the whole window.
 
+    Where the request reads a shadow of the namespace, each bound's version is of the
+    key's line that stands there (`_change_lines`): a delete under one name with the key
+    standing under the other changes nothing, and a change to an older version under the
+    other name carries the delete that ended the newer one (`line_ended`), which dates it.
+
     A key is returned only when its head passes the head check a read by key applies
     (`app.past_time.head_verdict`), written over each key's row in `loom.memory` with
     `FINAL` and the bounds the aggregate reads of its whole history: the head is there
@@ -1322,9 +1528,10 @@ def _changes(
     in_range, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
     params |= {"live": list(CHANGE_LIVE_STATUSES), "now_s": int(query.now_s)}
     judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
+    lines = _change_lines(_two_names(label, query.namespace, params))
     born = having = head_due = ""
     if query.retention_days is not None:
-        born = f",\n               argMaxIf(created_at, version, {_AT_UNTIL}) AS after_born"
+        born = f",\n               {lines.after_born} AS after_born"
         window = "toIntervalDay({n:UInt32})"
         having = f"\n           AND after_born + {window} > {judged_at}"
         # Tested on the head a read by key serves, as `app.past_time.window_due` tests
@@ -1341,7 +1548,7 @@ def _changes(
               WHERE {in_range}{_BEGUN_BY_UNTIL}
                 AND {_IN_WINDOW}"""
     sql = f"""
-        SELECT {_KEY_COLS}, before, rows_before, after, versions_in_window,
+        SELECT {_KEY_COLS}, before, rows_before, after, versions_in_window, line_ended,
                multiIf(after.3, 'deleted',
                        rows_before = 0, 'added',
                        {after_live} AND (before.3 OR last_delete > before.1), 'restored',
@@ -1350,13 +1557,12 @@ def _changes(
                        'revised') AS kind
         FROM (
         SELECT {_KEY_COLS},
-               argMaxIf((version, toString(status), isNotNull(tombstoned_at), {_READ}),
-                        version, {_AT_SINCE}) AS before,
+               {lines.before} AS before,
                if(before.4, countIf({_AT_SINCE}), 0) AS rows_before,
-               argMaxIf((version, toString(status), isNotNull(tombstoned_at), {_READ}),
-                        version, {_AT_UNTIL}) AS after,
-               maxIf(version, {_AT_UNTIL} AND tombstoned_at IS NOT NULL AND {_READ})
+               {lines.after} AS after,
+               {lines.last_delete}
                    AS last_delete,
+               {lines.ended} AS line_ended,
                countIf({_IN_WINDOW} AND {_READ}) AS versions_in_window,
                max(version) AS held_newest,
                maxIf(version, tombstoned_at IS NOT NULL) AS held_delete,
@@ -1511,6 +1717,7 @@ async def changed_keys(
                 # A key with no version at the earlier bound compares with no text.
                 text_changed=("" if before is None else before["sha256"]) != written["sha256"],
                 versions_in_window=int(r["versions_in_window"]),
+                ended=int(r["line_ended"]) or None,
             )
         )
     return ChangedPage(out, more)

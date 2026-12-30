@@ -25,7 +25,7 @@ vector, when the text has one, by one more read of each kind, of the served hits
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,8 +49,11 @@ from server.memory.store.past_time import (
     ScopeQuery,
     _key_filters,
     _key_id,
+    _of_line,
     _reduction_params,
+    _shadow_stands,
     _state,
+    _two_names,
     unkept_and,
 )
 
@@ -134,9 +137,13 @@ def as_of_set(
     with `FINAL`. The namespace is read by the names of `label` alone, less the kept sets
     it does not read (`past_time.unkept_and`), so another person's kept version is no
     head, delete or `high` version of a key: each leg reads the head version it ranks
-    under the whole condition."""
+    under the whole condition. Where those names are the namespace and its shadow, the
+    head is that of the name whose line stands at the bound, and the delete tested is of
+    that line (`past_time._shadow_stands`): a delete under one name with the key standing
+    under the other ends its own line alone."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
+    two = _two_names(label, search.query.namespace, params)
     where = _key_filters(search.query, scope, params)
     if search.session_ids:
         where += " AND session_id IN {session_ids:Array(String)}"
@@ -173,17 +180,30 @@ def as_of_set(
         params["run"] = search.run_id
     state = _state(tested)
     head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
+    shadow = _shadow_stands(_COUNTED, head) if two else ""
+
+    def of_head(aggregate: Callable[[str], str], test: str = _COUNTED) -> str:
+        """`aggregate` of the versions that pass `test`, under the name that decides."""
+        if not shadow:
+            return aggregate(test)
+        return _of_line(lambda line: aggregate(f"{test} AND {line}"), shadow)
+
+    passed = " AND ".join(passes)
+    highest = of_head(lambda t: f"maxIf({head}, {t})")
+    differs = f"bitXor({highest}, {of_head(lambda t: f'maxIf({lowest}, {t})')})"
+    deleted = "tombstoned_at IS NOT NULL"
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (
             SELECT {_KEY_COLS},
-               maxIf(version, {_COUNTED}) AS head_version,
-               argMaxIf(toStringCutToZero(content_sha256), {head}, {_COUNTED}) AS head_sha,
-               argMaxIf({" AND ".join(passes)}, {head}, {_COUNTED}) AS head_passes,
-               bitXor(maxIf({head}, {_COUNTED}), maxIf({lowest}, {_COUNTED})) != {_ONE_STATE}
+               {of_head(lambda t: f"maxIf(version, {t})")} AS head_version,
+               {of_head(lambda t: f"argMaxIf(toStringCutToZero(content_sha256), {head}, {t})")}
+                   AS head_sha,
+               {of_head(lambda t: f"argMaxIf({passed}, {head}, {t})")} AS head_passes,
+               {differs} != {_ONE_STATE}
                    AS head_differs,
                countIf({_COUNTED}) AS counted_rows,
-               maxIf(version, tombstoned_at IS NOT NULL) AS newest_delete,
+               {of_head(lambda t: f"maxIf(version, {t})", deleted)} AS newest_delete,
                max(sensitivity = 'high') AS ever_high,
                max(has(tags, 'consolidated')) AS ever_consolidated,
                maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))

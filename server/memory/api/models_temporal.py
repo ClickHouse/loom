@@ -439,8 +439,10 @@ class MemoryChange(BaseModel):
     version_after: int
     version_after_text: str = ""
     recorded_after: datetime
-    # When the change took effect: the time a judged retirement names, else
-    # `recorded_after`.
+    # When the change took effect: the time a judged retirement names, or, where the
+    # version at `until` is older than the one at `since` and stands under the other name
+    # (a person's kept version and the shared one), the delete that ended the version at
+    # `since`; else `recorded_after`.
     changed_at: datetime
     # The writer, class and trace the after version stores. A version that changes only
     # the row's state carries the writer of the version it was written over: for a
