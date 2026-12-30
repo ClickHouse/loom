@@ -2352,6 +2352,10 @@ class DocumentAnswer(FetchEvidence):
     # The catalogue card the read served, as its read receipt names it; None for a
     # document. Not served.
     _card: Item | None = PrivateAttr(default=None)
+    # The name the document a read at a past time or of a revision answers is stored
+    # under, the namespace or its derived shadow, which its audience label and masking
+    # are read for; None for any other answer. Not served.
+    _stored_in: str | None = PrivateAttr(default=None)
     # The fields `fields` asked for and those every answer keeps (`read_projection`); None
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)

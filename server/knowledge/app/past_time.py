@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core import label_scope, pg
+from server.core import pg
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AsOfAmbiguousError, PastTimeUnsupportedError, ValidationError
@@ -72,7 +72,7 @@ from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow, RevisionHead
-from server.memory.app.read_receipts import note_document
+from server.memory.app.read_receipts import note_document, note_served_rows, row_label
 from server.memory.app.search import pg_validation
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.use_guidance import document_guidance
@@ -309,11 +309,17 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
 
     if await _fenced(input.org, input.namespace, head.user_id, head.ingested_at):
         return await _missing(input, asked)
+    # Under the name the row is stored under, with its label, as a read of today notes it.
     note_document(
-        input.namespace, input.source_uri, revision=head.revision, doc_version=head.version
+        head.namespace,
+        input.source_uri,
+        revision=head.revision,
+        doc_version=head.version,
+        **row_label(head),
     )
     found = _Found(level="exact", reason=None, todays=list(_TODAYS_EXACT))
     paged = _get_output(head, input.source_uri, include_hidden=input.include_hidden, paged=True)
+    paged._stored_in = head.namespace
     return paged.model_copy(
         update={
             "as_recorded": "exact",
@@ -329,16 +335,20 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
 
 async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
     """Today's head of the document, a deleted one included, which a read at another
-    time names its title and metadata from. None for a withheld copy, which answers as
-    an address that holds nothing, and for a head the label condition leaves out, which
-    answers as missing at every time: an older ingestion is never served in its place."""
+    time names its title and metadata from: the one the request is served under the
+    namespace or its derived shadow, as a read of today picks it
+    (`source_claims.served_document`), so a document stored in the shadow alone is read
+    by a reader of its label set. None for a withheld copy, which answers as an address
+    that holds nothing, and when the label condition leaves out every head there, which
+    answers as missing at every time: an older ingestion is never served in its place.
+    The heads read are named by the request's label scope, not by what the address
+    holds, so a hidden document and an empty address send the same statements."""
     # served: hidden_text.served — only `_exact` serves the head's text (`_get_output`)
+    from server.knowledge.app import source_claims
+
     if await copy_freshness.hidden(org, ns, uri):
         return None
-    head = await documents_repo.get_one(org, ns, uri, include_superseded=True)
-    if head is None or not await label_scope.admits_row(org, ns, head):
-        return None
-    return head
+    return await source_claims.served_document(org, ns, uri, include_superseded=True)
 
 
 async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput:
@@ -451,11 +461,20 @@ async def _identified(
         if retired is None and newest.revision == head.revision
         else "changed"
     )
-    note_document(ns, uri, revision=newest.revision, doc_version=newest.doc_version)
+    # Each row read under the name it is stored under, with its label: the head, whose
+    # fields the answer names, and the passages; the newest ingestion is the receipt.
+    note_served_rows([head, *rows])
+    note_document(
+        str(ingestion[0]["namespace"]),
+        uri,
+        revision=newest.revision,
+        doc_version=newest.doc_version,
+        **row_label(ingestion[0]),
+    )
     found.todays_count = 0 if deleted else 1
     if deleted:
         found.reason, found.todays = _IDENTIFIED_DELETED, list(_TODAYS_EXACT)
-    return KnowledgeGetOutput(
+    output = KnowledgeGetOutput(
         found=True,
         source_uri=uri,
         title=None if deleted else head.title,
@@ -478,6 +497,8 @@ async def _identified(
         restored_since=bool(found.unrecorded),
         history_coverage=await _coverage(org, ns, asked, found),
     )
+    output._stored_in = head.namespace
+    return output
 
 
 # ------------------------------------------------------------------ passages as served

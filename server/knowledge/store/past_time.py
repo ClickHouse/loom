@@ -36,9 +36,12 @@ _LIVE_AT_DOCS = live_chunk_at_sql(namespaces="nss", source_uris="uris")
 # `gone` as (namespace, source_uri) by the name the record is filed under.
 _NOT_GONE = "(namespace, source_uri) NOT IN {gone:Array(Tuple(String, String))}"
 _REVISION = "JSONExtractUInt(chunk_metadata, 'revision')"
+# The name a chunk is stored under and its label columns are read for the request's
+# record of the rows it served (`read_receipts.note_served_rows`).
 _PASSAGE = (
     "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_id, "
-    "toString(hidden_reason) AS hidden_reason, hidden, toString(source_class) AS source_class"
+    "toString(hidden_reason) AS hidden_reason, hidden, toString(source_class) AS source_class, "
+    "namespace, label_set_id, reach_removed"
 )
 
 # The most restore records one read of the past takes; one more means cut.

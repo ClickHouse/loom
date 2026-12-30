@@ -1380,9 +1380,12 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
-    await item_labels.label_answer(input.org, output, input.namespace)
-    # Only the namespace's own document is read at a past time; masked before it is paged.
-    await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
+    # Only the namespace's own document is read at a past time, stored under the namespace
+    # or its derived shadow: labelled and masked from where it is stored, before it is
+    # paged.
+    stored = output._stored_in or input.namespace
+    await item_labels.label_answer(input.org, output, stored)
+    await field_masking.mask_document(input.org, output, (stored, input.source_uri))
     ignored: list[str] = []
     if input.links is not None:
         ignored.append("links")

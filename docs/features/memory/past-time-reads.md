@@ -754,11 +754,14 @@ ingestion by its number and is not combined with a time
 ([reading a document at a past time](../knowledge.md#reading-a-document-at-a-past-time)).
 `knowledge.inspect` with `source_uri` lists the document's ingestions under
 `revisions`, newest first, at most 50. A read at a past time never returns a
-document's original file. It reads the passages of the namespace and of its derived
-shadow that the caller's label condition admits, and judges each ingestion by the
-retirements filed under the name it is stored under, so a labelled document deleted or
-replaced by then is not served; `knowledge.inspect` dates each revision's retirement
-the same way. The records `knowledge.restore` writes are read under the same names
+document's original file. It reads today's row of the document as a read of today
+does, the one the caller is served under the namespace or its derived shadow, so a
+document stored with a label is read by a reader of its label set, and an address whose
+rows the caller may not read answers `found: false`, as one that holds nothing. It reads
+the passages of the namespace and of its derived shadow that the caller's label
+condition admits, and judges each ingestion by the retirements filed under the name it
+is stored under, so a labelled document deleted or replaced by then is not served;
+`knowledge.inspect` dates each revision's retirement the same way. The records `knowledge.restore` writes are read under the same names
 (deleted and restored, below).
 
 | Operation          | Answers at `known_as_of`                                  | Block              |

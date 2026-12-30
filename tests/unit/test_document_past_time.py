@@ -103,6 +103,9 @@ def _passage(
         "hidden_reason": "",
         "hidden": 0,
         "source_class": source_class,
+        "namespace": NS,
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
 
@@ -1315,6 +1318,100 @@ async def test_a_restore_leaves_out_the_ingestions_stored_under_the_name_it_is_f
         ["kept"],
         [(_SHADOWED, k - 10)],
     )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_document_stored_in_the_shadow_alone_is_read_at_a_past_time_by_its_reader(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """The statements on the real tables for the chunks, beside heads stored in the
+    namespace's derived shadow alone: `_SHADOWED`, of the set its reader holds, written
+    again since the time asked; `still`, of that set, unchanged since; `hidden`, of a set
+    no reader holds; and an address that holds nothing. Fails when `knowledge.get` at that
+    time answers `found: false` for the document its reader may read (the earlier
+    ingestion's passages, or the row unchanged since whole), serves anything of the
+    hidden one or anything to a reader who may not read the shadow, reads the heads of
+    the hidden document and of the empty address under other names than each other, or
+    leaves the answer's audience label and masking to the namespace's name rather than
+    the shadow's, where the document is stored."""
+    from server.knowledge.app import field_masking, item_labels
+
+    asked = past_time._Asked.at(now - timedelta(days=1))
+    k = asked.k
+    still, hidden, empty = "notes/still.md", "notes/hidden.md", "notes/empty.md"
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _in_shadow(_SHADOWED, k - 10, content="then"),
+        _retired(_SHADOWED, k - 10, TODAYS, asked.k_s + timedelta(hours=1), namespace=_SHADOW),
+        _in_shadow(_SHADOWED, k + 10, content="now"),
+        _in_shadow(still, k - 20, content="still"),
+        _in_shadow(hidden, k - 10, content="hidden", label_set_id=_UNHELD_SET),
+    )
+    _Search(monkeypatch, now, tables, postgres=authority == "postgres")
+    monkeypatch.setattr(past_time, "get_embedder", lambda: SimpleNamespace(model_name=TODAYS))
+
+    def stored(uri: str, version: int, label_set_id: int, content: str) -> DocumentRow:
+        return DocumentRow(
+            org=ORG,
+            namespace=_SHADOW,
+            source_uri=uri,
+            doc_id=uri,
+            content=content,
+            version=version,
+            ingested_at=now,
+            revision=2,
+            label_set_id=label_set_id,
+            reach_removed=[],
+        )
+
+    heads = {
+        _SHADOWED: stored(_SHADOWED, k + 10, _READ_SET, "now"),
+        still: stored(still, k - 20, _READ_SET, "still"),
+        hidden: stored(hidden, k - 10, _UNHELD_SET, "hidden"),
+    }
+    read_heads: list[tuple[str, str]] = []
+
+    async def get_one(org: str, ns: str, uri: str, **_: Any) -> DocumentRow | None:
+        read_heads.append((ns, uri))
+        return heads.get(uri) if ns == _SHADOW else None
+
+    monkeypatch.setattr(documents_store, "get_one", get_one)
+    labelled: list[str] = []
+    masked: list[tuple[str, str]] = []
+
+    async def label_answer(org: str, output: Any, stored: str, *_: Any) -> None:
+        labelled.append(stored)
+
+    async def mask_document(org: str, output: Any, item: tuple[str, str]) -> None:
+        masked.append(item)
+
+    monkeypatch.setattr(item_labels, "label_answer", label_answer)
+    monkeypatch.setattr(field_masking, "mask_document", mask_document)
+
+    async def read(uri: str) -> tuple[bool, list[str] | str | None, list[tuple[str, str]]]:
+        read_heads.clear()
+        got = await document_reads.handle_knowledge_get(
+            KnowledgeGetInput(
+                org=ORG, namespace=NS, source_uri=uri, known_as_of=now - timedelta(days=1)
+            )
+        )
+        text = got.content if got.passages is None else [p.content for p in got.passages]
+        return got.found, text, sorted(read_heads)
+
+    both = [(NS, empty), (_SHADOW, empty)]
+    _reads_shadow(True)
+    assert await read(_SHADOWED) == (True, ["then"], [(NS, _SHADOWED), (_SHADOW, _SHADOWED)])
+    assert await read(still) == (True, "still", [(NS, still), (_SHADOW, still)])
+    assert (labelled, masked) == ([_SHADOW, _SHADOW], [(_SHADOW, _SHADOWED), (_SHADOW, still)])
+    found, text, names = await read(hidden)
+    assert (found, text, [ns for ns, _uri in names]) == (False, None, [NS, _SHADOW])
+    assert await read(empty) == (False, None, both)
+    _reads_shadow(False)
+    assert await read(_SHADOWED) == (False, None, [(NS, _SHADOWED)])
+    assert await read(still) == (False, None, [(NS, still)])
 
 
 @needs_clickhouse
