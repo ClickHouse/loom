@@ -730,24 +730,35 @@ class RoundReads:
         merged: NameCandidates,
         reads: NameCandidates,
     ) -> tuple[NameCandidates, NameCandidates]:
-        """Live buffered symbols join the name read. The newest buffered row of a key wins:
-        a tombstone drops that key, and a later live row replaces it.
+        """Live buffered symbols join the name read. The newest buffered row of a key wins
+        for this round's tier: a tombstone drops that kind, and a later live row replaces
+        it. Another tier's candidate of the same symbol stays, as the store's own read
+        groups by tier.
 
         Parser-tier rows (`treesitter`, the tier this round writes) are the preferred
         candidates, as the store's own read prefers them once they are written."""
         live: dict[str, set[tuple[str, str, str]]] = {}
         preferred: dict[str, set[tuple[str, str, str]]] = {}
-        seen: dict[str, set[tuple[str, str]]] = {}
+        # Kinds this round's tier replaced. The store groups by tier too, so a buffered
+        # parser row must not drop another tier's candidate of the same symbol.
+        replaced: dict[str, set[tuple[str, str, str]]] = {}
         for name in names:
             latest: dict[tuple[str, str], dict[str, Any]] = {}
+            earlier: dict[tuple[str, str], set[str]] = {}
             for row in self._by_name.get(name, ()):
                 key = (str(row.get("symbol_id") or ""), str(row.get("qualified_name") or ""))
+                kind = str(row.get("kind") or "")
+                if key in latest:
+                    earlier.setdefault(key, set()).add(str(latest[key].get("kind") or ""))
                 latest[key] = row
             if not latest:
                 continue
-            seen[name] = set(latest)
+            gone = replaced.setdefault(name, set())
             for key, row in latest.items():
+                for kind in earlier.get(key, ()):
+                    gone.add((*key, kind))
                 if row.get("tombstoned_at"):
+                    gone.add((*key, str(row.get("kind") or "")))
                     continue
                 cand = (*key, str(row.get("kind") or ""))
                 live.setdefault(name, set()).add(cand)
@@ -756,8 +767,8 @@ class RoundReads:
         folded: NameCandidates = {}
         folded_reads: NameCandidates = {}
         for name in names:
-            covered = seen.get(name, set())
-            have = {c for c in merged.get(name, []) if (c[0], c[1]) not in covered}
+            covered = replaced.get(name, set())
+            have = {c for c in merged.get(name, []) if c not in covered}
             have |= live.get(name, set())
             if not have:
                 continue
@@ -769,7 +780,7 @@ class RoundReads:
                     c for c in have if c in parser or c[1] not in parser_names
                 )
             else:
-                kept = [c for c in reads.get(name, []) if (c[0], c[1]) not in covered]
+                kept = [c for c in reads.get(name, []) if c not in covered]
                 folded_reads[name] = kept
         return folded, folded_reads
 
