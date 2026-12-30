@@ -744,19 +744,20 @@ async def test_no_precedent_is_stored_over_a_hit_that_prints_a_memory_no_window_
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("digest_sources", "no_rows_beside_the_search")
-@pytest.mark.parametrize("window", ["one_hit_two_memories", "two_hits_one_held"])
+@pytest.mark.parametrize("window", ["one_hit_two_memories", "two_hits_one_covered"])
 async def test_no_precedent_is_stored_when_window_hits_have_the_keys_of_some_quoted_memories(
     prec_env: Any, window: str
 ) -> None:
-    """Every memory a hit quotes under another key must be the key of a hit of the window.
-    `one_hit_two_memories`: a digest compressed two memories and a hit of the window has
-    the key of one. `two_hits_one_held`: an observation beside the row it repeats, and a
-    chunk whose parent memory no hit is keyed by. A delete by the key no hit has would not
-    find the precedent, so none is stored. Fails when one quoted key among the window's
-    hits is taken for all a hit quotes, or one hit's quoted keys for every hit's."""
+    """The key of every memory a hit quotes under another key must be the key of a hit of
+    the window. `one_hit_two_memories`: a digest compressed two memories and a hit of the
+    window has the key of one. `two_hits_one_covered`: an observation beside the row it
+    repeats, and a chunk whose parent memory no hit is keyed by. A delete by the key no hit
+    has would not find the precedent, so none is stored. Fails when one quoted key among
+    the window's hits is taken for all a hit quotes, or one hit's quoted keys for every
+    hit's."""
     if window == "one_hit_two_memories":
-        held = _hit("user_city", excerpt="lives in Oslo")
-        prec_env.hits = [*(await _beside_the_cited_row("digest")), held]
+        covering = _hit("user_city", excerpt="lives in Oslo")
+        prec_env.hits = [*(await _beside_the_cited_row("digest")), covering]
     else:
         prec_env.hits = [
             *(await _beside_the_cited_row("row_and_its_observation")),

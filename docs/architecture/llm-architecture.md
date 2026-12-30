@@ -947,12 +947,14 @@ rows that list the key of a row it deletes, in the step that deletes that row
 ([erasure](../features/memory/retention-and-erasure.md#erasure)), and a delete by one
 memory's key (`memory.redact`) finds a row written from such a hit through the other rows
 of its window, the row otherwise leaving with its TTL. A typed record written for a memory
-is keyed by that memory. A precedent (`loom.memory_ask_precedents`) lists each hit of its
-window under the hit's own key alone, since the read that serves a precedent compares that
-list with the fresh window. So an answer is stored as no precedent when its window holds an
-entity summary, or a hit that quotes a memory under another key (a chunk with a parent
-memory, a digest of memories it names, an observation, a derived aggregate) while no hit of
-the window has that memory's key.
+is keyed by that memory. A precedent, an answer stored to serve a later ask
+([stored answers](../features/memory/search-and-ask.md#memoryask),
+`loom.memory_ask_precedents`), lists each hit of its window under the hit's own key alone,
+since the read that serves a precedent compares that list with the fresh window. So an
+answer is stored as no precedent when its window holds an entity summary, or a hit that
+quotes a memory under another key (a chunk with a parent memory, a digest of memories it
+names, an observation, a derived aggregate) while no hit of the window has that memory's
+key.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |
