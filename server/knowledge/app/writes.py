@@ -1928,9 +1928,11 @@ async def commit_text(
     keeps its own, and nothing is read. A head the request's label scope does not admit
     (`p.scope`) is decided over as none (`_seen`); once the write is decided, a live one
     is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps stays),
-    what the deleted document then at the address left there ends
-    (`document_effects.end_left_behind`), and the row lands above what the address then
-    holds, its revision numbered past it."""
+    and the row lands above what the address then holds, its revision numbered past it.
+    Right before the store, what the deleted document then at the address left there ends
+    (`document_effects.end_left_behind`); a store that did not land, and whose head did not
+    move, takes its derived_from edges back (`EndedLineage.take_back`), as a failed end
+    does, so a restore of that document observes them again."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -1975,9 +1977,6 @@ async def commit_text(
         head = await _head_after_removing_unserved(org, ns, uri, head)
         over = documents_repo.version_of(head)
         plan = replace(plan, revision=next_revision(head))
-    if seen is None and head is not None and not _live_id(head):
-        # Decided over as none: the row takes none of the edges or marks that document left.
-        await document_effects.end_left_behind(head, actor=writer_actor())
     replaced = None if _live_id(seen) else await _replaced_now(org, ns, moved_from)
     if turn_map is None:  # the same text at the next revision keeps the head's turns
         turn_map = (
@@ -2019,6 +2018,13 @@ async def commit_text(
             at=p.now,
         )
     )
+    # Decided over as none: the row takes none of the edges or marks a deleted document
+    # there left. Ended last before the store, so a write refused before it ends nothing.
+    ended = (
+        await document_effects.end_left_behind(head, actor=writer_actor())
+        if seen is None and head is not None and not _live_id(head)
+        else document_effects.NOTHING_ENDED
+    )
     try:
         await _store_text(
             p,
@@ -2030,7 +2036,7 @@ async def commit_text(
             built_from=_live_id(replaced or seen),
             held=held,
         )
-    except HeadMoved:  # `_store_text` dropped its chunks
+    except HeadMoved:  # `_store_text` dropped its chunks; another version holds the address
         if body.expected_revision is None:
             raise
         return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
@@ -2038,6 +2044,11 @@ async def commit_text(
         metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
         await discussion_writes.record_turn_map(doc_row, turn_map)
         await screening.after_stored(org, ns, {uri: (p.screened, head)})
+        raise
+    except BaseException as e:  # re-raised: a row that did not land gives the edges back
+        if not published_anyway(e):
+            # Shielded: a cancelled request's take-back still runs.
+            await asyncio.shield(ended.take_back())
         raise
     metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
     await discussion_writes.record_turn_map(doc_row, turn_map)

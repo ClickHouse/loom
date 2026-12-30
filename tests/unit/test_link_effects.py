@@ -1347,6 +1347,40 @@ def _anchoring_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(link_targets, "readable", readable)
 
 
+def _publication_pending(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The removal of a head under the Postgres authority whose tombstone commits and is
+    still to publish (`PublicationPending`): no hold, and none of the delete's effects
+    run, as the worker runs them once it publishes the tombstone."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.core.pg_lease import PublicationPending
+    from server.knowledge.store import datasets as datasets_repo
+    from server.knowledge.store import documents as documents_repo
+
+    async def held_set(org: str, namespace: str) -> Any:
+        return SimpleNamespace(covers=lambda names, uri: False)
+
+    @asynccontextmanager
+    async def removal(path: str, **_: Any) -> Any:
+        yield []
+
+    async def forget_published(org: str, namespace: str, versions: Any) -> None:
+        return None
+
+    committed = documents_repo.insert_one
+
+    async def insert_one(row: Any, **kw: Any) -> None:
+        await committed(row, **kw)
+        if row["superseded_at"] is not None:
+            raise PublicationPending()
+
+    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
+    monkeypatch.setattr(writes.governance_journal, "removal", removal)
+    monkeypatch.setattr(datasets_repo, "forget_published", forget_published)
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+
+
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
 @pytest.mark.parametrize("postgres", [False, True])
@@ -1360,10 +1394,11 @@ async def test_a_write_over_a_document_its_writer_is_not_served_inherits_none_of
     sources (`knowledge.get`, outline, search, `knowledge.inspect`), the writer's answer
     would name its open source mark, and a change of one of its sources would open a
     source mark on the new document. The hidden document is live and the write removes
-    it, its delete's effects not landed (deferred, or still to publish under Postgres),
-    or it was deleted before, its derived_from edges left live and inert for a restore.
-    Its state ends under the write's claim before the row lands, as private work and
-    under its own identity, and the write answers as a first write of an address."""
+    it, its delete's effects not landed (deferred, or under Postgres a tombstone that
+    committed and is still to publish, which the removal takes as done), or it was
+    deleted before, its derived_from edges left live and inert for a restore. Its state
+    ends under the write's claim before the row lands, as private work and under its own
+    identity, and the write answers as a first write of an address."""
     from tests.unit.document_store_fake import DocumentWrites
 
     _anchoring_reads(monkeypatch)
@@ -1382,11 +1417,15 @@ async def test_a_write_over_a_document_its_writer_is_not_served_inherits_none_of
         store.marks[HIDDEN] = [_source_mark(edges[0], page=HIDDEN)]
     store.edges = list(edges)
 
-    async def remove_unserved(org: str, doc: DocumentRow) -> None:
-        gone = {"version": doc.version + 1, "superseded_at": AT}
-        docs.documents[doc.source_uri] = doc.model_copy(update=gone)
+    if postgres:
+        _publication_pending(monkeypatch)
+    else:
 
-    monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)
+        async def deferred(org: str, doc: DocumentRow) -> None:
+            gone = {"version": doc.version + 1, "superseded_at": AT}
+            docs.documents[doc.source_uri] = doc.model_copy(update=gone)
+
+        monkeypatch.setattr(writes, "_remove_unserved", deferred)
     inserted: list[tuple[str, str, bool, bool]] = []  # (table, document row in, private, op)
     landed = store._landed
 
@@ -1428,13 +1467,16 @@ async def test_a_write_over_a_document_its_writer_is_not_served_inherits_none_of
 
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("cut", ["edges", "after-edges"])
 async def test_a_write_that_cannot_end_what_a_hidden_document_left_stores_nothing(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: _Store, monkeypatch: pytest.MonkeyPatch, cut: str
 ) -> None:
     """Fails when a write over a deleted document its writer is not served stores its row
-    once ending that document's edges failed: the new document would take them. The
-    write raises, as one whose sent links did not land does, and the address keeps the
-    deleted document with its edges, for a retry to end."""
+    once ending that document's edges failed: the new document would take them; or when
+    the end failed after its edge versions landed and leaves them ended: a restore of
+    that document would come back with no sources, though nothing was written over it.
+    The write raises, as one whose sent links did not land does, and the address keeps
+    the deleted document with its edges live, for a retry to end."""
     from tests.unit.document_store_fake import DocumentWrites
 
     _anchoring_reads(monkeypatch)
@@ -1446,7 +1488,10 @@ async def test_a_write_that_cannot_end_what_a_hidden_document_left_stores_nothin
     async def cut_off(rows: Any, **_: Any) -> None:
         raise RuntimeError("the insert was cut off")
 
-    monkeypatch.setattr(document_links, "insert", cut_off)
+    if cut == "edges":
+        monkeypatch.setattr(document_links, "insert", cut_off)
+    else:  # the parse records go in the wave's last step, once the edges are in
+        monkeypatch.setattr(document_parses, "insert", cut_off)
     body = KnowledgeUpsertInput(
         org=ORG, namespace=HIDDEN[0], source_uri=HIDDEN[1], title="Mine", content="# Mine\n"
     )
@@ -1456,3 +1501,129 @@ async def test_a_write_that_cannot_end_what_a_hidden_document_left_stores_nothin
         )
     assert (docs.documents[HIDDEN[1]], docs.chunks) == (hidden, [])
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize(
+    ("postgres", "landed"),
+    [(False, False), (True, False), (True, True)],
+    ids=["not-landed", "not-landed-postgres", "may-have-landed"],
+)
+async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_document_left(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, postgres: bool, landed: bool
+) -> None:
+    """Fails when a write over a deleted document its writer is not served ends that
+    document's derived_from edges and then stores nothing, and leaves them ended: a
+    restore of that document would come back with no sources, though nothing was written
+    over it. The edges come back live under their own identity, as private work, and a
+    restore observes them; a write whose commit may have landed (its answer lost) leaves
+    them ended, as one whose row is in does."""
+    from server.core.pg import PostgresUnavailableError
+    from server.knowledge.store import documents as documents_repo
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _anchoring_reads(monkeypatch)
+    docs = DocumentWrites(monkeypatch, postgres=postgres)
+    who = {"namespace": HIDDEN[0], "label_set_id": 7, "user_id": "hid"}
+    hidden = _doc(HIDDEN[1], superseded_at=AT, **who)
+    docs.documents[HIDDEN[1]] = hidden
+    store.edges = [_edge("h1", A, HIDDEN, user_id="hid")]
+    store.heads = {(NS, A): TargetHead(4, "h4", "-", False)}
+    failure = (
+        PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+        if landed
+        else RuntimeError("the insert was cut off")
+    )
+
+    async def fails(row: Any, **_: Any) -> None:
+        raise failure
+
+    monkeypatch.setattr(documents_repo, "insert_one", fails)
+    private: list[bool] = []
+    landed_rows = store._landed
+
+    def recorded(table: str, rows: Any) -> None:
+        if rows and table == document_links.TABLE:
+            private.append(codes_only())
+        landed_rows(table, rows)
+
+    monkeypatch.setattr(store, "_landed", recorded)
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=HIDDEN[0], source_uri=HIDDEN[1], title="Mine", content="# Mine\n"
+    )
+    with pytest.raises(type(failure)):
+        await writes.handle_knowledge_upsert(
+            body, scope=label_scope.LabelScope(targets=(NS,), shadows={})
+        )
+    assert docs.documents[HIDDEN[1]] == hidden
+    back = [(e["edge_id"], e["user_id"]) for e in store.edges if e["tombstoned_at"] is None]
+    restored = hidden.model_copy(update={"version": hidden.version + 1, "superseded_at": None})
+    restore = LinkItem(HIDDEN, hidden, restored, None, "human:hid", "cli", inert_edges="revive")
+    wave = LinkWave(ORG, AT)
+    await link_effects.plan_links(wave, [restore], store.marks, links_open=False)
+    observed = [(r["edge_id"], r["state"], r["target_revision_now"]) for r in wave.to_plan().links]
+    expected = ([], []) if landed else ([("h1", "hid")], [("h1", "revised", 4)])
+    assert (back, observed) == expected
+    assert private == [True] * (1 if landed else 2)  # the end, then the take-back
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_a_same_text_write_over_a_hidden_document_parses_its_own_record(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write of the same title and text over another label's live document,
+    which it removes with its delete's effects not landed, takes that document's live
+    parse record as its own: the new document's sections, properties and anchor warnings
+    would be the hidden document's record, stamped with its agent and version. The record
+    is tombstoned before the row lands, and the write parses and records its own."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _anchoring_reads(monkeypatch)
+    docs = DocumentWrites(monkeypatch)
+    parses: dict[str, Any] = {}  # source_uri -> its record, the highest version
+
+    async def records(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {u: parses[u] for u in uris if u in parses}
+
+    async def parses_in(rows: Any, **_: Any) -> None:
+        store._landed(document_parses.TABLE, rows)
+        for r in rows:
+            held = parses.get(r["source_uri"])
+            if held is None or held["version"] <= r["version"]:
+                parses[r["source_uri"]] = r
+
+    monkeypatch.setattr(document_parses, "records", records)
+    monkeypatch.setattr(document_parses, "insert", parses_in)
+
+    def body(agent: str) -> KnowledgeUpsertInput:
+        return KnowledgeUpsertInput(
+            org=ORG,
+            namespace=HIDDEN[0],
+            source_uri=HIDDEN[1],
+            title="Same",
+            content="# Same\n",
+            agent=agent,
+        )
+
+    await writes.handle_knowledge_upsert(body("hid-agent"))
+    hidden = docs.documents[HIDDEN[1]].model_copy(update={"label_set_id": 7})
+    docs.documents[HIDDEN[1]] = hidden
+    assert parses[HIDDEN[1]]["agent"] == "hid-agent"
+
+    async def deferred(org: str, doc: DocumentRow) -> None:
+        gone = {"version": doc.version + 1, "superseded_at": AT}
+        docs.documents[doc.source_uri] = doc.model_copy(update=gone)
+
+    monkeypatch.setattr(writes, "_remove_unserved", deferred)
+    await writes.handle_knowledge_upsert(
+        body("own-agent"), scope=label_scope.LabelScope(targets=(NS,), shadows={})
+    )
+    mine, rec = docs.documents[HIDDEN[1]], parses[HIDDEN[1]]
+    assert mine.content_sha256 == hidden.content_sha256 and mine.version > hidden.version + 1
+    assert (rec["agent"], rec["doc_version"], rec["tombstoned_at"]) == (
+        "own-agent",
+        mine.version,
+        None,
+    )

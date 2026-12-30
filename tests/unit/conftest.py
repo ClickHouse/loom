@@ -2590,8 +2590,8 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _unnamed(*_a: object, **_k: object) -> list[object]:
         return []
 
-    async def _ended(*_a: object, **_k: object) -> None:
-        return None
+    async def _ended(*_a: object, **_k: object) -> document_effects.EndedLineage:
+        return document_effects.NOTHING_ENDED
 
     original = (
         document_effects.after_publish_many,

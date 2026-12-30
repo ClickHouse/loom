@@ -3923,16 +3923,20 @@ tombstoned one included.
   reusable chunks, which a write under the other name does not inherit. A head there the
   caller is not served is written over as none: the write settles, is judged, inherits
   and answers as over no document, and under the claim the head is removed unserved
-  before the row is stored. What the deleted document then at the address left there,
-  the removed head or one deleted before, ends before the row too, so the row takes none
-  of its edges or marks (`document_effects.end_left_behind`): its `derived_from` edges,
-  which a delete leaves live for a restore, and what a delete whose effects did not land
-  or are still to publish leaves (anchors, parse record, open marks, `replaces` and
-  `rests_on` edges). That end runs as private work, so the request's counted work does
-  not depend on what that document left, and a failure of it refuses the write with
-  nothing stored. Its revision still numbers the write's, as the side tables of a document are
-  keyed by revision, and a legal hold on its source tags still refuses a write that
-  changes them.
+  before the row is stored. Just before the store, what the deleted document then at the
+  address left there, the removed head or one deleted before, ends, so the row takes
+  none of its edges or marks (`document_effects.end_left_behind`): its `derived_from`
+  edges, which a delete leaves live for a restore, and what a delete whose effects did
+  not land or are still to publish leaves (anchors, parse record, open marks, `replaces`
+  and `rests_on` edges). The end's own statements run as private work, so the request's
+  counted work, spans and metrics leave them out, and a failure of the end refuses the
+  write. A write that then stores nothing, its end failed or its store not landed with
+  its head unmoved, writes those `derived_from` edges back live, as private work too
+  (`EndedLineage.take_back`), so a restore of that document observes them again; a store
+  that may have landed, or that a moved head refused, leaves them ended. The unserved
+  head's revision still numbers the write's, as the side tables of a document are keyed
+  by revision, and a legal hold on its source tags still refuses a write that changes
+  them.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

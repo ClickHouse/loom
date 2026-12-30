@@ -2318,8 +2318,8 @@ applies the list. A delete leaves the page's edges live and inert: `knowledge.re
 observes them again, and any other write over the deleted document is a new document,
 which names only the sources it sends, so the others end (`LinkItem.inert_edges`). A
 write whose writer is not served the deleted document ends them, with whatever else
-its delete left, before its own row is stored (`document_effects.end_left_behind`,
-[labels](labels.md)).
+its delete left, right before its own row is stored (`document_effects.end_left_behind`,
+[labels](labels.md)), and writes the edges back live when it then stores nothing.
 `knowledge.move` copies the page's live edges to its new address under
 new ids (`link_effects.carry_on_move`, in `anchoring.carry_code_state`'s wave) and ends
 the edges a deleted document left live there, so the page names each source once; the
