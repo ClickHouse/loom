@@ -437,7 +437,7 @@ async def test_the_live_document_count_is_moved_to_an_exact_read_of_the_heads(
     assert len(inserted) == 1
 
 
-# -- the leases ---------------------------------------------------------------------------
+# -- step 1: the leases and the state check -----------------------------------------------
 
 
 async def test_the_leases_of_buckets_a_change_of_count_added_are_taken_too(
