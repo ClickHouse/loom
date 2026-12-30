@@ -1420,9 +1420,10 @@ async def fetch_holds(
     ch: _Reads,
 ) -> dict[HoldKey, Hold]:
     """The hold of the newest version of each row of `idents`, each in the namespace it is
-    stored in among `label`'s names, read by the table's sort key without FINAL. A row of
-    the target and one of its shadow under the same identity are two rows: a version the
-    reader's labels hide answers for its own row alone."""
+    stored in among `label`'s names on `loom.memory` (a shadow whose sets are read on the
+    reader's own rows alone included, as the fact leg reads it), read by the table's sort
+    key without FINAL. A row of the target and one of its shadow under the same identity
+    are two rows: a version the reader's labels hide answers for its own row alone."""
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
     rows = await query_all_sliced(
         ch,
@@ -1430,7 +1431,7 @@ async def fetch_holds(
         SELECT namespace, agent, user_id, session_id, memory_key,
                argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold
         FROM loom.memory
-        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params, table="loom.memory")}
           AND (namespace, agent, user_id, session_id, memory_key)
               IN {{idents:Array(Tuple(String, String, String, String, String))}}
         GROUP BY namespace, agent, user_id, session_id, memory_key

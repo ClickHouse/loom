@@ -407,3 +407,46 @@ async def test_a_search_entry_lists_the_names_its_legs_bound(
     assert tomas.members_total == 3
     assert sorted(thomas.members_used) == ["thomas", "tom"]
     assert thomas.members_total == 2
+
+
+async def test_row_entities_reads_a_shadow_the_reader_reads_on_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two writers hold key `k` in the namespace's shadow under a set the reader reads on
+    its own rows alone (`own_only`): the fact leg serves the reader's row, so its names are
+    read, and the other writer's are not. Fails when the condition is rendered for no
+    table, where a set read on the reader's own rows reads as none."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+    from server.memory.store.entities import row_entities
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, ddl_less_vector_codec
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    shadow = naming.shadow_of("n")
+    reader = LabelScope(targets=("n",), org="o", own_only={shadow: frozenset({7})}, own_actor="me")
+
+    async def read_scope(org: str, targets: Any) -> LabelScope:
+        assert list(targets) == ["n"]
+        return reader
+
+    monkeypatch.setattr(label_scope, "scope", read_scope)
+    setup = [ddl("memory"), ddl_less_vector_codec("memory_embeddings")]
+    for agent, actor, names in (("a", "me", "tommy"), ("b", "them", "tom")):
+        setup += [
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            f" value, version, label_set_id, actor) VALUES ('o', '{shadow}', '{agent}', '-',"
+            f" '-', 'k', 'v', 1, 7, '{actor}')",
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+            " memory_key, version, label_set_id, entities, memory_type, scope,"
+            f" embedding_model) VALUES ('o', '{shadow}', '{agent}', '-', '-', 'k', 1, 7,"
+            f" ['{names}'], 'semantic', 'private', 'm')",
+        ]
+    found = await row_entities(
+        LocalCH(*setup),  # type: ignore[arg-type]
+        org="o",
+        namespaces=["n"],
+        keys=["k"],
+        scope=WHOLE_NAMESPACE,
+    )
+    assert found == {(shadow, "k"): {("a", "-", "-"): ["tommy"]}}

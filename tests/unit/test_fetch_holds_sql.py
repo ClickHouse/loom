@@ -96,3 +96,20 @@ async def test_a_row_reads_the_hold_of_its_own_namespace_not_its_shadow(tmp_path
     ]
     holds = await fetch_holds("o", reader, map(hold_key, rows), ch=kept)
     assert [holds.get(hold_key(r)) for r in rows] == [FREE, FREE, HELD]
+
+
+async def test_a_shadow_read_on_the_readers_own_rows_reads_their_holds(tmp_path: Path) -> None:
+    """A shadow whose one readable set the reader reads on its own rows alone (`own_only`):
+    the fact leg serves the reader's row there, so its hold is read there too. Fails when
+    the names are rendered for no table, where a set read on the reader's own rows reads
+    as none and the row reads no hold."""
+    shadow = naming.shadow_of("n")
+    kept = KeptCH(tmp_path, ddl("memory"))
+    columns = {"pinned": "1", "label_set_id": "7", "actor": "'me'"}
+    await _write(kept, "mine", 1, columns, at=(shadow, "-"))
+    reader = LabelScope(targets=("n",), own_only={shadow: frozenset({7})}, own_actor="me")
+    row = {"namespace": shadow, "agent": "a", "user_id": "-", "session_id": "-"}
+    asked = hold_key({**row, "memory_key": "mine"})
+    assert await fetch_holds("o", reader, [asked], ch=kept) == {
+        asked: Hold(pinned=True, held=False)
+    }
