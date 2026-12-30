@@ -212,6 +212,10 @@ def _end(text: str, pos: int, mark: str, suffix: str) -> int:
         stop = text.find("\n", pos)
         return stop if stop >= 0 else len(text)
     if mark == "/*":
+        if suffix == "go":
+            # Go comments end at the first */ even when another slash precedes it.
+            stop = text.find("*/", pos)
+            return stop + 2 if stop >= 0 else len(text)
         depth = 1
         for m in _BLOCK.finditer(text, pos):
             if m[0] == "*/":

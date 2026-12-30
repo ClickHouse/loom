@@ -2210,9 +2210,8 @@ async def readable_heads(
     else the admitted copy of a mirror the namespace marks (`_admitted_copy_heads`); an
     address that holds neither is left out. So a document stored under a label passes that
     label on, and one the scope leaves out reads as a missing one. The shadow's heads are
-    read each time, without their text, as private work: under the Postgres authority a
-    head found there can take more statements (`documents._newest`), and a hidden one
-    must not show in the call's counted work. Of the sets that carry items, the scope
+    read each time, without their text, uncounted in the request, as a request's every
+    read of a shadow through `documents._newest` is. Of the sets that carry items, the scope
     checks those the shadow's heads carry alone, and reads by id those of them the
     shadow's loaded copy lacks (`namespace_labels.citing`). Raises `StampsUnread` when
     what the namespace withholds could not be read (`copy_freshness.served` with
@@ -2225,16 +2224,11 @@ async def readable_heads(
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
-    async def shadow_heads(name: str, uris: list[str]) -> dict[str, dict[str, Any]]:
-        # A hidden head here must not add to the call's counted statements or bytes.
-        with private_work():
-            return await documents_repo.head_reach(org, name, uris)
-
     served = await copy_freshness.served(org, namespace, source_uris, strict=True)
     shadow = None if naming.is_reserved_name(namespace) else naming.shadow_of(namespace)
     read = await asyncio.gather(
         documents_repo.head_reach(org, namespace, served),
-        *([] if shadow is None else [shadow_heads(shadow, served)]),
+        *([] if shadow is None else [documents_repo.head_reach(org, shadow, served)]),
     )
     cited = [row for heads in read[1:] for row in heads.values()]
     found: dict[str, dict[str, Any]] = {}

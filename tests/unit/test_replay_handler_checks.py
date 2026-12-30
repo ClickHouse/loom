@@ -1937,6 +1937,10 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/namespace_classification.py", "may_administer"): (
         "decides the claim release and adoption routes, which are no op and store no answer"
     ),
+    ("server/identity/app/admin_account_routes.py", "revoke_subject"): (
+        "takes the org admin path of `/v1/admin/revoke_subject`, a route that is no op and "
+        "stores no answer"
+    ),
     ("server/insights/app/admin_routes.py", "hidden_namespaces"): (
         "filters the listings of admin routes, which store no answer"
     ),

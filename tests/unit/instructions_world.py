@@ -371,6 +371,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(plan_module, "heads_by_ids", w.heads_by_ids)
     monkeypatch.setattr(plan_module, "memory_rows_by_identity_keys", w.rows_by_keys)
     monkeypatch.setattr(plan_module, "label_heads_by_identity_keys", w.label_heads)
+    # The plan's judgement of what it located reads the heads as the sync does (`label_heads`).
+    monkeypatch.setattr(instructions, "label_heads_by_identity_keys", w.label_heads)
     monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
     monkeypatch.setattr(plan_module, "fetch_reinforcement", w.fetch_reinforcement)
     monkeypatch.setattr(plan_module, "get_client", lambda: None)

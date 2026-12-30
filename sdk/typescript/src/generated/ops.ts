@@ -29287,6 +29287,46 @@ export interface PersonAliasRemoveOutput {
   removed: boolean;
 }
 
+export interface PersonRemoveInput {
+  /** The org the person leaves: the caller's own. */
+  org: string;
+  /** The person: their subject as admin.users lists it, or an email verified for their account (single sign-on, or a linked address). */
+  subject: string;
+  /** Also erase the rows filed under their user id across the org, under the spellings their account alone holds. */
+  erase_rows?: boolean;
+  /** Answer what the removal would revoke and erase, changing nothing: the counts are 0 and no erasure starts. */
+  dry_run?: boolean;
+}
+
+export interface PersonRemoveOutput {
+  /** The org. */
+  org: string;
+  /** The person, as the org stores their subject. */
+  subject: string;
+  /** Whether this call revoked an org admin row of the person, or with dry_run would; false when they held none. */
+  org_admin_revoked: boolean;
+  /** The spellings of the person whose tokens, sign-in sessions and grants in the org are revoked: the subject and each one a verified email or alias ties to it. */
+  subjects: string[];
+  /** The sign-in sessions the revocation ends. */
+  sessions: number;
+  /** The tokens the person made, directly or through their tokens, that the revocation ends, each now listed revoked. */
+  tokens: number;
+  /** The grants the person held that this call revoked. */
+  grants_revoked: number;
+  /** The person's own namespaces released: owner, contact email and password cleared and the row deactivated, so the name stays taken. */
+  released: string[];
+  /** The person's own namespaces the first erasure covers: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`) and the… */
+  erased_namespaces: string[];
+  /** The shared namespaces the person owns, which stay the org's under their name as owner until an org admin gives each another (namespace.register owner_email). */
+  shared_owned: string[];
+  /** One erasure per saga, each completed, with its own receipt (erasure.status): the person's own namespaces when they held any, then, with erase_rows, the rows… */
+  erasure_ids: string[];
+  /** The namespaces, outside the erased ones and those the caller may not read, that hold memories the person wrote under their own account and filed under another… */
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  /** True when more namespaces hold such memories than are listed. */
+  memories_written_left_truncated?: boolean;
+}
+
 export interface PolicyCheckInput {
   reply_chars?: number | null;
   reply_offset?: number | null;
@@ -34076,6 +34116,7 @@ export type OpName =
   | "person.alias_add"
   | "person.alias_confirm"
   | "person.alias_remove"
+  | "person.remove"
   | "policy.check"
   | "policy.decisions"
   | "policy.delete"
@@ -34727,6 +34768,7 @@ export interface OpMap {
   "person.alias_add": { input: PersonAliasAddInput; output: PersonAliasAddOutput };
   "person.alias_confirm": { input: PersonAliasConfirmInput; output: PersonAliasConfirmOutput };
   "person.alias_remove": { input: PersonAliasRemoveInput; output: PersonAliasRemoveOutput };
+  "person.remove": { input: PersonRemoveInput; output: PersonRemoveOutput };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
   "policy.delete": { input: PolicyDeleteInput; output: PolicyDeleteOutput };
@@ -35378,6 +35420,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "person.alias_add", group: "person", method: "aliasAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "person.alias_confirm", group: "person", method: "aliasConfirm", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "person.alias_remove", group: "person", method: "aliasRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "person.remove", group: "person", method: "remove", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },
   { name: "policy.check", group: "policy", method: "check", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "policy.decisions", group: "policy", method: "decisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "policy.delete", group: "policy", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
