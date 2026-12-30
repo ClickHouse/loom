@@ -18,7 +18,8 @@ unheld versions again. The masking pass reads no holds and masks a held namespac
 other, which leaves what a reader opens. Holds that name more targets than one form field
 carries keep and erase as a few do, and tens of thousands of targets run each statement
 under a memory cap. Holds that cannot be read stop every step, which leaves the namespace as
-it was."""
+it was. The release leg reads the holds let go in key order from the one its start picks,
+wrapping round to the first."""
 
 from __future__ import annotations
 
@@ -59,7 +60,7 @@ from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.legal_holds import Hold, Target
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.sources import source_tag
-from server.knowledge.store import pg_legal_holds, shard_writes
+from server.knowledge.store import hold_keys, pg_legal_holds, shard_writes
 from server.knowledge.store import shard_holds as shard_store
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
@@ -331,6 +332,38 @@ async def test_a_document_hold_keeps_its_version_through_a_held_keys_row(
     await content_holds.release_holds(released, FOREVER)
     assert released.holds == 1 and await _hold_keys(org) == []
     assert await _text(org, HELD) is None
+
+
+async def test_the_read_of_the_holds_let_go_starts_where_its_number_picks_and_wraps_round(
+    shards: Shards,
+) -> None:
+    first, second = sorted([unique_org("ch-ring-a"), unique_org("ch-ring-b")])
+    mine = [(first, "docs", 1), (first, "docs", 2), (second, "docs", 1), (second, "lab", 3)]
+    # A hold with an active record is no part of the read, wherever its key sorts.
+    await _place(first, 9)
+    keys = [*mine, (first, "docs", 9)]
+    try:
+        await pg.execute(
+            "INSERT INTO loom.content_hold_keys (org, namespace, hold_no) "
+            "SELECT * FROM unnest($1::text[], $2::text[], $3::integer[])",
+            [k[0] for k in keys],
+            [k[1] for k in keys],
+            [k[2] for k in keys],
+        )
+        async with pg.connection() as conn:
+            ring = await hold_keys.let_go(conn, 10_000, 0)
+            assert ring == sorted(ring)
+            assert [k for k in ring if k[0] in (first, second)] == mine
+            at = ring.index(mine[2])
+            turned = ring[at:] + ring[:at]
+            assert await hold_keys.let_go(conn, 10_000, at) == turned
+            # A start past the number of holds wraps round it, and the limit bounds the read.
+            assert await hold_keys.let_go(conn, 2, len(ring) + at) == turned[:2]
+            assert await hold_keys.let_go(conn, 2, len(ring) - 1) == [ring[-1], ring[0]]
+    finally:
+        await pg.execute(
+            "DELETE FROM loom.content_hold_keys WHERE org = ANY($1::text[])", [first, second]
+        )
 
 
 async def _drain_rows(entry: content_directory.Entry, table: str, uri: str) -> int:

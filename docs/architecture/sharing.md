@@ -779,10 +779,17 @@ preview lists or the export serves from the preview's record, as their answers n
 documents' titles, the export their text too, and none is masked. That is each namespace
 the call searches or exports, checked before a document is read, and each other namespace
 that stores a document added from the identifier search, refused before its text is read,
-or a derived document the preview would list or the export would serve. The refusal says
-to send the call as an admin of the namespace alone, with no audience and through no bot
-or trusted caller. The erasure itself is not refused this way, and an erasure by speaker,
-which takes its preview's hash, is asked for once the preview was served.
+or a derived document the preview would list or the export would serve. An export of any
+scope (`namespace`, `user_id`, `namespace_list`, and the per-user sections of a person's
+export) refuses the same way a page of its `knowledge` section where a class is hidden
+from the request in a namespace that stores a chunk of the page, as a chunk is exported
+with its text and metadata whole. The page's chunks are read first and none is served; a
+first page reads the section right after the read receipts, before another section's rows
+are read or a high row is audited as read. The other per-user sections and the read
+receipts answer no chunk and are not refused this way. The refusal says to send the call
+as an admin of the namespace alone, with no audience and through no bot or trusted
+caller. The erasure itself is not refused this way, and an erasure by speaker, which
+takes its preview's hash, is asked for once the preview was served.
 A 403 `field_class_not_granted` names the class and the grants that may lack it (the
 caller's, that of a bot or trusted caller the read runs through and that of the audience
 it is narrowed to), never which of them does. Two answers name a document whose values
@@ -1269,9 +1276,11 @@ other writers' documents stay: Loom deletes only what its writer asked to delete
 rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
 returns the chunks and the conversation rows (transcript turns, saved messages and
 threads) that user owns in the collections its caller may read, and in the user's own
-personal collection. An org admin may erase a collection's rows without reading them.
-Each section's read leaves out what the caller may not see before its limit, so a hidden
-row never takes a visible row's place on the page.
+personal collection. A page of its chunks is refused where a field class is hidden from
+the request in a namespace or a collection that stores one of them
+([field classes](#field-classes)). An org admin may erase a collection's rows without
+reading them. Each section's read leaves out what the caller may not see before its
+limit, so a hidden row never takes a visible row's place on the page.
 
 ## Namespace guides
 
