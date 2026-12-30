@@ -972,7 +972,9 @@ async def kept_edges(
                 AND status IN {{decidable:Array(String)}})
         ORDER BY changed_at DESC
         LIMIT {{limit:UInt32}}"""
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     return [_decode(org, r) for r in rows]
 
@@ -1313,7 +1315,9 @@ async def source_decisions(
                     WHERE {_SERVED_PREFIX} AND tombstoned_at IS NULL
                       AND status IN {{decidable:Array(String)}}) AS m
         USING (memory_key, memory_id)"""
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     r = rows[0] if rows else {"unfrozen": 0, "frozen": 0}
     return int(r["unfrozen"]), int(r["frozen"])

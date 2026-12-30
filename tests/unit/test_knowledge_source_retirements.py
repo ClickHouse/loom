@@ -23,7 +23,7 @@ from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.app import source_narrowing, source_push, source_sync, sources
 from server.knowledge.app import source_retirements as cleanup
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.app.source_narrowing import SPLIT_OWED
 from server.knowledge.domain.assigned_source import assigned_prefix, default_bound_s
 from server.knowledge.domain.legal_holds import HeldSet
@@ -631,7 +631,7 @@ def test_a_removed_sources_owed_copy_is_retired_in_the_request(work: Any) -> Non
             "documents": 1,
             "reason": queue.REMOVED,
             "mechanism": "source_removed",
-            "address_sha256s": [address_sha256(late[0])],
+            "address_hmacs": [address_hmac(item.org, item.namespace, late[0])],
         },
     )
 
