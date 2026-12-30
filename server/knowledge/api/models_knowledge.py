@@ -426,9 +426,10 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     # write stores no weaker class than one of them holds for the same text
     # (`writes._stored_class`). Never on the wire.
     _replaced: tuple[Any, ...] = PrivateAttr(default=())
-    # Whether the write replaces a document under the other name (`_Labelled.elsewhere`):
-    # one not yet published retires it under its own claim (`writes.commit_text`).
-    _retires_other_name: bool = PrivateAttr(default=False)
+    # The live documents at the write's address, under the other name, that it removes and
+    # its caller is not served (`writes._labelled`): a hold on one refuses the write once
+    # it would remove it (`writes._other_name_held`). Never on the wire.
+    _unserved_elsewhere: tuple[Any, ...] = PrivateAttr(default=())
 
 
 class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):
@@ -463,6 +464,10 @@ class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemR
     # decisions: entries stored but not linked, or still linked to a decision that left,
     # and decisions argument items not merged; the document is stored either way.
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
+    # Whether the published write's claim found a live document under the other name of
+    # its address that its caller is served, which the write retires
+    # (`writes._write_labelled`). Never on the wire.
+    _other_name_served: bool = PrivateAttr(default=False)
 
 
 # The hit fields only a search at a past record time carries.

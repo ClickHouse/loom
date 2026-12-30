@@ -753,13 +753,13 @@ def _reconcile_option_letters(text: str, question: str) -> str:
 
 
 def _quoted_keys(m: Any) -> list[str]:
-    """The keys a hit carries of the memory rows it quotes under another key, as its leg
-    read them: a chunk's parent memory (`parent_memory_key`), and the memories a session
-    digest compressed, the memory a current-state observation repeats and the memories
-    whose derived facts a derived aggregate lists (`derived_from`). None for a hit keyed
-    by its own row and for one whose leg read no such key. Nothing is read from the hit's
-    own key. Which hits carry which keys: docs/architecture/llm-architecture.md, "Response
-    cache"."""
+    """The keys a hit carries of the memory rows it quotes or names under another key, as
+    its leg read them: a chunk's parent memory (`parent_memory_key`), and the memories a
+    session digest compressed, the memory a current-state observation repeats, the
+    memories whose derived facts a derived aggregate lists and the memories the note on
+    code that moved names (`derived_from`). None for a hit keyed by its own row and for
+    one whose leg read no such key. Nothing is read from the hit's own key. Which hits
+    carry which keys: docs/architecture/llm-architecture.md, "Response cache"."""
     keys = [
         str(getattr(m, "parent_memory_key", "") or ""),
         *(getattr(m, "derived_from", None) or ()),
