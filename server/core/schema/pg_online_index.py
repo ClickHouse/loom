@@ -279,18 +279,15 @@ ORDER BY p.relname
 """
 
 # How many times the partitions without the index are listed and built before the table's
-# index is created: a partition attached during a pass, an hour ahead and empty, is built
-# by the next pass or, after the last, by that creation.
+# index is created: a partition attached during a pass, ahead of its hour, and empty, is
+# built by the next pass or, after the last, by that creation.
 _PARTITION_PASSES = 3
 
 
-def _quoted(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
-
-
-def _partition_prefix(index: OnlineIndex) -> str:
-    """The name of a partition's index before the partition's oid, which keeps it unique
-    and within Postgres's 63 bytes."""
+def partition_prefix(index: OnlineIndex) -> str:
+    """The name of a partition's index before the partition's oid, which keeps it within
+    Postgres's 63 bytes. Two declared indexes whose names begin alike up to here would name
+    a partition's indexes alike, so `pg_migrate` refuses such a pair."""
     return f"{index.name[:40]}_"
 
 
@@ -299,17 +296,21 @@ async def _build_partitioned(conn: Any, index: OnlineIndex, *, rebuild: bool) ->
     without it gets its own index, built concurrently without the session's
     `lock_timeout` as a plain table's is, and then the table's index is created in one
     short transaction, which adopts the partitions' indexes and builds one only on a
-    partition attached since, an hour ahead and empty. A partition attached later gets it
-    as it is attached. That transaction locks the table and its partitions against writes
-    while it runs, waiting the session's `lock_timeout` at most for them, retried as an
-    ordinary file's lock waits are.
+    partition attached since, ahead of its hour, and empty. A partition attached later gets
+    it as it is attached. That transaction locks the table and its partitions against
+    writes while it runs, waiting the session's `lock_timeout` at most for them, retried as
+    an ordinary file's lock waits are.
 
-    An incomplete one is dropped first, in the same way: a partitioned index takes no
-    concurrent drop, and dropping it drops its partitions' indexes."""
+    An incomplete one is dropped first: a partitioned index takes no concurrent drop, and
+    dropping it drops its partitions' indexes under ACCESS EXCLUSIVE on the table and every
+    partition, which queues their readers too, for the session's `lock_timeout` at most a
+    try, five tries."""
+    import asyncpg
+
     where = f" WHERE {index.predicate}" if index.predicate else ""
     if rebuild:
         await _locked(conn, f"online-index {index.qualified} drop", f"DROP INDEX {index.qualified}")
-    prefix = _partition_prefix(index)
+    prefix = partition_prefix(index)
     timeout = await conn.fetchval("SHOW lock_timeout")
     await conn.execute("SET lock_timeout = 0")
     for _ in range(_PARTITION_PASSES):
@@ -317,34 +318,26 @@ async def _build_partitioned(conn: Any, index: OnlineIndex, *, rebuild: bool) ->
         if not partitions:
             break
         for p in partitions:
-            name = _quoted(f"{prefix}{p['oid']}")
+            name = pg.quote(f"{prefix}{p['oid']}")
             if p["present"]:
                 await conn.execute(
-                    f"DROP INDEX CONCURRENTLY IF EXISTS {_quoted(index.schema)}.{name}"
+                    f"DROP INDEX CONCURRENTLY IF EXISTS {pg.quote(index.schema)}.{name}"
                 )
-            await _partition_index(
-                conn,
-                f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON "
-                f"{_quoted(index.schema)}.{_quoted(p['partition'])} "
-                f"USING btree ({index.keys}){where}",
-            )
+            try:
+                await conn.execute(
+                    f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON "
+                    f"{pg.quote(index.schema)}.{pg.quote(p['partition'])} "
+                    f"USING btree ({index.keys}){where}"
+                )
+            except asyncpg.exceptions.UndefinedTableError:
+                continue  # dropped meanwhile, so it needs none
     await conn.execute("SELECT set_config('lock_timeout', $1, false)", timeout)
     await _locked(
         conn,
         f"online-index {index.qualified}",
-        f"CREATE INDEX IF NOT EXISTS {_quoted(index.name)} ON {index.on_table} "
+        f"CREATE INDEX IF NOT EXISTS {pg.quote(index.name)} ON {index.on_table} "
         f"USING btree ({index.keys}){where}",
     )
-
-
-async def _partition_index(conn: Any, sql: str) -> None:
-    """Build one partition's index; a partition dropped meanwhile needs none."""
-    import asyncpg
-
-    try:
-        await conn.execute(sql)
-    except asyncpg.exceptions.UndefinedTableError:
-        return
 
 
 async def _locked(conn: Any, what: str, sql: str) -> None:
@@ -361,8 +354,9 @@ async def drop(conn: Any, index: DroppedIndex) -> None:
     """Drop the index concurrently, if it is there. As a build does, it waits for the
     table's transactions without the session's `lock_timeout`, which only success
     restores. A partitioned table's index takes no concurrent drop: it is dropped, with its
-    partitions' indexes, in a short transaction that waits the session's `lock_timeout` at
-    most for its locks, retried."""
+    partitions' indexes, in a short transaction under ACCESS EXCLUSIVE on the table and
+    every partition, which queues their readers as well as their writers, for the session's
+    `lock_timeout` at most a try, five tries."""
     if await conn.fetchval(_RELKIND, index.qualified) == "I":
         await _locked(
             conn, f"online-index {index.qualified} drop", f"DROP INDEX IF EXISTS {index.qualified}"

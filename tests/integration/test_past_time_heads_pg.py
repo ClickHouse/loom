@@ -486,7 +486,7 @@ def _read_rows(node: dict[str, Any]) -> int:
     """The rows plan node `node` read over all its runs, those its filter removed
     included."""
     rows = node.get("Actual Rows", 0) + node.get("Rows Removed by Filter", 0)
-    return round(rows * int(node.get("Actual Loops", 0)))
+    return round(float(rows) * int(node.get("Actual Loops", 0)))
 
 
 def _backlog_reads(plan: dict[str, Any]) -> list[tuple[str, str, int, int]]:
@@ -499,6 +499,17 @@ def _backlog_reads(plan: dict[str, Any]) -> list[tuple[str, str, int, int]]:
         if name.startswith(("memory_deliveries", "memory_journal")) or name == "backlog":
             reads.append((n["Node Type"], name, int(n.get("Actual Loops", 0)), _read_rows(n)))
     return reads
+
+
+def _through(node: dict[str, Any], indexes: set[str]) -> bool:
+    """Whether scan `node` reads its table through one of `indexes`: an index scan of one,
+    or a bitmap heap scan over a bitmap index scan of one."""
+    if node.get("Index Name") in indexes:
+        return True
+    return node["Node Type"] == "Bitmap Heap Scan" and any(
+        n["Node Type"] == "Bitmap Index Scan" and n.get("Index Name") in indexes
+        for n in _nodes(node)
+    )
 
 
 async def _row_key_indexes(conn: Any) -> set[str]:
@@ -620,9 +631,9 @@ async def test_the_kept_heads_statement_reads_the_asked_keys_backlog_alone(
         journal = [n for n in nodes if n.get("Relation Name", "").startswith("memory_journal")]
         # The partition holding the rows is read through its row key index; an empty one
         # may be scanned, reading nothing.
-        assert any(n.get("Index Name") in row_key for n in journal), (case, journal)
+        assert any(_through(n, row_key) for n in journal), (case, journal)
         for n in journal:
-            assert n.get("Index Name") in row_key or not _read_rows(n), (case, n)
+            assert _through(n, row_key) or not _read_rows(n), (case, n)
         delivered = [n for n in nodes if n.get("Relation Name") == "memory_deliveries"]
-        assert all(n.get("Index Name") == "memory_deliveries_pkey" for n in delivered), delivered
+        assert all(_through(n, {"memory_deliveries_pkey"}) for n in delivered), delivered
         assert sum(_read_rows(n) for n in [*journal, *delivered]) <= 4, (case, reads)

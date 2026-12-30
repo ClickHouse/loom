@@ -3345,6 +3345,12 @@ async def head_versions_at_keys(
     return [dict(r) for r in rows]
 
 
+# not a setting: the asked keys one kept heads statement reads, so that its journal read is
+# at most this many index descents into each journal partition. A request asking more sends
+# one statement per this many keys, a count its asked keys alone decide.
+KEPT_KEYS_MAX: Final = 512
+
+
 async def kept_heads_at_keys(
     org: str,
     shadow: str,
@@ -3358,26 +3364,30 @@ async def kept_heads_at_keys(
     with its identity, `memory_id`, version and `undelivered`: the revisions of its row key
     whose memory row ClickHouse's history lacks (`_kept_with_undelivered`), which
     `upstream_reads.heads_beside` weighs against the history's newest version. One
-    statement, so one snapshot of the heads and the deliveries, sent for every request
-    that reads a set of the shadow, whatever the shadow holds. It names the journal, which
-    alone holds those revisions' rows, so Postgres plans, and locks, every journal
-    partition for it whatever it finds. Whenever `kept_sets` is not empty it reads the
-    journal rows of `memory_keys` inside `scope` and the delivery of each, whatever heads
-    the asked keys hold, and nothing of the deliveries or the journal otherwise."""
+    statement for each `KEPT_KEYS_MAX` of the distinct asked keys, so one snapshot of a
+    key's heads and their deliveries, sent for every request that reads a set of the
+    shadow, whatever the shadow holds. It names the journal, which alone holds those
+    revisions' rows, so Postgres plans, and locks, every journal partition for it whatever
+    it finds. Whenever `kept_sets` is not empty it reads the journal rows of its keys inside
+    `scope` and the delivery of each, whatever heads the asked keys hold, and nothing of the
+    deliveries or the journal otherwise."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(shadow):
         return []
-    args: list[Any] = [org, shadow, keys, list(kept_sets)]
-    scoped = pg_scope_and(scope, args)
-    heads = (
-        "FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
-        f"AND c.memory_key = ANY($3::text[]){scoped}"
-    )
-    journal = (
-        "(SELECT j.* FROM loom.memory_journal j WHERE j.org = $1 AND j.namespace = $2 "
-        f"AND j.memory_key = ANY($3::text[]){scoped}) j"
-    )
-    return [dict(r) for r in await _kept_with_undelivered(heads, journal, "$4", args)]
+    found: list[dict[str, Any]] = []
+    for at in range(0, len(keys), KEPT_KEYS_MAX):
+        args: list[Any] = [org, shadow, keys[at : at + KEPT_KEYS_MAX], list(kept_sets)]
+        scoped = pg_scope_and(scope, args)
+        heads = (
+            "FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
+            f"AND c.memory_key = ANY($3::text[]){scoped}"
+        )
+        journal = (
+            "(SELECT j.* FROM loom.memory_journal j WHERE j.org = $1 AND j.namespace = $2 "
+            f"AND j.memory_key = ANY($3::text[]){scoped}) j"
+        )
+        found += [dict(r) for r in await _kept_with_undelivered(heads, journal, "$4", args)]
+    return found
 
 
 async def head_by_key(
@@ -3678,14 +3688,15 @@ def _kept_with_undelivered(
     its journal row.
 
     The backlog is the journal rows `journal` names (a `FROM` item `j`, those of the asked
-    keys inside the read scope, which the journal's row key index `memory_journal_by_key`
-    reads), each with its delivery read by primary key in a lateral sub-select that
-    `OFFSET 0` keeps from becoming a join a plan could hash over the whole table. It is
+    memory keys inside the read scope, which the journal's row key index
+    `memory_journal_by_key` reads, one index scan a partition, so at most `KEPT_KEYS_MAX`
+    descents into each), each with its delivery read by primary key in a lateral sub-select
+    that `OFFSET 0` keeps from becoming a join a plan could hash over the whole table. It is
     read whenever `kept_sets` is not empty, which the request's label scope alone decides,
     and never otherwise: the filter tests the parameter, which names no row. Neither read
     names the heads found, so both run for each asked key whether or not it holds a kept
     head, and neither grows with the shadow's other deliveries: the work is the asked keys'
-    probes and their own revisions in the journal. The backlog keeps each journal row's
+    descents and their own revisions in the journal. The backlog keeps each journal row's
     payload as stored, unparsed, and each of its rows is then tested against the heads by
     a sub-select, which Postgres hashes and `IS TRUE` keeps from becoming a join that
     could skip the backlog when no head is found. A row that matches no row key stands in
@@ -3753,31 +3764,31 @@ async def heads_with_undelivered(
     """The heads of `namespace` at the identities `ids` (agent, user, session, key) inside
     `scope` under one of `kept_sets`, deleted ones included, each with its version, its
     label set and `undelivered`: the revisions of its row key whose memory row ClickHouse's
-    history lacks (`_kept_with_undelivered`)."""
+    history lacks (`_kept_with_undelivered`). One statement for each `KEPT_KEYS_MAX` of
+    the asked identities. The journal is read by their memory keys, as the ladder's
+    statement reads it, and a revision is matched to its identity by the test against the
+    heads."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return []
     held = [i for i in ids if not pg.unstorable(i)]
-    if not held:
-        return []
-    args: list[Any] = [org, namespace, *([i[n] for i in held] for n in range(4)), list(kept_sets)]
-    scoped = pg_scope_and(scope, args)
-    asked = (
-        "unnest($3::text[], $4::text[], $5::text[], $6::text[]) "
-        "AS i(agent, user_id, session_id, memory_key)"
-    )
-    heads = (
-        f"FROM loom.memory_current c JOIN {asked} "
-        "USING (agent, user_id, session_id, memory_key) WHERE c.org = $1 AND c.namespace = $2"
-        f"{scoped}"
-    )
-    # Each identity's journal rows, by the row key index: a lateral sub-select that
-    # `OFFSET 0` keeps from becoming a join a plan could hash over the journal.
-    journal = (
-        f"{asked} CROSS JOIN LATERAL (SELECT j.* FROM loom.memory_journal j "
-        "WHERE j.org = $1 AND j.namespace = $2 AND (j.memory_key, j.agent, j.user_id, "
-        f"j.session_id) = (i.memory_key, i.agent, i.user_id, i.session_id){scoped} OFFSET 0) j"
-    )
-    return [dict(r) for r in await _kept_with_undelivered(heads, journal, "$7", args)]
+    found: list[dict[str, Any]] = []
+    for at in range(0, len(held), KEPT_KEYS_MAX):
+        batch = held[at : at + KEPT_KEYS_MAX]
+        args: list[Any] = [org, namespace, *([i[n] for i in batch] for n in range(4))]
+        args.append(list(kept_sets))
+        scoped = pg_scope_and(scope, args)
+        heads = (
+            "FROM loom.memory_current c JOIN unnest($3::text[], $4::text[], $5::text[], "
+            "$6::text[]) AS i(agent, user_id, session_id, memory_key) "
+            "USING (agent, user_id, session_id, memory_key) WHERE c.org = $1 "
+            f"AND c.namespace = $2{scoped}"
+        )
+        journal = (
+            "(SELECT j.* FROM loom.memory_journal j WHERE j.org = $1 AND j.namespace = $2 "
+            f"AND j.memory_key = ANY($6::text[]){scoped}) j"
+        )
+        found += [dict(r) for r in await _kept_with_undelivered(heads, journal, "$7", args)]
+    return found
 
 
 async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:

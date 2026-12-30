@@ -94,12 +94,13 @@ log = logging.getLogger(__name__)
 # the values whose hashes differ), about 18 ms on a local ClickHouse, four when the
 # versions hold a kind row's state (`version_states`); a page with no watched edge pays
 # one, about 3 ms. Under the Postgres authority a request that reads a set of the shadow
-# sends one Postgres statement before the versions (`pg_memory.kept_heads_at_keys`), which
-# plans every journal partition and, when the request has a kept set of the shadow it does
-# not read, reads the asked keys' journal rows and their deliveries, for every key alike;
-# the 18 ms leaves it out. `latency_budget_multiplier` scales it, as it scales op budgets: a
-# ClickHouse across a WAN needs more than a local round trip. A write that answers the
-# notes it settles reads them without it (`key_notes`).
+# sends one Postgres statement for each 512 asked keys before the versions
+# (`pg_memory.kept_heads_at_keys`), which plans every journal partition and, when the
+# request has a kept set of the shadow it does not read, reads the asked keys' journal rows
+# and their deliveries, for every key alike; the 18 ms leaves it out.
+# `latency_budget_multiplier` scales it, as it scales op budgets: a ClickHouse across a WAN
+# needs more than a local round trip. A write that answers the notes it settles reads them
+# without it (`key_notes`).
 # not a setting: the most one read of the notes takes
 SLICE_S: Final = 0.05
 # not a setting: the changes memory.get lists, newest first

@@ -1247,26 +1247,29 @@ The other labelled tables follow the same placement:
   the revisions an owed or parked delivery still owes. Neither read is driven by the kept
   heads it found, so a key reads the same rows whether or not it holds a kept head, and
   neither reads another key's deliveries, so the shadow's delivery backlog, which grows
-  while ClickHouse refuses inserts, does not set its time. It tests every revision it read
-  against those heads by a hashed sub-select, which no plan skips as it can a join, and
-  whose table holds a row that matches none beside them, so every row is hashed and looked
-  up whether or not a head was found. Only the revisions of the kept heads' row keys are
-  parsed and returned. So under the Postgres authority its time, in the `pg` part of
-  `Server-Timing`, grows for such a request with the asked keys, the revisions the
-  journal holds at them within its horizon, whoever wrote them, and the journal's
-  partitions, each of which it plans and probes. Beyond the request's scope and those
-  reads, what a kept head among the asked keys adds to the statement's work is its own row
-  key's revisions, which are parsed and aggregated, the count over the row keys that hold
-  them, and the hash table's build and the join that returns them, each O(K) for K kept
-  heads. A statement that only names keys or versions, or reads a fact of a key's whole
-  history (its newest version, whether any version is `high`), reads the names alone, and
-  the text of a version is read again under the whole condition. The upstream notes and the marks
-  of a replaced decision read a served shadow row under the shadow's target
-  (`upstream.RowRef.under_target`): a condition whose target is the shadow holds none of
-  its label sets and reads every row of it, and the row's edges are stored under the
-  target. Each row is still answered under the name it was served from, with the marks of
-  its own text, so a kept version and the shared one at its key are marked apart. They are
-  dated together: a kept version stored under the identity of the shared one keeps its
+  while ClickHouse refuses inserts, does not set its time. A statement names at most
+  `pg_memory.KEPT_KEYS_MAX` (512) keys, so it descends the index at most 512 times in each
+  of the journal's partitions, and more keys take one statement for each 512: how many
+  statements a request sends follows from its asked keys alone. A statement tests every
+  revision it read against those heads by a hashed sub-select, which no plan skips as it
+  can a join, and whose table holds a row that matches none beside them, so every row is
+  hashed and looked up whether or not a head was found. Only the revisions of the kept
+  heads' row keys are parsed and returned. So under the Postgres authority its time, in
+  the `pg` part of `Server-Timing`, grows for such a request with the asked keys, the
+  revisions the journal holds at them within its horizon, whoever wrote them, and the
+  journal's partitions, each of which it plans and probes. Beyond the request's scope and
+  those reads, what a kept head among the asked keys adds to the statement's work is its
+  own row key's revisions, which are parsed and aggregated, the count over the row keys
+  that hold them, and the hash table's build and the join that returns them, each O(K) for
+  K kept heads. A statement that only names keys or versions, or reads a fact of a key's
+  whole history (its newest version, whether any version is `high`), reads the names
+  alone, and the text of a version is read again under the whole condition. The upstream
+  notes and the marks of a replaced decision read a served shadow row under the shadow's
+  target (`upstream.RowRef.under_target`): a condition whose target is the shadow holds
+  none of its label sets and reads every row of it, and the row's edges are stored under
+  the target. Each row is still answered under the name it was served from, with the marks
+  of its own text, so a kept version and the shared one at its key are marked apart. They
+  are dated together: a kept version stored under the identity of the shared one keeps its
   `memory_id`, so the confirmation reads both as one memory's versions, and a mark is
   dated by the newest of them the caller may read. One it may not read answers as missing,
   as in the ladder above: the shared one is dated by its own versions. The list of
@@ -1295,17 +1298,18 @@ The other labelled tables follow the same placement:
   it, as where it was never written, and the kept version's holder reads the kept version.
   History is read only for the row keys whose stored head the request leaves out, inside
   the statement that reads the heads. Under the Postgres authority, where the stored heads
-  are in Postgres, one statement, sent for a request that reads a set of the shadow, reads
+  are in Postgres, a statement, sent for a request that reads a set of the shadow, reads
   the shadow's heads of the asked keys inside the read scope under the kept sets the
   request does not read, with each revision of their row keys whose memory row an
   unsettled delivery still owes, owed or parked (`pg_memory.heads_with_undelivered`), and
   the bounds statement takes the history's head of each kept one. Like the ladder's
-  statement, it reads the journal rows of each asked identity inside the read scope and
-  the delivery of each by its primary key, and tests every revision it read against the
-  kept heads, whenever the request has such a set, whatever the asked keys hold, so its
-  time, in the `pg` part of `Server-Timing`, grows with the asked keys and the revisions
-  the journal holds at them, not with the shadow's delivery backlog. A past-time read
-  waits only for its target namespace's
+  statement, it reads the journal rows at the asked keys inside the read scope by the
+  journal's row key index and the delivery of each by its primary key, and tests every
+  revision it read against the kept heads, whenever the request has such a set, whatever
+  the asked keys hold. It names at most 512 asked identities, and more take one statement
+  for each 512, so its time, in the `pg` part of `Server-Timing`, grows with the asked
+  keys, the revisions the journal holds at them and the journal's partitions, not with the
+  shadow's delivery backlog. A past-time read waits only for its target namespace's
   deliveries, so a shadow revision can still be owed when the kept version over it has
   landed. Of the revisions of a kept row key that the history lacks and the request does
   not leave out, the newest is the row key's head where it is newer than the history's

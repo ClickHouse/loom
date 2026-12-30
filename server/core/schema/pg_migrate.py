@@ -189,10 +189,19 @@ def _validated(mig_dir: Path, schema: str) -> tuple[list[Path], dict[str, Online
     if any(index is not None and index.schema != schema for index in indexes.values()):
         raise ValueError("online-index target differs from its ledger schema")
     built: set[str] = set()
+    # The index each partition index name prefix names: a partitioned table's partitions
+    # take their indexes' names from it.
+    prefixes: dict[str, str] = {}
     for f in files:
         index = indexes[f.name]
         if isinstance(index, pg_online_index.OnlineIndex):
             built.add(index.qualified)
+            prefix = pg_online_index.partition_prefix(index)
+            if prefixes.setdefault(prefix, index.qualified) != index.qualified:
+                raise ValueError(
+                    f"{f.name}: online indexes {prefixes[prefix]} and {index.qualified} "
+                    f"would name their partitions' indexes alike ({prefix}<oid>)"
+                )
         elif index is not None and index.qualified not in built:
             raise ValueError(f"{f.name} drops an online index no earlier file declares")
     return files, indexes
