@@ -1594,7 +1594,7 @@ it resolves on the next read, with no job:
 - an entity address is a node of state `unresolved`, with the entity's kind;
 - a board address, `github://<owner>/projects/<n>`, is a node of state `unresolved` and
   kind `board`, since no item is stored at it (`github_boards.board_at`);
-- otherwise one alias read by key over the owner namespaces picks the alias of each key:
+- otherwise an alias read by key over the owner namespaces picks the alias of each key:
   a move before a lookup form before an external key, then the newest, then the first by
   namespace, address and asserting item. An alias counts only when the reader may read
   the item that asserts it, as a link's owner; in a mirror, whose source mappings name no
@@ -1608,15 +1608,18 @@ it resolves on the next read, with no job:
   the documents of the namespace it is shown in, and a link toward a labelled document's
   address finds it. An item the reader cannot read never decides where an end is found,
   so it never makes a readable link appear;
-- one head read per namespace answers the candidates, the aliases' owners and the new
-  link owners together. The owners are checked first, with the candidates of the ends
-  whose rows an item the read already checked asserts; then the candidates of the other
-  ends the owner check kept a row toward, with their aliases' owners, and the items
-  those aliases name once their owners are checked (`_end_heads`). So no head at the end
-  of a row the check drops is checked. The first live head the reader may read wins,
-  else a deleted one (`gone`), else the row is dropped, as one that names nothing. A
-  move names the end's own address in `moved_from` only when the item it names is the
-  one found;
+- the heads are read in rounds, one head read per namespace in each, and each round's
+  heads are checked before the next. The first reads the new link owners, with the
+  aliases, candidates and aliases' owners of the ends whose rows an item the read
+  already admitted asserts (the seed, an owner an earlier page admitted, or a finding's
+  record or a decision that owns the row and resolved). The next reads the aliases and
+  candidates of the other ends the owner check kept a row toward, with their aliases'
+  owners, and a later one the items an alias names once its owner is admitted, until a
+  round adds no head (`_end_heads`). So no alias, head or check at the end of a row the
+  owner check drops is read or run. The first live head the reader may read wins, else
+  a deleted one (`gone`), else the row is dropped, as one that names nothing. A move
+  names the end's own address in `moved_from` only when the item it names is the one
+  found;
 - two links to one address asserted in different namespaces may so find different
   items, but an edge names its ends by address alone: among the links one read keeps,
   an address names the first live item a link toward it finds in key order, else the
@@ -1624,9 +1627,9 @@ it resolves on the next read, with no job:
   keeping the proofs its own end rests on. The `revision` a link names marks the node
   `revised` only when that link's own end found the item the node shows.
 
-The same alias read and head reads also look for the item each namespace asserting a link
+The same alias and head reads also look for the item each namespace asserting a link
 stores at the address the link's rows are read from, by that address's key and stored
-forms. It decides no end: the link's edge is masked under it
+forms, once the owner check kept a row of the link. It decides no end: the link's edge is masked under it
 ([field classes](sharing.md#field-classes)) when the reader may read it and an item of
 its namespace that asserts the link. A row the item read itself asserts names its address
 for this lookup only where a row of the same relation, direction and other end key
@@ -1654,13 +1657,13 @@ name is readable, as the other end of a link or as the item that asserts a link 
 alias, only where search and listing also show it to the caller (`ReadPlan.discoverable`,
 [who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
 is found by its address, by the read check alone. Since the end of a row the owner
-check drops is never checked, no copy withheld there is counted into an answer's
+check drops is never read or checked, no copy withheld there is counted into an answer's
 coverage, no failed check of it fails the plan, no source is asked about it and no note
 of its namespace's reach reaches the request: those follow the rows the reader may read
 alone. A row is kept only when its owner is live and readable and its other end
-resolved, and only then is it joined into a link and counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
-decision address resolves to no head and its owner has none, so a lineage row is dropped
-and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
+resolved, and only then is it joined into a link and counted: `degree`, a cut's
+`remaining` and every cursor count readable links alone. A decision address resolves to
+no head and its owner has none, so a lineage row is dropped and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
 copy's registration rather than its mirror, and never a copy's suffix, and the kind of
 source that wrote it, read once for the seed and the nodes an answer serves.
 
@@ -2176,7 +2179,7 @@ where its scope digests as on the first page and no document of the namespaces' 
 written since, named `search.query: set_changed_unread (mirror_unread)`, as under any
 failed plan. The asks of the search's plan wait what the filters' plans left of
 `knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs. A
-filter's links read checks no item at the end of a row its owner check drops
+filter's links read reads and checks no item at the end of a row its owner check drops
 ([resolution](#resolution-and-visibility)), so the copies it counts into the search's
 coverage and the state of the plans it hands on are the same whether or not a row the
 reader may not read names a copy.

@@ -14,8 +14,10 @@ read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder
 cursor tells that an unreadable link exists, and no finding record or decision at its
 other end is read but a version of the decision that asserts it, which that decision's
 check reads with it (`_read_first`), so no other failure to read one is noted or logged
-for it (`_held_ends`). A node's degree, cut and state count the links its read gathered,
-served or not, so an answer that lists the node notes their rows (`counted_rows`).
+for it (`_held_ends`), and no alias or head there is read or checked, so no copy there
+is counted into an answer's coverage, fails the plan or is asked about (`_end_heads`).
+A node's degree, cut and state count the links its read gathered, served or not, so an
+answer that lists the node notes their rows (`counted_rows`).
 `knowledge.get` with `links` walks its item's links, those of the items it names or
 those of the entity record it reads, hop by hop (`read_links`, `read_item_links`), with
 `links.derived` adds the links its namespace's derived rules compute from the item read
@@ -761,17 +763,6 @@ def _forms(
     return _stored_in(scope, end.address, end.namespaces(readable))
 
 
-def _listed_forms(scope: LinkScope, ends: Iterable[EndRef]) -> set[Address]:
-    """Where the side that lists each of `ends` may be stored in the namespace of each
-    item asserting its link."""
-    return {
-        at
-        for end in ends
-        for _, address in end.listed
-        for at in _stored_in(scope, address, sorted({ns for ns, _ in end.owners}))
-    }
-
-
 def _places(
     scope: LinkScope,
     end: EndRef,
@@ -1044,7 +1035,13 @@ async def _resolve[K: Hashable](
     serves a link it asserts notes it (`served_row`). The finding records and decisions
     among `owners` are resolved before any owner is checked, as are those at the ends
     `_read_first` names; those at the other ends are resolved once the owner check kept a
-    row toward them, so no record or decision is read for a row it drops (`_held_ends`)."""
+    row toward them, so no record or decision is read for a row it drops (`_held_ends`).
+    The aliases and heads are read and checked (`visible`) in rounds under the one rule of
+    `_held`: the owners with what the ends of rows an item already admitted asserts are
+    found by, then what the other ends the owner check kept a row toward are found by
+    (`_end_heads`). So no alias read, head read, reach or plan check runs for the end of a
+    row it drops: no copy there is counted into an answer's coverage, no check of it fails
+    the plan, and no source is asked about it."""
     org = scope.org
     out: dict[K, Resolved] = {}
     owners = set(owners)
@@ -1070,42 +1067,39 @@ async def _resolve[K: Hashable](
     # the item it governs from (`_decision_row`).
     decided = {uri: _decision_row(node) for uri, node in decisions.items() if node is not None}
     record_rows = {(ns, uri): decided.get(uri) or ServedRow(ns) for ns, uri in record_owners}
+    # The owners' heads are read and checked first, with what the ends of rows an item
+    # already admitted asserts are found by; then, round by round, what the other ends the
+    # owner check kept a row toward are found by, their aliases read first, and the items
+    # an alias names once its asserter is admitted, until a round adds no head.
     aliases: dict[int, list[Mapping[str, Any]]] = {}
+    alias_keys: set[int] = set()
     heads: dict[Address, HeadRow] = {}
-    if items or owners or listing:
-        keys = sorted(
-            {end.key for end in items.values()} | {k for end in listing for k, _ in end.listed}
-        )
-        for r in await store.alias_rows(org, keys, scope.owner_namespaces()):
-            if r["owner_uri"] or r["namespace"] not in scope.mirrors:
-                aliases.setdefault(int(r["alias_key"]), []).append(r)
-        wanted = {*owners, *_listed_forms(scope, listing)}
-        for end in items.values():
-            wanted.update(_forms(scope, end))
-        for of_key in aliases.values():
-            for alias in of_key:
-                wanted.update(_named(scope, alias))
-                if (owner := _alias_owner(alias)) is not None:
-                    wanted.add(owner)
-        heads = await head_rows(org, wanted)
-    # The owners are checked first, with the heads of the ends whose rows an item already
-    # checked asserts; then the heads of the other ends the owner check kept a row toward,
-    # and those an alias names once its asserter is checked, until a round adds none.
     seen: dict[Address, Admitted | None] = {}
     live: set[Address] = set()
     asserting = {*readable, *record_owners}
-    checked: set[Address] = set()
-    due = {*owners, *_end_heads(scope, ends, aliases, asserting, asserting)}
-    while batch := [h for a, h in heads.items() if a in due and a not in checked]:
-        checked |= due
-        seen |= await visible(org, scope, (), batch)
+    read: set[Address] = set()
+    unchecked = set(owners)
+    while True:
+        if keys := _alias_keys(ends, asserting) - alias_keys:
+            alias_keys |= keys
+            for r in await store.alias_rows(org, sorted(keys), scope.owner_namespaces()):
+                if r["owner_uri"] or r["namespace"] not in scope.mirrors:
+                    aliases.setdefault(int(r["alias_key"]), []).append(r)
+        vouched = {*live, *readable}
+        wanted = {*unchecked, *_end_heads(scope, ends, aliases, asserting, vouched)} - read
+        if not wanted:
+            break
+        read |= wanted
+        unchecked = set()
+        got = await head_rows(org, wanted)
+        heads |= got
+        seen |= await visible(org, scope, (), got.values())
         live = {a for a in seen if _live(heads[a])}
         asserting = {*readable, *record_owners, *(a for a in owners if a in live)}
-        due = _end_heads(scope, ends, aliases, asserting, live)
     later = {
         e.address
         for e in ends.values()
-        if e.address not in first and _held_end(e.address) and any(o in asserting for o in e.owners)
+        if e.address not in first and _held_end(e.address) and _held(e, asserting)
     }
     if later:
         more_records, more_decisions = await _held_ends(scope, sorted(later))
@@ -1143,6 +1137,18 @@ def _held(end: EndRef, asserting: Container[Address]) -> bool:
     """Whether a row of `end`'s link is one the owner check keeps: an item of `asserting`
     asserts it, or it names no owner (an end its caller checked)."""
     return not end.owners or any(o in asserting for o in end.owners)
+
+
+def _alias_keys(ends: Mapping[Any, EndRef], asserting: Container[Address]) -> set[int]:
+    """The keys whose aliases `_end_heads` reads for the ends of `ends` whose link a row
+    the owner check keeps asserts (`_held`): an end's own key when it names a document,
+    and the keys of the side that lists it."""
+    return {
+        k
+        for end in ends.values()
+        if _held(end, asserting)
+        for k in [*(k for k, _ in end.listed), *([end.key] if _names_document(end.address) else [])]
+    }
 
 
 def _end_heads(
@@ -1207,13 +1213,13 @@ async def _held_ends(
 
 def _read_first(end: EndRef, readable: Container[Address], owners: Container[Address]) -> bool:
     """Whether `_resolve` reads the record or decision at `end` before the owner check: an
-    end that names no owner (one its caller checked), one an item of `readable` asserts
-    (the seed, or an owner an earlier page admitted), and a version of a decision among
+    end `_held` by `readable` (one that names no owner, which its caller checked, or that
+    the seed or an owner an earlier page admitted asserts), and a version of a decision among
     `owners` that asserts its row, as each `supersedes` row of a decision's lineage is.
     That decision's check reads its key in the same statements (`decision_ends.resolve`),
     which the version adds only its versions read to: a failure there is the owner's,
     named whatever its row."""
-    if not end.owners or any(o in readable for o in end.owners):
+    if _held(end, readable):
         return True
     if (ref := parse_decision_address(end.address)) is None:
         return False

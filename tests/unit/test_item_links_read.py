@@ -1249,15 +1249,16 @@ async def test_a_dropped_rows_per_item_decision_whose_lists_go_unread_is_noted_n
     assert (served["targets"], served["degraded"]) == (["docs/a.md"], ["knowledge: mirror_unread"])
 
 
-async def test_a_dropped_rows_end_is_checked_by_neither_the_reach_nor_the_plan(
+async def test_a_dropped_rows_end_is_read_and_checked_by_none(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a links read checks the item at the other end of a row its owner check
-    drops: a copy and a document the reader may not read link the seed to a copy and a
-    document, and neither the reach nor the plan is asked about either end, so no count,
-    failure or note of their checks follows those rows. A check of the end copy that
-    would fail its plan fails none: a copy the reader reads that links to the seed is
-    served. Once the reader reads the asserting items, both ends are checked."""
+    """Fails when a links read reads or checks the item at the other end of a row its
+    owner check drops: a copy and a document the reader may not read link the seed to a
+    copy and a document, and no head read names either end, nor is the reach or the plan
+    asked about one, so no count, failure or note of their reads and checks follows those
+    rows. A check of the end copy that would fail its plan fails none: a copy the reader
+    reads that links to the seed is served. Once the reader reads the asserting items,
+    both ends are read and checked."""
     sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
     world.mirror_sources[("acl-1", sid)] = "pub"
     hidden, end, shown = (f"drive/{name}#{sid}" for name in ("hidden", "notes", "shown"))
@@ -1297,12 +1298,20 @@ async def test_a_dropped_rows_end_is_checked_by_neither_the_reach_nor_the_plan(
 
     assert targets(await world.get(SEED)) == ["docs/a.md", "drive/shown"]
     assert ("pub", "docs/end.md") not in asked and ("acl-1", end) not in checked
+    assert not {("pub", "docs/end.md"), ("acl-1", end)} & _heads_read(world)
 
     world.admitted.add(("acl-1", hidden))
     world.withheld.clear()
     asked.clear()
+    world.head_reads.clear()
     await world.get(SEED)
     assert ("pub", "docs/end.md") in asked and ("acl-1", end) in checked
+    assert {("pub", "docs/end.md"), ("acl-1", end)} <= _heads_read(world)
+
+
+def _heads_read(world: LinkWorld) -> set[tuple[str, str]]:
+    """Every head the world's head reads named."""
+    return {(ns, uri) for ns, uris in world.head_reads for uri in uris}
 
 
 async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
@@ -1990,8 +1999,9 @@ async def test_resolve_binds_keys_and_addresses_a_form_field_at_a_time(
     scope = LinkScope(ORG, ("pub",), 0, plan, (), LabelScope(targets=("pub",)), EVERY_EXTRACTOR)  # type: ignore[arg-type]
     addresses = [f"https://example.com/{'p' * 60}/{i}" for i in range(6_000)]
 
-    owners = (("pub", "docs/o.md"),)
-    ends = {key(ORG, a): EndRef(key(ORG, a), a, owners, "pub") for a in addresses}
+    # Ends that name no owner, as their caller checked them: their aliases and heads are
+    # read at once.
+    ends = {key(ORG, a): EndRef(key(ORG, a), a, (), "pub") for a in addresses}
     await item_links_read.resolve(scope, ends)
 
     aliases = [c for c in ch.calls if "loom.address_aliases" in c.sql]
