@@ -752,6 +752,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/doctor_rollback.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
+    # The transfer checks the destination mirror's document proof before it imports a turn.
+    "server/cli/instance_mirrored.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its
     # inventory the table whose stamped row is a removal; neither reads one.
     "server/core/governance_fields.py": "text",
