@@ -149,11 +149,6 @@ async def test_a_failure_whose_source_name_holds_no_exact_session_links_nothing(
     assert await ch.query_all(_LINKS) == []
 
 
-# A turn another capture stored under the same source name: session `proj` with run `42:-`
-# spells the name of session `proj:42` with run `-`.
-OTHER_TURN = "00000000-0000-0000-0000-0000000000e2"
-
-
 @needs_clickhouse
 @pytest.mark.parametrize(("source", "session", "row"), _UNREAD, ids=_UNREAD_IDS)
 async def test_a_chunk_retry_whose_source_name_holds_no_exact_session_writes_nothing(
@@ -173,6 +168,8 @@ async def test_a_chunk_retry_whose_source_name_holds_no_exact_session_writes_not
 
     turns = [f"('o', 'n', 'a', 'u1', '{session}', '{source}', '{TURN}', 'user', 'the launch')"]
     if row[1] == "proj":  # no capture in session `-` spells `::42:-`
+        # A turn another capture stored under the same source name: session `proj` with
+        # run `42:-` spells the name of session `proj:42` with run `-`.
         turns.append(
             f"('o', 'n', 'a', 'u1', 'proj', '{source}', '{OTHER_TURN}', 'user', 'a budget')"
         )

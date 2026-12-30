@@ -175,7 +175,7 @@ TEXT_REASON = "-"
 UNREAD_SESSION = "unread_session"
 # Why a retry gives up a belief-source failure that names no row (`_retry_belief_sources`).
 NO_ROWS_NAMED = "no_rows_named"
-# Why a retry gives up a belief-source failure no store holds a live row of (the same).
+# Why `_retry_belief_sources` gives up a failure no store holds a live row of.
 NO_LIVE_ROWS = "no_live_rows"
 
 
@@ -451,8 +451,8 @@ def _failure_of(row: Mapping[str, Any]) -> ProjectionFailureRow:
 
 
 def _claimed(job: jobs.Job) -> ProjectionFailureRow:
-    """A claimed job as the active failure its run retries, the job on it. No creation
-    time: a job's grace is its due time (`_new_job`, `pg_repairs.due_now`)."""
+    """A claimed job as the active failure its run retries, the job on it, created when
+    the job was enqueued."""
     base = _active(
         job.id,
         org=job.org,
@@ -461,7 +461,7 @@ def _claimed(job: jobs.Job) -> ProjectionFailureRow:
         payload=job.payload,
         summary=job.summary,
     )
-    return replace(base, job=job)
+    return replace(base, created_at=to_naive_utc(job.created_at), job=job)
 
 
 def _failure_id(text: str) -> uuid.UUID | None:
@@ -1031,12 +1031,13 @@ async def _retry_belief_sources(
 
     A failure that names no key and no adopted row (a capture that only adopted, recorded
     by a build that names no adopted row) is given up before any read (`NO_ROWS_NAMED`).
-    With none of its rows live, the failure stays until it is older than `OWED_GRACE_S`
-    and, under the Postgres memory authority, until that authority holds none of them live
-    either: `loom.memory` holds a committed row only once its delivery published it. Then
-    it is given up (`NO_LIVE_ROWS`). A row deleted since takes no link: a delete leaves a
-    row's links in place, so a `memory.restore` or `namespace.rollback` that brings the
-    row back under its id brings it back without the capture's turns as its evidence."""
+    The rows found are linked. With none found, the failure stays until it is older than
+    `OWED_GRACE_S`, and is then given up (`NO_LIVE_ROWS`). Under the Postgres memory
+    authority it stays either way while that authority holds live a row it names that
+    `loom.memory` does not show (`_authority_holds`). A row deleted since takes no link: a
+    delete leaves a row's links in place, so a `memory.restore` or `namespace.rollback`
+    that brings the row back under its id once the failure is given up brings it back
+    without the capture's turns as its evidence."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids:
         raise ValueError("memory_belief_sources retry requires evidence_ids")
@@ -1078,49 +1079,64 @@ async def _retry_belief_sources(
             params=params,
         )
     own = set(failure.memory_keys)
-    links = []
+    links: list[tuple[str, str]] = []
+    found_keys: set[str] = set()  # the keys of the capture's session found live
     for row in rows:
         key, mid = str(row["memory_key"]), str(row.get("memory_id") or "")
+        if not mid:
+            continue
         if apart:
             linked = mid in ids
         else:
-            linked = (key, mid) in adopted or (key in own and row["session_id"] == session)
-        if mid and linked:
+            mine = key in own and row["session_id"] == session
+            if mine:
+                found_keys.add(key)
+            linked = mine or (key, mid) in adopted
+        if linked:
             links.append((key, mid))
-    if not links:
-        if not _older_than(failure, OWED_GRACE_S):
-            raise ValueError("no live memories found for belief-source retry")
-        if pg.enabled() and await _authority_holds(failure, apart, ids, adopted, session):
-            raise ValueError("live memories not yet published to loom.memory")
-        return NO_LIVE_ROWS
-    from server.memory.app.evidence import link_belief_sources
+    if not links and not _older_than(failure, OWED_GRACE_S):
+        raise ValueError("no live memories found for belief-source retry")
+    if links:
+        from server.memory.app.evidence import link_belief_sources
 
-    await link_belief_sources(
-        org=failure.org,
-        namespace=failure.namespace,
-        memory_links=links,
-        evidence_ids=evidence_ids,
-        support_type="extracted_from",
-        ch=ch,
-    )
-    return ""
+        await link_belief_sources(
+            org=failure.org,
+            namespace=failure.namespace,
+            memory_links=links,
+            evidence_ids=evidence_ids,
+            support_type="extracted_from",
+            ch=ch,
+        )
+    # The rows named that `loom.memory` did not show live.
+    gone_ids = ids - {mid for _, mid in links}
+    gone_adopted = set() if apart else adopted - set(links)
+    gone_keys = set() if apart else own - found_keys
+    # Checked once the links are written: the pass that finds the rest writes them again
+    # in place.
+    if pg.enabled() and (gone_ids or gone_adopted or gone_keys):
+        if await _authority_holds(failure, gone_ids, gone_adopted, gone_keys, session):
+            raise ValueError("live memories not yet published to loom.memory")
+    return "" if links else NO_LIVE_ROWS
 
 
 async def _authority_holds(
     failure: ProjectionFailureRow,
-    apart: bool,
     ids: set[str],
     adopted: set[tuple[str, str]],
+    keys: set[str],
     session: str | None,
 ) -> bool:
-    """Whether the Postgres memory authority holds a live row of a belief-source failure,
-    as `_retry_belief_sources` names them, that `loom.memory` does not show: a commit its
-    delivery has not published yet (publishing off, a parked lane, an outage). A failed
+    """Whether the Postgres memory authority holds live one of the rows of a belief-source
+    failure `loom.memory` did not show: a row stored apart by its id (`ids`), an adopted
+    row by its key and id, a row of the capture by its key under its session (`keys`).
+    Such a row is a deleted one whose restore or rollback its delivery has not published
+    yet, or one of a ClickHouse restored from a backup before `loom reconcile` publishes
+    the head again; a capture's own commit is published before its link is made. A failed
     read raises, and the failure stays."""
     from server.memory.store import pg_memory
 
     uid = str(failure.payload.get("user_id") or "-")
-    named = ids if apart else {mid for _, mid in adopted}
+    named = ids | {mid for _, mid in adopted}
     if named:
         heads = await pg_memory.heads_holding_ids_in(
             [(failure.org, failure.namespace, mid) for mid in sorted(named)]
@@ -1129,17 +1145,16 @@ async def _authority_holds(
             if head.get("tombstoned_at") is not None or head.get("agent") != failure.agent:
                 continue
             key, mid = str(head.get("memory_key")), str(head.get("memory_id"))
-            if apart and mid in ids and key in failure.memory_keys:
+            if mid in ids and key in failure.memory_keys:
                 return True
-            if not apart and (key, mid) in adopted and head.get("user_id") == uid:
+            if (key, mid) in adopted and head.get("user_id") == uid:
                 return True
-    if apart or session is None or not failure.memory_keys:
-        # Rows stored apart are named by id alone; with no session read the retry gave the
-        # failure up before this; a failure of adopted rows alone names no key.
+    if session is None or not keys:
+        # Every row of the capture's keys was found, or it names none: rows stored apart
+        # are named by id.
         return False
     own = [
-        (failure.org, failure.namespace, failure.agent, uid, session, key)
-        for key in failure.memory_keys
+        (failure.org, failure.namespace, failure.agent, uid, session, key) for key in sorted(keys)
     ]
     return bool(await pg_memory.live_ids_by_keys(own))
 
@@ -1185,9 +1200,9 @@ async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:
 
 
 def _age_s(failure: ProjectionFailureRow) -> float | None:
-    """Seconds since `failure` was recorded: by its row's creation time, or under the
-    Postgres authority its claimed job's; None when neither is known."""
-    created = failure.created_at or (failure.job.created_at if failure.job else None)
+    """Seconds since `failure` was recorded (its row's creation time, or its job's under
+    the Postgres authority); None when it is not known."""
+    created = failure.created_at
     return None if created is None else (naive_utc_now() - to_naive_utc(created)).total_seconds()
 
 

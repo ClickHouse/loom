@@ -28353,17 +28353,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       by its key and id, beside the rows of the failure's keys under the capture's
       session, and links neither when that session does not read (`unread_session`). It
       links each row to every turn of the capture, as it does the rows the capture
-      wrote. A `memory_belief_sources` or `memory_belief_sources_apart` failure none of
-      whose rows `loom.memory` holds live N gives up as `no_live_rows` once it is older
-      than `OWED_GRACE_S` (600 s), by its row's creation time or its job's, and under
-      the Postgres memory authority only when that authority holds none of them live
-      either. Younger, or while the authority holds one live or cannot be read, it stays
-      active, since under that authority `loom.memory` holds a committed row only once
-      its delivery published it. A row deleted since takes no link: a delete leaves a
-      row's links in place, so a `memory.restore` or `namespace.rollback` that brings
-      the row back under its id brings it back without the capture's turns as its
-      evidence. N-1 fails its retry of such a failure on every pass and leaves it
-      active. A failure N-1 recorded names no adopted row: N links what it names, the
+      wrote. N links the rows of a `memory_belief_sources` or
+      `memory_belief_sources_apart` failure that `loom.memory` holds live. Under the
+      Postgres memory authority N keeps the failure active, those rows linked again on
+      each pass, while that authority holds live a row of it that `loom.memory` does not
+      show (a deleted row's restore or rollback not published yet, or a ClickHouse
+      restored from a backup before `loom reconcile` publishes the head again) or cannot
+      be read; a capture's own commit is published before its link is made. A failure
+      none of whose rows `loom.memory` holds live N gives up as `no_live_rows` once it
+      is older than `OWED_GRACE_S` (600 s), by its row's creation time or its job's, and
+      not before. A row deleted since takes no link: a delete leaves a row's links in
+      place, so a `memory.restore` or `namespace.rollback` that brings the row back
+      under its id once the failure is given up brings it back without the capture's
+      turns as its evidence. N-1 resolves a failure once it linked the rows
+      `loom.memory` shows, and fails its retry of one with none on every pass and leaves
+      it active. A failure N-1 recorded names no adopted row: N links what it names, the
       rows of its keys, and the rows its capture adopted stay without that link, as they
       do on N-1. One that names no key either, from a capture that only adopted, N gives
       up as `no_rows_named` before any read, since no pass can tell which rows its
