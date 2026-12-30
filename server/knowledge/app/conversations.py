@@ -720,6 +720,8 @@ async def _append_turn(
     ts: datetime | None = None,
     source_class: str = "",
     once_per_identity: bool = False,
+    saved_at: datetime | None = None,
+    mapped_writer: str | None = None,
 ) -> ConversationAppendOutput:
     """Shared implementation for `conversation.append` and `conversation.import` (`op`). A
     turn is addressed by its msg_id in its thread's namespace and that namespace's derived
@@ -759,7 +761,7 @@ async def _append_turn(
             input.agent,
             input.thread_id,
             msg_id,
-            writer=session_owner(),
+            writer=session_owner() if mapped_writer is None else mapped_writer,
         )
     if found is not None:
         key = _key(input.org, found, input.agent, input.thread_id, msg_id)
@@ -816,7 +818,9 @@ async def _append_turn(
         metadata=json.dumps(meta, sort_keys=True),
         tokens=input.tokens,
         ts=msg_ts,
-        writer=session_owner(),
+        writer=session_owner() if mapped_writer is None else mapped_writer,
+        is_saved=saved_at is not None,
+        saved_at=saved_at,
         **_turn_columns(label),
     )
     out = await _store_turn(
@@ -1152,12 +1156,25 @@ async def handle_conversation_import(
     input: ConversationImportInput,
 ) -> ConversationAppendOutput:
     """Import one historical turn with explicit timestamp, retention check, and provenance."""
+    return await import_turn(input)
+
+
+async def import_turn(
+    input: ConversationImportInput,
+    *,
+    saved_at: datetime | None = None,
+    mapped_writer: str | None = None,
+) -> ConversationAppendOutput:
+    """Only a verified instance transfer supplies a saved flag and a mapped owner.
+    Apply both on the first insert. A retry must respect a later unsave."""
     return await _append_turn(
         input,
         op="conversation.import",
         ts=input.ts,
         source_class="imported",
         once_per_identity=True,
+        saved_at=saved_at,
+        mapped_writer=mapped_writer,
     )
 
 

@@ -76,7 +76,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast,
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
-from server.auth.namespace_labels import LabelStateUnavailable
+from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
 from server.core import (
     audit_label,
     grant_cache,
@@ -88,6 +88,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     RUN_INCOMPLETE_NEXT_STEP,
@@ -638,6 +639,8 @@ async def _read_label(
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
     try:
         ev, facts, found = await _evidence(ctx, p, declared, items=per_item)
+    except LabelSetsPastBound:
+        raise  # the same write meets it again: no derivation is pending
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     if found.cited and not per_item:
@@ -2249,24 +2252,70 @@ async def _cited_items(org: str, rows: Sequence[Mapping[str, Any]]) -> tuple[Ite
     return tuple(sorted(found))
 
 
+async def _cited_rows(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
+    """The key, version and label columns of the live heads at `keys` in `namespace`'s
+    derived shadow, under any identity the request's scope reads and under any label
+    (`memory_repo.label_rows_by_keys`), read as private work: a hidden head there must add
+    to no count the writer is served. No rows for a reserved namespace, which has no
+    shadow. Raises what the read raises, past its bound of rows too."""
+    if naming.is_reserved_name(namespace):
+        return []
+    import server.memory.store as memory_repo
+
+    with private_work():
+        return await memory_repo.label_rows_by_keys(
+            org, naming.shadow_of(namespace), keys, scope=request_scope()
+        )
+
+
+def _heads(rows: Iterable[Mapping[str, Any]]) -> set[tuple[Any, ...]]:
+    """`rows` by key, version and label columns, as two reads of them compare."""
+    return {
+        (
+            r["memory_key"],
+            r["version"],
+            r["label_set_id"],
+            tuple(r["input_namespaces"]),
+            tuple(r["reach_removed"]),
+        )
+        for r in rows
+    }
+
+
 async def _items(
     org: str, kind: str, namespace: str, keys: list[str]
 ) -> Sequence[Mapping[str, Any]]:
     """The items at `keys` of one namespace as the writer reads them, by their namespace
-    and label columns; none when it may not read the namespace. Raises
-    `LabelStateUnavailable` when its reach on the namespace could not be verified or the
-    items could not be read: an item it may have read is never left out of the label."""
+    and label columns; none when it may not read the namespace. A memory is read under
+    the scope that checks the items of the label sets its heads carry in the namespace's
+    derived shadow alone, those its loaded copy lacks read by id
+    (`namespace_labels.citing`), as a document is (`document_reads.readable_heads`): the
+    key, version and label columns of the heads there are read each time, as private
+    work, and once more after the heads, so a head stored between the two reads refuses
+    the write rather than read as missing under a scope that did not check its set.
+    Raises `LabelStateUnavailable` when its reach on the namespace could not be verified,
+    when that scope could not be read whole, when the items could not be read, or when a
+    cited head changed so, and `LabelSetsPastBound` when cited sets whose entries the
+    writer holds are past a bound of that scope: an item it may have read is never left
+    out of the label."""
     if not await _reaches(org, namespace):
         return ()
     try:
         if kind == "memory":
             import server.memory.store as memory_repo
 
+            cited = await _cited_rows(org, namespace, keys)
             # The keys under any agent, user and session the request's own scope reads.
             identity = memory_repo.Identity(
                 org=org, namespace=namespace, agent="*", user_id="*", session_id="*"
             )
-            return await memory_repo.label_heads_by_keys(identity, keys, scope=request_scope())
+            async with namespace_labels.citing(org, namespace, cited):
+                heads = await memory_repo.label_heads_by_keys(identity, keys, scope=request_scope())
+            # A head stored there since may carry a set the scope did not check, or another
+            # head's set under removals of its own.
+            if not _heads(await _cited_rows(org, namespace, keys)) <= _heads(cited):
+                raise LabelStateUnavailable("A memory the write cites changed as it was read.")
+            return heads
         from server.knowledge.app import document_reads
 
         return await document_reads.readable_heads(org, namespace, keys)
