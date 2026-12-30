@@ -205,11 +205,10 @@ async def store_run(
     )
 
 
-# The audit subject of the preview or run this request made, from its whole answer,
-# which `run_audit_subject` prefers to the answer served: that may withhold the source's
-# counts from its caller, or answer a copy the caller does not read as a collision, and
-# the stored row holds them for the readers of the source, and what a copy decided for
-# the readers of its label (`_labelled_subject`). It lives for one request.
+# The audit subject of the preview or run this request made, which `run_audit_subject`
+# prefers to the answer served: that may withhold the source's counts from its caller,
+# and the stored row holds them for the readers of the source. Of the destination it
+# holds what the caller was answered (`Evaluated.told`). It lives for one request.
 _RUN_SUBJECT: ContextVar[dict[str, Any] | None] = ContextVar("copy_rule_run_subject", default=None)
 
 
@@ -531,12 +530,13 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
                     input.rule_id,
                     type(e).__name__,
                 )
-    # The audit row keeps the whole answer, and the caller is answered what it reads.
+    # The audit row keeps the source's counts and what the caller was told of the
+    # destination.
     if input.dry_run:
-        subject = _answer_subject(made.whole.model_dump(mode="json"))
-        _RUN_SUBJECT.set(_labelled_subject(subject, stored, made.labels))
+        subject = _answer_subject(made.told.model_dump(mode="json"))
+        _RUN_SUBJECT.set(_labelled_subject(subject, stored, made.told_labels))
     else:
-        _RUN_SUBJECT.set(_whole_subject(made.whole, stored, "manual", made.labels))
+        _RUN_SUBJECT.set(_run_subject(made.told, stored, "manual", made.told_labels))
     return made.served.model_copy(update={"rows": _listed_rows(made.served.rows, input.limit)})
 
 
@@ -575,11 +575,11 @@ async def _run_on_request(
         raise PreconditionFailedError(
             f"copy rule {input.rule_id!r} is not due before {due}", next_due=due
         )
-    if run.output is None or run.served is None or run.rule is None:
+    if run.output is None or run.served is None or run.told is None or run.rule is None:
         raise _run_busy()
     whole = run.output
     # The rule read under the claim: the one that ran, whatever `stored` held.
-    _RUN_SUBJECT.set(_whole_subject(whole, run.rule, "request", run.labels))
+    _RUN_SUBJECT.set(_run_subject(run.told, run.rule, "request", run.told_labels))
     # The run is made and recorded: this check decides what the answer shows, not
     # whether it is given, and one that cannot be made withholds.
     source = whole.from_namespace
@@ -676,23 +676,29 @@ async def evaluated(
     outcomes = [m.outcome for m in made]
     shown: list[Outcome] = []
     counted: list[Mapping[str, Any]] = []
+    read: list[Mapping[str, Any]] = []
     for (outcome, decider), first in zip(made, judged.deciding, strict=True):
         # The caller is told nothing of the copy that answered for the candidate when it
         # does not read it, nor of one a write found in its place, written since the
         # evaluation, which it is not known to read.
-        unread = first is not None and not first["served"]
-        since = decider is not None and not _same_row(decider, first)
-        shown.append(_as_served(outcome, hidden=unread or since, by_copy=decider is not None))
-        # The audit row counts the state of each copy that decided an outcome, a collision
-        # aside, which tells nothing of a copy: it carries the label of each labelled one,
-        # and of each stopped copy it counts (`_labelled_subject`).
+        hidden = (first is not None and not first["served"]) or (
+            decider is not None and not _same_row(decider, first)
+        )
+        shown.append(_as_served(outcome, hidden=hidden, by_copy=decider is not None))
+        # An answer counts the state of each copy that decided an outcome, a collision
+        # aside, which tells nothing of a copy: its audit row carries the label of each
+        # labelled one, and of each stopped copy it counts (`_labelled_subject`).
         if decider is not None and outcome.reason != "collision":
             counted.append(decider)
-    labels = audit_label.subject_field(*counted, *judged.stopped_labels)[audit_label.FIELD]
+            if not hidden:
+                read.append(decider)
+    field = audit_label.FIELD
     return Evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
         served=_answer(stored, judged, shown, dry_run=dry_run, pending=judged.pending),
-        labels=labels,
+        told=_answer(stored, judged, shown, dry_run=dry_run, pending=judged.shared),
+        labels=audit_label.subject_field(*counted, *judged.stopped_labels)[field],
+        told_labels=audit_label.subject_field(*read, *judged.stopped_labels)[field],
         replaced=sum(
             1
             for outcome in outcomes
@@ -719,18 +725,25 @@ def _same_row(row: Mapping[str, Any], other: Mapping[str, Any] | None) -> bool:
 
 
 class Evaluated(NamedTuple):
-    """The answer of one evaluation, every row listed, twice: `whole`, which the audit row
-    and the run record keep, its `pending` the undecided proposals every reader of the
-    destination reads, and `served`, what its caller is answered: the counts and rows of
-    the copies it reads (`_as_served`), its `pending` the undecided proposals it reads.
-    `labels` holds the label entry of each labelled copy whose state `whole` counts, a copy
-    that decided an outcome other than a collision or a stopped copy, which the audit row
-    carries (`_labelled_subject`), and `replaced` counts the proposals written over an
-    undecided one `whole.pending` counts."""
+    """The answer of one evaluation, every row listed, three times. `whole`, which the run
+    record and a scheduled run's audit row keep, counts what each copy decided, its
+    `pending` the undecided proposals every reader of the destination reads. `served` is
+    what its caller is answered: the counts and rows of the copies it reads
+    (`_as_served`), its `pending` the undecided proposals it reads. `told`, which the audit
+    row of a call with a caller keeps, is `served` with the `pending` of `whole`: the row
+    names no copy the caller does not read, so its own `audit.list` serves it whatever such
+    a copy decided, and counts no labelled proposal it carries no label of.
+
+    `labels` and `told_labels` hold the label entry of each labelled copy whose state
+    `whole` and `told` count, a copy that decided an outcome other than a collision or a
+    stopped copy, which the audit row carries (`_labelled_subject`). `replaced` counts the
+    proposals written over an undecided one `whole.pending` counts."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput
+    told: MemoryCopyRuleRunOutput
     labels: list[dict[str, Any]]
+    told_labels: list[dict[str, Any]]
     replaced: int
 
 
@@ -1102,18 +1115,19 @@ def _answer_subject(response: Mapping[str, Any]) -> dict[str, Any]:
     return {**{name: response[name] for name in _SUBJECT_FIELDS}, "applied_rows": applied}
 
 
-def _whole_subject(
-    whole: MemoryCopyRuleRunOutput,
+def _run_subject(
+    answer: MemoryCopyRuleRunOutput,
     stored: Mapping[str, Any],
     trigger: str,
     labels: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """The audit subject of a run that was made, from its whole answer: the subject of
-    `run_audit_subject`, and what started the run (`manual`, `request` or `schedule`),
+    """The audit subject of a run that was made, from `answer`, its whole answer for a
+    scheduled run and what its caller was told for any other (`Evaluated`): the subject
+    of `run_audit_subject`, and what started the run (`manual`, `request` or `schedule`),
     the trace its proposals carry and the owner on whose authority it ran, with `labels`
     (`_labelled_subject`)."""
     subject = {
-        **_answer_subject(whole.model_dump(mode="json")),
+        **_answer_subject(answer.model_dump(mode="json")),
         "trigger": trigger,
         "executed_as": copy_rule_trace(str(stored["rule_id"]), int(stored["revision"])),
         "authorized_by": str(stored["owner"]),
@@ -1125,13 +1139,13 @@ def _labelled_subject(
     subject: dict[str, Any], stored: Mapping[str, Any], labels: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
     """`subject`, the audit subject of a call of the rule `stored`, carrying `labels`, the
-    label entries of the labelled copies whose state it counts (`Evaluated.labels`),
-    beside those the request noted of the rows the subject names
+    label entries of the labelled copies whose state it counts (`Evaluated.labels`,
+    `Evaluated.told_labels`), beside those the request noted of the rows the subject names
     (`audit_label.noted_labels`): the row counts what each such copy decided, so it is
     served only to a reader whose label scope admits every one (`audit_label.served`), as
-    any audit row of a labelled row is, whoever made the call and whatever it was
-    answered. With no such copy the subject is as given, and the row takes the labels the
-    request noted (`audit_label.stored_subject`)."""
+    any audit row of a labelled row is. A call with a caller counts only copies the caller
+    reads, so its caller is served its row. With no such copy the subject is as given, and
+    the row takes the labels the request noted (`audit_label.stored_subject`)."""
     if not labels:
         return subject
     field = [dict(label) for label in labels]
@@ -1149,14 +1163,16 @@ def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -
     id and the content hash copied, and holds no memory text: `loom.audit_log` outlives
     the memories.
 
-    The row of a preview or a run holds the source's counts and what each copy decided,
-    whoever asked for it: the subject the handler kept for this request, not the answer,
-    which may withhold the source's counts from its caller or answer as a collision what
-    a copy it does not read decided. The label of each labelled copy it counts rides the
-    row (`_labelled_subject`), so `audit.list` serves it only to a reader whose label scope
-    admits every one. Its count of copies that stopped matching is the
-    caller's, as the answer's is. With none kept the subject is built from the answer,
-    and from an answer that withheld them it holds the fields every reader of the
+    The row of a preview or a run holds the source's counts, whoever asked for it: the
+    subject the handler kept for this request, not the answer, which may withhold them
+    from its caller. Of the destination it holds what the caller was told
+    (`Evaluated.told`): an outcome a copy the caller does not read decided is a collision
+    with no id, as in the answer, so the row names no such copy and its caller's
+    `audit.list` serves it whatever such a copy decided. The label of each labelled copy
+    it counts rides the row (`_labelled_subject`), so `audit.list` serves it only to a
+    reader whose label scope admits every one. Its count of copies that stopped matching
+    is the caller's, as the answer's is. With none kept the subject is built from the
+    answer, and from an answer that withheld them it holds the fields every reader of the
     destination reads."""
     kept = _RUN_SUBJECT.get()
     if kept is not None:

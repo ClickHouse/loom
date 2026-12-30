@@ -387,11 +387,12 @@ async def test_a_copy_the_caller_does_not_read_answers_as_a_collision(
     preview: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The destination's shadow holds copies of label set 8, which the caller does not
-    read, and one of set 7, which it reads. Each copy still decides its candidate, and the
-    audit row keeps what it decided; the caller is answered a collision with no id for an
-    outcome a hidden copy decided, a write over a hidden copy names no id, and no reason
-    or count says what the hidden copy is. Fails when the answer names a hidden copy's id
-    or state, in a row, a reason or a count."""
+    read, and one of set 7, which it reads. Each copy still decides its candidate; the
+    caller is answered a collision with no id for an outcome a hidden copy decided, a write
+    over a hidden copy names no id, and no reason or count says what the hidden copy is.
+    The audit row keeps that answer and carries the label of set 7 alone. Fails when the
+    answer or the audit row names a hidden copy's id or state, in a row, a reason, a count
+    or a label."""
     from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
 
     hidden = {
@@ -432,22 +433,23 @@ async def test_a_copy_the_caller_does_not_read_answers_as_a_collision(
     text = out.model_dump_json()
     for key in hidden:
         assert str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}")) not in text
-    # The audit row keeps what each copy decided.
+    # The audit row keeps the answer, with the label of the copy it counts that the caller
+    # reads, so `audit.list` serves it to the caller and to that copy's other readers.
     subject = op.audit_subject(
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
         out.model_dump(mode="json"),
     )
-    kept = ("would_apply", "noop", "refused", "already_copied", "reasons")
+    kept = ("matched", "would_apply", "noop", "refused", "already_copied", "reasons")
     assert {name: subject[name] for name in kept} == {
+        "matched": 7,
         "would_apply": 1,
-        "noop": 3,
-        "refused": 2,
-        "already_copied": 1,
-        "reasons": {"pending": 2, "rejected": 1, "removed": 1, "diverged": 1},
+        "noop": 1,
+        "refused": 5,
+        "already_copied": 0,
+        "reasons": {"collision": 5, "pending": 1},
     }
-    # And the label of each copy it counts, so `audit.list` serves it to their readers alone.
     shadow = {"namespace": naming.shadow_of(TEAM), "input_namespaces": [], "reach_removed": []}
-    assert subject[audit_label.FIELD] == [{**shadow, "label_set_id": n} for n in (8, 7)]
+    assert subject[audit_label.FIELD] == [{**shadow, "label_set_id": 7}]
 
 
 @needs_clickhouse

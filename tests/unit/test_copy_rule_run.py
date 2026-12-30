@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core import audit_label
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -987,8 +988,8 @@ async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrot
     rule has room for two more proposals: the run writes the first, on its copy, and the
     answer names that copy; the second's write finds the copy changed and writes nothing,
     which answers as a collision; the third is deferred and names no id. The audit row
-    keeps the whole answer. Fails when a row names a hidden copy or its state, or the
-    proposal written loses its id."""
+    keeps the answer. Fails when a row or the audit row names a hidden copy or its state,
+    or the proposal written loses its id."""
     writes.read = [_memory(key, content_sha256=H2) for key in ("a", "b", "c")]
     writes.held = [_hidden_copy(key) for key in ("a", "b", "c")]
     writes.copies.update(undecided=MAX_PENDING - 2)
@@ -1017,8 +1018,9 @@ async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrot
     assert subject["applied_rows"] == [
         {"memory_key": "a", "target_memory_id": "hidden-a", "content_sha256": H2}
     ]
-    # The audit row keeps what the write judged again, which the answer hides.
-    assert (subject["refused"], subject["reasons"]) == (0, {"diverged": 1, "deferred": 1})
+    # The audit row keeps what the caller was told, not what the write judged again.
+    assert (subject["refused"], subject["reasons"]) == (1, {"collision": 1, "deferred": 1})
+    assert audit_label.FIELD not in subject
 
 
 async def test_beside_a_hidden_copy_only_what_the_copy_decides_answers_as_a_collision(
@@ -1028,10 +1030,10 @@ async def test_beside_a_hidden_copy_only_what_the_copy_decides_answers_as_a_coll
     `a` finds its source changed, `b`'s copy cannot be stored under its label and `c` is
     blacklisted: each would be refused the same with no copy at the key, and keeps its
     reason with no id. `d`'s copy holds the text by now and `e`'s is locked: the copy
-    decided those, which answer as a collision. The audit row keeps every reason. Fails
-    when a refusal of the source, the caller's labels or the destination answers as a
-    collision, when an outcome a hidden copy decided keeps its reason, or when a row names
-    a hidden copy."""
+    decided those, which answer as a collision. The audit row keeps the answer and carries
+    no copy's label. Fails when a refusal of the source, the caller's labels or the
+    destination answers as a collision, when an outcome a hidden copy decided keeps its
+    reason, or when a row or the audit row names a hidden copy."""
     keys = ("a", "b", "c", "d", "e", "f")
     writes.read = [_memory(key, content_sha256=H2) for key in keys]
     # Each copy is of a label set of its own; `f`'s key holds another identity's row too.
@@ -1070,33 +1072,22 @@ async def test_beside_a_hidden_copy_only_what_the_copy_decides_answers_as_a_coll
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False),
         out.model_dump(mode="json"),
     )
-    assert subject["reasons"] == {
-        "changed": 1,
-        "label_too_wide": 1,
-        "blacklisted": 1,
-        "diverged": 1,
-        "held": 1,
-        "collision": 1,
-    }
-    # It carries the labels of the copies whose state it counts, `d`'s and `e`'s, and of
-    # none whose outcome tells nothing of them.
-    assert subject["row_labels"] == [
-        {**SET_8, "label_set_id": n, "reach_removed": []} for n in (4, 5)
-    ]
+    assert (subject["reasons"], audit_label.FIELD in subject) == (out.reasons, False)
 
 
-async def test_a_runs_audit_row_beside_a_hidden_copy_is_served_to_the_readers_of_its_set(
+async def test_a_callers_audit_row_is_the_same_whatever_a_copy_it_does_not_read_decided(
     writes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The run writes `a`, and `b`'s undecided copy, of label set 8, which the caller does
-    not read, decides `b`: the answer says `collision`, and the audit row, which counts
-    the copy as `pending`, carries the copy's label. `audit.list` leaves rows out as
-    `audit_pages.served` does: it serves that row to a reader of set 8 and not to one of
-    set 7 alone, nor to a request with no caller. A copy of set 7 the caller reads rides
-    the row of its run the same way, for the destination's other readers. A run beside no
-    labelled copy carries no label and is served to every reader. Fails when the row of a
-    run is served to a reader whose label scope leaves out the set of a copy it counts."""
-    from server.core import audit_label, label_scope
+    """The caller reads label set 7. The run writes `a`, and `b`'s undecided copy, of set
+    8, decides `b`; in a second destination `b`'s key holds another identity's row. Both
+    answers say `collision`, and the two audit rows are the same: neither names the copy
+    or carries its label, and `audit.list`, which leaves rows out as `audit_pages.served`
+    does, serves each to its caller. A copy of set 7 the caller reads rides the row with
+    its label, for the destination's other readers. A run beside no labelled copy carries
+    no label and is served to every reader. Fails when a caller's row differs for a copy
+    it does not read, is withheld from its caller, or leaves out the label of a copy it
+    reads."""
+    from server.core import label_scope
     from server.insights.app import audit_pages
     from server.insights.store.audit import AuditRow
 
@@ -1125,17 +1116,16 @@ async def test_a_runs_audit_row_beside_a_hidden_copy_is_served_to_the_readers_of
     writes.read = [_memory("a"), _memory("b")]
     writes.held = [_hidden_copy("b", status="proposed", tombstoned_at=None, content_sha256=H1)]
     beside = await logged()
+    writes.held = [_held_copy("b", agent="planner", tombstoned_at=None)]
+    other = await logged()
     stored = json.loads(beside.subject)
-    assert (stored["reasons"], stored[audit_label.FIELD]) == (
-        {"pending": 1},
-        [{**SET_8, "reach_removed": []}],
+    assert (stored["reasons"], stored["applied"], audit_label.FIELD in stored) == (
+        {"collision": 1},
+        1,
+        False,
     )
-    assert [await served(beside, *sets) for sets in ((8,), (7, 8), (7,), ())] == [
-        True,
-        True,
-        False,
-        False,
-    ]
+    assert beside.subject == other.subject
+    assert [await served(beside, *sets) for sets in ((7,), (8,), ())] == [True, True, True]
     writes.read = [_memory("b")]
     writes.held = [
         _held_copy(
@@ -1180,9 +1170,9 @@ async def test_a_copy_written_beside_a_run_is_not_named_to_its_caller(
     """The destination held no copy of `a` when the run evaluated it, and one of label set
     8 was written before the run's write, which judges the key again and finds it
     undecided, or finds it locked. The caller is not known to read that copy: the answer
-    is a collision with no id, and the audit row counts what the copy decided and carries
-    its label. Fails when the answer names a copy the evaluation did not read or tells its
-    state, or the row counts it without its label."""
+    and the audit row say `collision` with no id, and the row carries no label of it.
+    Fails when the answer or the row names a copy the evaluation did not read or tells its
+    state."""
     writes.read = [_memory("a")]
 
     since = _hidden_copy("a", memory_id="copy-written-since", status="proposed", tombstoned_at=None)
@@ -1201,11 +1191,7 @@ async def test_a_copy_written_beside_a_run_is_not_named_to_its_caller(
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False),
         out.model_dump(mode="json"),
     )
-    # The row counts that copy and carries its label.
-    assert (subject["reasons"], subject["row_labels"]) == (
-        {reason: 1},
-        [{**SET_8, "reach_removed": []}],
-    )
+    assert (subject["reasons"], audit_label.FIELD in subject) == ({"collision": 1}, False)
 
 
 async def test_a_proposal_written_over_one_every_reader_reads_is_recorded_once(

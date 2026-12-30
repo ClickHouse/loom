@@ -17,7 +17,8 @@ is not allowed is recorded and proposes nothing. Each run that was made leaves o
 `loom.memory_copy_rule_runs`, written under the rule's run claim when the run ends.
 
 The transport writes a requested run's `memory.copy_rule.run` audit row when the
-request ends. No request ends a scheduled run, so `run_unattended` writes that row.
+request ends, with what the request was told of the destination. No request ends a
+scheduled run, so `run_unattended` writes that row, with the whole answer.
 """
 
 from __future__ import annotations
@@ -71,8 +72,10 @@ class UnattendedRun(NamedTuple):
     # `output` as the request that started the run is answered of the destination
     # (`copy_rules.Evaluated.served`).
     served: MemoryCopyRuleRunOutput | None = None
-    # The labels its audit row carries (`copy_rules.Evaluated.labels`).
-    labels: tuple[dict[str, Any], ...] = ()
+    # What the request's audit row keeps of it, and the labels that row carries
+    # (`copy_rules.Evaluated.told`, `copy_rules.Evaluated.told_labels`).
+    told: MemoryCopyRuleRunOutput | None = None
+    told_labels: tuple[dict[str, Any], ...] = ()
 
 
 async def run_unattended(
@@ -91,7 +94,8 @@ async def run_unattended(
     next caller finds the rule not due. A row that cannot be stored raises: the earlier
     row stays, the rule is due again, and the next run finds this run's proposals in
     the destination and writes none of them twice. A scheduled run then writes its
-    `RUN_EVENT` audit row under `requester`, with the subject a requested run stores."""
+    `RUN_EVENT` audit row under `requester`, from the whole answer: no caller was told
+    of it."""
     from server.observability import audit
 
     if trigger not in UNATTENDED_TRIGGERS:
@@ -142,11 +146,17 @@ async def run_unattended(
             org=org,
             namespace=namespace,
             actor=requester,
-            subject=copy_rules._whole_subject(answer, stored, trigger, made.labels),
+            subject=copy_rules._run_subject(answer, stored, trigger, made.labels),
         )
-    served = made.served.model_copy(update=stated)
     return UnattendedRun(
-        "recorded", answer, outcome, reason, rule=stored, served=served, labels=tuple(made.labels)
+        "recorded",
+        answer,
+        outcome,
+        reason,
+        rule=stored,
+        served=made.served.model_copy(update=stated),
+        told=made.told.model_copy(update=stated),
+        told_labels=tuple(made.told_labels),
     )
 
 
@@ -206,7 +216,7 @@ async def _made(
 
 def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> copy_rules.Evaluated:
     """The answer of a run that read no memory, or whose evaluation did not end: zeros
-    and no rows, the same whole and served."""
+    and no rows, the same whole, served and told."""
     answer = MemoryCopyRuleRunOutput(
         rule_id=str(stored["rule_id"]),
         revision=int(stored["revision"]),
@@ -220,4 +230,6 @@ def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> copy_rules.E
         truncated=truncated,
         dry_run=False,
     )
-    return copy_rules.Evaluated(whole=answer, served=answer, labels=[], replaced=0)
+    return copy_rules.Evaluated(
+        whole=answer, served=answer, told=answer, labels=[], told_labels=[], replaced=0
+    )

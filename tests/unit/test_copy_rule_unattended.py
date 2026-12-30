@@ -665,9 +665,7 @@ async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does
     assert (event, stored_before) == ("memory.copy_rule.run", 2)
     subject = named.pop("subject")
     assert named == {"org": ORG, "namespace": TEAM, "actor": "process:copy-rule-runs"}
-    assert subject == copy_rules._whole_subject(
-        done.output, world.rules["runbooks"], "schedule", []
-    )
+    assert subject == copy_rules._run_subject(done.output, world.rules["runbooks"], "schedule", [])
     assert {name: subject[name] for name in ("trigger", "executed_as", "authorized_by")} == {
         "trigger": "schedule",
         "executed_as": "copy_rule:runbooks@3",
