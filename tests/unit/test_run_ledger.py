@@ -657,9 +657,9 @@ def test_a_client_close_whose_wait_for_postgres_fails_stores_and_counts_no_recal
     assert answers[3][:2] == (0, closed)
 
 
-@pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
+@pytest.mark.parametrize("paged", [False, True], ids=["one-hidden", "a-page-of-hidden"])
 def test_run_reads_cut_the_traced_keys_after_they_leave_out_hidden_ones(
-    env, monkeypatch, hidden
+    env, monkeypatch, paged
 ) -> None:
     """Fails when the run's trace keys are cut, to `DERIVED_LIMIT` or to a read bound,
     before the hidden ones are left out: hidden keys that sort first take the places of
@@ -670,6 +670,9 @@ def test_run_reads_cut_the_traced_keys_after_they_leave_out_hidden_ones(
     from server.settings import settings
 
     fake, _, h = env
+    # A page of hidden keys but 400: the first page serves 400 keys, short of the cut of
+    # 500, so the next page is read.
+    hidden = key_holders.TRACE_KEYS_PAGE - 400 if paged else 1
     secret = [f"a{i:05d}" for i in range(hidden)]
     shown = [f"b{i:04d}" for i in range(600)]
     _labels_hide(monkeypatch, set(secret))
