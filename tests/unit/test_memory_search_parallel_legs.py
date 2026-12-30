@@ -262,6 +262,7 @@ async def test_a_path_only_reads_the_namespaces_the_vector_search_reaches(
         return {k: {"version": 1, "status": "active", "tags": []} for k in keys}
 
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
 
     async def mine(org: str, subject: str | None = None) -> list[str]:
         return ["priv", "pub"]
