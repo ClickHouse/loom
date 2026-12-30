@@ -254,6 +254,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_shared:delete_off_heads": "shared.reconcile",
     "server.memory.store.pg_working_memory:_drop_other": "working_memory.write",
     "server.memory.store.pg_working_memory:write": "working_memory.delete",
+    "server.memory.store.apart_turns:restore_turn_links": "rollback.links_back",
     "server.memory.store.apart_turns:scrubs": "erasure.request",
     "server.memory.store.redaction:delete_ask_precedents_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_by_key": "memory.redact",

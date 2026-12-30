@@ -26,6 +26,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import timedelta
 from typing import Any, NamedTuple
 
+from server.core import governance_journal
 from server.core.ch import decision_reads, mutate_org, sequential_reads
 from server.core.ch_params import chunks as slices
 from server.core.ch_params import chunks_multi, pair_widths
@@ -234,13 +235,14 @@ async def restore_turn_links(
     """Make live again each link `retire_turn_links` retired whose tombstone is still
     stored, `retired` being the tombstones it returned: a rollback batch whose write landed
     nothing leaves its memories' heads as they were, which served those links. A link an
-    erasure deleted since is not written again, where no census would find it. The
-    readers that take a link's newest tombstone would serve nothing above it, and the deep
-    pass takes the newest version (`_LIVE_LINKS_OF`), so each link is written live a second
-    above its tombstone, which a merge keeps, then exactly those tombstones are deleted, a
-    lightweight delete the request does not wait for: a link another write retired since
-    stays retired. One read of the tombstones, with sequential consistency and the decision
-    settings, a waited insert and the delete, a slice of the tombstones at a time."""
+    erasure deleted since is not written again, where no census would find it. The readers
+    that take a link's newest tombstone would serve nothing above it, and the deep pass
+    takes the newest version (`_LIVE_LINKS_OF`), so each link is written live a second above
+    its tombstone, which a merge keeps, then exactly those tombstones are deleted, a
+    lightweight delete the request does not wait for, on the governance journal's
+    `rollback.links_back` replace path: a link another write retired since stays retired.
+    One read of the tombstones, with sequential consistency and the decision settings, a
+    waited insert and the delete, a slice of the tombstones at a time."""
     tombs = [
         (
             str(r["memory_key"]),
@@ -268,8 +270,10 @@ async def restore_turn_links(
         {**r, "created_at": t[3] + timedelta(seconds=1), "tombstoned_at": None} for r, t in back
     ]
     await client.insert("loom.memory_belief_sources", live, settings=batched_insert_settings())
-    for part in slices([t for _, t in back]):
-        await mutate_org([org], _UNRETIRE, params | {"tombs": part}, client=client)
+    # A replace: each deleted tombstone is superseded by the live version just written.
+    with governance_journal.not_journalled("rollback.links_back"):
+        for part in slices([t for _, t in back]):
+            await mutate_org([org], _UNRETIRE, params | {"tombs": part}, client=client)
 
 
 def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:

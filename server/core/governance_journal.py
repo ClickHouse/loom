@@ -508,6 +508,15 @@ _PATHS: dict[str, PathRule] = {
         "op",
         reason="the summary serves in the members' place; a restore leaves the members live",
     ),
+    "rollback.links_back": PathRule(
+        "replace",
+        frozenset({"loom.memory_belief_sources"}),
+        "op",
+        reason=(
+            "deletes the link tombstones a rollback batch wrote once its write landed "
+            "nothing, each superseded by the live version written a second above it"
+        ),
+    ),
     "knowledge.reingest": PathRule(
         "replace",
         _DOCUMENT_REMOVAL

@@ -103,7 +103,7 @@ async def earliest_version(
         for name in names(namespace):
             found.append(
                 await store.earliest_version_in_namespace(
-                    org, name, retention_days=windows.get(name), now_s=int(now.timestamp()), ch=ch
+                    org, name, retention_days=windows[name], now_s=int(now.timestamp()), ch=ch
                 )
             )
     return min((v for v in found if v), default=0)
