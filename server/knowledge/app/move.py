@@ -378,8 +378,8 @@ async def _move(
         arrived = await _arrived_s(doc)
         there = await documents_repo.get_one(org, dst, uri, include_superseded=True)
         # A copy is written over a deleted document, none, or a copy an earlier move left
-        # incomplete (a cut-off row insert can land after its take-back, with no chunks
-        # and no tables).
+        # incomplete (a row insert that landed after a take-back that did not wait for it,
+        # with no chunks and no tables).
         copying = True
         if _live(there):
             state = await _earlier_copy(doc, there)
@@ -530,7 +530,17 @@ async def _claimed(
     if copying and await _erasing(doc, arrived, dst, started):
         return "erased"
     copy = (
-        await _copy(doc, dst, there, originals, admission, turn_map=moved_map, label=label)
+        await _copy(
+            doc,
+            dst,
+            there,
+            originals,
+            admission,
+            arrived=arrived,
+            started=started,
+            turn_map=moved_map,
+            label=label,
+        )
         if copying
         else None
     )
@@ -714,6 +724,8 @@ async def _copy(
     originals: dict[str, Any],
     admission: DocumentAdmission,
     *,
+    arrived: int,
+    started: int,
     turn_map: TurnMap | None = None,
     label: Mapping[str, Any] | None = None,
 ) -> _Copy:
@@ -723,7 +735,8 @@ async def _copy(
     copy's key. `label` replaces the label columns of the row and its chunks. Anything
     that does not land whole is taken back before the error answers, but a copy whose
     row's insert failed is kept when its row is in, or may be (`writes.cleanup_unlanded`
-    settles one that may have landed)."""
+    settles one that may have landed), unless an erasure may reach the document
+    (`_unless_erasing`, with `arrived` and `started` as `_erasing` takes them)."""
     # not served: a move copies rows; it serves no text
     if _live(there) and await _serves(there) > await _serves(doc):
         raise _ServesMore
@@ -747,7 +760,7 @@ async def _copy(
         **(label or {}),
     )
     copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models, row, there)
-    sent = writes._RowSent()  # what the copy's row insert sent
+    sent = writes.RowSent()  # what the copy's row insert sent
     stored = False  # the copy's row is in
     try:
         landed = await chunk_writes.copy_revision(
@@ -802,18 +815,43 @@ async def _copy(
         # An erasure that held it back resets the index there (`_move`).
         if stored:
             await _take_back_held(copy)
-        else:  # its row's insert unanswered: a row that is in, or may be, keeps the copy
-            await writes.cleanup_unlanded(
+        else:  # its row not known in: one that is in, or may be, keeps the copy
+            kept = await writes.cleanup_unlanded(
                 doc.org,
                 dst,
                 [(doc.source_uri, version)],
                 e,
                 sent,
-                lambda _: _remove_copy(copy),
+                lambda _gone, _refusal: _remove_copy(copy),
                 name=f"knowledge.move take-back {doc.source_uri}",
             )
+            if kept:
+                await to_its_end(
+                    _unless_erasing(copy, arrived, started),
+                    name=f"knowledge.move kept copy {doc.source_uri}",
+                )
         raise
     return copy
+
+
+async def _unless_erasing(copy: _Copy, arrived: int, started: int) -> None:
+    """A copy its failed row insert kept (its row in, or may be), read against the erasure
+    ledger as before the source's delete (`_erasing`), since an erasure registered after
+    the read before the copy may have passed it: one an erasure may reach in either place
+    is taken back, and the index where it went reset. One whose read fails is taken back,
+    the index reset only for waiting erasures that could not be read, and that error is
+    raised."""
+    doc, dst = copy.doc, copy.dst
+    try:
+        erased = await _erasing(doc, arrived, dst, started)
+    except BaseException as e:  # a copy an erasure may have to reach goes
+        await _remove_copy(copy)
+        if isinstance(e, HoldsUnreadableError):
+            await chunk_writes.reset_after_erasure(doc.org, dst)
+        raise
+    if erased:
+        await _remove_copy(copy)
+        await chunk_writes.reset_after_erasure(doc.org, dst)
 
 
 async def _copy_held(doc: DocumentRow, dst: str, revision: int) -> screening.HeldWrite:

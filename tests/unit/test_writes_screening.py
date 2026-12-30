@@ -630,7 +630,7 @@ def _storing(
                 None,
                 None,
                 built_from="",
-                row=writes._RowSent(),
+                row=writes.RowSent(),
                 held=held,
             )
             return

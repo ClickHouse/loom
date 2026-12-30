@@ -1731,14 +1731,20 @@ row's insert ended in an error is settled first, as a text write's row is
 landed, or one read absent once the insert's unanswered sends can no longer run, is taken
 back; one the read finds stays whole where it goes, the source live too, and a retry only
 deletes the source; one whose verdict cannot come within the claims keeps what the move
-wrote. The take-back runs to its end before the claims are given up, however often the
+wrote. A copy kept so, or one whose row is in with its older chunks unretired, or committed
+with its answer lost under the Postgres authority, never reaches the ledger read before the
+delete: the ledger is read for it then, as there, and one an erasure may reach is taken
+back and the index where it went reset. So is one whose read fails, the index reset only
+for waiting erasures that could not be read. The call answers the insert's error, or that
+read's. The take-back runs to its end before the claims are given up, however often the
 request is cancelled meanwhile (the cancel is raised once it is done). Its first statement
 retires the copy's chunks under every embedding model at once; a take-back starts by its
-claims' cut-off, by the settle's verdict (due 1 s after the cut-off), or right after a
-delete begun before it that the Postgres authority refuses, whose commit answers within
-`pg_commit_lock_timeout_ms` and `pg_statement_timeout_ms` (2 s and 5 s by default). With
-the statement's own bound (15% of the TTL, 9 s), that retirement ends by about 40 s, inside
-the claim's 60 s TTL. The rest can outlast it, but a later move that then
+claims' cut-off, after a settle by the latest a send under the claims can start (10 s after
+the cut-off), or right after a delete begun before it that the Postgres authority refuses,
+whose commit answers within `pg_commit_lock_timeout_ms` and `pg_statement_timeout_ms` (2 s
+and 5 s by default). With the statement's own bound (15% of the TTL, 9 s), that retirement
+ends by about 43 s, inside the claim's 60 s TTL. The rest can outlast it, but a later move
+that then
 takes the claims reads the copy short: under the claims it checks again that an earlier
 move's copy is whole, answers `busy` when it is not, and on a later call writes the copy
 again; the other sources of the call still move. After the retirement the take-back drops

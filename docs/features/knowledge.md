@@ -12507,9 +12507,9 @@ op is idempotent, so sending it again is safe. A write whose claim cannot be rea
 answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
 
 A text write whose store fails retires the chunks it inserted and takes back the held
-rows it put in when its document row is known not to have landed. Every write that puts
-rows in before its document row cleans up the same way (`writes.cleanup_unlanded`): a
-`knowledge.update_metadata` edit retires the chunks it re-flagged for `hidden_visible`
+rows it put in when its document row is known not to have landed. These writes, which put
+rows in before their document row too, clean up the same way (`writes.cleanup_unlanded`):
+a `knowledge.update_metadata` edit retires the chunks it re-flagged for `hidden_visible`
 and forgets the tables of an ingested document it carried to its new version, a
 declassification that keeps a label retires the chunks it relabelled, a source card's
 retag retires the chunks it copied with the new tags, and `knowledge.move` takes back
@@ -12552,12 +12552,13 @@ server, a commit whose answer was lost under the Postgres authority, a row still
 publish, or a row in whose older chunks were not retired. An edit whose row the read
 finds serves its re-flagged, relabelled or retagged chunks and its tables, and a move's
 copy found where it goes stays there whole, with the source live too, as after a move cut
-off at its delete. A row that may not have landed keeps it too when the settle cannot
-read, or cannot have its verdict within the claim: search can then serve its chunks until
-the source is written again. So can a row whose insert was answered with code 319 and
-whose part the read found, when ClickHouse later removes that part
-because Keeper never recorded it: the chunks are kept for a document that is gone.
-Sending the write again stores a new version and retires the older chunks.
+off at its delete, unless the erasure ledger, read again, says an erasure may reach the
+document: that copy is taken back. A row that may not have landed keeps what its write
+put in too when the settle cannot read, or cannot have its verdict within the claim:
+search can then serve its chunks until the source is written again. So can a row whose
+insert was answered with code 319 and whose part the read found, when ClickHouse later
+removes that part because Keeper never recorded it: the chunks are kept for a document
+that is gone. Sending the write again stores a new version and retires the older chunks.
 
 Every answer says what the call did:
 
