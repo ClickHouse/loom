@@ -788,6 +788,32 @@ carries no removal entry the row does not (`record_kinds.assesses`), so every re
 row can read the experiment its status names, and the write answers only the status of
 rows its caller may read.
 
+The owner's proposal rules decide for the namespace too: `proposals.apply_policy` reads the
+pending rows of the graded keys and their groups with no label condition, so what a grader
+may read changes no rejection or publication. `run.grade` takes any writer, so the rules
+run apart from the grading request (`run._policy_apart`), and nothing of their work tells
+the grader of a row it is not served:
+
+- The grader's label scope of the namespace, which narrows the answer, is read once before
+  the rules, for every grade whose runs used a memory, as the request's own work, and the
+  request's memo of it answers the rules' own read (`whole_rows` names the namespace by
+  it). The rules run as private work: their statements count in no part of
+  `Server-Timing` or of the request's ledger row, so a grade reads the same whether or not
+  a hidden proposal waits at the key.
+- The rows they decide are noted for no audit or ledger row of the request
+  (`audit_label.unnoted`). Each decision's own audit row carries its row's label
+  (`audit_label.subject_field`), so a reader the label hides is not served it.
+- Their `degraded` notes, such as a policy that could not be read or peers an accept could
+  not flag, and a failure that stops them, are logged once the private work ends and kept
+  off the answer. The next grade applies the rules again.
+
+`proposals_decided` names only the decisions whose row the grader's scope admits (`admits`
+on each decided row), with no key or count of the others, and notes each labelled row it
+names, as a read that serves the row notes it. A scope that cannot be read names no
+decision, and one that rests on a grant check that could not be verified leaves out the
+rows it hides; either marks the request unverified whether or not the rules decided
+anything, as does a check the rules could not verify, even when they then fail.
+
 A memory search computes the scope of each namespace it reads once
 (`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one
 scope: `search_sql.names_sql` where the leg resolves versions, `search_sql.names_key_sql`
@@ -2136,8 +2162,11 @@ a read presented it under. A receipt that names its rows sets the entries itself
 `memory.set`'s, `memory.set.verdict`'s (the row and each peer it names), the
 `knowledge.upsert` row, `memory.bulk_set`'s, a revision's (`memory.update`,
 `memory.update_by_id`, and the `memory.revision` row of a Postgres commit),
-`memory.unsupersede`'s, `knowledge.restore`'s, a document's protection and hidden-text rows,
-and the `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
+`memory.unsupersede`'s, `knowledge.restore`'s, the `memory.proposal_accept`,
+`memory.proposal_reject` and `memory.proposal_reopen` rows of every decision on a proposal
+(`memory.proposal_decide`, capture review, the curator's publication and the owner's rules
+under `run.grade`), a document's protection and hidden-text rows, and the
+`memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
 an export. `erasure.export` reads no shadow (every export read leaves the reserved names
 out), but it reads the label columns of the memory rows it exports, so its row carries the
 entry of each `high` row there that carries a removal. A subject whose rows carry no label
@@ -2207,7 +2236,10 @@ readers, never to more, and a request that touches many labelled rows hides no o
 audit row. The versions a keyed write or delete leaves behind without serving them to its
 caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
 `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
-own audit row of the key or address is listed as it would be with no such version.
+own audit row of the key or address is listed as it would be with no such version. The rows
+the owner's proposal rules decide under `run.grade` are noted for none either
+(`run._policy_apart`): the grade notes only the decided rows its answer names, those its
+caller's label scope admits.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
@@ -2224,15 +2256,71 @@ under no audience, the one read a per-item decision is served to
 reaches past the item's list: an admin of the collection the list leaves out is served
 neither the decision nor the row. The check runs as private work, so a refusal adds
 nothing to the answer's `Server-Timing`, and the answer is marked as one that read a
-mirror once a decision is admitted. When the filters on `audit.list` allow
+mirror only when a row it answers names an item or carries a label set its scope reads
+through items (`audit_label.answered`): a row the check admits that the page reads past
+and does not answer marks nothing. When the filters on `audit.list` allow
 `memory.sensitive_read`, Loom omits database details from the header before reading any
-rows. A check that fails admits none. A build that does not
-read `items` judges the entry by its columns, which no label scope admits, and so serves
-the row to nobody. An entry that cannot be read serves the row to nobody, and a scope that
+rows. The decisions of each mirror are checked apart, and a check that fails admits none
+of its mirror's; one that could not verify its answer also marks the answer the server's,
+since a row it leaves out may be one the caller is served. A build that does not read
+`items` judges the entry by its columns, which no label scope admits, and so serves the
+row to nobody. An entry that cannot be read serves the row to nobody, and a scope that
 cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
-served no row whose entry names a shadow. A page of `audit.list` is paged by the rows it
-read, served or not, so it keeps its cursor when the caller is served none of its rows,
-and `erasure.export` counts the rows it serves.
+served no row whose entry names a shadow. A row left out takes no place: a page of
+`audit.list`, `memory.auto_retirements` or an `erasure.export` audit section and a
+snapshot's audit tail read on past the rows they leave out until they hold their size, so
+neither their count nor their end counts those rows, the cursor of the next page is
+sealed, so it holds no time or request id of a row left out, and the reads run as private
+work, so no `Server-Timing` part counts them; only the page's time grows with the rows it
+reads past.
+
+What the filter leaves on the request is that of the rows the page answers
+(`audit_pages.decided`, `audit_label.answered`). The label scopes it takes are noted for
+the run's record of its reads and a snapshot's per-item entry by the answer, and each
+loads its label sets' items within a bound of its own
+(`namespace_labels.item_loads_apart`), so a scope of a row the page serves loads its items
+whatever the scopes of the rows it leaves out loaded first, while the scopes built so for
+the request have loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all,
+those for a count included; a scope built after that loads within the request's own
+bounds. The page reads no batch past the one whose filter built such a scope, and answers
+that batch only when it is the page's first, so a page always moves on; otherwise it ends
+where that batch starts (`audit_pages.fill`). Either way its cursor stands between two
+batches, where the bound of its scan could put it, and whether it ends there depends on
+the label targets of every row it read, not on which of them it serves. The pages of an
+evidence pack's audit file (`audit.org_wide_pages`) each hold what `limit` rows read serve
+and cannot end early: once the tally is spent, each scope their filter builds loads its
+items in the request's own item memo, within its bounds, as a read outside the filter
+does, so a set a served row carries that no longer fits there, after the scopes built
+before it (those of rows left out among them) loaded theirs, is refused and the row is left
+out of the file. A mark of a read of a mirror its checks make marks nothing
+(`request_work.mirror_marks_unnoted`), and the answer marks what the rows it answers need
+(`LabelScope.per_item`, `LabelScope.own_only`). A `degraded` entry its checks note is
+dropped. A platform grant that admits a scope's gate or item checks is kept on the scope
+(`LabelScope.platform_access`), and by item for an item check (`ItemsChecked.platform`),
+and leaves its `namespace.platform_access` row each time a read takes the scope
+(`namespace_labels._note_taken`); one that admits the check of a per-item decision is kept
+for the request by the decision's mirror. The filter's own admissions are kept in a set it
+drops (`request_work.platform_access_held`), so it leaves no such row, and the answer
+leaves those of the scopes and decisions of the rows it answers. A count of left-out rows
+that failed while the filter took a scope still marks a snapshot's per-item entry as
+uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): the count
+fails closed ([reading the trail](../features/observability/audit.md#reading-the-trail)).
+
+A count of audit rows counts only those its caller would be served: the proposal
+decisions of `curator.status` (its `proposals` counts and `overridden_30d`) and the restore
+records the `below_precision` gap of a document read or search at a past time counts. The
+statement reads each row's labels as the server judges them (`audit_label.LABELS_SQL`),
+none for a subject without `row_labels`, and the server judges each distinct label once,
+as it judges a row that carries it for `audit.list` (`audit_label.served`), as private work
+that adds nothing to `Server-Timing` (`audit_label.served_labels`). A label that cannot be
+read is counted for no caller, and so is one that holds a per-item item entry, which
+`audit.list` judges by the decision the row's own key names. The retirements that gap
+counts beside the restore records (`loom.chunk_supersessions`, which holds no label
+column) are read under the names the request reads, its target and the shadows it may
+read, and count the same way: one counts only when the first chunk of the ingestion it
+retired passes the request's label condition, in the statement, as the document reads
+judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
+caller.
 
 ### The request ledger of labelled rows
 
@@ -2493,15 +2581,25 @@ counts its `item_count` once its load succeeds and one it loaded counts nothing,
 that does not fit is refused and `loom.labels.per_item_check_capped` counts its label
 sets, and the reply's per-item count names no number (`left_out: null`), since the rows it
 left out were checked by no one. A check for a count alone loads within a bound of its own
-of that size, so a request loads at most twice that many item rows in all. A set either
-kind of load loaded costs the other nothing, and a count in one scope of a request (a
-pack's section, a search's leg) never refuses the caller's own rows in another.
-The tasks of one request share those bounds and the memo, which is bound with the
-principal (`context.set_current_auth`): one loads and checks at a time, so two scopes
-built at once load and check each item once, and a principal bound another way, as a probe
-binds its viewer, gets a new memo on each call that is kept nowhere. The check itself
-reads under a `none` ceiling, so it never loads items again. The check runs before any
-statement, so no page, count or cut sees a refused row.
+of that size, so a request loads at most twice that many item rows for its reads. The
+filter that decides which audit rows a page serves builds each label scope with both
+bounds of its own (`namespace_labels.item_loads_apart`) while the scopes it built for the
+request have loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all, a
+tally kept on the request's item memo, so a request that binds no work bag, as an evidence
+pack's stream, keeps it too. The build that reaches that adds at most both bounds again,
+and a scope built after it loads within the request's own bounds, so a request that pages
+audit rows loads at most six times `LABEL_ITEM_ROWS_LOADED_MAX` (120,000) item rows. A
+page of `audit.list` ends at the first batch whose filter built a scope past that bound;
+the pages of an evidence pack's audit file cannot end early and read on within the
+request's own bounds ([audit rows of labelled rows](#audit-rows-of-labelled-rows)). A set
+either kind of load loaded costs the other nothing, and a count in one scope of a request
+(a pack's section, a search's leg) never refuses the caller's own rows in another. The
+tasks of one request share those bounds and the memo, which is bound with the principal
+(`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
+load and check each item once, and a principal bound another way, as a probe binds its
+viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
+`none` ceiling, so it never loads items again. The check runs before any statement, so no
+page, count or cut sees a refused row.
 
 A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader
@@ -4279,15 +4377,24 @@ a write these read ops make. A request that read finds on its version, which a l
 replica showed moved on, is listed with the head it read. When that read fails, the list
 leaves out every request the plain read showed moved on and says so in `degraded`
 (`publication_requests: moved_on_unconfirmed`); a close that fails is logged and left for a
-later list. The worklist leaves out a declined request whose row has no live head in its
-shadow, which no new request can settle. Under the Postgres authority a close updates only a
-request still open; in ClickHouse it stores a new version of each request it reads open just
-before. The person's drawer shows the request's state from one dry run of the row's own
-target, with beside it one naming no target, whose request it shows too when that names
-another target; a row kept in a personal collection, which has no target of its own, reads
-the second alone. The worklist lists `publication_requested` to its holders and
-`publication_declined` to its person; its cap is the cap of the read of every request naming
-the caller.
+later list. The worklist leaves out a declined request whose row's live head in its shadow
+is not kept for its person, or is gone, which no new request can settle:
+`memory.publish_request` answers such a row `found: false`. A share leaves such a head, and
+so does a disclosure's copy that replaced the kept row. Under the Postgres authority a close
+updates only a request still open; in ClickHouse it stores a new version of each request it
+reads open just before. The person's drawer shows the request's state from one dry run of
+the row's own target, with beside it one naming no target, whose request it shows too when
+that names another target; a row kept in a personal collection, which has no target of its
+own, reads the second alone. The worklist of a request's target lists it as
+`publication_requested` to its holders. The worklist of the namespace that keeps the row
+lists it, once declined, as `publication_declined` to its person, whichever target it names
+(`publish_requests.declined_waiting`). Asking again for the same row and target takes a
+declined request off that list: the read keeps the newest request of each row and target
+(`publication_requests.declined_for`), so a request to another target leaves it listed. The
+cap of `publication_requested` is the cap of the read of every request naming the caller.
+`publication_declined` reads at most 200 such requests of its person, those closed last
+across every namespace (`publish_requests.DECLINED_READ_MAX`), and is `capped` when it reads
+that many.
 
 ## When items leave
 

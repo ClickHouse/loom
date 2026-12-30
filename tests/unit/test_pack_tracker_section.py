@@ -7,12 +7,13 @@ leaves its rows out, and a review brief serves them to its caller, is not stored
 no stored brief; the readers of the stored risk fit, of a stored pack's tracker section and
 of the backport report read none over such a binding, and the status answers such a
 namespace's state rows without the fit's. A pack writes each row of the section as one
-line, and a stored pack is cut of the section by position."""
+line, as it does every line it joins, and a stored pack is cut of the section by position."""
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import sys
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +32,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build, risk_fit
 from server.code.domain.index import risk_calibration as rc
 from server.code.store import backport_gaps as gr
+from server.code.store.index import CodeRepo
 from server.core.errors import AuthInsufficientError
 from server.core.field_classes import Declaration
 from server.observability import degradations
@@ -1198,3 +1200,269 @@ async def test_a_stored_pack_is_cut_by_position_before_the_sections_filter_and_t
     assert "issue title" not in out.context
     assert out.tokens_used == packs.estimate_tokens(out.context) and stored.reads == [42]
     assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+# The twelve texts of a pack that the build reads, each with its value in the base pack.
+TEXTS = {
+    "title": "a change title (#7)",
+    "symbol_name": "pkg::f",
+    "signature": "(a, b)",
+    "symbol_path": "src/s.cpp",
+    "caller_name": "pkg::g",
+    "caller_path": "src/k.cpp",
+    "co_change_path": "src/g.cpp",
+    "test_path": "tests/test_t.py",
+    "review_path": "src/r.cpp",
+    "review_author": "ci",
+    "related_title": "another change title",
+    "changed_path": "src/c.cpp",
+}
+# Each entry of `SEPS` as a pack holds it inside a title, a name or a path: the escape of
+# each line boundary, any other whitespace as it is.
+WRITTEN = {
+    "lf": "\\n",
+    "cr": "\\r",
+    "crlf": "\\r\\n",
+    "vt": "\\x0b",
+    "ff": "\\x0c",
+    "fs": "\\x1c",
+    "gs": "\\x1d",
+    "rs": "\\x1e",
+    "nel": "\\x85",
+    "line_separator": "\\u2028",
+    "paragraph_separator": "\\u2029",
+    "tab": "\t",
+    "two_spaces": "  ",
+    "no_break_space": "\xa0",
+    "mixed_run": " \\n\\n\t",
+}
+
+
+def _forms(name: str, sep: str) -> list[tuple[str, str]]:
+    """Text `name` as (handed to the build, written in the pack) in five forms, with
+    separator `sep` before the text of the tracker header, before that of the header of the
+    changed files, inside the text, at its start and at its end (a title is written without
+    the whitespace at its end); a signature holds it in place of its one space, at both
+    ends and at its end alone."""
+    base, handed, written = TEXTS[name], SEPS[sep], WRITTEN[sep]
+    qa, files = packs.SECTION_HEADERS["qa"], packs.SECTION_HEADERS["files"]
+    if name == "signature":
+        return [
+            (base + handed + qa, f"{base} {qa}"),
+            (base + handed + files, f"{base} {files}"),
+            ("(a," + handed + "b)", base),
+            (handed + base + handed, base),
+            (base + handed, base),
+        ]
+    return [
+        (base + handed + qa, base + written + qa),
+        (base + handed + files, base + written + files),
+        (base[:1] + handed + base[1:], base[:1] + written + base[1:]),
+        (handed + base, written + base),
+        (base + handed, base if name == "title" else base + written),
+    ]
+
+
+def _sections_of(texts: dict[str, str]) -> dict[str, list[str]]:
+    """The lines of the pack of PR 7 that holds `texts`: its head under "" and the rows of
+    each section under the section's name."""
+    return {
+        "": [
+            f"# PR #7: {texts['title']}",
+            "merge commit: cccccccccccc · files changed: 2 · symbols touched: 1",
+        ],
+        "symbols": [
+            "callers below are lower_bound (treesitter_only_files)",
+            f"- `{texts['symbol_name']}{texts['signature']}` — {texts['symbol_path']}:42"
+            " · 1 caller",
+            f"    ← `{texts['caller_name']}` ({texts['caller_path']}:9)",
+        ],
+        "co_change": [
+            f"- {texts['co_change_path']} (changed in 4 of the last 4 PRs touching these files)"
+        ],
+        "tests": [f"- {texts['test_path']}"],
+        "reviews": [
+            f'- {texts["review_path"]}:12 — "a review comment" (#5, @{texts["review_author"]})'
+        ],
+        "prs": [f"- #5: {texts['related_title']} (1 shared files)"],
+        "qa": PACK_TRACKER[2:],
+        "files": [f"- {texts['changed_path']}", "- src/w.cpp"],
+    }
+
+
+def _joined(sections: dict[str, list[str]], names: list[str]) -> str:
+    """The head of `sections` and its sections `names`, each after an empty line and under
+    its header, as one text."""
+    lines = list(sections[""])
+    for name in names:
+        lines += ["", packs.SECTION_HEADERS[name], *sections[name]]
+    return "\n".join(lines)
+
+
+async def _built(
+    mp: pytest.MonkeyPatch, texts: dict[str, str], *, commit_sha: str = "c" * 40
+) -> str:
+    """The pack the build writes for PR 7 and the sha `commit_sha` over a repository whose
+    reads answer from `texts`, one row each and four pull requests for the co-change row,
+    and a tracker that answers the row of `PACK_TRACKER`."""
+
+    class _NoRows:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[Any]:
+            return []
+
+    async def tracker_lines(*_a: Any) -> list[str]:
+        return list(PACK_TRACKER)
+
+    async def live_callers_of_symbols(org: str, ns: str, ids: list[str], *, limit: int) -> Any:
+        assert ids == ["s1"]
+        return [
+            {
+                "f": texts["caller_name"],
+                "t": texts["symbol_name"],
+                "path": texts["caller_path"],
+                "line": 9,
+            }
+        ]
+
+    async def pr_history_for(org: str, ns: str, *, paths: list[str], limit: int) -> Any:
+        return [
+            {"pr_number": n, "files": ["src/w.cpp", texts["co_change_path"]]} for n in (1, 2, 3, 4)
+        ]
+
+    async def related_tests_for_paths(org: str, ns: str, paths: list[str]) -> list[str]:
+        return [texts["test_path"]]
+
+    async def review_comments_for(
+        org: str, ns: str, paths: list[str], *, exclude_pr: int, limit: int
+    ) -> Any:
+        return [
+            {
+                "pr_number": 5,
+                "path": texts["review_path"],
+                "line": 12,
+                "author": texts["review_author"],
+                "body": "a review comment",
+            }
+        ]
+
+    async def prs_overlapping_paths(org: str, ns: str, paths: list[str], *, exclude_pr: int) -> Any:
+        return [{"pr_number": 5, "title": texts["related_title"], "overlap": 1}]
+
+    mp.setattr(packs, "_tracker_lines", tracker_lines)
+    repo: Any = CodeRepo(_NoRows())  # type: ignore[arg-type]
+    repo.live_callers_of_symbols = live_callers_of_symbols
+    repo.pr_history_for = pr_history_for
+    repo.related_tests_for_paths = related_tests_for_paths
+    repo.review_comments_for = review_comments_for
+    repo.prs_overlapping_paths = prs_overlapping_paths
+    return await packs.build_pr_pack(
+        repo,
+        "org-a",
+        "a",
+        pr_number=7,
+        title=texts["title"],
+        commit_sha=commit_sha,
+        changed_paths=[texts["changed_path"], "src/w.cpp"],
+        changed_symbols=[
+            {
+                "symbol_id": "s1",
+                "qualified_name": texts["symbol_name"],
+                "signature": texts["signature"],
+                "path": texts["symbol_path"],
+                "start_line": 42,
+            }
+        ],
+    )
+
+
+@pytest.mark.parametrize("sep", list(SEPS))
+@pytest.mark.parametrize("text", [*TEXTS, "every_text"])
+async def test_a_pack_writes_each_text_on_the_line_the_build_joins_it_on(
+    monkeypatch: pytest.MonkeyPatch, text: str, sep: str
+) -> None:
+    """Each title, name, signature and path the build reads is on the line the build joins
+    it on, one text at a time and all twelve at once, in each form of `_forms`: a signature
+    holds every run of the separators of `SEPS` as one space, with none at its ends, and
+    any other text holds the escape of each line boundary, with a tab, two spaces and a
+    no-break space as they are, except at the end of a title, which is written without
+    them. The lines of the pack are the elements the build wrote, the lines that start with
+    `## ` are the build's headers in order, the pack without its tracker section is the
+    pack without those three lines, and the filter of each section answers the head and
+    that section."""
+    names = list(packs.SECTION_HEADERS)
+    for form in range(5):
+        handed, written = dict(TEXTS), dict(TEXTS)
+        for name in TEXTS if text == "every_text" else [text]:
+            handed[name], written[name] = _forms(name, sep)[form]
+        pack = await _built(monkeypatch, handed)
+        sections = _sections_of(written)
+        assert pack == _joined(sections, names)
+        assert pack.splitlines() == pack.split("\n")
+        headers = [line for line in pack.split("\n") if line.startswith("## ")]
+        assert headers == list(packs.SECTION_HEADERS.values())
+        other = _joined(sections, [name for name in names if name != "qa"])
+        assert packs.without_tracker_section(pack) == other
+        for name in names:
+            assert packs.filter_sections(pack, [name]) == _joined(sections, [name])
+
+
+@pytest.mark.parametrize("sep", list(SEPS))
+async def test_a_pack_writes_a_text_outside_the_twelve_on_its_line(
+    monkeypatch: pytest.MonkeyPatch, sep: str
+) -> None:
+    """A separator inside the sha the build is handed is on the head's second line as a
+    title, a name or a path holds it: the escape applies where the build joins its
+    elements."""
+    handed, written = SEPS[sep], WRITTEN[sep]
+    pack = await _built(monkeypatch, TEXTS, commit_sha="ccccc" + handed + "c" * 34)
+    sections = _sections_of(TEXTS)
+    sha = "ccccc" + written + "c" * (7 - len(handed))
+    sections[""][1] = f"merge commit: {sha} · files changed: 2 · symbols touched: 1"
+    assert pack == _joined(sections, list(packs.SECTION_HEADERS))
+    assert pack.splitlines() == pack.split("\n")
+
+
+async def test_a_pack_leaves_out_a_placeholder_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signature that starts with `(scip:` is left out of its symbol's row."""
+    pack = await _built(monkeypatch, {**TEXTS, "signature": "(scip:deadbeef)"})
+    sections = _sections_of({**TEXTS, "signature": ""})
+    assert pack == _joined(sections, list(packs.SECTION_HEADERS))
+    assert "- `pkg::f` — src/s.cpp:42 · 1 caller" in pack.split("\n")
+
+
+def test_the_line_ends_a_pack_escapes_are_the_ones_splitlines_ends_a_line_at() -> None:
+    """`_LINE_ENDS` holds exactly the characters `str.splitlines` ends a line at."""
+    ends = {c for c in range(sys.maxunicode + 1) if len(f"a{chr(c)}b".splitlines()) == 2}
+    assert set(packs._LINE_ENDS) == ends
+
+
+async def test_a_signature_holds_every_whitespace_character_as_one_space(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run of every character `str.isspace` names is one space of a signature, and none
+    at its ends."""
+    run = "".join(c for c in map(chr, range(sys.maxunicode + 1)) if c.isspace())
+    pack = await _built(monkeypatch, {**TEXTS, "signature": f"{run}(a,{run}b){run}"})
+    assert pack == _joined(_sections_of(TEXTS), list(packs.SECTION_HEADERS))
+
+
+async def test_a_budget_keeps_a_row_of_a_pack_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A parameter list on several lines is one row of the pack, with single spaces, and at
+    every budget from the pack's size down to 1 each line `fit_pack_budget` answers that
+    starts with `- ` or four spaces is a row of the pack."""
+    pack = await _built(monkeypatch, {**TEXTS, "signature": "(\n    a,\n    b,\n)"})
+    sections = _sections_of({**TEXTS, "signature": "( a, b, )"})
+    assert pack == _joined(sections, list(packs.SECTION_HEADERS))
+    row = "- `pkg::f( a, b, )` — src/s.cpp:42 · 1 caller"
+    rows = [line for name in packs.SECTION_HEADERS for line in sections[name]]
+    assert row in rows
+    size = packs.estimate_tokens(pack)
+    assert size == 198 and packs.fit_pack_budget(pack, size) == (pack, False)
+    kept_rows = set()
+    for budget in range(size - 1, 0, -1):
+        fitted, truncated = packs.fit_pack_budget(pack, budget)
+        assert truncated and packs.estimate_tokens(fitted) <= budget
+        kept = [line for line in fitted.split("\n") if line.startswith(("- ", "    "))]
+        assert set(kept) <= set(rows)
+        kept_rows.add(tuple(line for line in kept if line.startswith("- `pkg::f")))
+    assert kept_rows == {(row,), ()}

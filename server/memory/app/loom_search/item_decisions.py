@@ -29,7 +29,6 @@ from collections.abc import Awaitable, Sequence
 from typing import Any
 
 from server.core.background import read_beside
-from server.knowledge.app import source_access
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import decision_mirror
 from server.memory.app.loom_search.repo_decisions import merge_memory_hits, search_repo_decisions
@@ -90,9 +89,9 @@ async def admitted_hits(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
     """The per-item decisions of `mem_input`'s home namespace the caller is admitted to, at
     most its `top_k`, best first, each served as a reader of the namespace reads it
     (`_as_collection`). None, with no read, for an empty query or a request served no
-    mirrored copy, and with one read for a namespace with no live mirror they are read
-    from; none when any read of the pass fails (noted `item_decisions_dropped`)."""
-    if not mem_input.query.strip() or not source_access.serves_copies([mem_input.namespace]):
+    mirrored copy, and with at most one read for a namespace with no live mirror they are
+    read from; none when any read of the pass fails (noted `item_decisions_dropped`)."""
+    if not mem_input.query.strip():
         return []
     try:
         return await _admitted(mem_input)
@@ -102,15 +101,17 @@ async def admitted_hits(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
 
 
 async def _admitted(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
-    """`admitted_hits` for a request that may be served a mirrored copy: the home
-    namespace's live mirror read, then its decisions ranked and admitted, each noted as read
-    from the item it governs from (`decision_mirror.Admission.note_served`), as a search
-    notes each copy it ranks for its page."""
+    """`admitted_hits` for a non-empty query: none, with no read, for a request served no
+    mirrored copy, and with at most one read for a namespace with no live mirror, whose
+    lookup is kept for seconds (`decision_mirror.item_admission`); else the home
+    namespace's live mirror read, then its decisions ranked and admitted, each noted as
+    read from the item it governs from (`decision_mirror.Admission.note_served`), as a
+    search notes each copy it ranks for its page."""
     collection = mem_input.namespace
-    mirrors = await decision_mirror.item_mirrors(mem_input.org, [collection])
-    if not (mirror := mirrors.get(collection, "")):
+    admission = await decision_mirror.item_admission(mem_input.org, collection)
+    if admission is None:
         return []
-    admission = decision_mirror.Admission(mem_input.org, collection, mirror)
+    mirror = admission.mirror
     settled: MemorySearchInput | None = None
 
     async def rank(pool: int) -> list[_MemorySearchHit]:

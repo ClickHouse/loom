@@ -306,12 +306,12 @@ def test_first_pass_stagger_is_stable_and_bounded_by_the_interval() -> None:
         pass
 
     for name, interval in (("embedding_worker", 5), ("code_ingest", 120), ("observe_extract", 300)):
-        d = sup.first_pass_delay(WorkerSpec(name, interval, _noop))
+        d = sup.boot_stagger(WorkerSpec(name, interval, _noop))
         assert 0 <= d < interval
-        assert d == sup.first_pass_delay(WorkerSpec(name, interval, _noop))  # stable
-    assert sup.first_pass_delay(WorkerSpec("hot", 0.5, _noop)) == 0.0
+        assert d == sup.boot_stagger(WorkerSpec(name, interval, _noop))  # stable
+    assert sup.boot_stagger(WorkerSpec("hot", 0.5, _noop)) == 0.0
     names = ["a", "b", "c", "d", "e", "f", "g", "h"]
-    delays = {sup.first_pass_delay(WorkerSpec(n, 60, _noop)) for n in names}
+    delays = {sup.boot_stagger(WorkerSpec(n, 60, _noop)) for n in names}
     assert len(delays) > 1  # they do spread
 
 
@@ -323,10 +323,9 @@ async def test_the_stagger_holds_the_first_pass_and_stop_wakes_it() -> None:
 
     s = sup.WorkerSupervisor()
     spec = WorkerSpec("held", 3600, _pass)
-    assert sup.first_pass_delay(spec) > 0 or spec.name == "held" and True
+    assert sup.boot_stagger(spec) > 0
     task = asyncio.create_task(s._supervise(spec))
     await asyncio.sleep(0.05)
-    if sup.first_pass_delay(spec) > 0:
-        assert calls["n"] == 0  # still in the stagger
+    assert calls["n"] == 0  # still in the stagger
     s._stopping.set()
     await asyncio.wait_for(task, timeout=2)

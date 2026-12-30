@@ -41,7 +41,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,6 +73,19 @@ _LOGS = (
     "SELECT table, is_readonly OR inserts_in_queue + part_mutations_in_queue > 0,"
     " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
 )
+# What `CatchUp` reads of a replica. Each table: whether its log cannot be read (its columns
+# then read 0), the next entry of the log it copies to its queue, the log's newest entry.
+_POSITIONS = (
+    "SELECT table, is_readonly OR is_session_expired OR zookeeper_exception != '',"
+    " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
+)
+# The clock the queue's create_time is on.
+_CLOCK = "SELECT toUnixTimestamp(now())"
+# Each queued entry other than a merge, which changes no row, and when it was logged.
+_QUEUED = (
+    "SELECT table, toUnixTimestamp(create_time), type, left(last_exception, 200)"
+    " FROM system.replication_queue WHERE database = 'loom' AND type != 'MERGE_PARTS'"
+)
 # The tables whose rows for an org are work the Postgres authority still owes ClickHouse
 # once the writers stop.
 _OWED = (
@@ -91,11 +104,16 @@ class GateError(RuntimeError):
     oracle's violations."""
 
 
+def _uncopied(pointer: int, newest: int, passed: int) -> bool:
+    """Whether a replica whose log pointer is `pointer` has not copied the log's entry
+    `newest`. A log numbers its entries from 0, so 0 is an empty log, or one entry once
+    another replica's pointer (`passed`) moved past 0."""
+    return (newest > 0 or passed > 0) and pointer <= newest
+
+
 def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
     """The tables `replica` has not caught up on, from each replica's `_LOGS` rows: not
-    serving, entries left to fetch or mutate, or log entries not yet copied. A log numbers
-    its entries from 0, so log_max_index 0 is an empty log, or one entry once another
-    replica's pointer passed 0."""
+    serving, entries left to fetch or mutate, or log entries not yet copied."""
     passed: dict[str, int] = defaultdict(int)
     for other, rows in logs.items():
         if other != replica:
@@ -104,8 +122,56 @@ def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
     return sum(
         1
         for table, busy, pointer, newest in logs[replica]
-        if busy or ((newest > 0 or passed[table] > 0) and pointer <= newest)
+        if busy or _uncopied(pointer, newest, passed[table])
     )
+
+
+class CatchUp:
+    """Whether a replica holds what its tables' logs held when the wait began. Under load
+    some table always has an entry a moment old, so `behind` never reads empty: here each
+    table is held to its log's newest entry at the first reading in which its log can be
+    read, and to the queue entries logged by then. Later entries are the workload's own."""
+
+    def __init__(self) -> None:
+        self._marks: dict[str, tuple[int, int]] = {}  # table -> (newest entry, clock)
+
+    def left(
+        self, query: Callable[[str], Sequence[tuple[Any, ...]]], passed: Mapping[str, int]
+    ) -> list[str]:
+        """The tables still short of their mark, each with what it waits for. `passed` is the
+        other replica's log pointers, which tell an empty log from one entry (`_uncopied`) and
+        name the tables a replica that is starting does not list yet; a table those pointers
+        leave out waits until the other replica lists it."""
+        # An entry the log held at the first statement was logged by the clock, and is in the
+        # queue by the last one unless it is done or the pointer is still short of it.
+        positions = query(_POSITIONS)
+        [(now,)] = query(_CLOCK)
+        queued: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
+        for table, *entry in query(_QUEUED):
+            queued[table].append(tuple(entry))
+        listed = {row[0] for row in positions}
+        out = [f"{table} (not listed)" for table in sorted(passed.keys() - listed)]
+        if not listed and not passed:
+            out.append("neither replica lists a table")
+        for table, unread, pointer, newest in positions:
+            if unread:
+                out.append(f"{table} (its log cannot be read)")
+                continue
+            mark, by = self._marks.setdefault(table, (newest, now))
+            if newest < mark:  # a refreshable view put a new table, with a log of its own, here
+                mark, by = self._marks[table] = (newest, now)
+            if table not in passed:
+                out.append(f"{table} (the other replica does not list it)")
+                continue
+            old = [e for e in queued[table] if e[0] <= by]
+            if old or _uncopied(pointer, mark, passed[table]):
+                kinds = Counter(kind for _, kind, _ in old)
+                said = next((e for _, _, e in old if e), "")
+                out.append(
+                    f"{table} (next log entry {pointer}, waits for {mark}, queued {dict(kinds)}"
+                    f"{', ' + said if said else ''})"
+                )
+        return out
 
 
 def free_port() -> int:
@@ -607,20 +673,37 @@ class ReplicatedDeployment(Deployment):
     def start_replica(self, replica: int) -> None:
         self.compose("start", f"ch-{replica}")
 
-    def caught_up(self, replica: int) -> bool:
-        """Whether `replica` serves and holds every entry of its tables' logs (`behind`).
-        The other replica's pointers only tell whether a log's entry 0 exists: one not
-        answering counts as at 0, since its own wait judges it."""
+    def catch_up(self, replica: int, timeout: float) -> None:
+        """Wait until `replica` serves and holds what its tables' logs held when they could
+        first be read (`CatchUp`); GateError past `timeout` names what is left. It does not
+        pass until both replicas answer: without the other's pointers a table this one does not
+        list yet, or the only entry of a log, would pass unseen."""
+        waiting = CatchUp()
+        peer = 3 - replica
+        left: list[str] = []
+
+        def done() -> bool:
+            nonlocal left
+            try:
+                rows = self.ch_query(peer, _POSITIONS)
+            except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
+                left = [f"replica {peer} does not answer: {type(e).__name__}: {str(e)[:200]}"]
+                return False
+            passed = {table: at for table, _, at, _ in rows}
+            try:
+                left = waiting.left(functools.partial(self.ch_query, replica), passed)
+            except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
+                left = [f"replica {replica} does not answer: {type(e).__name__}: {str(e)[:200]}"]
+                return False
+            if unread := [table for table, blocked, *_ in rows if blocked]:
+                left.insert(0, f"replica {peer} cannot read the logs of {unread[:12]}")
+            return not left
+
         try:
-            logs = {replica: self.ch_query(replica, _LOGS)}
-        except Exception:  # noqa: BLE001 — a replica not answering yet has not caught up
-            return False
-        other = 3 - replica
-        try:
-            logs[other] = self.ch_query(other, _LOGS)
-        except Exception:  # noqa: BLE001 — its pointers are context; its own wait judges it
-            pass
-        return behind(logs, replica) == 0
+            wait_for(done, timeout, f"replica {replica} catching up")
+        except GateError as e:
+            shown = "; ".join(left[:12])
+            raise GateError(f"{e}; {len(left)} left: {shown}") from None
 
     def leakage_env(self) -> dict[str, str]:
         """The leakage file's environment: server A's, with its stores reached straight."""

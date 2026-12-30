@@ -1309,7 +1309,7 @@ records no pass of theirs:
   that long in place of its interval, failed-leg retry or failure hold, so an LLM saved
   from the dashboard starts the running ones within a minute of being in force (for a
   save that queues an embedding rebuild, after the rebuild commits), without a restart.
-- One held at boot skips its boot stagger, which runs up to an interval (a week for
+- One held at boot skips its boot wait, which runs up to an interval (a week for
   `code_summary`): its first look comes within that wait, offset by its name so an LLM
   coming into force does not start them all at once.
 - A step of theirs that calls no model waits with them: `link_suggestions` ends no stale

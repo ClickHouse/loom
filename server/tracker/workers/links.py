@@ -40,7 +40,7 @@ ISSUE_PAGE = 400
 
 # The table this pass fills; a configured namespace it holds
 # no row for makes the first pass due at boot instead of after the boot
-# stagger (hours for a daily worker).
+# wait (up to a day for a daily worker).
 OWNED_TABLES = (OwnedTable("loom.qa_link_candidates", namespace_column="qa_namespace"),)
 
 

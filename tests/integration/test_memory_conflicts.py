@@ -656,7 +656,11 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     """Under `newest_wins`, a session writes `deploy.window` as an `external` source over
     another session's asserted row of it. The inline check skips its own key (`clear`),
     and the older row's higher standing refuses its retirement: both rows are flagged.
-    Fails when the write answers `active` for the row it stored as `conflicted`."""
+    `conflicts.list` then names the class of the copied row and none for the row written
+    in Loom, whole and under `fields`, where each row keeps its `memory_id`.
+    Fails when the write answers `active` for the row it stored as `conflicted`, or when
+    the listing names a class for the row written in Loom, none for the copied row, or
+    leaves `memory_id` out under `fields`."""
     from loom import Agent
 
     ns = f"conf-{uuid.uuid4().hex[:6]}"
@@ -687,6 +691,15 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
         )
         stored = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s2"})
         kept = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s1"})
+        listing = {"org": ORG, "namespace": ns, "fresh": True}
+
+        # The queue follows publication.
+        async def both_listed():
+            found = await a.transport.post("/v1/conflicts.list", listing)
+            return found if len(found["rows"]) == 2 else None
+
+        whole = await eventually(both_listed, description="both conflict rows in the queue")
+        lean = await a.transport.post("/v1/conflicts.list", {**listing, "fields": ["value"]})
     (suggestion,) = advice["suggestions"]
     assert suggestion["decision"] == "revise"
     assert "At least one other memory shares this key" in suggestion["rationale"]
@@ -694,6 +707,10 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     assert written["conflict_verdict"] == "clear", written
     assert (written["status"], stored["status"]) == ("conflicted", "conflicted"), written
     assert (kept["memory_id"], kept["status"]) == (held["memory_id"], "conflicted")
+    for page in (whole, lean):
+        named = {r["memory_id"]: r.get("source_class") for r in page["rows"]}
+        assert named == {written["memory_id"]: "external", held["memory_id"]: None}
+    assert all("value" in r and "version" not in r for r in lean["rows"])
 
 
 @pytest.mark.asyncio

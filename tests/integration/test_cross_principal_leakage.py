@@ -26442,6 +26442,11 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
         # serves no note until it looks again.
         time.sleep(private_notes._NO_HOME_S)
         s.memory_ids = [saved[0]["memory_id"], shared["memory_id"]]
+        # A private write can return before its search vectors arrive. Repeating
+        # the searches would change the counts we compare with the other team.
+        from tests.integration import _lineage as lineage
+
+        _in_process.run(lambda: lineage.projected(s.org, _NOTED_HOME))
     else:
         s.memory_ids = [str(uuid.uuid4()), shared["memory_id"]]
     s.value_text = plain

@@ -9,8 +9,10 @@ check's verdict on the draft's stored tokens, made on this call under the caller
 token (`citation_passage.passages`), with the text around the quotes when every one of
 them stands. Nothing of the evidence is stored: it reflects the document as it is now
 and what the caller may read, so a document the caller cannot read gives a verdict and
-no text. One check is made per draft, each inside the quote check's own limits, one
-after the other (docs/architecture/curator.md).
+no text, and the text reads `masked` in place of each value of a field class the request
+does not read. One check is made per draft, each inside the quote check's own limits,
+one after the other (docs/architecture/curator.md), and the passages of every draft are
+masked in one read for the section (`citation_passage.masked_joined`).
 
 The section also counts the drafts decided in the last 30 days: accepted, rejected
 and rewritten by their reviewer. One statement counts them, and no id, key, text or
@@ -92,14 +94,43 @@ async def _drafts(org: str, namespace: str, candidate_ids: Sequence[str]) -> Cur
     )
     # One check at a time: a call holds one connection for the section, whatever the
     # number of drafts.
-    items = [await _draft(org, namespace, row, questions) for row in rows]
-    return CuratorDrafts(open=waiting, cap=cap, items=items)
+    found = [await _draft(org, namespace, row, questions) for row in rows]
+    return CuratorDrafts(open=waiting, cap=cap, items=await _masked(org, found))
+
+
+# A draft as `_draft` lists it, with where the document row its passage was cut from is
+# stored: None for a draft that shows no passage.
+_Listed = tuple[CuratorDraft, tuple[str, str] | None]
+
+
+async def _masked(org: str, found: Sequence[_Listed]) -> list[CuratorDraft]:
+    """The drafts with each evidence passage masked for the request under the document
+    it was cut from, its quote spans moved, in one read for the section
+    (`citation_passage.masked_joined`)."""
+    served = await citation_passage.masked_joined(
+        org,
+        [
+            citation_passage.Joined(at, draft.evidence.passage, draft.evidence.quote_spans)
+            for draft, at in found
+        ],
+    )
+    return [
+        draft.model_copy(
+            update={
+                "evidence": draft.evidence.model_copy(
+                    update={"passage": shown.passage, "quote_spans": shown.quote_spans}
+                )
+            }
+        )
+        for (draft, _), shown in zip(found, served, strict=True)
+    ]
 
 
 async def _draft(
     org: str, namespace: str, row: dict[str, Any], questions: Mapping[str, str]
-) -> CuratorDraft:
-    """One draft as the section lists it. The question is served only while it is
+) -> _Listed:
+    """One draft as the section lists it, its passage as the document stores it, and
+    where that document's row is stored. The question is served only while it is
     kept, and a report's draft names its report in its place; the document's writer
     only when the check compared the text of the revision the draft cites. The
     pointer's hash names the text, so the check also compares a later revision that
@@ -119,7 +150,9 @@ async def _draft(
         None,
     )
     written_at = compared._doc_ingested_at if compared is not None else None
-    return CuratorDraft(
+    # Every token of a pointer names one document: the first passage's row is each one's.
+    stored_at = next((c.answer._stored_at for c in checks if c.passage), None)
+    draft = CuratorDraft(
         candidate_id=str(row["candidate_id"]),
         memory_key=str(row["memory_key"]),
         content_sha256=curator_draft_review.content_sha256(row),
@@ -142,14 +175,16 @@ async def _draft(
         run_id=str(pointer.get("run_id") or ""),
         evidence=evidence(pointer, checks),
     )
+    return draft, stored_at
 
 
 async def _checked(
     org: str, namespace: str, pointer: Mapping[str, Any]
 ) -> list[citation_passage.Passage]:
     """The quote check's answer for each token the pointer stores, under the caller's
-    token; none, and no check, for a pointer that is no reference the check takes or
-    that stores no token."""
+    token, its passage as the document stores it (`_masked` masks the joined one); none,
+    and no check, for a pointer that is no reference the check takes or that stores no
+    token."""
     stored = {part: pointer[part] for part in _REFERENCE if part in pointer}
     references = citation_pointer.listed([stored], namespace)
     if not any(reference["recheck"] for reference in references):
@@ -162,8 +197,9 @@ def evidence(
 ) -> CuratorDraftEvidence:
     """What a reviewer is told of a draft's quotes from `checks`, the quote check's
     answer for each token of `pointer`: the verdict and reason of the worst of them,
-    and the passage around the quotes only when every one reads `found`. A draft with
-    no token reads `unchecked`, as one whose document is gone."""
+    and the passage around the quotes only when every one reads `found`, joined from
+    the text as the document stores it. A draft with no token reads `unchecked`, as one
+    whose document is gone."""
     if not checks:
         return _NOTHING_TO_CHECK
     worst = citation_pointer.worst([check.answer for check in checks])

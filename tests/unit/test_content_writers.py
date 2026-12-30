@@ -66,7 +66,17 @@ from server.knowledge.domain.access_groups import (
     namespace_group,
 )
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
-from server.knowledge.domain.content_seal import DIRECT, SealBroken, SourceKey, doc_address
+from server.knowledge.domain.content_seal import (
+    DIRECT,
+    DocumentKey,
+    SealBroken,
+    SourceKey,
+    doc_address,
+    place,
+    subkeys,
+    unseal,
+    wrap,
+)
 from server.knowledge.domain.content_vectors import sign_code
 from server.knowledge.domain.hidden_text import HiddenSpan
 from server.knowledge.domain.legal_holds import (
@@ -76,7 +86,7 @@ from server.knowledge.domain.legal_holds import (
     hold_from_row,
 )
 from server.knowledge.domain.segments import Segment
-from server.knowledge.store import batch_logs, shard_writes, source_keys
+from server.knowledge.store import batch_logs, shard_holds, shard_writes, source_keys
 from server.knowledge.store import vector_codes as code_store
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.observability import metrics
@@ -385,6 +395,25 @@ def _hold_row(*targets: tuple[str, str], namespace: str = "team") -> dict[str, A
     }
 
 
+def test_a_carry_writes_rows_alone_for_a_version_with_any_head_row() -> None:
+    """A carry names a stored version whatever its newest head's state, a withdrawn one
+    included, moves no head and deletes nothing, so neither step refuses it but for a
+    version with no head row; it carries rows, and nothing else."""
+    rows = {"hold_waits": ({"hold": 1},)}
+    carry = Entry(URI, Op.CARRY, content_version=100, rows=rows)
+    withdrawn = [_head(100, cb.head_version(1, 1), cb.WITHDRAWN)]
+    assert cb.check([carry, _write(over=None)], withdrawn) == [None, None]
+    assert cb.check([replace(carry, content_version=99)], withdrawn) == [Refusal.ABSENT]
+    assert cb.held(carry, [_head(100, cb.head_version(1, 1))], None) is None
+    with pytest.raises(ValueError, match="a carry writes rows"):
+        Entry(URI, Op.CARRY, content_version=100)
+    with pytest.raises(ValueError, match="a carry writes rows"):
+        Entry(URI, Op.CARRY, content_version=100, rows=rows, head={"title": "t"})
+    with pytest.raises(ValueError, match="names the content version"):
+        Entry(URI, Op.CARRY, rows=rows)
+    assert cb.entry_from_wire(cb.entry_to_wire(carry)) == carry
+
+
 def test_step_two_refuses_a_held_deletion_a_dropped_held_tag_and_any_deletion_unread() -> None:
     tagged = [_head(100, 1, tags=["source:crm"])]
     delete = Entry(URI, Op.DELETE, content_version=100)
@@ -494,6 +523,8 @@ class _Fakes:
         self.trainings: list[Any] = []
         # Each table's last insert's deduplication token.
         self.tokens: dict[str, str] = {}
+        # The document keys legal holds keep in `held_keys` rows, by (doc_key, version).
+        self.doc_held: dict[tuple[bytes, int], DocumentKey] = {}
 
 
 @pytest.fixture
@@ -580,6 +611,10 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Fakes]:
         f.calls.append(("newest_below", below))
         return f.newest
 
+    async def held_document_keys(_e: Any, c: Any, versions: Any) -> dict[Any, DocumentKey]:
+        f.calls.append(("held_keys", (c, set(versions))))
+        return {v: f.doc_held[v] for v in versions if v in f.doc_held}
+
     async def training_check(trainer: Any) -> None:
         f.trainings.append(trainer)
 
@@ -597,6 +632,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Fakes]:
     monkeypatch.setattr(batch_logs, "newest_below", newest_below)
     monkeypatch.setattr(shard_writes, "insert", insert)
     monkeypatch.setattr(shard_writes, "versions_held", versions_held)
+    monkeypatch.setattr(shard_holds, "held_document_keys", held_document_keys)
     monkeypatch.setattr(leases, "renew_writer_row", renew)
     monkeypatch.setattr(cw, "mark_recount", mark)
     monkeypatch.setattr(cw.content_vectors, "reuse", reuse)
@@ -707,6 +743,54 @@ async def test_a_metadata_change_writes_one_head_and_no_segment_vector_or_postin
     assert head["state"] == "live" and head["head_version"] == cb.head_version(2, 1)
 
 
+async def test_a_carry_writes_its_rows_for_its_version_and_logs_them_with_no_head(
+    fakes: _Fakes,
+) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    kept = {"hold_no": 1, "wrapped_key": b"k", "doc_key": b"x" * 16, "content_version": 1}
+    carry = Entry(URI, Op.CARRY, content_version=100, rows={"held_keys": (kept,)})
+    absent = Entry("doc://b", Op.CARRY, content_version=5, rows={"held_keys": (kept,)})
+    assert await cw.run(_bucket(), [carry, absent]) == [None, Refusal.ABSENT]
+    assert _tables(fakes) == ["log", "held_keys"]
+    [row] = _inserted(fakes)["held_keys"]
+    # The writer fills in its namespace and the version the carry names.
+    assert (row["org_id"], row["ns_id"], row["namespace"]) == (7, NS_ID, "team")
+    assert (row["doc_key"], row["content_version"], row["hold_no"]) == (KEY, 100, 1)
+    [log] = _logs(fakes)
+    assert (log.kind, log.head_version) == ("batch", cb.head_version(2, 1))
+    assert cb.rows_of(log.payload) == {"held_keys": [row]}
+
+
+async def test_an_operation_writes_a_batch_in_an_epoch_it_opens_under_its_own_lease(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operation that holds every writer lease, a namespace erasure under a hold, writes
+    its rows as a batch of an epoch above the namespace's, opened as a take opens one, so
+    the next holder's take closes it and a restore replays it. Its bucket is not this
+    process's writer, and starts no training."""
+    _epochs(monkeypatch, own=0, top=4)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    lease = leases.RowLease(cw.lease_name(7, NS_ID, 0), ttl_s=30)
+    lease.renewal_landed(time.monotonic())
+    carry = Entry(URI, Op.CARRY, content_version=100, rows={"held_keys": ({"hold_no": 1},)})
+    absent = Entry("doc://b", Op.CARRY, content_version=5, rows={"held_keys": ({"hold_no": 1},)})
+    assert await cw.write_as_operation(DIRECTORY, [lease], [absent, carry]) == [
+        Refusal.ABSENT,
+        None,
+    ]
+    assert _tables(fakes) == ["writer_epochs", "log", "held_keys"]
+    [log] = _logs(fakes)
+    assert (log.kind, log.head_version) == ("batch", cb.head_version(5, 1))
+    assert ("recheck", lease.name) in fakes.calls
+    assert cw._writers.buckets == {} and fakes.trainings == []
+    # A lease gone stale by the batch writes no log and no row.
+    fakes.calls.clear()
+    _stale(lease)
+    with pytest.raises(cw.WriterStarting):
+        await cw.write_as_operation(DIRECTORY, [lease], [carry])
+    assert "log" not in _tables(fakes) and "held_keys" not in _tables(fakes)
+
+
 async def test_a_sealed_change_whose_key_is_gone_is_refused_alone(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -732,6 +816,42 @@ async def test_a_sealed_change_whose_key_is_gone_is_refused_alone(
     assert await cw.run(b, [sealed, plain]) == [Refusal.ERASED, None]
     [head] = _inserted(fakes)["heads"]
     assert head["source_uri"] == other
+    # The shard was asked for a hold's key of the sealed version only.
+    assert [a for n, a in fakes.calls if n == "held_keys"] == [("shard", {(KEY, 100)})]
+
+
+async def test_a_sealed_change_opens_a_version_a_document_hold_keeps_once_its_key_is_gone(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sealed metadata change of a version whose source key is gone, but which a
+    document hold keeps in a `held_keys` row, seals again under the kept document key."""
+    document = DocumentKey(os.urandom(32))
+    fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=b"w")]
+    fakes.doc_held = {(KEY, 100): document}
+
+    async def keys_without_reads(_c: Any, _org: str, addresses: Any, refs: Any, _ns: str) -> Any:
+        return source_keys.BatchKeys({a: (1, fakes.key) for a in addresses}, {}, [])
+
+    monkeypatch.setattr(source_keys, "batch_keys", keys_without_reads)
+    read = Read(100, cb.head_version(1, 1))
+    sealed = Entry(URI, Op.METADATA, over=read, content_version=100, sealed={"description": "d"})
+    assert await cw.run(_bucket(), [sealed]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert head["content_version"] == 100 and head["state"] == "live"
+    at = place("heads", "enc", 7, NS_ID, KEY, 100)
+    assert unseal(head["enc"], document, at) == {"description": "d"}
+
+
+async def test_a_version_whose_key_was_read_asks_the_shard_for_no_held_key(
+    fakes: _Fakes,
+) -> None:
+    wrap_key, _ = subkeys(fakes.key)
+    wrapped = wrap(wrap_key, DocumentKey(os.urandom(32)))
+    fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=wrapped)]
+    read = Read(100, cb.head_version(1, 1))
+    sealed = Entry(URI, Op.METADATA, over=read, content_version=100, sealed={"description": "d"})
+    assert await cw.run(_bucket(), [sealed]) == [None]
+    assert [n for n, _ in fakes.calls if n == "held_keys"] == []
 
 
 async def test_an_erased_head_keeps_its_evidence_and_no_key_group_or_person(

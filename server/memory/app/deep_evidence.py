@@ -20,8 +20,10 @@ Shape:
    rows only if nothing scoped exists, bounded per memory and in total by the characters
    of the block the synthesizer reads, each turn counted with its date, keys, role and
    markers, so a whole-window memory cannot expand into its whole conversation, nor a
-   memory of many short turns fill the block. While the ask holds unattested `external`
-   rows out of its pool, a turn probation holds is not opened.
+   memory of many short turns fill the block. Before those bounds the rows that can
+   open are capped, a row of each memory in turn, so a memory of many links leaves the
+   others a share. While the ask holds unattested `external` rows out of its pool, a
+   turn probation holds is not opened.
 3. `render_raw_evidence` — the block the synthesizer reads, each turn dated,
    tagged with a role of a closed set and labelled with each key the prompt shows its
    memory under so citations keep working, its text fenced as a memory's text is
@@ -40,10 +42,11 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
+from server.code.domain.spread import spread_in_order
 from server.core import label_scope
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -275,16 +278,21 @@ def _evidence_sql(in_scope: str) -> str:
 """
 
 
-_RAW_EVIDENCE_ROW_CAP = 400
+# The joined rows of all the opened memories that reach the high-content check, which
+# reads each whole, and the character bounds, taken a row of each memory in turn
+# (`spread_in_order`). One extraction call links a memory to every turn of its window when
+# it finds no turn that supports it, and a memory that later calls restate gains their
+# links, so one memory can hold more links than this.
+_RAW_EVIDENCE_ROW_CAP: Final = 400
 
 
 def join_links_to_evidence(
-    links: list[dict[str, Any]], evidence: list[dict[str, Any]], *, cap: int = _RAW_EVIDENCE_ROW_CAP
+    links: list[dict[str, Any]], evidence: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """The rows a one-statement FINAL JOIN FINAL would return, built from the two
     keyed reads: one row per live link whose evidence row is live and
     non-empty, ordered by memory (its key, then its id), scoped support types first, a
-    real span before a (0,0) one, then oldest first, capped at `cap` rows."""
+    real span before a (0,0) one, then oldest first."""
 
     by_id = {str(e.get("evidence_id") or ""): e for e in evidence}
     out: list[dict[str, Any]] = []
@@ -317,7 +325,13 @@ def join_links_to_evidence(
             r["observed_at"],
         )
     )
-    return out[:cap]
+    return out
+
+
+def _is_scoped(row: Mapping[str, Any]) -> bool:
+    """Whether the joined `row` links its memory to a turn by a scoped support type with
+    a real span."""
+    return str(row.get("support_type") or "") in _SCOPED_SUPPORT and bool(row.get("scoped_span"))
 
 
 def _shown_keys(link: Mapping[str, Any], cited: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
@@ -372,20 +386,18 @@ def _turn(t: EvidenceTurn, nonce: str) -> str:
 def _bounded_turns(
     rows: Sequence[Mapping[str, Any]],
     cited: Mapping[str, Sequence[str]],
-    has_scoped: Collection[str],
     *,
     max_chars_per_memory: int,
     max_chars_total: int,
 ) -> list[EvidenceTurn]:
-    """The turns of `rows` the caps admit, in the rows' order. A memory that has a scoped
-    row (`has_scoped`) opens no window row, and a memory opens one turn's words once.
-    Both caps count a turn as the block `render_raw_evidence` builds holds it (`_turn`):
-    its date, keys, role and markers with its words. `max_chars_per_memory` bounds the
-    turns of one memory: a turn's words are cut to the room its memory has left, and a
-    turn whose head and markers leave none is not opened and takes none of the total,
-    so the next memory's turns still open. `max_chars_total` bounds the block, where
-    the break before a turn counts too: a turn's words are cut to the room that is left
-    and the first turn whose head and markers leave none ends the block."""
+    """The turns of `rows` the caps admit, in the rows' order. A memory opens one turn's
+    words once. Both caps count a turn as the block `render_raw_evidence` builds holds it
+    (`_turn`): its date, keys, role and markers with its words. `max_chars_per_memory`
+    bounds the turns of one memory: a turn's words are cut to the room its memory has
+    left, and a turn whose head and markers leave none is not opened and takes none of
+    the total, so the next memory's turns still open. `max_chars_total` bounds the block,
+    where the break before a turn counts too: a turn's words are cut to the room that is
+    left and the first turn whose head and markers leave none ends the block."""
     out: list[EvidenceTurn] = []
     # By memory, not by key: two of the memories can share one.
     used_per_memory: dict[str, int] = {}
@@ -393,10 +405,6 @@ def _bounded_turns(
     total = 0
     for r in rows:
         memory_id = r["memory_id"]
-        support = str(r.get("support_type") or "")
-        scoped = support in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
-        if memory_id in has_scoped and not scoped:
-            continue
         content = str(r.get("content") or "").strip()
         if not content:
             continue
@@ -408,7 +416,7 @@ def _bounded_turns(
             role=str(r.get("role") or ""),
             observed_at=str(r.get("observed_at") or "")[:19],
             content="",
-            support_type=support,
+            support_type=str(r.get("support_type") or ""),
         )
         # The head and markers are measured around no words and the words count whole:
         # the fence rewrites only text shaped like a marker in them, to a shorter one.
@@ -451,9 +459,11 @@ async def fetch_raw_evidence(
     256-row granules keep the read to the rows asked for). The join is done
     here, and rows are ranked per memory with scoped support types first and a real span
     before a (0,0) one, then oldest first — the order a one-statement FINAL JOIN FINAL
-    gives, so the caps below see the same rows. The per-memory cap and the total cap, which
-    both count a turn as the block the turns render to holds it, are applied in Python
-    (`_bounded_turns`) so the statements stay simple and the caps are exact.
+    gives, so the caps below see the same rows. The row cap bounds the rows that can open,
+    a row of each memory in turn (`spread_in_order`), so a memory of many links leaves the
+    others a share. The character caps, per memory and in total, which both count a turn as
+    the block the turns render to holds it, are applied in Python (`_bounded_turns`) so
+    the statements stay simple and the caps are exact.
     """
 
     org, namespace = search_input.org, search_input.namespace
@@ -489,16 +499,18 @@ async def fetch_raw_evidence(
         return []
     # Every link joined once: the scoped-first rule reads them all, and the hold and the
     # row cap follow it.
-    joined = join_links_to_evidence(links, evidence, cap=len(links))
-    # A memory that has any scoped row never opens its window rows: the
-    # window is the fallback and only worth reading when it is all
-    # there is. A scoped row the hold leaves out is one too.
-    has_scoped = {
-        r["memory_id"]
-        for r in joined
-        if str(r.get("support_type") or "") in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
-    }
-    rows = (_unheld_rows(joined, hits, cited) if held_out else joined)[:_RAW_EVIDENCE_ROW_CAP]
+    joined = join_links_to_evidence(links, evidence)
+    # A memory that has any scoped row never opens its window rows: the window is the
+    # fallback and only worth reading when it is all there is. A scoped row the hold
+    # leaves out is one too. The window rows leave here, so they take none of the row cap.
+    has_scoped = {r["memory_id"] for r in joined if _is_scoped(r)}
+    rows = [r for r in joined if _is_scoped(r) or r["memory_id"] not in has_scoped]
+    # The row cap: a cut in key order would leave the memories sorted last no row.
+    rows = spread_in_order(
+        _unheld_rows(rows, hits, cited) if held_out else rows,
+        _RAW_EVIDENCE_ROW_CAP,
+        lambda row: row["memory_id"],
+    )
     # A turn that reads as high never reaches the synthesis prompt. The check reads
     # each turn whole, so it runs in a thread, off the event loop.
     rows = await asyncio.to_thread(
@@ -507,7 +519,6 @@ async def fetch_raw_evidence(
     out = _bounded_turns(
         rows,
         cited,
-        has_scoped,
         max_chars_per_memory=max_chars_per_memory,
         max_chars_total=max_chars_total,
     )
