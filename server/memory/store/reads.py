@@ -1393,8 +1393,8 @@ async def served_key_rows(
     )
 
 
-# (namespace, agent, user_id, session_id, memory_key) of a memory row: the namespace the
-# row is stored in, a labelled row's its target's shadow.
+# (namespace, agent, user_id, session_id, memory_key) of a memory row, by the namespace the
+# row is stored in (for a labelled row, its target's shadow).
 HoldKey = tuple[str, str, str, str, str]
 
 

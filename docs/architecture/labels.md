@@ -721,10 +721,11 @@ and the decision extractors, which continue a record, read every version
 `memory.get`, `memory.get_by_id` and `memory.list` take them) reads the version history
 (`server.memory.store.past_time`) under the condition too, as the list below describes.
 
-A Postgres head read puts `where_pg` beside its other terms, the search reads of the heads
-(`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
-included; a read that loads heads by id or by key and filters them in Python
-(`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
+A Postgres head read puts the request's condition (`where_pg`, or `pg_namespaces` over a
+scope it loaded) beside its other terms, the search reads of the heads (`live_versions`,
+`chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`) included; a read that
+loads heads by id or by key and filters them in Python (`heads_by_ids`, the conflict
+check's peer heads) applies `admits` to each head.
 `live_heads` judges the heads of the namespaces it is given under their scope: in the
 `WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
 in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it
@@ -887,15 +888,15 @@ namespace its row is in, which the hit keeps off the wire beside the target its
 reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
 row in its shadow, and only for the hits the legs' condition admitted. So do the reads that
-rank or explain a hit by its row: the pin, lock or attestation that holds its boost
+rank or explain a hit: the pin, lock or attestation that holds its boost
 (`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
-a row of the same identity under the other name), its `entity_via`
-(`output._fill_entity_via`) and a procedure's key vector (`procedure._load_key_embeddings`,
-under the whole condition). Under the Postgres authority the chunk leg reads a chunk's
-parent heads in the namespace and each shadow the scope reads (`pg_memory.parent_heads`),
-and drops the chunk when any of them is not served, as ClickHouse's
-`NOT IN loom.memory FINAL` over those names does. A `bodies="source"` passage, named by
-the row's shadow, is read under the label scope of the shadow's target
+a row of the same identity under the other name) and its `entity_via`
+(`output._fill_entity_via`). A procedure's key vector is the newest row of its key the whole
+condition admits, named by the target (`procedure._load_key_embeddings`). Under the Postgres
+authority the chunk leg reads a chunk's parent heads in the namespace and each shadow the
+scope reads (`pg_memory.parent_heads`), and drops the chunk when any of them is not served,
+as ClickHouse's `NOT IN loom.memory FINAL` over those names does. A `bodies="source"`
+passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against
 the label condition of the caller reading it (`guidance._label_denied`): a fact or anchor
