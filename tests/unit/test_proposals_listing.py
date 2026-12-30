@@ -21,6 +21,7 @@ from server.core import ch_params, label_scope, naming
 from server.core.errors import ValidationError as Refused
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Rows
+from server.core.request_work import RequestWork, bind
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import (
     MemoryProposal,
@@ -543,6 +544,43 @@ async def test_a_high_row_is_located_and_never_fetched(listing: Any) -> None:
     out = await listing(ch, graded={})
     assert [(p.memory_key, p.value_preview) for p in out.proposals] == [("secret", "")]
     assert ch.statements(_PAIRS) == []
+
+
+async def test_a_high_proposal_lists_no_people_tag(listing: Any) -> None:
+    """A people tag names a decision's owner or decision maker, whom a read serves with
+    the decision's text alone. Fails when a `high` proposal, listed without its text,
+    serves a people tag or loses another tag, or a proposal that is not `high` loses one."""
+    tags = ["decision", "decision:owner:ka", "Decision:Maker:kb", "deploy"]
+    ch = _pending(
+        {**_located(_DEPLOY, "plain", 7), "tags": tags},
+        {**_located(_SECRET, "secret", 8, sensitivity="high"), "tags": tags},
+    )
+    out = await listing(ch, graded={})
+    assert {p.memory_key: p.tags for p in out.proposals} == {
+        "plain": tags,
+        "secret": ["decision", "deploy"],
+    }
+
+
+@pytest.mark.parametrize(("tag", "kept_out"), [("Decision:Owner:ka", True), ("deploy", False)])
+async def test_a_tag_filter_naming_a_people_tag_keeps_no_high_proposal(
+    listing: Any, tag: str, kept_out: bool
+) -> None:
+    """Fails when a statement that applies the `tags` filter keeps a `high` proposal by a
+    people tag, or leaves `high` proposals out under a tag that names no person. A listing
+    whose statements refuse a row the tag index found leaves the statements counted and
+    the bytes read out of its answer: fails when it answers them, or when a listing under
+    another tag withholds them."""
+    ch = _pending()
+    bag = RequestWork()
+    with bind(bag):
+        await listing(ch, graded={}, tags=[tag])
+    filtered = [c for c in ch.calls if "hasAny(tags, {tags:Array(String)})" in c.sql]
+    assert filtered
+    for call in filtered:
+        narrowed = "hasAny(tags, {tags:Array(String)}) AND sensitivity != 'high'" in call.sql
+        assert narrowed is kept_out, call.sql
+    assert bag.store_parts_withheld is kept_out
 
 
 async def test_a_located_row_the_fetch_does_not_answer_reads_unavailable(listing: Any) -> None:

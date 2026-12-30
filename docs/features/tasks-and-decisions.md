@@ -531,7 +531,9 @@ listed = await agent.memory.list(since=datetime(2026, 3, 1, tzinfo=UTC))
   the person as a name alone links no one and is not kept. Any other value, a name among them, is refused before
   anything is read with `reason` `person_filter_format`, naming both forms: a decision row serves `owner_address` and
   `decision_maker_address`, and `knowledge.get` of a discussion serves each participant's `person`. A person Loom
-  cannot identify keeps no decision, so the answer is the same empty page as for one who owns or made none.
+  cannot identify keeps no decision, so the answer is the same empty page as for one who owns or made none. A decision
+  whose sensitivity is `high` is not kept either: its people are served only with its value
+  ([who decided, who owns it](#who-decided-who-owns-it)).
 - **`recorded`** keeps the decisions `decision.record` wrote and mined decisions whose sources are all gone; a mined
   origin keeps a decision while one of its sources of that origin is still read or kept.
 - **The served `origin`** is the source that speaks for the decision, whose quote it serves: a source of the text
@@ -732,6 +734,18 @@ for, keeps `people_unconfirmed` in its guidance. The row names its own class in 
 people of its record, and keeps its key, its id, its type, `sensitivity`, `origin` and `confirmation`. `memory.get`,
 `memory.get_by_id` without `omit_high_value` and `memory.evidence` serve the decision's value in a read that is audited,
 and its people and check flags with it.
+
+The people tags of such a decision (`decision:owner:<key>`, `decision:maker:<key>`), which name its owner and its
+decision maker by their person keys, follow the same rule. `memory.list`, in either order and at another time, and
+`memory.proposals` serve a `high` row's `tags` without them, and `memory.history` does on a version it returns without
+its text, of a key with a `high` version. These filters keep no `high` decision: `owner` and `decision_maker` on
+`memory.list`, on its counts and on `decision.precedents`; a `tags` filter of `memory.list` or `memory.proposals` that
+names a people tag, whatever else it names; and the `tags_any` and `tags_all` of a `memory.apply` filter or of a copy
+rule's conditions that name one. `memory.apply` acts on such a decision by its key (`target.keys`), and a copy rule
+copies no `high` memory. `memory.inspect`'s `top_tags`, `namespace.taxonomy`'s tags and an `insights.query` report that
+reads the `tags` of `memory` count a `high` row under no people tag, and the worklist kind `decision_owner_inactive`
+counts and names no `high` decision. The reads that serve the value serve the `tags` whole, and the review queue lists a
+`high` decision under every kind it waits for.
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's

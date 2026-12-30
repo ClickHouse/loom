@@ -532,7 +532,9 @@ async def unadmitted_owners(
     if not decision_mirror.serves_items(collection):
         return [], None
     with private_work():
-        rows = await owners_store.open_owned_rows(org, mirror, None, limit=limit + 1, after=after)
+        rows = await owners_store.open_owned_rows(
+            org, mirror, None, limit=limit + 1, with_high=True, after=after
+        )
         left = set((await decision_owners.inactive_keys(org)).owner_tags) if rows else set()
     stop: OwnedAt | None = None
     if len(rows) > limit:
@@ -577,14 +579,17 @@ async def inactive_owned(
     person's tag -> the person's number), counted per person as
     `store.decision_owners.count_by_owner` counts them, each count naming the mirror they
     are read in; and whether the read stopped at its bound, so each count is a floor. At
-    most `decision_mirror.MIRROR_FETCH_MAX` decisions are read, the newest first, and none
-    for a request no per-item decision may be served to (`decision_mirror.serves_items`).
-    Raises when a read fails."""
+    most `decision_mirror.MIRROR_FETCH_MAX` decisions are read, the newest first, no
+    `high` one among them, and none for a request no per-item decision may be served to
+    (`decision_mirror.serves_items`). Raises when a read fails."""
     if not decision_mirror.serves_items(collection):
         return [], False
     bound = decision_mirror.MIRROR_FETCH_MAX
     with private_work():
-        rows = await owners_store.open_owned_rows(org, mirror, sorted(owner_tags), limit=bound + 1)
+        # The count names an owner and their oldest decision: no `high` row is read.
+        rows = await owners_store.open_owned_rows(
+            org, mirror, sorted(owner_tags), limit=bound + 1, with_high=False
+        )
     capped, rows = len(rows) > bound, rows[:bound]
     got = await page_rights(
         org,

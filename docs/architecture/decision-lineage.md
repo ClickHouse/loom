@@ -324,7 +324,14 @@ filters (`server/memory/domain/decision_filters.py`):
   with `reason` `person_filter_format` before anything is read, so the refusal tells nothing about any person. A person
   no one identifies binds an empty tag list into the same statement and keeps no decision, so an unknown person and one
   with no decision answer alike. A lookup that fails fails the read: an empty page would read as a person with no
-  decision.
+  decision. Neither filter keeps a decision whose sensitivity is `high`: each tag group is tested on the rows that are
+  not `high` (`people_origin_sql`), since a list serves a `high` row without its value and so without its people tags
+  (`decision_schema.without_people_tags`). A `tags` filter that names a people tag keeps no `high` row for the same
+  reason (`people_tag_where`), whether it asks for any one of its tags or for every one, and neither do the tag
+  conditions of a `memory.apply` filter or of a copy rule that name one (`names_people`). The statements of a
+  `memory.list`, a `memory.proposals`, a `memory.apply` or a copy rule's evaluation that names a person this way refuse
+  a `high` row the tag index found, so the answer leaves the statements counted and the bytes read out of its
+  `Server-Timing` (`request_work.withhold_store_parts`), whatever they found.
 - **`origin`** keeps decisions whose `live` or `kept` lineage edges hold that origin: a semi-join of the row's
   namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads. An
   edge that names a proposal as its version is no source of the decision, as for the edge that speaks (above), so the
@@ -359,7 +366,9 @@ decisions that pass. The heads the search found are then judged once more by the
 other tables may add a row the filter did not reach: the people tags and the window on the heads as read, which under
 the Postgres authority come from Postgres, and the origin from the edges of the extractor's heads, one statement per
 namespace (`decision_sources.keys_of_origin`). Edges live in ClickHouse under both authorities, so neither check waits
-on the memory projection.
+on the memory projection. A leg reads the search copy, which holds no `high` row and no `sensitivity` column, so it
+tests the people tags alone; the judgement of the heads as read keeps a head that reads `high` out of a person filter
+(`passes`).
 
 A server a release behind ignores the filters: `decision.precedents` answers with every decision and `memory.list`
 with every row its other filters keep, and each names the filters in `ignored_args`; the SDKs raise their not-applied
@@ -390,7 +399,10 @@ date and whether a person confirmed it: `open_owned_sql()` in
 `server/memory/store/decision_owners.py`, the one predicate of an open decision an owner
 holds. Every review kind reads active decisions alone, so the review queue's
 `owner_inactive` rows are the decisions counted here; a conflicted one counts once
-settling its conflict leaves it active.
+settling its conflict leaves it active. Each read of the store says whether it takes
+decisions whose sensitivity is `high` (`with_high`): the gauge's count and the review
+kinds take them, and the worklist kind, whose entry names an owner and a decision, takes
+none, since the people of a `high` decision are served only with its value.
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's
@@ -412,8 +424,10 @@ settling its conflict leaves it active.
   caller's call reads the kind on its own, and the rows of the namespace's derived
   shadow the condition lets in count in the namespace's entry. The kind's `total` is the
   number of entries, a floor (`capped`) when the directory holds more deactivated people
-  than one read takes (10,000). A directory read that fails makes the kind unavailable:
-  no answer claims that an owner left, or that none did.
+  than one read takes (10,000). A directory read that fails makes the kind unavailable: no
+  answer claims that an owner left, or that none did. No `high` decision is counted, in
+  the namespace or in its mirror, so none names an entry, and a person who owns only such
+  decisions has no entry.
 - **The gauge `loom.decision.owners_inactive`** counts, once each `decision_cascade`
   pass has stored its cursor and counts, the open decisions whose owner's SCIM user last
   changed longer than `memory_decision_owner_inactive_alert_days` ago (14 by default,
@@ -437,8 +451,9 @@ settling its conflict leaves it active.
   directory read past the 10,000 people it takes keeps the most recent departures and so
   leaves out those who left longest ago. That size lasts and no operator clears it, so it
   is not noted, which would fail every pass: the gauge adds the org's count as a floor,
-  and the pass's `owners_capped_orgs` counts such orgs. `LoomDecisionOwnersInactive`
-  fires when the gauge stays above 0 for an hour.
+  and the pass's `owners_capped_orgs` counts such orgs. `LoomDecisionOwnersInactive` fires
+  when the gauge stays above 0 for an hour. The gauge counts a `high` decision too: its
+  count names no owner and no decision.
 
 A writer reviews each decision with `decision.review`, which reads it by the entry's
 `ref` (`loom review show`). A decision stops counting once its own row's newest version

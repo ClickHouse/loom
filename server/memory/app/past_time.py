@@ -1896,9 +1896,16 @@ class HistoryGuard:
     # Per key with a head, when its current life began: the head's `created_at`, which
     # every version of that life carries.
     life_began: Mapping[KeyId, datetime] = field(default_factory=dict)
+    # Keys a version of which is labelled `high`.
+    high: frozenset[KeyId] = frozenset()
 
     def _key(self, r: HistoryVersion) -> KeyId:
         return (r.agent, r.user_id, r.session_id, self.memory_key)
+
+    def high_key(self, r: HistoryVersion) -> bool:
+        """A version of `r`'s key is labelled `high`: a revision of it listed without
+        its text is listed without its people tags (`curation.history_row`)."""
+        return self._key(r) in self.high
 
     def _marker(self, r: HistoryVersion) -> tuple[int, datetime | None] | None:
         mark = self.anonymized.get(self._key(r))
@@ -1934,8 +1941,8 @@ async def history_guard(
     """The guards of a read by exact version, for the versions `memory.history` lists:
     the erasure fence and the head check per key (`head_verdict`, the test a read by
     key applies), the retention window per version (`aged_out`, likewise), the newest
-    anonymized version, the refusal probe on each text that would be returned, and when
-    each key's current life began."""
+    anonymized version, the refusal probe on each text that would be returned, when each
+    key's current life began, and the keys with a version labelled `high`."""
     if not rows:
         return HistoryGuard(memory_key, frozenset(), {}, frozenset())
     by_key: dict[KeyId, list[HistoryVersion]] = {}
@@ -1953,7 +1960,8 @@ async def history_guard(
         if bound.anonymized_through is not None
     }
     began = {key: as_aware_utc(head.created_at) for key, head in read.heads.items()}
-    guard = HistoryGuard(memory_key, read.hidden, anonymized, frozenset(), aged, began)
+    high = frozenset(key for key, bound in read.bounds.items() if bound.high)
+    guard = HistoryGuard(memory_key, read.hidden, anonymized, frozenset(), aged, began, high)
     # A version at or below its key's newest delete is retained history of a deleted
     # key: only an erasure's refusal withholds it.
     groups: dict[tuple[str, bool], list[HistoryVersion]] = {}

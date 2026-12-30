@@ -37,7 +37,7 @@ A rule states at least one of the first six, so it never selects a whole namespa
 - Only receipts of the memory's current content count: a receipt carries the content hash that was served, so a read of an earlier content of the key does not count, and neither does a receipt that recorded no hash.
 - The window ends at the evaluation and is measured to the second. Receipts are kept at least 90 days (`retention_read_receipts_days` accepts no less), so no window outlives the receipts it counts.
 
-Being served is a signal of use. It accepts nothing and verifies nothing: a run still only proposes. A user erasure that removes a reader's receipts lowers the count, so a memory may stop matching; a copy already accepted is then listed among the copies whose source stopped matching. `memory_type`, `key_prefix`, `tags_all` and `tags_any` have the meaning of the same fields of a `memory.apply` filter.
+Being served is a signal of use. It accepts nothing and verifies nothing: a run still only proposes. A user erasure that removes a reader's receipts lowers the count, so a memory may stop matching; a copy already accepted is then listed among the copies whose source stopped matching. `memory_type`, `key_prefix`, `tags_all` and `tags_any` have the meaning of the same fields of a `memory.apply` filter. As there, conditions that name a people tag (`decision:owner:<key>`, `decision:maker:<key>`) select no memory whose sensitivity is `high`: a people tag names a decision's owner or decision maker, and a rule copies no `high` value.
 
 An unknown condition is refused. The conditions are stored as JSON with only the stated fields, the tags sorted and without repeats, and the keys in order, so two bodies that select the same memories store the same text.
 

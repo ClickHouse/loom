@@ -8,7 +8,12 @@ deleted, superseded, rejected or conflicted), inside its time (not expired, nor 
 stated validity) and carries no known outcome, whatever its date and whether a person
 confirmed it: the status every review kind reads, so the queue lists each decision counted
 here. The owner tags are bound in as many parameters as one form field takes
-(`ch_params`), so a directory of many people who left fails no read."""
+(`ch_params`), so a directory of many people who left fails no read.
+
+Each read says whether it takes `high` decisions (`with_high`). A read whose answer names
+an owner and their decisions to a caller takes none: the people of a `high` decision are
+served only with its value. The gauge's count, which names nobody, and the review kinds,
+which serve a `high` decision without its people, read them all."""
 
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ from typing import Any, Final, NamedTuple
 
 from server.core import ch_params, label_scope, pg, pg_registry
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain.decision_filters import not_high_sql
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.store.reads import CURRENT_ROWS
 
@@ -71,6 +77,12 @@ def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str] | None) -> 
     )
 
 
+def _open(params: dict[str, Any], owner_tags: Sequence[str] | None, *, with_high: bool) -> str:
+    """`open_owned_sql`, of rows that are not `high` unless `with_high`."""
+    held = open_owned_sql(params, owner_tags)
+    return held if with_high else f"{held} AND {not_high_sql()}"
+
+
 # A row's said time, else its write time, to the millisecond: what the review queue orders,
 # windows and pages a decision by (`store.review_queue`), and what the owned rows below are
 # paged by, so a read of them that stops at a row bounds the queue's page there.
@@ -107,20 +119,22 @@ async def open_owned_rows(
     owner_tags: Sequence[str] | None,
     *,
     limit: int,
+    with_high: bool,
     after: tuple[datetime, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[OwnedRow]:
     """The open decision rows of `mirror` whose tags hold one of `owner_tags`, or with None
     any owner tag, newest said first (then by key and id, the review queue's order), after
     the `(said, memory_key, memory_id)` position `after`, at most `limit`, under the
-    request's label condition. A mirror has a reserved name, so no shadow of it is read and
-    every row is the mirror's own. One statement; none for an empty `owner_tags`."""
+    request's label condition; the `high` ones among them only `with_high`. A mirror has a
+    reserved name, so no shadow of it is read and every row is the mirror's own. One
+    statement; none for an empty `owner_tags`."""
     if owner_tags is not None and not owner_tags:
         return []
     params: dict[str, Any] = {"org": org, "limit": limit}
     if after is not None:
         params |= {"ct": after[0], "ck": after[1], "cm": after[2]}
-    sql = _OWNED_ROWS.replace("/*open*/", open_owned_sql(params, owner_tags))
+    sql = _OWNED_ROWS.replace("/*open*/", _open(params, owner_tags, with_high=with_high))
     sql = sql.replace("/*after*/", _OWNED_AFTER if after is not None else "")
     sql = await label_scope.filled(sql, params, org=org, targets=[mirror])
     rows = await (ch or _default_client()).query_all(sql, params)
@@ -153,11 +167,13 @@ async def count_by_owner(
     namespace: str | None,
     owners: Mapping[str, int],
     *,
+    with_high: bool,
     ch: _CHClient | None = None,
 ) -> list[OwnerCount]:
     """The open decisions of each person among `owners` (an owner tag to the number of the
     person it names, each above 0), oldest first, under the request's label condition: in
     `namespace`, one count per person, or with None one per person and namespace of `org`.
+    A `high` decision counts, and can be the oldest a count names, only `with_high`.
     One namespace's condition also lets in the rows of its derived shadow the request
     reads, which count in the namespace's; an org-wide one reads no shadow. One statement;
     none for no owners."""
@@ -175,7 +191,7 @@ async def count_by_owner(
     )
     sql = await label_scope.filled(
         _COUNT.replace("/*place*/", place)
-        .replace("/*open*/", open_owned_sql(params, tags))
+        .replace("/*open*/", _open(params, tags, with_high=with_high))
         .replace("/*owners*/", pairs),
         params,
         org=org,

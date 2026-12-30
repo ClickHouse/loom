@@ -79,6 +79,8 @@ class World:
         # The listers' reads: the mirror's open owned rows, their records, who left, and
         # the memory ids the caller's own list admits.
         self.rows: list[OwnedRow] = []
+        # Whether each read of the mirror's owned rows took its `high` decisions.
+        self.with_high: list[bool] = []
         self.records: dict[str, dict[str, Any]] = {}
         self.left: dict[str, int] = {}
         self.admitted: set[str] | None = None
@@ -142,10 +144,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return None
 
     async def open_owned_rows(
-        org: str, namespace: str, owner_tags: Any, *, limit: int, after: Any = None, **_: Any
+        org: str,
+        namespace: str,
+        owner_tags: Any,
+        *,
+        limit: int,
+        with_high: bool,
+        after: Any = None,
+        **_: Any,
     ) -> list[OwnedRow]:
         assert namespace == MIRROR
         w.reads.append("open_owned_rows")
+        w.with_high.append(with_high)
         held = sorted(
             (r for r in w.rows if owner_tags is None or set(owner_tags) & set(r.owner_tags)),
             key=lambda r: (-r.said.timestamp(), r.memory_key, r.memory_id),
@@ -578,6 +588,22 @@ async def test_a_departed_owners_per_item_decisions_count_only_for_their_reviewe
         ORG, COLLECTION, MIRROR, tags, writes=True, spellings=(), keys=()
     )
     assert all_of_them.open == 3
+
+
+async def test_a_departed_owners_count_reads_no_high_decision(world: World) -> None:
+    """The worklist entry of an owner who left names their oldest counted decision and
+    quotes its owner. Fails when the count of their per-item decisions reads the mirror's
+    `high` ones, or when the list of decisions whose owner is not admitted, which names
+    no owner, stops reading them."""
+    gone = ("decision:owner:k-gone",)
+    world.rows = [_row(1, gone)]
+    world.records = {"m-1": _record(ITEM_A)}
+    await rr.inactive_owned(
+        ORG, COLLECTION, MIRROR, {gone[0]: 7}, writes=True, spellings=(), keys=()
+    )
+    assert world.with_high == [False]
+    await rr.unadmitted_owners(ORG, COLLECTION, MIRROR, writes=True, spellings=(), keys=())
+    assert world.with_high == [False, True]
 
 
 async def test_a_departed_owners_count_past_the_bound_is_a_floor(

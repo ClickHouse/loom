@@ -43,7 +43,7 @@ from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.auth.own_namespace import person_behind
 from server.auth.single_user import acting_subject, single_user_subject
-from server.core import label_scope, leases, naming, org_quota
+from server.core import label_scope, leases, naming, org_quota, request_work
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
@@ -94,6 +94,7 @@ from server.memory.domain.copy_rules import (
     canonical,
     counted_run,
     matches,
+    names_person,
     next_due,
     rules_claim,
     schedule_live,
@@ -781,8 +782,14 @@ async def _evaluate(
     run that would cover only a part of what the rule selects is refused before the
     destination is read. A rule that holds `served_to` is refused before any statement
     while read receipts are off, and otherwise keeps the candidates whose current
-    content enough readers besides the writer were served (`_served`)."""
+    content enough readers besides the writer were served (`_served`). Conditions that
+    name a people tag select no `high` memory (`names_person`), and the answer of such
+    an evaluation leaves out what its statements read."""
     _refuse_without_receipts(conditions)
+    if names_person(conditions):
+        # The tag index finds a `high` row the statement then refuses, so the bytes read
+        # would tell it from no row.
+        request_work.withhold_store_parts()
 
     def still(_: Any, head: Any) -> bool:
         return head.tombstoned_at is None and matches(conditions, head, now)

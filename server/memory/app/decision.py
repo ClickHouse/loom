@@ -121,6 +121,7 @@ from server.memory.domain.decision_schema import (
     SCHEMA_NAME,
     SUCCESS_TAG,
     Basis,
+    without_people_tags,
 )
 from server.memory.domain.decision_scope import Scope, decision_key, scope_of, scope_value
 from server.memory.domain.decision_statement import alternatives, memory_value
@@ -674,7 +675,7 @@ async def set_decision_row(
     text is checked, right before the write. A reserved prefix the caller's own
     `state_writer` owns is written as `tags` holds it too."""
     people = people_tags(read_people(dict(payload), writer_agent=agent))
-    tags = [*(t for t in tags if not t.lower().startswith(PEOPLE_FAMILY)), *people]
+    tags = [*without_people_tags(tags), *people]
     # The stage rides the row's tag, not the record.
     statement = memory_value(dict(payload), proposed=PROPOSED_TAG in tags)
     sensitivity, added = await checked_text(
@@ -1696,9 +1697,10 @@ async def _precedents_page(
 async def _passing(
     org: str, namespace: str, f: DecisionFilter, heads: Mapping[str, MemoryRow]
 ) -> dict[str, MemoryRow]:
-    """The heads among `heads` that pass `f`, judged on the rows as read: their tags and
-    dates here, and for an origin the edges of the extractor's among them, read in one
-    statement. A head of any other writer has no edge, so it reads as `recorded`."""
+    """The heads among `heads` that pass `f`, judged on the rows as read: their tags,
+    dates and sensitivity here, and for an origin the edges of the extractor's among them,
+    read in one statement. A head of any other writer has no edge, so it reads as
+    `recorded`. A head that reads `high` passes no person filter."""
     from server.memory.app.decision_trust import is_mined
 
     mined = [k for k, h in heads.items() if is_mined(h)]
@@ -1710,7 +1712,13 @@ async def _passing(
     return {
         k: h
         for k, h in heads.items()
-        if passes(f, h.valid_at or h.created_at, k in of_origin, h.tags or ())
+        if passes(
+            f,
+            h.valid_at or h.created_at,
+            k in of_origin,
+            h.tags or (),
+            high=h.sensitivity == "high",
+        )
     }
 
 

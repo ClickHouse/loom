@@ -28648,6 +28648,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_catalog_cards.py` and `tests/unit/test_memory_types.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1114. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
+      without its people tags, and the filters, tag counts and reports named here keep it
+      under no person** (no migration, no setting; no wire field added or removed; no
+      stored row changes shape). A decision's row carries one people tag per person key of
+      its owner and of its decision maker (`decision:owner:<key>`,
+      `decision:maker:<key>`), whatever its sensitivity. N serves the `tags` of a `high`
+      row without them in `memory.list` (by recency, by score and at another time) and in
+      `memory.proposals` (`tags` and `kept_tags`), and in `memory.history` on a version
+      returned without its text of a key with a `high` version. On N the `owner` and
+      `decision_maker` filters of `memory.list`, of its counts and of
+      `decision.precedents` keep no `high` decision, and neither does a `tags` filter of
+      `memory.list` or `memory.proposals` that names a people tag, a `memory.apply` filter
+      whose `tags_any` or `tags_all` names one, or a copy rule whose conditions name one;
+      `memory.inspect`'s `top_tags`, `namespace.taxonomy`'s tags and an `insights.query`
+      report that reads the `tags` of `memory` count a `high` row under no people tag; and
+      the worklist kind `decision_owner_inactive` counts and names no `high` decision. N-1
+      serves those tags, keeps `high` rows under those filters, counts them under their
+      people tags, and counts and names them in the worklist entry. Both builds read the
+      same stored rows. Nothing is stored but the `namespace.taxonomy` answer the
+      processes share, which N keeps under a key of its own (`taxonomy.v4`), so neither
+      build serves the other's. So during the upgrade the same call serves those tags or
+      not, and a list, a `total`, a tag count, a report or a worklist entry holds a `high`
+      decision or not, by the build that serves it, until every replica runs N. A
+      `memory.apply` call by such a filter acts on a `high` decision on N-1 and leaves it
+      on N, and rows a preview of either build listed are applied by key (`target.rows`)
+      on both. A copy rule's evaluation lists such a decision as refused (`sensitive`) on
+      N-1 and not at all on N, where an accepted copy of it counts among the copies whose
+      source stopped matching (`stopped_matching`). N leaves the statements counted and
+      the bytes read out of the `Server-Timing` of a `memory.list`, a `memory.proposals`,
+      a `memory.apply` or a copy rule's evaluation that names a person in one of those
+      filters, and N-1 serves them. A pager that crosses builds can be served by N-1 a row
+      that N leaves out. A `cut.next` of a reply names the digest of its rows
+      (`reply_set`), which holds their tags, so a continuation of a page one build cut is
+      served by the other with `set_changed: true` where a `high` decision that carries a
+      people tag is among its rows, though no row changed. A reader that needs the tags
+      reads the decision by key (`memory.get`), an audited read that serves them on both
+      builds. The gauge `loom.decision.owners_inactive` and the review queue read `high`
+      decisions on both builds. A rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_decision_filters.py`,
+      `tests/unit/test_high_decision_people_local_ch.py`,
+      `tests/unit/test_high_decision_served_tags.py`,
+      `tests/unit/test_decision_owners.py`, `tests/unit/test_proposals_listing.py`,
+      `tests/unit/test_memory_inspect.py`, `tests/unit/test_memory_apply.py`,
+      `tests/unit/test_copy_rule_conditions.py` and `tests/unit/test_insights_reports.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

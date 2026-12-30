@@ -1991,6 +1991,47 @@ async def test_a_narrowing_predicate_adds_a_constant_clause(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("named", "kept_out"),
+    [
+        ({"tags_any": ["decision:owner:ka"]}, True),
+        ({"tags_all": ["q3", "Decision:Maker:kb"]}, True),
+        ({"tags_any": ["q3"], "tags_all": ["infra"]}, False),
+    ],
+)
+async def test_a_filter_that_names_a_people_tag_selects_no_high_row(
+    monkeypatch: pytest.MonkeyPatch, named: dict[str, list[str]], kept_out: bool
+) -> None:
+    """A people tag names a decision's owner or decision maker, whom a read serves with
+    the decision's value alone, and the call's answer serves no value. Fails when the
+    filter's statement, or its judgement of a newer head, keeps a `high` row under a
+    people tag or drops one under tags that name no person. A call whose statement
+    refuses a row the tag index found leaves the statements counted and the bytes read
+    out of its answer: fails when it answers them, or when another filter withholds
+    them."""
+    from server.core.request_work import RequestWork, bind
+    from server.memory.api.models_apply import ApplyFilter
+    from server.memory.app import apply
+
+    ch = _CH()
+    _stub(monkeypatch, {}, ch)
+    body = {"target": {"filter": named}, "limit": 2}
+    bag = RequestWork()
+    with bind(bag):
+        await handle_memory_apply(
+            MemoryApplyInput(**_ID, action="delete", reason="cleanup", **body)
+        )
+    sql, _ = ch.query_alls[0]
+    assert ("AND sensitivity != 'high'" in sql.split("WHERE")[1]) is kept_out
+    assert bag.store_parts_withheld is kept_out
+    tags = [*named.get("tags_any", []), *named.get("tags_all", [])]
+    assert apply._matches(ApplyFilter(**named), _row("k", tags=tags))
+    assert apply._matches(ApplyFilter(**named), _row("k", tags=tags, sensitivity="high")) is (
+        not kept_out
+    )
+
+
+@pytest.mark.asyncio
 async def test_search_target_touches_only_the_callers_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
