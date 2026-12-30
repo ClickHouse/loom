@@ -48,6 +48,7 @@ from loom import (
     file_passage_terms,
     file_passages,
     file_path_builders,
+    file_raised_types,
     file_result_uses,
     file_rust_conditions,
     file_rust_reports,
@@ -1402,6 +1403,7 @@ def source_catalog(
         _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
         _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
         _aggregates=file_aggregate_errors.sites(catalog, python_files, trees),
+        _raised_types=file_raised_types.sites(catalog, python_files, trees, passage_docs, digest),
         _handoffs=handoffs(
             catalog, python_files, trees, lambda s: _cached_terms(s, memo), local_calls
         ),
@@ -2027,6 +2029,7 @@ class SourceCatalog:
     _sequence_orders: tuple[file_sequence_order.Site, ...] = field(repr=False)
     _subjects: tuple[file_subjects.Site, ...] = field(repr=False)
     _aggregates: tuple[file_aggregate_errors.Site, ...] = field(repr=False)
+    _raised_types: tuple[file_raised_types.Site, ...] = field(repr=False)
     _handoffs: Calls = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
@@ -2643,6 +2646,13 @@ class SourceCatalog:
                 return ()
             return _locations(query, (chosen,))
         paths = self._report_paths(query)
+        if (
+            not paths
+            and self._raised_types
+            and (parts := file_passages.questions(query))
+            and not _claimed(query, self.catalog)
+        ):
+            paths = file_raised_types.paths(query, parts, self._raised_types, _digest)
         # A contract can win the report ranking but cannot execute the action.
         if paths and any(d.type_only and d.path in paths for d in self._passage_docs):
             return ()

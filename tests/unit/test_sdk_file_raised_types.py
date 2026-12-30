@@ -1,0 +1,293 @@
+"""Trace a raised Python exception through its local base classes."""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import replace
+from unittest.mock import patch
+
+import pytest
+from loom import file_raised_types
+from loom.file_sources import _digest
+from loom.file_validators import _bindings
+
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
+
+_ACTION = "lib/updates.py"
+_TYPES = "lib/errors.py"
+_FILES = {
+    _ACTION: (
+        "from .errors import ReservedKeyError\n"
+        "\n"
+        "def prohibit(obj, key):\n"
+        "    raise ReservedKeyError\n"
+    ),
+    _TYPES: (
+        "class LockedError(KeyError):\n    pass\n\nclass ReservedKeyError(LockedError):\n    pass\n"
+    ),
+    "lib/__init__.py": "",
+}
+_QUERY = (
+    "My handler for absent keys runs when a shared record changes. "
+    "What does the update hook raise for a locked key? Why does my exception handler catch it?"
+)
+
+
+@pytest.mark.parametrize("suffix", ["", "()"])
+def test_a_raised_type_can_explain_why_the_handler_runs(suffix: str) -> None:
+    files = _FILES | {_ACTION: _FILES[_ACTION].rstrip() + suffix + "\n"}
+    _check(files, _QUERY, (_ACTION, _TYPES), links=())
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (_ACTION, "raise ReservedKeyError", "return ReservedKeyError"),
+        (_ACTION, "raise ReservedKeyError", "raise ReservedKeyError from err"),
+        (_ACTION, "def prohibit(obj, key):", "def prohibit(obj, ReservedKeyError):"),
+        (_ACTION, ".errors import", ".remote import"),
+        (_ACTION, ".errors import", "..errors import"),
+        (_ACTION, ".errors import", "foreign.errors import"),
+        (_ACTION, "import ReservedKeyError", "import Other as ReservedKeyError"),
+        (_ACTION, "raise ReservedKeyError", "raise ReservedKeyError(reason)"),
+        (_ACTION, "def prohibit", "ReservedKeyError = None\ndef prohibit"),
+        (_ACTION, "def prohibit", "@wrapped\ndef prohibit"),
+        (_ACTION, "raise ReservedKeyError", "if obj:\n        raise ReservedKeyError"),
+        (_TYPES, "KeyError):", "RuntimeError):"),
+        (_TYPES, "KeyError):", "Exception):"),
+        (_TYPES, "KeyError):", "builtins.KeyError):"),
+        (_TYPES, "KeyError):", "KeyError, metaclass=Custom):"),
+        (_TYPES, "class LockedError", "KeyError = OSError\nclass LockedError"),
+        (_TYPES, "class ReservedKeyError", "@mapped\nclass ReservedKeyError"),
+        (_TYPES, "ReservedKeyError(LockedError)", "ReservedKeyError(LockedError, Custom)"),
+        (_TYPES, "ReservedKeyError(LockedError)", "ReservedKeyError(ReservedKeyError)"),
+    ],
+)
+def test_an_unverified_raise_or_ancestry_never_selects_the_pair(
+    path: str, old: str, new: str
+) -> None:
+    files = _FILES | {path: _FILES[path].replace(old, new)}
+    _check(files, _QUERY, (), links=())
+
+
+def test_two_raised_classes_with_the_same_handler_topic_compete() -> None:
+    files = _FILES | {
+        "lib/deletes.py": _FILES[_ACTION]
+        .replace("prohibit", "forbid")
+        .replace("ReservedKeyError", "ProtectedKeyError"),
+        _TYPES: _FILES[_TYPES] + "class ProtectedKeyError(KeyError): pass\n",
+    }
+    _check(files, _QUERY, (), links=())
+
+
+def test_competing_raises_leave_the_choice_open() -> None:
+    files = _FILES | {"lib/deletes.py": _FILES[_ACTION].replace("prohibit", "forbid")}
+    _check(files, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("absent keys", "missing records").replace("locked key", "blocked record"),
+        _QUERY.replace("my exception handler catch it", "my cache retain the result"),
+        _QUERY.replace("the update hook raise", "the service return"),
+        _QUERY.replace("it?", "it, ignoring lib/errors.py?"),
+    ],
+)
+def test_both_questions_must_concern_the_same_error(query: str) -> None:
+    _check(_FILES, query, (), links=())
+
+
+def test_the_report_can_name_the_error_and_the_first_question_can_refer_back() -> None:
+    files = {p: text.replace("KeyError", "IndexError") for p, text in _FILES.items()}
+    query = (
+        "Our handler for an invalid index runs when I remove a shared slot. "
+        "What exception does the removal hook raise for that slot? "
+        "Why does our error handler catch it?"
+    )
+    _check(files, query, (_ACTION, _TYPES), links=())
+
+
+def test_the_handler_question_can_come_first() -> None:
+    query = (
+        "My handler for an absent key runs when a shared record changes. "
+        "Why does my exception handler catch it? What does the update hook raise for a locked key?"
+    )
+    _check(_FILES, query, (_TYPES, _ACTION), links=())
+
+
+@pytest.mark.parametrize(
+    ("path", "addition"),
+    [
+        (_ACTION, "from .other import *"),
+        (_ACTION, "def reset():\n    global ReservedKeyError\n    ReservedKeyError = ValueError"),
+        (_ACTION, "globals()['ReservedKeyError'] = ValueError"),
+        (_ACTION, "prohibit = replaced"),
+        (_ACTION, "__package__ = 'other'"),
+        (_TYPES, "del ReservedKeyError"),
+        (_TYPES, "__builtins__ = other"),
+        (_TYPES, "from .defaults import *"),
+        (_TYPES, "LockedError = OSError"),
+        (_TYPES, "class Other:\n    global KeyError\n    KeyError = OSError"),
+        (_TYPES, "ReservedKeyError.__bases__ = (ValueError,)"),
+        (_TYPES, "setattr(ReservedKeyError, '__bases__', (ValueError,))"),
+        ("lib/__init__.py", "__path__ = []"),
+        ("lib/__init__.py", "import sys\nsys.modules['lib.errors'] = other"),
+        ("lib/__init__.py", "from . import errors\nerrors.ReservedKeyError = ValueError"),
+        ("lib/other.py", "class ReservedKeyError(IndexError): pass"),
+        ("lib/other.py", "class LockedError(IndexError): pass"),
+        ("lib/other.py", "import builtins\nbuiltins.KeyError = OSError"),
+        ("lib/other.py", "from . import updates\nupdates.prohibit = other"),
+        ("lib/other.py", "from . import errors\nerrors.ReservedKeyError = IndexError"),
+        ("lib/errors/__init__.py", ""),
+        ("lib.py", ""),
+    ],
+)
+def test_names_must_keep_their_original_bindings(path: str, addition: str) -> None:
+    files = _FILES | {path: _FILES.get(path, "") + addition + "\n"}
+    _check(files, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("my exception handler catch it", "my handler catch an unrelated error"),
+        _QUERY.replace(
+            "my exception handler catch it", "my handler catch it or raise another error"
+        ),
+        _QUERY.replace("raise for", "raise or catch an error for"),
+        _QUERY.replace("the update hook", "Billing"),
+        _QUERY.replace("My handler", "My BackupWorker handler"),
+        _QUERY.replace("a locked key", "a locked invoice"),
+        _QUERY.replace("a locked key", "an invoice when a key changes"),
+        _QUERY.replace("keys runs", "keys was disabled"),
+        _QUERY.replace("absent keys", "invalid values"),
+        _QUERY.replace("absent keys", "keys or values"),
+        _QUERY.replace("a locked key", "that missing field"),
+        _QUERY.replace("it?", "it without checking tests?"),
+    ],
+)
+def test_conflicting_names_roles_and_topics_leave_the_report_open(query: str) -> None:
+    _check(_FILES, query, (), links=())
+
+
+def test_a_single_direct_base_and_a_docstring_are_enough() -> None:
+    files = _FILES | {
+        _ACTION: _FILES[_ACTION].replace("    raise", '    """Reject this update."""\n    raise'),
+        _TYPES: "class ReservedKeyError(KeyError): pass\n",
+    }
+    _check(files, _QUERY, (_ACTION, _TYPES), links=())
+
+
+def test_an_import_needs_an_unambiguous_package() -> None:
+    files = {path: text for path, text in _FILES.items() if path != "lib/__init__.py"}
+    _check(files, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize(
+    "classes",
+    [
+        "class ReservedKeyError(LockedError): pass\nclass LockedError(KeyError): pass\n",
+        "class A(KeyError): pass\nclass B(A): pass\nclass C(B): pass\n"
+        "class D(C): pass\nclass ReservedKeyError(D): pass\n",
+    ],
+)
+def test_only_earlier_classes_in_a_short_chain_can_establish_the_base(classes: str) -> None:
+    _check(_FILES | {_TYPES: classes}, _QUERY, (), links=())
+
+
+def test_the_same_binding_cannot_be_supplied_by_a_stale_declaration() -> None:
+    catalog = _catalog(_FILES, links=())
+    owners = dict(catalog._owners)
+    (row,) = owners["LockedError"]
+    owners["LockedError"] = (replace(row, start=row.start + 1),)
+    local = replace(catalog, _owners=owners).with_sources(_FILES, expected_commit=_REV)
+    assert local and not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_malformed_initializer_cannot_supply_a_package() -> None:
+    files = _FILES | {"lib/__init__.py": "pass"}
+    catalog = _catalog(files, links=())
+    files["lib/__init__.py"] = "x = "
+    local = catalog.with_sources(files, expected_commit=_REV)
+    assert local and not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_malformed_competitor_cannot_leave_one_apparent_winner() -> None:
+    files = _FILES | {"lib/other.py": _FILES[_ACTION].replace("prohibit", "forbid")}
+    catalog = _catalog(files, links=())
+    files["lib/other.py"] = files["lib/other.py"].replace("def ", "def,")
+    local = catalog.with_sources(files, expected_commit=_REV)
+    assert local and not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_the_site_keeps_only_paths_and_digests() -> None:
+    catalog = _catalog(_FILES, links=())
+    local = catalog.with_sources(_FILES, expected_commit=_REV)
+    assert local
+    assert local._raised_types == (
+        file_raised_types.Site(_ACTION, _TYPES, frozenset({_digest("key")})),
+    )
+
+
+def test_two_raises_share_syntax_trees_and_module_bindings() -> None:
+    files = _FILES | {
+        _ACTION: _FILES[_ACTION] + "def forbid(): raise ReservedKeyError\n",
+    }
+    catalog = _catalog(files, links=())
+    trees = {p: ast.parse(text) for p, text in files.items()}
+    local = catalog.with_sources(files, expected_commit=_REV)
+    assert local and not local.shortlist(_QUERY, expected_commit=_REV)
+    with (
+        patch("ast.parse", side_effect=AssertionError("reparsed source")),
+        patch.object(file_raised_types, "_bindings", wraps=_bindings) as bindings,
+    ):
+        sites = file_raised_types.sites(catalog, files, trees, local._passage_docs, _digest)
+    assert len(sites) == 2
+    checked = [call.args[0] for call in bindings.call_args_list]
+    assert checked.count(trees[_ACTION]) == checked.count(trees[_TYPES]) == 1
+
+
+def test_a_cut_scan_cannot_hide_a_second_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _FILES | {
+        _ACTION: _FILES[_ACTION] + "def forbid(): raise ReservedKeyError\n",
+    }
+    monkeypatch.setattr(file_raised_types, "_MAX_RAISES", 1)
+    local = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert local and not local._raised_types
+
+
+def test_large_and_incomplete_snapshots_skip_parsing() -> None:
+    catalog = _catalog(_FILES, links=())
+    local = catalog.with_sources(_FILES, expected_commit=_REV)
+    assert local
+    large = _FILES | {f"lib/extra{i}.py": "#" + "é" * 110_000 for i in range(5)}
+    with patch.object(file_raised_types, "source_tree") as tree:
+        assert not file_raised_types.sites(
+            _catalog(large, links=()), large, {}, local._passage_docs, _digest
+        )
+        assert not file_raised_types.sites(
+            replace(catalog, _links_omitted=True), _FILES, {}, local._passage_docs, _digest
+        )
+    tree.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "constructor",
+    [
+        "def __new__(cls): return ValueError()",
+        "def __init__(self, reason): super().__init__(reason)",
+        "def __init__(self, *, reason): super().__init__(reason)",
+        "def __init__(self): raise ValueError()",
+        "__init__ = make_error",
+    ],
+)
+def test_a_constructor_cannot_require_more_arguments_or_replace_the_error(constructor: str) -> None:
+    files = _FILES | {_TYPES: _FILES[_TYPES].replace("pass", constructor, 1)}
+    _check(files, _QUERY, (), links=())
+
+
+def test_a_base_can_supply_its_own_default_message() -> None:
+    init = "def __init__(self):\n        super().__init__('record locked')"
+    files = _FILES | {_TYPES: _FILES[_TYPES].replace("pass", init, 1)}
+    _check(files, _QUERY, (_ACTION, _TYPES), links=())
