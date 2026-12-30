@@ -89,9 +89,7 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
             code = codes.citation_state(doc_sha256, live)
             if code:
                 # A fact is listed once, for its first reference that is stale.
-                findings.append(
-                    CitingFinding(memory_id, code, codes.document_ref(key), stored)
-                )
+                findings.append(CitingFinding(memory_id, code, codes.document_ref(key), stored))
                 break
     listed = {f.memory_id for f in findings}
     kept = await decision_sources.kept_edges(org, namespace, cap + 1)

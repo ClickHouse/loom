@@ -492,6 +492,7 @@ _HANDLER_ROWS = rows_by_substring(
                 "kind": "conflict",
                 "id": _UUID,
                 "memory_key": "k1",
+                "namespace": NS,
                 "agent": AGENT,
                 "user_id": "-",
                 "session_id": "-",
@@ -3706,9 +3707,13 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
     await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     await store.citing_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
-    await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
-    # The worklist's ranking with the facts whose cited document changed among its kinds.
-    await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
+    await store.cited_evidence(ORG, NS, [{"namespace": NS, "id": pin, "version": 1}], ch=ch)
+    # The worklist's ranking with the facts whose cited document changed among its kinds:
+    # a fact named by the name it is stored in and its id, and a kept edge's by its id.
+    evidence = [(NS, pin), ("", pin)]
+    await worklist.ranked(
+        ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_rows=evidence, ch=ch
+    )
     # The ranking outside the caller's own namespace: the captures of others left out.
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, visible_to="a", ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)

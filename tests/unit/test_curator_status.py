@@ -713,11 +713,16 @@ def _store(
 
     async def cited_evidence(
         org: str, ns: str, rows: list[dict[str, Any]], **_: Any
-    ) -> dict[str, list[tuple[str, str]]]:
-        # The evidence of the `cited` rows alone, and of no more than the scan cap.
+    ) -> dict[tuple[str, str], list[tuple[str, str]]]:
+        # The evidence of the `cited` rows alone, and of no more than the scan cap, by the
+        # name each row is stored in and its id.
         assert all(r["grounding"] == "cited" for r in rows) and len(rows) <= store.SCAN_CAP
-        asked = {(r["id"], r["version"]) for r in rows}
-        return {r["id"]: r["refs"] for r in (citing or []) if (r["id"], r["version"]) in asked}
+        asked = {(r["namespace"], r["id"], r["version"]) for r in rows}
+        return {
+            (r["namespace"], r["id"]): r["refs"]
+            for r in (citing or [])
+            if (r["namespace"], r["id"], r["version"]) in asked
+        }
 
     async def head_states(org: str, ns: str, keys: set[str]) -> dict[str, HeadState]:
         assert keys, "no head is read for a namespace whose facts name no document"
@@ -799,6 +804,7 @@ def _cites(n: int, *refs: tuple[str, str], version: int = 1) -> dict[str, Any]:
     """A fact graded `cited` as the locate lists it, with what the evidence read
     returns of its stored references: (document address, cited document hash)."""
     return {
+        "namespace": NS,
         "id": _id(n),
         "version": version,
         "grounding": "cited",
@@ -811,6 +817,7 @@ def _cites(n: int, *refs: tuple[str, str], version: int = 1) -> dict[str, Any]:
 def _defined_from(n: int, source: str, version: int) -> dict[str, Any]:
     """A definition that names `source` and stores no reference, as the locate lists it."""
     return {
+        "namespace": NS,
         "id": _id(n),
         "version": version,
         "grounding": "",
@@ -3360,16 +3367,16 @@ async def test_a_reference_without_a_document_hash_is_not_judged() -> None:
         # Another namespace's row under an id the namespace asks for.
         _cited_fact(6, _stored(_reference("docs/first")), ns="other"),
     )
-    rows = [{"id": _id(n), "version": n} for n in range(1, 7)]
+    rows = [{"namespace": NS, "id": _id(n), "version": n} for n in range(1, 7)]
     assert await store.cited_evidence(ORG, NS, rows, ch=ch) == {
-        _id(1): [("docs/second", _sha(8)), ("docs/first", _sha(9))],
-        _id(2): [],
-        _id(3): [],
-        _id(4): [],
-        _id(5): [],
+        (NS, _id(1)): [("docs/second", _sha(8)), ("docs/first", _sha(9))],
+        (NS, _id(2)): [],
+        (NS, _id(3)): [],
+        (NS, _id(4)): [],
+        (NS, _id(5)): [],
     }
     # A version the table does not hold is not read, and no row asks nothing.
-    gone = [{"id": _id(1), "version": 70}]
+    gone = [{"namespace": NS, "id": _id(1), "version": 70}]
     assert await store.cited_evidence(ORG, NS, gone, ch=ch) == {}
     assert await store.cited_evidence(ORG, NS, [], ch=ch) == {}
 
@@ -3419,6 +3426,7 @@ async def test_the_locate_lists_the_served_namespace_wide_citing_facts_newest_fi
         "docs/b",
         "docs/deleted",
     ]
+    assert {r["namespace"] for r in rows} == {NS}
     assert len(await store.citing_rows(ORG, NS, statuses=served, limit=2, ch=ch)) == 2
 
 

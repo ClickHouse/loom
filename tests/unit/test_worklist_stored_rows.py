@@ -268,9 +268,7 @@ def test_a_row_the_caller_may_not_read_changes_no_item_count_or_statement(
     calls_without = list(trust.calls)
     trust.calls.clear()
     held, ch_held = _run(monkeypatch, *_VISIBLE, *_HIDDEN)
-    assert held.model_dump(exclude={"computed_at"}) == without.model_dump(
-        exclude={"computed_at"}
-    )
+    assert held.model_dump(exclude={"computed_at"}) == without.model_dump(exclude={"computed_at"})
     assert [(s, p) for s, p, _ in ch_held.answers] == [(s, p) for s, p, _ in ch_without.answers]
     assert trust.calls == calls_without
 

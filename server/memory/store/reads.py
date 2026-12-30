@@ -63,7 +63,6 @@ from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
     SERVED_STATUSES,
-    VALUE_STATUSES,
     served_status_sql,
     served_statuses,
 )
@@ -1736,30 +1735,24 @@ async def kind_heads(
     keys: Sequence[str],
     *,
     scope: ReadFilters,
-    held: bool = False,
     first: tuple[str, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
     tags, writer, creation time, removal entries, class and the first 400 characters of
-    their value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
-    duplicate or a proposal too), expired or past its validity or not, as a worklist
-    ranking lists them.
-    At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
-    the identity `first` names leads its key, so the cut never drops it. A row the
-    namespace's label scope leaves out is not read; a write that derives what it sets from
-    the rows it reads calls `kind_heads_for_write`.
-    Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
-    the same way. A caller that writes after reading wraps it in `sequential_reads()`.
-    Each row served is noted for the request's audit rows that name it
-    (`audit_label.note`)."""
+    their value. At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id,
+    session_id); the row of the identity `first` names leads its key, so the cut never
+    drops it. A row the namespace's label scope leaves out is not read; a write that
+    derives what it sets from the rows it reads calls `kind_heads_for_write`. Under the
+    Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered the same
+    way. A caller that writes after reading wraps it in `sequential_reads()`. Each row
+    served is noted for the request's audit rows that name it (`audit_label.note`)."""
     return await _kind_heads(
         org,
         namespace,
         keys,
         label=await label_scope.scope(org, [namespace]),
         scope=scope,
-        held=held,
         first=first,
         ch=ch,
         served=True,
@@ -1785,7 +1778,6 @@ async def kind_heads_for_write(
         keys,
         label=label_scope.every_row(namespace),
         scope=WHOLE_NAMESPACE,
-        held=False,
         first=first,
         ch=ch,
         served=False,
@@ -1799,7 +1791,6 @@ async def _kind_heads(
     *,
     label: LabelScope,
     scope: ReadFilters,
-    held: bool,
     first: tuple[str, str, str] | None,
     ch: _CHClient | None,
     served: bool,
@@ -1809,7 +1800,6 @@ async def _kind_heads(
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
-    statuses = VALUE_STATUSES if held else SERVED_STATUSES
     chars = KIND_HEAD_TEXT_CHARS * 3
     if pg.enabled():
         now = naive_utc_now()
@@ -1818,8 +1808,8 @@ async def _kind_heads(
             (
                 {**r, "head_value": str(r["value"])[:chars]}
                 for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
-                if r.get("status") in statuses
-                and (held or _current(r, now))
+                if r.get("status") in SERVED_STATUSES
+                and _current(r, now)
                 and label_scope.admits(r, label)
             ),
             key=lambda r: (r["memory_key"], identity(r) != first, identity(r)),
@@ -1833,7 +1823,7 @@ async def _kind_heads(
         params: dict[str, Any] = {
             "org": org,
             "keys": wanted,
-            "statuses": sorted(statuses),
+            "statuses": sorted(SERVED_STATUSES),
             "chars": chars,
             "per": KIND_HEADS_PER_KEY,
             "lim": KIND_HEADS_PER_KEY * len(wanted),
@@ -1841,7 +1831,7 @@ async def _kind_heads(
         }
         sql = (
             label_scope.fill(_KIND_HEADS_SQL, label, params)
-            .replace("/*current*/", "" if held else _CURRENT_SQL)
+            .replace("/*current*/", _CURRENT_SQL)
             .replace("/*scope*/", scope_and(scope, params))
             .replace("/*first*/", _FIRST_SQL if first else "")
         )

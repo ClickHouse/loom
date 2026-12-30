@@ -165,11 +165,12 @@ def _labelled_by_agent(db: KeptCH, namespace: str) -> list[tuple[str, int]]:
     return sorted((r["agent"], int(r["n"])) for r in rows)
 
 
-def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
-    """The key's served reads and their agents as the worklist's served order counts them
-    (`by_key_sql`), read through the whole ranking statement of `n` (`worklist.ranked`),
-    whose own namespace condition binds its values beside the served order's: M1 is named
-    as changed evidence, so each live copy of it the request reads is a row."""
+def _worklist_served(db: KeptCH) -> list[tuple[str, int, int]]:
+    """The served reads and their agents of key `k` as the worklist's served order counts
+    them (`by_key_sql`), one per name its copies are stored under, read through the whole
+    ranking statement of `n` (`worklist.ranked`), whose own namespace condition binds its
+    values beside the served order's: M1 and S1 are named as changed evidence, so each
+    live copy of them the request reads is a row."""
     rows = asyncio.run(
         worklist.ranked(
             "o",
@@ -177,12 +178,12 @@ def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
             naive_utc_now().date() - timedelta(days=30),
             10,
             scope=WHOLE_NAMESPACE,
-            evidence_ids=[M1],
+            evidence_rows=[("", M1), ("", S1)],
             ch=db,  # type: ignore[arg-type]
         )
     )
-    (key,) = {(r["memory_key"], int(r["served_count"]), int(r["served_agents"])) for r in rows}
-    return key
+    assert {r["memory_key"] for r in rows} == {"k"}
+    return sorted({(r["namespace"], int(r["served_count"]), int(r["served_agents"])) for r in rows})
 
 
 def test_a_labelled_rows_breakdown_counts_only_the_copies_its_labels_admit(
@@ -199,34 +200,38 @@ def test_a_target_rows_breakdown_counts_its_readable_shadow_copy_as_the_worklist
     labelled: KeptCH,
 ) -> None:
     """Fails when memory.get of the target's own row leaves out the reads of the key's
-    readable shadow copy, which the worklist's served order counts (`by_key_sql`), or
-    either counts the reads of a hidden copy, the kept version that shares the target
-    row's id among them."""
+    readable shadow copy, which the worklist's served order counts on the shadow's rows
+    (`by_key_sql`), or either counts the reads of a hidden copy, the kept version that
+    shares the target row's id among them. The worklist counts each name's copies apart:
+    the target's row its own read, the shadow's readable copy its two."""
     assert _labelled_by_agent(labelled, "n") == [("own", 1), ("readable", 2)]
-    assert _worklist_served(labelled) == ("k", 3, 2)
+    assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 2, 1)]
 
 
 def test_a_reader_of_both_copies_of_one_id_counts_each_read_once(
     labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a read of a key whose id is live under the target and in the shadow is
-    counted once for each of them: the worklist joins its reads to the copies by id."""
+    counted once for each of them, or on the other name's row: the worklist joins its
+    reads to the copies by name and id, and the target's row and the kept version in the
+    shadow, which shares its id, count their own."""
     _reading(monkeypatch, READ_SET, HIDDEN_SET)
     expected = [("hidden", 5), ("kept", 4), ("own", 1), ("readable", 2)]
     assert _labelled_by_agent(labelled, "n") == expected
-    assert _worklist_served(labelled) == ("k", 12, 4)
+    assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 11, 3)]
 
 
 def test_the_breakdown_counts_the_rows_the_point_lookup_serves(
     labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the breakdown or the worklist's served order leaves out the reads of a
-    row memory.get serves the request: its writer's own row of a set it reads on its own
-    rows alone, and the version an open publication request lets it read."""
+    """Fails when the breakdown leaves out the reads of a row memory.get serves the
+    request: its writer's own row of a set it reads on its own rows alone, and the version
+    an open publication request lets it read; or when the worklist's served order, which
+    reports on the namespace's rows, leaves out the first or counts the second."""
     _reading(monkeypatch, READ_SET, own_and_asked=True)
     expected = [("asked", 6), ("mine", 3), ("own", 1), ("readable", 2)]
     assert _labelled_by_agent(labelled, "n") == expected
-    assert _worklist_served(labelled) == ("k", 12, 4)
+    assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 5, 2)]
 
 
 def _two_copies(tmp_path: Path, *setup: str) -> KeptCH:

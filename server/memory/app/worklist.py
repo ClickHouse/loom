@@ -627,7 +627,9 @@ def _unavailable(kind: Kind, error: Exception) -> NotListed:
 _Evidence = dict[tuple[str, str], str]
 
 
-async def _changed_evidence(kind: Kind, org: str, namespace: str) -> tuple[_Evidence, bool] | NotListed:
+async def _changed_evidence(
+    kind: Kind, org: str, namespace: str
+) -> tuple[_Evidence, bool] | NotListed:
     """The served facts whose cited document changed or is gone, each (stored name, id)
     with the citing rule's code, and whether the rule's scan stopped at its cap; or the
     kind as unavailable when that read fails. Which fact is stale is the citing rule's

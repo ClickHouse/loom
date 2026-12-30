@@ -140,12 +140,13 @@ async def ranked(
 ) -> list[dict[str, Any]]:
     """At most `limit` waiting rows of each kind, ordered by the served reads on the days
     after `since` of the row's key stored under its name (most first), then the oldest
-    write, then the id, then the name it is stored in. Each row carries its kind's whole count (`total`), its attestation
-    (`verified_by`, `verified_at`) and the columns `lifecycle.served_rows` reads: the
-    identity tuple, `version` and `redacted_at`. Its `namespace` is the one the row is
-    stored in, a labelled row's derived shadow, where the Postgres authority holds its head
-    and every read beside this one keys it; the reply names the target. `scope` bounds both
-    reads of `loom.memory`: the waiting rows and the copies whose served reads are summed.
+    write, then the id, then the name it is stored in. Each row carries its kind's whole
+    count (`total`), its attestation (`verified_by`, `verified_at`) and the columns
+    `lifecycle.served_rows` reads: the identity tuple, `version` and `redacted_at`. Its
+    `namespace` is the one the row is stored in, a labelled row's derived shadow, where the
+    Postgres authority holds its head and every read beside this one keys it; the reply
+    names the target. `scope` bounds both reads of `loom.memory`: the waiting rows and the
+    copies whose served reads are summed.
     `evidence_rows` are the rows of the changed-evidence kind, each as (the name it is
     stored under, its id), or ('', its id) for every stored row of the id; with none, the
     kind has no row. They are bound in lists that each fit one form field. `visible_to` is
@@ -156,11 +157,12 @@ async def ranked(
     if visible_to is not None:
         params["viewer"] = visible_to
     evidence = []
-    stored = sorted({(ns, mid) for ns, mid in evidence_rows or () if ns})
-    for n, rows in enumerate(chunks(stored)):
+    # Each row once, in the order given.
+    stored = list(dict.fromkeys((ns, mid) for ns, mid in evidence_rows or () if ns))
+    for n, part in enumerate(chunks(stored)):
         evidence.append(f"evidence_rows_{n}")
-        params[evidence[-1]] = rows
-    by_id = sorted({mid for ns, mid in evidence_rows or () if not ns})
+        params[evidence[-1]] = part
+    by_id = list(dict.fromkeys(mid for ns, mid in evidence_rows or () if not ns))
     for n, ids in enumerate(chunks(by_id)):
         evidence.append(f"evidence_ids_{n}")
         params[evidence[-1]] = ids

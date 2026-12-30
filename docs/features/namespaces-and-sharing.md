@@ -1827,13 +1827,13 @@ addresses it.
 An item carries numbers from three records, each with its own denominator, and none of
 them is derived from another:
 
-| Number                                            | What it proves                                                                                                     | What it does not                                                               | A share of                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key in the window (the daily served rows).                            | That any reader used it.                                                       | `served_total`: every served read of the namespace in the window. |
-| `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)). | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.    |
-| `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                   | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                   |
-| `used_count`                                      | A client reported using this row.                                                                                  | That the row was right.                                                        | The row's own reports over all time, not the window, not the key. |
-| `harm_count`                                      | A client reported harm from this row.                                                                              | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key. |
+| Number                                            | What it proves                                                                                                      | What it does not                                                               | A share of                                                                                   |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key stored under the row's name in the window (the daily served rows). | That any reader used it.                                                       | `served_total`: every served read in the window of the namespace's rows the caller may read. |
+| `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)).  | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.                               |
+| `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                    | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                                              |
+| `used_count`                                      | A client reported using this row.                                                                                   | That the row was right.                                                        | The row's own reports over all time, not the window, not the key.                            |
+| `harm_count`                                      | A client reported harm from this row.                                                                               | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key.                            |
 
 A run counts when a read receipt of the key carries its label. A read under no run, a
 read under an MCP session's own run and a read by an inspecting client (the dashboard,
@@ -1842,7 +1842,8 @@ the key's runs whose run rows were looked for, at most 50 a key, and `runs_sampl
 true when it is less than `runs`. `runs_readable` is the examined runs that have a run
 row in this namespace: a run stored in another namespace is examined, is not readable and
 takes no grade, and the answer names no run. The live copies of a key share the five run
-numbers, as they share `served_count`. An entry carries none.
+numbers, its copies in the derived shadow too: a read receipt names the namespace and the
+key, not the copy. An entry carries none.
 
 `runs_evidence` says whether the run numbers could be read: `recorded` (the deployment
 records read receipts, `read_receipts_enabled`, and the read answered: a key no run was
@@ -2803,8 +2804,13 @@ and neither is a row whose verification was revoked.
 Inside a kind of memory rows the order is `served_count`, most first, then the oldest
 write.
 `served_count` is the number of retrieval reads that returned any live copy of the row's
-key in the namespace over `window_days` UTC days, today included (30 by default, 1 to
-90); the copies of a key share it. `served_agents` is the distinct agents among those
+key stored under the same name as the row, over `window_days` UTC days, today included
+(30 by default, 1 to 90); the copies of a key stored there share it. A labelled row is
+stored in the namespace's derived shadow, so the namespace's own copies of a key and its
+copies in the shadow are counted apart: a person's kept version of one of the namespace's
+rows, which keeps the row's id, counts its own reads and not the row's. A copy the caller
+may not read, and a version the caller reads only through an open publication request, add
+nothing. `served_agents` is the distinct agents among those
 reads and `last_served_at` the newest. The count holds reads by a named agent or
 consumer. It leaves out key lookups (`memory.get`, `memory.bulk_get`, `memory.list`),
 dashboard and assistant reads, evaluation reads (`memory.search` with `auto_touch:

@@ -4744,27 +4744,35 @@ def test_a_cut_citing_scan_marks_the_kind_capped(
 
 
 def test_the_evidence_ids_are_bound_in_parameters_that_each_fit_one_field() -> None:
-    """Fails when any bound list is longer than one form field carries, or an id is
-    bound twice or not at all."""
+    """Fails when any bound list is longer than one form field carries, or a row named by
+    its id alone or by its stored name and id is bound twice or not at all."""
     ids = [str(uuid.UUID(int=n)) for n in range(1, curator_store.SCAN_CAP + 1)]
+    stored = [("n~derived", i) for i in ids]
     ch = RecordingCH().on(RANKING, [])
     asyncio.run(worklist_store.ranked("o", "n", date(2026, 1, 1), 10, scope=WHOLE_NAMESPACE, ch=ch))
+    evidence = [*[("", i) for i in ids], *stored, *stored[:3]]
     asyncio.run(
         worklist_store.ranked(
-            "o", "n", date(2026, 1, 1), 10, scope=WHOLE_NAMESPACE, evidence_ids=ids, ch=ch
+            "o", "n", date(2026, 1, 1), 10, scope=WHOLE_NAMESPACE, evidence_rows=evidence, ch=ch
         )
     )
     without, bound = ch.statements(RANKING)
-    assert _evidence_ids(without) == [] and "evidence_ids" not in without.sql
-    names = [name for name in bound.params if name.startswith("evidence_ids_")]
-    # The cap's ids do not fit one field: they travel in more than one list.
-    assert len(names) > 1
-    for name in names:
-        assert len(format_bind_value(bound.params[name]).encode()) <= ch_params.FIELD_BYTES
-        # Each list is a bound array of ids, named where a row is tagged with the kind
-        # and where the rows are filtered.
-        assert bound.sql.count(f"memory_id IN {{{name}:Array(UUID)}}") == 2
+    assert _evidence_ids(without) == [] and "evidence_" not in without.sql
+    for prefix, column, kind in (
+        ("evidence_ids_", "memory_id", "Array(UUID)"),
+        ("evidence_rows_", "(namespace, memory_id)", "Array(Tuple(String, UUID))"),
+    ):
+        names = [name for name in bound.params if name.startswith(prefix)]
+        # The cap's rows do not fit one field: they travel in more than one list.
+        assert len(names) > 1
+        for name in names:
+            assert len(format_bind_value(bound.params[name]).encode()) <= ch_params.FIELD_BYTES
+            # Each list is a bound array, named where a row is tagged with the kind and
+            # where the rows are filtered.
+            assert bound.sql.count(f"{column} IN {{{name}:{kind}}}") == 2
     assert _evidence_ids(bound) == ids
+    pairs = [tuple(p) for n, v in bound.params.items() if n.startswith("evidence_rows_") for p in v]
+    assert sorted(pairs) == sorted(stored)
     # No id is formatted into the statement.
     assert ids[0] not in bound.sql and ids[-1] not in bound.sql
 
@@ -5693,7 +5701,8 @@ def test_an_item_whose_row_stores_no_class_is_fenced_as_copied_text_over_mcp(
 
     nonce = "0a1b2c3d"
     _as(monkeypatch, "writer")
-    waiting = _row("proposal", 1, memory_type="decision", source_class="")
+    # Stored in the namespace the call names: the record is read under it.
+    waiting = _row("proposal", 1, memory_type="decision", source_class="", namespace="team")
     if recorded:
         records.by_ns = {"team": [_classed_record(waiting, "")]}
     _ch([waiting]).install(monkeypatch)

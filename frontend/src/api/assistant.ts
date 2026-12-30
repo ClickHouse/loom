@@ -414,8 +414,8 @@ export interface WorklistItem {
   source_class: string;
   sensitivity: string;
   updated_at: string;
-  /** Retrieval reads over the window that returned any live copy of the row's key; the
-   *  copies of a key share the count. */
+  /** Retrieval reads over the window that returned any live copy of the row's key stored
+   *  under the row's name that the caller may read; the copies stored there share the count. */
   served_count: number;
   served_agents: number;
   last_served_at: string | null;
