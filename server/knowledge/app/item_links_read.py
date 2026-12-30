@@ -1039,15 +1039,16 @@ async def _resolve[K: Hashable](
     row toward them, so no record or decision is read for a row it drops (`_held_ends`).
     The aliases and heads are read and checked (`visible`) in rounds, each end under the
     rule of `_held` (`_end_heads`), until a round adds no head: the owners, with what the
-    ends of rows an item the caller admitted asserts are found by; then what the other
-    ends the owner check kept a row toward are found by, their aliases read first; then
-    the item an alias names whose asserter was still unchecked, once its check admitted
-    that asserter (any other alias names its item in its end's round). So in-links take
-    up to three rounds, out-links two when an alias's asserter is not one the caller
-    admitted, and no alias read, head read, reach or plan check runs for the end of a row
-    the owner check drops: no copy there is counted into an answer's coverage, no check of
-    it fails the plan, and no source is asked about it. Each round's copies past their age
-    are rechecked in their own call, after the earlier rounds' (`ReadPlan.confirm`)."""
+    ends of rows an item already admitted asserts are found by; then what the other ends
+    the owner check kept a row toward are found by, their aliases read first; then the
+    item an alias names whose asserter was still unchecked, once its check admitted that
+    asserter (any other alias names its item in its end's round). So a row only items
+    already admitted assert takes up to two rounds, and one an owner checked on the page
+    asserts up to three, and no alias read, head read, reach or plan check runs for the
+    end of a row the owner check drops: no copy there is counted into an answer's
+    coverage, no check of it fails the plan, and no source is asked about it. Each round's
+    copies past their age are rechecked in their own call, after the earlier rounds'
+    (`ReadPlan.confirm`)."""
     org = scope.org
     out: dict[K, Resolved] = {}
     owners = set(owners)

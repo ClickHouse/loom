@@ -1895,28 +1895,27 @@ async def test_an_edge_records_at_the_address_read_only_an_item_the_reader_may_r
     change: Any,
     recorded: tuple[tuple[str, str], ...],
 ) -> None:
-    """The item an asserting namespace stores at the address read is recorded as the
-    links read resolved it, and the one values read names the items recorded that are
-    stored where the class is hidden. `team`'s `Q` withheld from the reader or never
-    stored, and the copy of `drive/notes` the plan does not admit or search and listing
-    do not show, are not recorded, and neither is `team`'s `Q` where the item of `team`
-    that asserts the link is withheld: only the namespace of an asserting item the reader
-    may read is looked in. An alias of `Q` names a place only in such a namespace, and
-    only where the reader may read the item that asserts the alias: the item it names is
-    not recorded where a withheld item of `team` asserts it, nor where it is `pub`'s,
-    which asserts no row of the link, and in neither case is its head read. A deleted `Q` of `team`, an ordinary namespace, is
-    recorded, as a deleted other end is, and also where it asserts the link: its rows are
-    dropped, so it is not among the asserting items the edge lists. A link from `Q` to an
-    entity, whose other end is no item, records `team`'s `Q` when `team`'s `P` asserts
-    it, with two head reads, `team`'s, of `P` and then, once its check kept the row, of
-    `Q`; asserted by the item read alone, it records that item, with one head read,
-    `pub`'s, of `Q`, and no values read. Fails
-    when a place is taken from a link's row, the namespace of its asserting item with the
-    address read, without the read's check of the head stored there and of the asserting
-    item, when an alias names a place without either condition or the item it names is
-    read all the same, when a deleted item that
-    asserts the link is left out of the places, or when a place is looked for only where
-    the other end is an item."""
+    """The item an asserting namespace stores at the address read is recorded as the links
+    read resolved it, and the one values read names the items recorded that are stored
+    where the class is hidden. `team`'s `Q` withheld from the reader or never stored, and
+    the copy of `drive/notes` the plan does not admit or search and listing do not show,
+    are not recorded, and neither is `team`'s `Q` where the item of `team` that asserts
+    the link is withheld: only the namespace of an asserting item the reader may read is
+    looked in. An alias of `Q` names a place only in such a namespace, and only where the
+    reader may read the item that asserts the alias: the item it names is not recorded
+    where a withheld item of `team` asserts it, nor where it is `pub`'s, which asserts no
+    row of the link, and in neither case is its head read. A deleted `Q` of `team`, an
+    ordinary namespace, is recorded, as a deleted other end is, and also where it asserts
+    the link: its rows are dropped, so it is not among the asserting items the edge
+    lists. A link from `Q` to an entity, whose other end is no item, records `team`'s `Q`
+    when `team`'s `P` asserts it, with two head reads, `team`'s, of `P` and then, once
+    its check kept the row, of `Q`; asserted by the item read alone, it records that
+    item, with one head read, `pub`'s, of `Q`, and no values read. Fails when a place is
+    taken from a link's row, the namespace of its asserting item with the address read,
+    without the read's check of the head stored there and of the asserting item, when an
+    alias names a place without either condition or the item it names is read all the
+    same, when a deleted item that asserts the link is left out of the places, or when a
+    place is looked for only where the other end is an item."""
     owner, source, target, ns = link
     if ns == MIRROR:
         classed = _own_beside_a_copy(world, monkeypatch)

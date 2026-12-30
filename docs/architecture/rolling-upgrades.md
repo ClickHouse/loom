@@ -28893,15 +28893,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       serve, a search whose link filter reads such a row may count a copy more, or serve
       no mirrored copy after such a failed check, on N-1 and not on N, and after such a
       failed check N-1 also leaves out the links of readable copies from `knowledge.get`
-      with `links` and from a search's link expansion, which N serves. N rechecks a copy
-      past its age at a kept row's end after the owners' copies, in what their asks left
-      of `knowledge_live_search_timeout_s`, so it may withhold it as
+      with `links` and from a search's link expansion, which N serves. After a failed
+      check at the end copy of a row the check kept, N still serves the links of the copy
+      owners its first round admitted, to ordinary items and to copies that round
+      admitted, which N-1 drops with the failed check. N rechecks a copy past its age in a
+      later round in what the earlier rounds' asks left of
+      `knowledge_live_search_timeout_s`: an end's copy after the owners', and a copy an
+      alias names after its asserter's, in a link audit's resolve
+      (`link_audits._readable`) too. So N may withhold such a copy as
       `recheck_unavailable` and drop a link N-1 serves, and a later search plan starts
-      from the larger summed wait. N takes up to three rounds for in-links and two for
-      out-links: a link audit's resolve (`link_audits._readable`) may make a second head
-      read per namespace, and a request's `app`, `handler` and `provider` parts of
-      `Server-Timing` and its ledger row's latency may grow, where its `ch` and `pg`
-      parts do not, since a links read counts in neither (rule 1120). A rollback needs no
+      from the larger summed wait. On N a row only items already admitted assert takes up
+      to two rounds, and a row an owner checked on the page asserts up to three. A link
+      audit's resolve may so make a second head read per namespace and a second check,
+      which count in its request's `ch` part and the ledger row's statement figures. For
+      the reads rule 1120 (a links read counts in no request's work) lists, the `ch` and
+      `pg` parts of `Server-Timing` do not change; on any request the `app`, `handler`
+      and `provider` parts and the ledger row's latency may grow. A rollback needs no
       step. `tests/unit/test_link_filters.py`, `tests/unit/test_item_links_read.py` and
       `tests/unit/test_links_expand.py` check N's side; the mixed-version gate does not
       check this rule.

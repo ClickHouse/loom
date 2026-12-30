@@ -1617,17 +1617,18 @@ it resolves on the next read, with no job:
   read first. The item an alias names is read in the round of the alias's end when the
   alias is a source's own mapping or its owner is one the read already admitted; only
   an alias whose owner is still unchecked waits for the round after that check. The
-  read stops at a round that adds no head (`_end_heads`), so in-links
-  take up to three rounds and out-links up to two. No alias, head or check at the end
-  of a row the owner check drops is read or run. Each round's mirrored copies past
-  their age are rechecked in a call of their own after the earlier rounds', and the
-  plan's asks share one `knowledge_live_search_timeout_s` (`ReadPlan.confirm`): an end's
-  copy waits only what the owners' asks left, one no answer reaches in that time is
-  withheld as `recheck_unavailable` and its row dropped, and a later plan of the
-  request starts from the summed wait (`ReadPlan.follow`). The first live head the
-  reader may read wins, else a deleted one (`gone`), else the row is dropped, as one
-  that names nothing. A move names the end's own address in `moved_from` only when the
-  item it names is the one found;
+  read stops at a round that adds no head (`_end_heads`), so a row only items the read
+  already admitted assert takes up to two rounds, and a row an owner checked on the
+  page asserts up to three. No alias, head or check at the end of a row the owner
+  check drops is read or run. Each round's mirrored copies past their age are
+  rechecked in a call of their own after the earlier rounds', and the plan's asks
+  share one `knowledge_live_search_timeout_s` (`ReadPlan.confirm`): a copy waits only
+  what the earlier rounds' asks left, one no answer reaches in that time is withheld
+  as `recheck_unavailable`, which can drop its link, and a later plan of the request
+  starts from the summed wait (`ReadPlan.follow`). The first live head the reader may
+  read wins, else a deleted one (`gone`), else the row is dropped, as one that names
+  nothing. A move names the end's own address in `moved_from` only when the item it
+  names is the one found;
 - two links to one address asserted in different namespaces may so find different
   items, but an edge names its ends by address alone: among the links one read keeps,
   an address names the first live item a link toward it finds in key order, else the
