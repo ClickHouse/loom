@@ -268,6 +268,37 @@ def event_times(
     return states, corrections
 
 
+def standing_lines(versions: Sequence[Version]) -> list[Version]:
+    """`versions` (any rows, any order) less, for each row, the versions of a name whose
+    newest version is a delete while the row's newest under its other name is not, from
+    just above that standing version on. A kept version and the shared one beside it hold
+    one memory id, each name's versions a line of their own, and a delete ends only its own
+    line: a person's delete of their kept version leaves them the shared one, a delete of
+    the shared one leaves the kept one beside it, and the tombstone a keyed write leaves
+    under the other name (`labels.SUPERSEDED_TRACE`) leaves the row it wrote. The ended
+    line's versions below the standing one stay the row's history; those above it, the
+    delete among them, no read serves any more, so a change they made is not heard. A row
+    whose every name's newest version is a delete, or that one name holds, keeps its
+    versions whole."""
+    heads: dict[tuple[str, str], Version] = {}
+    for v in versions:
+        head = heads.get((v.memory_id, v.namespace))
+        if not v.correction and (head is None or v.version > head.version):
+            heads[(v.memory_id, v.namespace)] = v
+    top: dict[str, int] = {}
+    ended: set[tuple[str, str]] = set()
+    for line, head in heads.items():
+        if head.tombstoned_at is None:
+            top[line[0]] = max(top.get(line[0], 0), head.version)
+        else:
+            ended.add(line)
+    return [
+        v
+        for v in versions
+        if (v.memory_id, v.namespace) not in ended or v.version <= top.get(v.memory_id, v.version)
+    ]
+
+
 def standing(v: Version) -> bool:
     """Not deleted, and of a status a read serves."""
     return v.tombstoned_at is None and v.status in SERVED_STATUSES

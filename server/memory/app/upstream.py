@@ -72,6 +72,7 @@ from server.memory.domain.upstream import (
     reference_time,
     reinstated_changes,
     rows_at,
+    standing_lines,
     state_changes,
     state_reference,
     state_run_start,
@@ -508,13 +509,14 @@ def lagging_ids(
 def _states(
     versions: Mapping[str, list[Version]], *, redactions: bool = True
 ) -> tuple[_States, dict[str, list[Version]]]:
-    """Each key's rows as their states, their times as `event_times` gives them, and every
-    row's `memory.amend` corrections."""
+    """Each key's rows as their states, their times as `event_times` gives them, each
+    name's line of a row ended by its own delete alone (`standing_lines`), and every row's
+    `memory.amend` corrections."""
     states: _States = {}
     corrections: dict[str, list[Version]] = {}
     for key, vs in versions.items():
         rows = states.setdefault(key, {})
-        held, fixes = event_times(vs, redactions=redactions)
+        held, fixes = event_times(standing_lines(vs), redactions=redactions)
         for v in held:
             rows.setdefault(v.memory_id, []).append(v)
         for c in fixes:
@@ -537,7 +539,8 @@ def _live_rows(
 
 
 def live_identities(read: KeysRead, key: str, now: datetime) -> set[KeyId]:
-    """The identities holding a live row at `key` in `read`. Under the Postgres authority
+    """The identities holding a live row at `key` in `read`, a row live under either name
+    whose other name's line a delete ended (`standing_lines`). Under the Postgres authority
     one whose head the history does not hold yet counts as live: a write answers at its
     commit, before its publication."""
     live = {vs[-1].identity for vs in key_rows(read, key).values() if alive(vs[-1], now)}

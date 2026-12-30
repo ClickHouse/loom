@@ -54,6 +54,7 @@ from server.memory.domain.upstream import (
     Version,
     alive,
     counted,
+    standing_lines,
     version_ref,
     watches_upstream,
 )
@@ -115,12 +116,13 @@ class KeyRows:
 
 
 def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
-    """`key`'s rows in `read`. Under the Postgres authority a row whose head the
-    ClickHouse history does not hold yet (a write answers at its commit, before its
-    publication) counts as written and live (`upstream.live_identities`), and so does an
-    identity whose versions a label state read short left unread (`upstream.unread_ids`):
-    such a key is never called unknown or gone, and an edge to it is never removed."""
-    versions = read.versions.get(key, [])
+    """`key`'s rows in `read`, each name's line of a row ended by its own delete alone
+    (`standing_lines`). Under the Postgres authority a row whose head the ClickHouse
+    history does not hold yet (a write answers at its commit, before its publication)
+    counts as written and live (`upstream.live_identities`), and so does an identity whose
+    versions a label state read short left unread (`upstream.unread_ids`): such a key is
+    never called unknown or gone, and an edge to it is never removed."""
+    versions = standing_lines(read.versions.get(key, []))
     heads: dict[str, Version] = {}
     for v in versions:
         if v.memory_id not in heads or v.version > heads[v.memory_id].version:

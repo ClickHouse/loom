@@ -28,7 +28,7 @@ from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import decision_targets, upstream, upstream_settle
 from server.memory.domain.upstream import Edge, Successor
-from server.memory.store import operator_edges, records, upstream_reads
+from server.memory.store import operator_edges, past_time, records, upstream_reads
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
 
 pytestmark = [
@@ -63,7 +63,7 @@ NOW = START + timedelta(days=1)
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, status, label_set_id, reach_removed, tags,"
-    " superseded_by"
+    " superseded_by, tombstoned_at, source_trace"
 )
 
 
@@ -81,18 +81,22 @@ def _row(
     removed: tuple[str, ...] = (),
     tags: tuple[str, ...] = (),
     superseded_by: str = "",
+    trace: str = "",
 ) -> str:
     """A version of `key`, in the shadow under the kept set unless `label_set` says, a
-    delete when `deleted` and superseded when `superseded_by` names the row: its status,
-    since clickhouse-local answers a time as its text, which the ladder reads as no time."""
+    delete when `deleted` and superseded when `superseded_by` names the row. A delete
+    carries its status beside its time: `LocalCH` answers a time as its text, which the
+    ladder reads as no time, and `KeptCH` as the time."""
     if label_set is None:
         label_set = KEPT_SET if namespace == SHADOW else 0
     at = datetime.fromtimestamp(version // 1_000_000_000, UTC).strftime("%Y-%m-%d %H:%M:%S")
     status = "tombstoned" if deleted else "superseded" if superseded_by else "active"
+    gone = f"'{at}'" if deleted else "NULL"
     return (
         f"('{ORG}', '{namespace}', '{agent}', '-', '-', '{key}', '{memory_id}',"
         f" '{memory_type}', '{value}', '{value.lower() * 64}', {version}, '{at}',"
-        f" '{status}', {label_set}, {list(removed)}, {list(tags)}, '{superseded_by}')"
+        f" '{status}', {label_set}, {list(removed)}, {list(tags)}, '{superseded_by}',"
+        f" {gone}, '{trace}')"
     )
 
 
@@ -137,9 +141,11 @@ def _read_short(monkeypatch: pytest.MonkeyPatch, flag: str = "shadows_unread") -
     monkeypatch.setattr(label_scope, "_loader", _loader(replace(READER, **_SHORT[flag])))
 
 
-def _on(monkeypatch: pytest.MonkeyPatch, ch: LocalCH, edges: list[Edge]) -> None:
-    """Every upstream read on `ch`, and `edges` as the counted edges out of each key."""
+def _on(monkeypatch: pytest.MonkeyPatch, ch: LocalCH | KeptCH, edges: list[Edge]) -> None:
+    """Every upstream read on `ch`, a version's text included, and `edges` as the counted
+    edges out of each key."""
     monkeypatch.setattr(upstream_reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(past_time, "_default_client", lambda: ch)
 
     async def counted_edges(org: str, namespace: str, keys: Any, **_: Any) -> list[Edge]:
         return [e for e in edges if e.from_key in keys]
@@ -542,3 +548,73 @@ async def test_the_state_read_compares_each_name_s_versions_and_both_names_toget
         ch=_kept(tmp_path, *rows),
     )
     assert found == [(KEY, _version_at(V2))]
+
+
+# --- each name's line ---------------------------------------------------------------------
+
+# The shared row, then its holder's kept version beside it, then a delete under one name:
+# the holder deletes the kept version ("kept_deleted"), a reader deletes the shared one
+# ("shared_deleted"), or the keyed write that stored the kept version tombstones the shared
+# one ("superseded_label"). The rule reads the row's line under the other name as standing.
+_LINES = {
+    "kept_deleted": (
+        _row(NS, V1, "A"),
+        _row(SHADOW, V2, "K"),
+        _row(SHADOW, V3, "K", deleted=True),
+    ),
+    "shared_deleted": (
+        _row(NS, V1, "A"),
+        _row(SHADOW, V2, "K"),
+        _row(NS, V3, "A", deleted=True),
+    ),
+    "superseded_label": (
+        _row(NS, V1, "A"),
+        _row(SHADOW, V2, "K"),
+        _row(NS, V3, "A", deleted=True, trace="superseded:label"),
+    ),
+}
+# What a dependent resting on the row since `WRITTEN`, which read the shared text, hears:
+# the shared text again, or the kept text that stands for both names since.
+_LINE_NOTES = {
+    "kept_deleted": ("unchanged", []),
+    "shared_deleted": ("changed", ["revised"]),
+    "superseded_label": ("changed", ["revised"]),
+}
+BOTH = replace(READER, shadows={SHADOW: (READ_SET, KEPT_SET)})
+
+
+@pytest.mark.parametrize("line", sorted(_LINES))
+async def test_a_delete_under_one_name_ends_only_that_name_s_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, line: str
+) -> None:
+    """A reader of both names reads the row's versions under the target and the shadow as
+    one history, since they hold one memory id. Fails when a delete under one name ends
+    the row while its line under the other stands: the identity reads as holding no live
+    row, a write reads the key as gone, and the note on an edge into it reads `retired`."""
+    monkeypatch.setattr(label_scope, "_loader", _loader(BOTH))
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
+    _on(monkeypatch, _kept(tmp_path, dep, *_LINES[line]), _INTO_KEY)
+    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    assert len(read.versions[KEY]) == 3 and read.cut == set()
+    assert upstream.live_identities(read, KEY, NOW) == {SHARED}
+    rows = upstream_settle.key_rows(read, KEY, NOW)
+    assert (rows.written, rows.live) == (True, True)
+    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
+    assert _changes(notes) == _LINE_NOTES[line]
+
+
+async def test_a_row_every_line_of_which_a_delete_ended_reads_retired(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Both the shared version and the kept one beside it are deleted. Fails when the
+    lines are read so that one of them stands: the row is gone under both names."""
+    monkeypatch.setattr(label_scope, "_loader", _loader(BOTH))
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
+    history = (*_LINES["kept_deleted"], _row(NS, V3 + 1, "A", deleted=True))
+    _on(monkeypatch, _kept(tmp_path, dep, *history), _INTO_KEY)
+    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    assert upstream.live_identities(read, KEY, NOW) == set()
+    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
+    assert _changes(notes) == ("changed", ["retired"])

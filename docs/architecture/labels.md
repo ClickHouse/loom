@@ -1119,7 +1119,13 @@ The other labelled tables follow the same placement:
   identity then reads as cut under both names, the other name's versions at or below that
   version left out; it selects and judges the label columns only while the condition reads
   them. The rule runs an identity's versions under both names as one history, so an end
-  under one name cuts both. A list whose head is hidden answers as missing and leaves the
+  under one name cuts both. A delete under one name ends only that name's line of a row
+  while its line under the other name stands (`upstream.standing_lines`): a person's
+  delete of their kept version leaves them the shared one, a delete of the shared one
+  leaves the kept one beside it, and the tombstone a keyed write leaves under the other
+  name (`labels.SUPERSEDED_TRACE`) leaves the row it wrote. The ended line's versions
+  above the standing one are left out with the delete, so a change they made is not heard.
+  A list whose head is hidden answers as missing and leaves the
   identity as its other list reads, so an identity's newest version under one name that a
   reader may not read, such as another person's newer kept version beside the shared one,
   never hides, cuts or ends the row the reader reads under the other, nor changes which
