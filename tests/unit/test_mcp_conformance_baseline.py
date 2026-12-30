@@ -44,6 +44,10 @@ PINNED_CHECKS = frozenset(
         # serve, and Loom answers a tool it does not serve with a tool error.
         "server-stateless:sep-2575-server-rejects-undeclared-capability",
         "server-stateless:sep-2575-missing-capability-http-400",
+        # The suite calls its own diagnostic tools to change these lists. Loom serves
+        # neither tool. test_mcp_listen checks both notices when the listings change.
+        "server-stateless:sep-2575-server-sends-prompts-list-changed-on-subscription",
+        "server-stateless:sep-2575-server-sends-tools-list-changed-on-subscription",
     }
 )
 

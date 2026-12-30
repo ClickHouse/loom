@@ -278,11 +278,20 @@ def test_discover_lists_served_versions_capabilities_identity_and_instructions(
     assert again["result"]["supportedVersions"] == ["2025-06-18"]
 
 
-def test_discover_is_answered_whatever_version_the_probe_names(
+@pytest.mark.parametrize("version", ["v999.0.0", "2099-01-01", "2025-11-25"])
+def test_discover_refuses_an_unserved_stateless_version_and_names_the_retry_versions(
+    _client: Any, version: str
+) -> None:
+    resp = _modern(_client, "server/discover", version=version)
+    assert resp.status_code == 400
+    error = resp.json()["error"]
+    assert error["code"] == UNSUPPORTED_PROTOCOL_VERSION
+    assert error["data"] == {"supported": list(served_versions()), "requested": version}
+
+
+def test_discover_still_lists_the_served_versions_when_the_primer_fails(
     _client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The probe exists to be answered before the client has picked a version."""
-
     async def _boom(
         auth: Any,
         toolset: str | None = None,
@@ -295,7 +304,7 @@ def test_discover_is_answered_whatever_version_the_probe_names(
         raise RuntimeError("CH down")
 
     monkeypatch.setattr(mcp, "_initialize_instructions", _boom)
-    resp = _modern(_client, "server/discover", version="2099-01-01")
+    resp = _modern(_client, "server/discover")
     assert resp.status_code == 200 and "error" not in resp.json()
     assert "instructions" not in resp.json()["result"]  # render failure is non-fatal
     assert resp.json()["result"]["supportedVersions"][0] == MODERN
