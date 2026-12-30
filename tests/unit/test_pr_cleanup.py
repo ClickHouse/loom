@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any
@@ -11,11 +10,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
+from scripts.ops import pr_cleanup
+
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("pr_cleanup", ROOT / ".github/scripts/pr_cleanup.py")
-assert SPEC is not None and SPEC.loader is not None
-CLEANUP = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(CLEANUP)
 
 REPO = {"id": 10, "owner": {"login": "contributor"}}
 HEAD = {"repo": REPO, "ref": "fix/a&b", "sha": "abc"}
@@ -74,7 +71,7 @@ def test_close_only_cancels_this_pull_requests_unfinished_checks() -> None:
             for e in ("push", "workflow_dispatch", "pull_request_target", "schedule")
         ),
     )
-    CLEANUP.cleanup(api, CLOSED)
+    pr_cleanup.cleanup(api, CLOSED)
     assert api.queries == [{"head_sha": ["abc"], "page": ["1"], "per_page": ["100"]}]
     assert api.posts == ["actions/runs/1/cancel", "actions/runs/2/cancel"]
 
@@ -82,7 +79,7 @@ def test_close_only_cancels_this_pull_requests_unfinished_checks() -> None:
 def test_unlinked_run_needs_one_matching_closed_head_with_no_open_sibling() -> None:
     run = dict(RUN, pull_requests=[])
     api = Github(run)
-    CLEANUP.cleanup(api, CLOSED)
+    pr_cleanup.cleanup(api, CLOSED)
     assert api.posts == ["actions/runs/1/cancel"]
     for candidates in (
         [],
@@ -94,7 +91,7 @@ def test_unlinked_run_needs_one_matching_closed_head_with_no_open_sibling() -> N
     ):
         api = Github(run)
         api.prs = candidates
-        CLEANUP.cleanup(api, CLOSED)
+        pr_cleanup.cleanup(api, CLOSED)
         assert not api.posts
 
 
@@ -105,14 +102,14 @@ def test_sweep_includes_reruns_and_paginates_before_cancelling() -> None:
         dict(RUN, id=3, status="queued", pull_requests=[]),
         dict(RUN, id=4, status="pending"),
     )
-    CLEANUP.cleanup(api, None)
+    pr_cleanup.cleanup(api, None)
     assert set(api.posts) == {f"actions/runs/{i}/cancel" for i in (2, 3, 4)}
 
 
 def test_delayed_close_cannot_cancel_a_reopened_pull_request() -> None:
     api = Github(RUN, dict(RUN, id=2, pull_requests=[]))
     api.state = "open"
-    CLEANUP.cleanup(api, CLOSED)
+    pr_cleanup.cleanup(api, CLOSED)
     assert not api.posts
     assert api.lookups == 1
 
@@ -125,7 +122,7 @@ def test_reopen_while_cancelling_stops_later_cancellations() -> None:
             api.state = "open"
         return api(path, method=method)
 
-    CLEANUP.cleanup(reopen, CLOSED)
+    pr_cleanup.cleanup(reopen, CLOSED)
     assert api.posts == ["actions/runs/1/cancel"]
     assert api.lookups == 2
 
@@ -138,7 +135,7 @@ def test_concurrent_completion_does_not_block_other_cancellations() -> None:
             raise HTTPError(path, 409, "completed", HTTPMessage(), None)
         return api(path, method=method)
 
-    CLEANUP.cleanup(race, CLOSED)
+    pr_cleanup.cleanup(race, CLOSED)
     assert api.posts == ["actions/runs/2/cancel"]
 
 
@@ -155,8 +152,8 @@ def test_cleanup_runs_only_the_trusted_script() -> None:
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"] == {
         "ref": "refs/heads/main",
-        "sparse-checkout": "/.github/scripts/pr_cleanup.py",
+        "sparse-checkout": "/scripts/ops/pr_cleanup.py",
         "sparse-checkout-cone-mode": "false",
         "persist-credentials": "false",
     }
-    assert execute["run"] == "python3 -I .github/scripts/pr_cleanup.py"
+    assert execute["run"] == "python3 -I scripts/ops/pr_cleanup.py"
