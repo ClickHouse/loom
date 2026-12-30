@@ -23512,8 +23512,9 @@ def test_a_bots_unmapped_answers_keep_to_the_readers_view(
     """A bot holds a role on restricted namespace R and ordinary namespace N. Its chat-route
     rows are filed under an unmapped person only in R, and its rows of another org under one
     in N. An org admin with no grant on R, and a platform admin with none, list the bot
-    `answers_unmapped` false, as for a bot that answered no one; a platform admin whose
-    token names R and who holds a live direct grant there lists it true."""
+    `answers_unmapped` false, as for a bot that answered no one. So does the holder of a live
+    direct grant on R whose token names R with `platform_admin` alone, which reaches no
+    namespace; with a tenant role beside it, that token lists it true."""
     org, other = unique_org("leak-unmapped"), unique_org("leak-unmapped-b")
     tag = uuid.uuid4().hex[:6]
     n, r = f"open-{tag}", f"vault-{tag}"
@@ -23571,12 +23572,15 @@ def test_a_bots_unmapped_answers_keep_to_the_readers_view(
         subject=f"lead-{tag}@example.com",
         is_service_account=False,
     )
-    granted = mint_test_token(
-        org=org,
-        namespaces=["*", r],
-        roles=["platform_admin"],
-        subject=keeper,
-        is_service_account=False,
+    platform_alone, granted = (
+        mint_test_token(
+            org=org,
+            namespaces=["*", r],
+            roles=roles,
+            subject=keeper,
+            is_service_account=False,
+        )
+        for roles in (["platform_admin"], ["viewer", "platform_admin"])
     )
 
     def label(token: str, request: dict[str, Any]) -> Any:
@@ -23587,6 +23591,7 @@ def test_a_bots_unmapped_answers_keep_to_the_readers_view(
 
     assert label(lead, {}) is False
     assert label(operator, {"org": org}) is False
+    assert label(platform_alone, {"org": org}) is False
     assert label(granted, {"org": org}) is True
 
 
