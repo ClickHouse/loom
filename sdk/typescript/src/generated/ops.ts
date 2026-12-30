@@ -672,7 +672,9 @@ export interface AuditListRow {
 export interface AuditListOutput {
   rows: AuditListRow[];
   next_cursor?: string | null;
+  document_hmacs?: string[] | null;
   document_sha256s?: string[] | null;
+  document_sha256_of?: Record<string, string> | null;
 }
 
 export interface AuditMirrorPurgesInput {
@@ -688,6 +690,8 @@ export interface AuditMirrorPurgesInput {
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
+  /** Only the purges of one document: the address a mirror stores (`<address>#<source id>`), its forms taken with that source's id; a link of a source kind, each… */
+  document?: string | null;
 }
 
 export interface ItemFilter {
@@ -35353,8 +35357,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.list_ontology", group: "org", method: "listOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "org.owner.get", group: "org", method: "ownerGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
-  { name: "org.owner.set", group: "org", method: "ownerSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "org.owner.get", group: "org", method: "ownerGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, replays: false },
+  { name: "org.owner.set", group: "org", method: "ownerSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, replays: false },
   { name: "org.plan_ontology", group: "org", method: "planOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.platform_grants", group: "org", method: "platformGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.public_grants", group: "org", method: "publicGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },

@@ -7,6 +7,8 @@ seo:
 
 # ClickHouse Loom vs claude-mem
 
+_Updated December 14, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+
 claude-mem is a local worker that records a coding agent's tool activity and indexes it for the next session. ClickHouse Loom is a memory and code-index server for a deployment, where a lesson stays attached to the indexed code it describes. ClickHouse makes ClickHouse Loom.
 
 ## Short answer
@@ -21,6 +23,7 @@ Do not pick ClickHouse Loom when one developer on one machine wants the next ses
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
+  "dateModified": "2026-12-14",
   "mainEntity": [
     {
       "@type": "Question",

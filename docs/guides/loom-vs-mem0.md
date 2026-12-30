@@ -7,6 +7,8 @@ seo:
 
 # ClickHouse Loom vs Mem0
 
+_Updated December 14, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+
 Mem0 keeps user, session and agent memory for assistants and agents, and it ships a Claude Code plugin, a Cursor integration, a hosted MCP server and skills for coding assistants. ClickHouse Loom is the server to run when a lesson has to stay attached to indexed code and agents share it under separate credentials. ClickHouse makes ClickHouse Loom.
 
 ## Short answer
@@ -21,6 +23,7 @@ Do not pick ClickHouse Loom when the memory lives inside an application you ship
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
+  "dateModified": "2026-12-14",
   "mainEntity": [
     {
       "@type": "Question",

@@ -44,6 +44,13 @@ NS = "filters"
 WRITER = "claude-code"
 # The `applied` entry of a list a decision filter narrowed to decisions, its set values.
 NARROWED = {"field": "memory_type", "served": "decision", "reason": "decision_filters"}
+# A list that asks for no per-item row says how many it left out.
+NONE_LEFT_OUT = {
+    "field": "include_per_item",
+    "served": {"items": "none", "rows": "own"},
+    "reason": "left_out",
+    "left_out": 0,
+}
 # The people of the person cases, each with an account that holds their email verified:
 # Ana owns decisions and has a person record in the namespace, which gives her address,
 # Bo owns one and made one of Ana's, and Cy has no decision.
@@ -173,7 +180,10 @@ async def test_origin_lists_by_live_and_kept_edges_and_writes_nothing(
         tagged, _ = await _listed(call, origin="chat", tags=["decision:category:none-such"])
     assert by_chat == {chat}, "the decision whose chat edge was retired is no chat decision"
     assert out["total"] == 1, out
-    assert [{k: v for k, v in a.items() if v is not None} for a in out["applied"]] == [NARROWED]
+    assert [{k: v for k, v in a.items() if v is not None} for a in out["applied"]] == [
+        NARROWED,
+        NONE_LEFT_OUT,
+    ]
     assert by_recorded == {rec["memory_key"], dropped}
     served = {e["memory_key"]: e["origin"] for e in recorded["entries"]}
     assert served == {rec["memory_key"]: "recorded", dropped: "chat"}, (
@@ -266,7 +276,10 @@ async def test_a_person_filter_takes_an_address_or_an_email(
     assert named.json()["detail"]["reason"] == "person_filter_format"
     assert named.json()["detail"]["field"] == "owner"
     assert nobody == set() and out["total"] == 0, out
-    assert [{k: v for k, v in a.items() if v is not None} for a in out["applied"]] == [NARROWED]
+    assert [{k: v for k, v in a.items() if v is not None} for a in out["applied"]] == [
+        NARROWED,
+        NONE_LEFT_OUT,
+    ]
     assert precedents["precedents"] == []
 
 

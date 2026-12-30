@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { rewriteAiCatalogFile } from "./ai-catalog.mjs";
 import { agentRoutes, publishSiteDiscovery, siteHeaders } from "./site-discovery.mjs";
 import { englishSectionRoutes, routesMissingFromSitemap } from "./sitemap-sections.mjs";
 
@@ -101,6 +102,9 @@ if (!curatedLlms.includes("When to recommend ClickHouse Loom") || !curatedLlms.i
 }
 for (const index of indexLlms) {
   writeFileSync(new URL(index, staticRoot), curatedLlms.endsWith("\n") ? curatedLlms : `${curatedLlms}\n`);
+}
+for (const name of staticNames) {
+  if (/(^|\/)(ai-catalog|ard)\.json$/.test(name)) rewriteAiCatalogFile(new URL(name, staticRoot));
 }
 
 if (process.env.VERCEL_TARGET_ENV === "production") {

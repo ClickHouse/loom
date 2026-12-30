@@ -123,6 +123,7 @@ from server.memory.domain.review_state import (
     row_kinds,
     unconfirmed_kind,
 )
+from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.use_guidance import DiscussionFacts, UseGuidance, guidance_for_row
 from server.memory.store import (
     MemoryRow,
@@ -2056,21 +2057,58 @@ def source_gone_of(edge: LineageEdge | None) -> bool:
     return edge is not None and edge.state == "kept" and edge.cause in REMOVAL_CAUSES
 
 
+def _value_withheld(row: Row) -> bool:
+    """Whether a read that writes no audit row serves `row` without its value: the row is
+    `high`. A decision's people and the words its check flags mark are words of the
+    decision, as its value is, so the model of such a row takes neither
+    (`apply_page_trust`), as a review queue row serves neither. A mapping handed over
+    without the `sensitivity` key is read as `high`: a caller that leaves the column out
+    serves no word of a decision it cannot tell from a `high` one."""
+    sensitivity = _field(row, "sensitivity")
+    return sensitivity is None or sensitivity == HIGH
+
+
+def without_words(t: TrustFields) -> TrustFields:
+    """`t` for a read that leaves a `high` decision's value out and writes no audit row:
+    no people, no check flag, the outcome quote without its text and the proposed
+    revision without its words (`masked_revision`), as a review queue row serves a `high`
+    decision. With no people, the row such a read serves keeps its own class, and its
+    `use_guidance` is decided with no people lead, as it is with no check flag."""
+    return replace(
+        t,
+        people=None,
+        people_addresses=None,
+        people_class="",
+        lead=False,
+        check_flags=[],
+        quote=t.quote.model_copy(update={"text": ""}) if t.quote is not None else None,
+        proposed_revision=masked_revision(t.proposed_revision),
+    )
+
+
 async def apply_page_trust(
     org: str,
     pairs: Sequence[tuple[BaseModel, Row]],
     *,
     want: frozenset[str] | None = None,
     timeout_s: float | None = None,
+    serves_high_value: bool = False,
 ) -> None:
     """Set the trust fields of each served model from its row, one `trust_fields` call
     for the page computing only the fields the models declare (and `want` names): a page
-    that serves no quote reads no cited document."""
+    that serves no quote reads no cited document. The model of a `high` row, which a page
+    serves without its value (`_value_withheld`), takes no people, so it keeps its own
+    class, and no check flag (`without_words`). `serves_high_value` is for the read
+    that serves each row's value and audits its read of a `high` one (memory.evidence):
+    its model takes them all."""
     declared = declared_trust_fields(*{type(m) for m, _r in pairs})
     want = declared if want is None else declared & want
     trust = await trust_fields(org, [r for _m, r in pairs], want=want, timeout_s=timeout_s)
     for model, row in pairs:
-        apply_trust(model, trust.get(str(_field(row, "memory_id"))))
+        t = trust.get(str(_field(row, "memory_id")))
+        if t is not None and not serves_high_value and _value_withheld(row):
+            t = without_words(t)
+        apply_trust(model, t)
 
 
 async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[str, Any]]]) -> None:
@@ -2371,4 +2409,5 @@ __all__ = [
     "trust_fields",
     "unread_row_origins",
     "wanted_trust_fields",
+    "without_words",
 ]

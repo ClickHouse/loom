@@ -204,18 +204,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "worker_account",
     "from",
     "to",
-    "passage_from",
-    "passage_to",
-    "passage_tags",
-    "passage_mode",
-    "passage_order",
-    "passage_match",
-    "passage_text",
-    "passage_whole",
-    "passage_folder",
-    "passage_source",
-    "passage_date",
-    "passage_facets",
+    // The passage search's keys, built from one prefix to keep the index chunk small.
+    ...["from", "to", "tags", "mode", "order", "match", "text", "whole", "folder", "source", "date", "facets"].map(
+      (k) => `passage_${k}`,
+    ),
     "settings_tab",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
@@ -242,6 +234,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "admin:legal_holds": ["tab", "hold", "hold_ns", "all"],
   // Usage carries its open tab (`?tab=clients`).
   "admin:usage": ["tab"],
+  // Users carries its open tab (`?tab=bots`).
+  "admin:users": ["tab"],
   // Namespaces in your org carries the page namespace's open settings and their tab
   // (`?settings=open&settings_tab=vector_search`).
   browse: ["settings", "settings_tab"],

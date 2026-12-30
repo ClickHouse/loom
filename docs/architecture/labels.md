@@ -2314,7 +2314,9 @@ then the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get
 `memory.bulk_get` pick the same row, under either authority, and `memory.related` picks
 its source row the same way, under the same label condition (the sets the caller reads on
 its own rows alone and the versions a publication request lets in included), leaving out a
-row past its `expires_at` as `memory.get` does. A past-time read by key, `memory.history`
+row past its `expires_at` as `memory.get` does. `memory.lineage` of a memory never promoted
+names the same row of those its scope reads with no requested version, and leaves out a
+row past its `expires_at` too. A past-time read by key, `memory.history`
 and `memory.changes` judge the key by that row too (`past_time._HEAD_BY_KEY`, and
 `pg_memory.served_key_heads` under the Postgres authority), so `memory.changes` lists and
 counts the key once.
@@ -2708,7 +2710,9 @@ the reads a coding agent makes on its own: a `memory.for_file` with no hit or do
 `session.brief_get` that found no brief, a `context.pack` or `profile.render` with no
 section, a `memory.backlinks` that lists nothing, and an empty page of
 `session.brief_list`, `memory.proposals`, `conflicts.list` or `memory.suggestions`, whose
-counts and keys serve no row. A `memory.get` miss that names the user who holds the key
+counts and keys serve no row. So does a `memory.set` whose answer names no other row: no
+peer, no earlier note, and no row it merged into or duplicates. A `memory.get` miss that
+names the user who holds the key
 records that row as served, since its hint is read from it, and a `memory.related` whose
 source holds no entities records that source row, since its reason says the row exists. A
 row a shared read serves beside the reply's own rows, as the citation check's document
@@ -2720,7 +2724,19 @@ there, which the citation check's gate keeps for it (`authz.note_admitted`), wit
 row of it could carry. An evidence export notes each chunk it serves with the label
 columns of its row, and a digest or a typed link as a row of its namespace, a link with
 the rows read at its ends (`link_ends.judged_ends`), whose writer may have drawn its
-explanation from them. `memory.related` notes its source row, whose entities the answer
+explanation from them. A links answer notes each document it serves with the label columns
+of its head, a link with the rows of the node that lists it, of its other end and of each
+item that asserts it, and a node it lists with the rows of each link its degree, cut and
+state count, as a page that replays the walk does for each node it reads and does not list
+([links](links.md#resolution-and-visibility)); when a derived rule runs it notes the rows
+of every link the walk served, and a derived rule that warns of a bound or a hub, or that
+a later wave follows, those of every link its reads gathered. The code plane's closure,
+the bisect's causes and a decision chain note the rows of the items asserting each link
+they serve, a cut chain those of every link it read and found past a node's read and of
+each such link's end that is no decision, a search's link filters the rows they keep or
+leave out documents by ([filters](links.md#filters)), an entity suggestion page each
+mentioning item it shows, and a decision's dry run each mentioning item it read that the
+caller may read. `memory.related` notes its source row, whose entities the answer
 serves, and each match it serves, each under the namespace it is stored in and with its
 label columns, so a match or source in the derived shadow records its set.
 `session.brief_get` notes the head of the brief it finds, whose fields every answer of it
@@ -2868,10 +2884,23 @@ request's writer (`LabelScope.own_actor`), on a read that names the memory table
 a document is of, by its key (`label_scope.OWN_ACTOR_KEYS`): a chunk matches its row in
 either spelling of an anonymous user or session, and a key's point-write chunk, stored
 under the key's own session, matches by its agent, user and key alone. Every other read
-leaves its rows out. An answer that could not be verified, a check that fails and a
-process with no check installed admit nothing, and an unverified answer marks the reply
-the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for
-the rows it serves, and checks only the items it loaded: in order, a set it has not loaded
+leaves its rows out, and its read of the names alone (`key_sql`, `read_names`) without the
+table prunes a shadow that only those rows, or a requested version, are read in; an
+`argMax` read that tests the condition after its grouping selects the newest version's
+writer (`/*newest_writer*/`) beside its label columns. A read of one of those tables that
+names none reads fewer rows than the caller may read, never more.
+`tests/unit/test_memory_label_table.py` checks each condition rendered in the function that
+holds the read's `FROM`, or in a helper of it that reads no labelled table itself, and lists
+each one that still names none with why (the history and as-of reads, the Postgres heads
+and the reads paired with them, a write's reads of its peers, and the rest still to
+convert); a helper is listed with each read that calls it, so a new caller is checked. It
+does not see a condition rendered in a function that the read's own function does not
+call, such as one a handler renders and passes to a store function, nor a helper called as
+a method (`self._x()`), which its call graph does not resolve. An answer
+that could not be verified, a check that fails and a process with no check installed admit
+nothing, and an unverified answer marks the reply the server's. A request loads at most
+`LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
+the items it loaded: in order, a set it has not loaded
 counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
 that does not fit is refused and `loom.labels.per_item_check_capped` counts its label
 sets, and the reply's per-item count names no number (`left_out: null`), since the rows it
@@ -4643,9 +4672,12 @@ that leaves per-item rows out serves it. A read that reports on a namespace's ro
 beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
 lessons, the memory heads a hit's code links and the out-of-date marks are read from,
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
-(`label_scope.without_requested`). The worklist's stale verifications and duplicates,
-and `memory.dedup_list`, report on the namespace's rows too, and list no requested
-version, and `memory.dedup_resolve` settles none. The triples are read once per request
+(`label_scope.without_requested`). The worklist's stale verifications and duplicates, and
+`memory.dedup_list`, report on the namespace's rows too, and list no requested version,
+and `memory.dedup_resolve` settles none. `memory.inspect`, `memory.lineage`, the curator's
+and the mentor's reads, a namespace's summary, taxonomy and tuning reads, `memory.ask`'s
+lookups and `memory.aggregate` read no requested version either, nor does a read that picks
+rows to delete, to check a write against, or to cite as evidence. The triples are read once per request
 (`namespace_labels.requested_rows`), and each open request is checked again against the
 holder's grants, lists and sources before it admits anyone
 (`publish_requests.still_holds`), so a holder who loses one of them stops reading the row

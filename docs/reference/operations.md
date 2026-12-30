@@ -449,7 +449,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.paths_ingest`](operations/code.md#codepaths_ingest) | Accept one part of an index that another Loom instance built and ships for an entry. | writer | idempotent | hidden | yes |
 | [`code.paths_status`](operations/code.md#codepaths_status) | Report a shipped index: a batch's parts and how far it is applied, and, asked with no batch id, the entry it ships to and its newest batch. | viewer | read | hidden |  |
 | [`code.pr_check`](operations/code.md#codepr_check) | A PR draft asks whether a PR like it already exists. | viewer | read | no |  |
-| [`code.read`](operations/code.md#coderead) | Read path:start-end or path + [[start,end]]. | viewer | read | no |  |
+| [`code.read`](operations/code.md#coderead) | Read a line range of an indexed file. | viewer | read | no |  |
 | [`code.recent_commits`](operations/code.md#coderecent_commits) | List the most recently indexed commits of a repository, decorated with subject and time from the clone. | viewer | read | yes |  |
 | [`code.refresh`](operations/code.md#coderefresh) | CI calls this right after a merge lands: run one ingest pass now instead of waiting for the poll interval. | writer | write | hidden | yes |
 | [`code.reindex`](operations/code.md#codereindex) | Operator repair: move the git watermark (e.g. back N commits after a bad pass, or to a specific sha). | admin | write | hidden | yes |
@@ -1168,8 +1168,8 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.list`](operations/org.md#orglist) |  | platform_admin | idempotent | hidden |  |
 | [`org.list_ontology`](operations/org.md#orglist_ontology) | List the org's vocabulary: its own terms, which every namespace of the org inherits, and its use and hiding of the seed relations. | org_admin | idempotent | no |  |
 | [`org.model_calls`](operations/org.md#orgmodel_calls) | The org's current setting; enabled and unlocked when it was never set. | org_admin | idempotent | no |  |
-| [`org.owner.get`](operations/org.md#orgownerget) | The org's owner address, '' when it has none. | org_admin | idempotent | hidden |  |
-| [`org.owner.set`](operations/org.md#orgownerset) | Set the org's owner address. | org_admin | idempotent | hidden | yes |
+| [`org.owner.get`](operations/org.md#orgownerget) | The org's owner address, '' when it has none. | org_admin | idempotent, no replay | hidden |  |
+| [`org.owner.set`](operations/org.md#orgownerset) | Set the org's owner address. | org_admin | idempotent, no replay | hidden | yes |
 | [`org.plan_ontology`](operations/org.md#orgplan_ontology) | Preview what applying a loom-ontology/1 file to the org's vocabulary would change, term by term, with where each change reaches; nothing is written. | org_admin | idempotent | no |  |
 | [`org.platform_grants`](operations/org.md#orgplatform_grants) | List the org's live platform grants. | org_admin | idempotent | hidden |  |
 | [`org.public_grants`](operations/org.md#orgpublic_grants) | The org's public grants switch, off when it was never set, and how many of its collections and repositories hold a stored grant to `public`. | org_admin | idempotent | no |  |
