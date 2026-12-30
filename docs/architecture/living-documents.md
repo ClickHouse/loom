@@ -477,11 +477,15 @@ does. Each close records who wrote the change, the commit that last changed a re
 document's file and its author, and the client channel
 ([clearing and history](#clearing-and-history)).
 
-A move carries the open marks and the anchors to where the document went. A restore less
-than six days after its delete brings back what the delete closed and tombstoned; a later
-one parses the text again, since the tombstone purge, which pages each table on its own,
-may have taken part of it. A page's source mark opens again after any restore, since the
-purge takes no episode (`anchoring.revive`).
+A move carries the open marks and the anchors to where the document went. From a derived
+shadow it carries only the open marks its readers are served, whose episode's newest
+version is not withheld and carries the document's label: each copy is a new episode
+there, served under the destination's label, so the others close `moved` with no copy and
+their anchors go with the document naming no mark (`anchoring.carry_code_state`). A
+restore less than six days after its delete brings back what the delete closed and
+tombstoned; a later one parses the text again, since the tombstone purge, which pages each
+table on its own, may have taken part of it. A page's source mark opens again after any
+restore, since the purge takes no episode (`anchoring.revive`).
 
 Marks are user state, not derived state: a re-parse of unchanged text closes no part and
 opens none, so a rebuild cannot recreate them. A backup and a cell move carry the three
@@ -1443,14 +1447,13 @@ reader (`withheld`), so a reach erasure of that label still finds them. Its open
 every page, in the report, in a stale list and in a write's answer, are those whose
 episode the caller's condition admits on its newest version and that is not withheld
 (`document_marks.served_open_rows`, `document_marks.held_marks`): an open row carries no
-label. No ended edge of such a
-document is read, since an edge row carries no label. The report also reads the episodes
-the other name holds when a write moved the document between the target and its shadow,
-and the target's ended edges when it moved from there (`serving.in_history_of`,
-[labels](labels.md#reading-a-shadow)), and no open mark, parse record or live edge under
-the other name, whose document is deleted. `knowledge.outline` reads the open marks beside
-its chunks and anchors and serves each section's code mark on its entry, the rest in
-`document_marks`.
+label. No ended edge of such a document is read, since an edge row carries no label. The
+report also reads the episodes the other name holds when a write moved the document
+between the target and its shadow, and the target's ended edges when it moved from there
+(`serving.in_history_of`, [labels](labels.md#reading-a-shadow)), and no open mark, parse
+record or live edge under the other name, whose document is deleted. `knowledge.outline`
+reads the open marks beside its chunks and anchors and serves each section's code mark on
+its entry, the rest in `document_marks`.
 
 ## The stale list and check state
 

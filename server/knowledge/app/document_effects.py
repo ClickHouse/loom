@@ -111,6 +111,10 @@ class WriteContext:
     # stamps on the item's record; None for a write that stored no new chunks, whose
     # record keeps its part
     keys_digest: str | None = None
+    # whether the route answers its caller the write's marks (`AnchorOutcome`): False for
+    # a worker's write and a route that answers none, whose wave reads no episode
+    # beside the open marks (`WaveReads.read`)
+    answers: bool = True
 
     @classmethod
     def stored(
@@ -127,6 +131,7 @@ class WriteContext:
         anchor_at: Mapping[str, str] | None = None,
         draft_clears: frozenset[tuple[str, str]] | None = None,
         keys_digest: str | None = None,
+        answers: bool = True,
     ) -> WriteContext:
         """A route's published `row`, written over `prior`."""
         # not served: the published row the write's effects run on
@@ -146,6 +151,7 @@ class WriteContext:
             anchor_at,
             draft_clears,
             keys_digest,
+            answers,
         )
 
     def item(self, plan: RevisionPlan | None) -> LinkItem:
@@ -170,9 +176,13 @@ class WriteContext:
         )
 
     @classmethod
-    def deleted(cls, prior: DocumentRow, *, route: str, actor: str) -> WriteContext:
+    def deleted(
+        cls, prior: DocumentRow, *, route: str, actor: str, answers: bool = True
+    ) -> WriteContext:
         """A route's tombstone over the live `prior`."""
-        return cls(prior.org, prior.namespace, prior.source_uri, route, actor, prior, None)
+        return cls(
+            prior.org, prior.namespace, prior.source_uri, route, actor, prior, None, answers=answers
+        )
 
 
 def warnings_out(outcome: AnchorOutcome) -> list[AnchorWarningOut]:
@@ -290,13 +300,17 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     then mark the pages built from those whose title or text changed or that went, and
     close the marks of the documents they newly replace. A failed shared read or insert
     defers the whole wave, a failed plan only its document. Each answer names only the
-    open marks its request is served."""
+    open marks its request is served; a wave none of whose writes answers its caller
+    reads none of their episodes."""
     started = time.perf_counter()
     at = naive_utc_now_ms()
     links = LinkWave(ctxs[0].org, at)
     await _outdate_drafts(ctxs, at)
     try:
-        shared = await WaveReads.read((c.org, c.namespace, c.source_uri) for c in ctxs)
+        shared = await WaveReads.read(
+            ((c.org, c.namespace, c.source_uri) for c in ctxs),
+            answers=any(c.answers for c in ctxs),
+        )
         plans = await _planned(ctxs, at, shared)
         if any(isinstance(p, RevisionPlan) and p.read_index for p in plans):
             # noted here, in the request's context: the plans ran in tasks of their own
@@ -528,16 +542,18 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
     restore. The new document then holds none of its edges or marks. Each version keeps
     `prior`'s identity and names `actor`. Its statements run as private work, so the
     request's counted work, spans and metrics leave them out, and its logs come after
-    it. Any failure raises: nothing is stored over state the new document would take,
-    and the derived_from edges it may have ended are taken back. Returns those edges,
-    which a row that then does not land takes back too."""
+    it. Its wave answers no one: it closes every open mark `prior` left, those its writer
+    is not served too, and reads no episode beside them. Any failure raises: nothing is
+    stored over state the new document would take, and the derived_from edges it may
+    have ended are taken back. Returns those edges, which a row that then does not land
+    takes back too."""
     ctx = replace(
         WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
         links=LinkPlan(derived_from=()),  # names no source: every derived_from edge ends
     )
     at = naive_utc_now_ms()
     with private_work(logs_after=True), op_named():
-        wave = await WaveReads.read([(ctx.org, ctx.namespace, ctx.source_uri)])
+        wave = await WaveReads.read([(ctx.org, ctx.namespace, ctx.source_uri)], answers=False)
         plan = await _plan(ctx, at, None, wave)
         links = LinkWave(ctx.org, at)
         # No open mark: the delete plan closes them, as a delete's own effects do.

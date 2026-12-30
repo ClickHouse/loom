@@ -412,12 +412,13 @@ async def test_an_episode_of_another_documents_version_keeps_its_label_withheld(
     """At one shadow address the head is a document of set 7, whose parse is stored. An
     episode whose newest stored version carries set 7 keeps it, as does a new episode and a
     mark this wave opened before it moves it again. One whose stored version carries set 9
-    (a document the writer was not served, whose open mark stayed at the address, or the
-    address's document before a relabel) keeps set 9, withheld from every reader, so an
-    erasure of set 9 still finds it once the versions merge. An open mark whose episode has
-    no stored version (an erasure took it) takes the head's label, withheld. Fails when such
-    an episode is served the head's readers, who would read another document's history for
-    good, or loses the label of the version it describes."""
+    (the document of set 9 its writer, who reads both sets, wrote over, whose open mark
+    stayed at the address, or the address's document before a relabel) keeps set 9,
+    withheld from every reader, so an erasure of set 9 still finds it once the versions
+    merge. An open mark whose episode has no stored version (an erasure took it) takes the
+    head's label, withheld. Fails when such an episode is served the head's readers, who
+    would read another document's history for good, or loses the label of the version it
+    describes."""
     claims = FakeLeases.install(monkeypatch, heads=False)
     store = _Store(claims)
     store.install(monkeypatch)

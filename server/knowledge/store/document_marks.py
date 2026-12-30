@@ -621,8 +621,8 @@ def served_open_term(
     when its episode's newest version is one `scope` admits and not withheld, as
     `history_reads` judges an episode; '' for no shadow, and a target's rows are kept. An
     open row carries no label, and one shadow address holds in turn the documents of label
-    sets a reader may not read: an open mark a document its writer was not served left
-    there, one carried through or raised from another text's parse, and one whose episode
+    sets a reader may not read: an open mark of the document a head replaced under another
+    label, one carried through or raised from another text's parse, and one whose episode
     lost its stored versions hold the section and parts of a version the head's readers
     may not read, and their episodes are withheld or carry that version's label. The two
     tables are judged by key, not by version: an erasure rewrites each apart, at versions

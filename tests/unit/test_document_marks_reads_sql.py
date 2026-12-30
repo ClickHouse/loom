@@ -717,9 +717,9 @@ def _parse(version: int) -> dict[str, Any]:
 async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode_unread(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A document of set 9 opens a mark at a shadow address; a document of set 7 is then
-    stored there while the first one's open mark stays (its removal refused), and its wave
-    closes that mark and opens one of its own. The closed episode keeps set 9, withheld:
+    """A document of set 9 opens a mark at a shadow address; a writer who reads both sets
+    then stores a document of set 7 over it, and that document's wave closes the first
+    one's open mark and opens one of its own. The closed episode keeps set 9, withheld:
     neither a reader of set 7 nor one of set 9 reads it, while the reader of set 7 reads the
     new document's episode. A document of set 5 is stored last, and a pass opens an episode
     before its parse lands, from the stored parse of the set 7 document's text: that

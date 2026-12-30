@@ -154,14 +154,15 @@ def test_a_confirm_beside_an_edit_at_a_shadow_address_answers_no_mark_its_caller
     store: _Claimed, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A labelled document of set 7, stored in the derived shadow, whose Auth section
-    holds an open mark another document left at the address (its removal refused), its
-    episode withheld with set 9. A caller of set 7 confirms Auth and changes the title in
-    one `knowledge.update_metadata`: the confirm, over the real open marks' read on
-    clickhouse-local, answers `not_open`; the edit is stored and its effects plan over
-    the same read, which holds the mark, and the answer leaves it out of `marks_open` and
-    `marks_cleared`. Fails when the stored edit answers the effects' list of every open
-    row at the address: the id, section and parts of the mark the confirm just said was
-    not open."""
+    holds an open mark of the document of set 9 it was written over, which its writer,
+    who reads both sets, rewrote under set 7: the wave carried the mark through the new
+    parse, its episode withheld with set 9. A caller of set 7 alone confirms Auth and
+    changes the title in one `knowledge.update_metadata`: the confirm, over the real open
+    marks' read on clickhouse-local, answers `not_open`; the edit is stored and its
+    effects plan over the same read, which holds the mark, and the answer leaves it out of
+    `marks_open` and `marks_cleared`. Fails when the stored edit answers the effects' list
+    of every open row at the address: the id, section and parts of the mark the confirm
+    just said was not open."""
     shadow = naming.shadow_of("n")
     asyncio.run(_upsert(SHADOW_TEXT))
     doc = store.documents[URI].model_copy(update={"namespace": shadow, "label_set_id": 7})

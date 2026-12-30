@@ -2542,20 +2542,22 @@ episode version of a shadow document carries the label set and removals of the d
 version it describes (`mark_writes.write_wave`), and a history reads the shadow's episodes
 under the caller's label condition, each judged on its newest version
 (`document_marks.history_reads`): a reader is served the closed episodes of the document
-versions it reads, and none of a document it is not served. An open mark of a document its
-writer was not served can stay at the address (a removal refused or not yet published,
-delete effects deferred), and the next document's wave may close or carry it; until the
-head's parse lands, a pass reads the anchors and sections of the document the head
-replaced, as it does when the head's write stored its marks and failed before its parse.
-Such a version keeps the label of the version the episode describes and sets `withheld`,
-which no reader's condition admits: one of an episode whose newest stored version carries
-another label than the head's or is withheld, one written while another text's parse is in
-force, one whose open mark outlived its stored versions, and a new one raised from a parse
-of another text, which takes the label of the version that parse was taken from, read from
-that version's row or, once a merge took the row, from its chunks, and none when neither
-is stored (`mark_writes._episode_label`). An open row carries no label, so a shadow's open
-marks are read only where the row's episode is one the caller's condition admits on its
-newest version and not withheld, in each statement that reads them
+versions it reads, and none of a document it is not served. An open mark of the document a
+head replaced can stay at the address after it (that document's delete effects deferred,
+or a writer who reads both labels rewrote it under another), and the head's wave may close
+or carry it, or the wave that ends what that document left closes it before a writer it is
+not served stores its own (`document_effects.end_left_behind`); until the head's parse
+lands, a pass reads the anchors and sections of the document the head replaced, as it does
+when the head's write stored its marks and failed before its parse. Such a version keeps
+the label of the version the episode describes and sets `withheld`, which no reader's
+condition admits: one of an episode whose newest stored version carries another label than
+the head's or is withheld, one written while another text's parse is in force, one whose
+open mark outlived its stored versions, and a new one raised from a parse of another text,
+which takes the label of the version that parse was taken from, read from that version's
+row or, once a merge took the row, from its chunks, and none when neither is stored
+(`mark_writes._episode_label`). An open row carries no label, so a shadow's open marks are
+read only where the row's episode is one the caller's condition admits on its newest
+version and not withheld, in each statement that reads them
 (`document_marks.served_open_rows`): a page's, the report's sources' and a confirm's
 (`open_reads`), and a stale list's page, with each document's `since` and count, and its
 `stale` filter (`stale_page`, `open_documents_term`). A write plans over every open mark
@@ -2563,11 +2565,18 @@ at its document's address, and its answer names only those the condition admits:
 its plans take selects the same condition as a column, in its one statement
 (`document_marks.held_marks`), and the answer's `marks_cleared` and `marks_open`, and the
 decision mark its `decisions` warnings are worded from, leave out the others
-(`AnchorOutcome.without`), on every op that writes or deletes a document. An open mark
-carried through or raised from another text's parse, one whose episode lost its stored
-versions, and one an earlier build opened, whose episode carries no label, are served to
-no reader: a document whose open marks are all such is stale to none, a confirm of its
-section answers `not_open` and leaves it open, and a write's answer does not name it. No
+(`AnchorOutcome.without`), on every op that writes or deletes a document. A wave whose
+outcome answers no caller (a worker's, a move's, a restore's, and the one that ends what a
+document its writer is not served left) reads the open marks without the condition and
+plans over them all (`WaveReads.read`'s `answers`). A move carries to where the document
+goes only the open marks whose episode's newest version is not withheld and carries the
+document's label (`anchoring.carry_code_state`), since each copy is a new episode there,
+which takes the destination's label, served, as in a declassification's move to the
+target; the others close `moved` with no copy. An open mark carried through or raised
+from another text's parse, one whose episode lost its stored versions, and one an earlier
+build opened, whose episode carries no label, are served to no reader: a document whose
+open marks are all such is stale to none, a confirm of its section answers `not_open` and
+leaves it open, a write's answer does not name it, and a move does not carry it. No
 reader reads such an episode again, open or closed, and a reach erasure of its label still
 finds it once its versions merge. An open row and its episode are matched by key, not by
 version: an erasure's scrub rewrites each table apart, at a version of its own

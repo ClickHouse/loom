@@ -3895,7 +3895,7 @@ async def store_edits(
         raise
     await document_effects.after_publish_many(
         [
-            WriteContext.stored(row, route=route, actor=actor, prior=live)
+            WriteContext.stored(row, route=route, actor=actor, prior=live, answers=False)
             for live, row in zip(lives, rows, strict=True)
         ]
     )
@@ -6113,7 +6113,7 @@ async def _bulk_delete_judged(
         actor = writer_actor()
         await document_effects.after_delete_many(
             [
-                WriteContext.deleted(d, route="knowledge.bulk_delete", actor=actor)
+                WriteContext.deleted(d, route="knowledge.bulk_delete", actor=actor, answers=False)
                 for d in existing_docs
             ]
         )

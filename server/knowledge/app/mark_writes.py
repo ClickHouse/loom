@@ -378,12 +378,12 @@ def _episode_label(
     `t` opens it and the parse in force was taken from the head's text; withheld when an
     erasure took the episode's stored versions and left its open mark; and when another
     text's parse is in force, the label of the version that parse was taken from in its
-    place, withheld, or none when no stored row names it. An open mark of a document its
-    writer was not served can stay at the address (a removal refused or not yet published,
-    delete effects deferred), and until the head's parse lands the anchors and sections a
-    pass reads are the replaced document's: such an episode is withheld, and its label
-    still names the version it describes, so a reach erasure of that version finds it once
-    its versions merge."""
+    place, withheld, or none when no stored row names it. An open mark of the document a
+    head replaced can stay at the address for the head's wave (that document's delete
+    effects deferred, or a writer who reads both labels rewrote it under another), and
+    until the head's parse lands the anchors and sections a pass reads are the replaced
+    document's: such an episode is withheld, and its label still names the version it
+    describes, so a reach erasure of that version finds it once its versions merge."""
     if not naming.is_shadow(t.after.namespace):
         return document_marks.UNLABELLED
     address = _address(t.org, t.after)

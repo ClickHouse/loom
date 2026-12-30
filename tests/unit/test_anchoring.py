@@ -1068,7 +1068,9 @@ async def test_a_waves_plans_read_records_once_a_namespace_and_targets_once_a_sc
     monkeypatch.setattr(anchoring, "anchor_targets", read_targets)
     billing = [_doc(GUIDE).model_copy(update={"source_uri": f"doc://g{i}.md"}) for i in range(5)]
     docs = [*billing, _doc(GUIDE, namespace="docs")]
-    wave = await anchoring.WaveReads.read((d.org, d.namespace, d.source_uri) for d in docs)
+    wave = await anchoring.WaveReads.read(
+        ((d.org, d.namespace, d.source_uri) for d in docs), answers=True
+    )
     plans = await asyncio.gather(
         *(
             anchoring.plan_revision(

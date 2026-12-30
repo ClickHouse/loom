@@ -429,7 +429,7 @@ async def _wave(
             rows += await documents.get_many_by_uris(org, ns, uris, include_superseded=True)
         at = naive_utc_now_ms()
         wave = await WaveReads.read(
-            ((org, r.namespace, r.source_uri) for r in rows), links_open=links_open
+            ((org, r.namespace, r.source_uri) for r in rows), answers=False, links_open=links_open
         )
         plans = await bounded_gather(
             int(settings.code_doc_anchors_reconcile_concurrency),

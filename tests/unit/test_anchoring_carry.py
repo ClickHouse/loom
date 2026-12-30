@@ -10,7 +10,9 @@ whose anchors the tombstone purge took (the record would read current with none)
 carried mark that keeps its old address, a source mark of a page without anchors left
 behind by its move or not reopened by its restore, one not reopened by a restore past
 the purge horizon, a restore that revives the record naming a document's decisions and
-leaves the rests_on edges its delete ended, and a carry that fails the move it follows."""
+leaves the rests_on edges its delete ended, a carry that fails the move it follows, and a
+carry out of a derived shadow that copies an open mark its document's readers are not
+served, which the copy's new episode would serve where it went."""
 
 from __future__ import annotations
 
@@ -21,14 +23,16 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.knowledge.app import anchoring, document_effects
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
-from server.knowledge.domain.marks import Close, Mark, PartChange
+from server.knowledge.domain.marks import Close, EpisodeKey, Mark, PartChange
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from server.knowledge.store.document_links import LinkRow
+from server.knowledge.store.document_marks import EpisodeLabel
 from server.knowledge.store.documents import DocumentRow
 
 pytestmark = pytest.mark.document_anchors
@@ -340,9 +344,16 @@ async def test_a_restore_near_the_tombstone_purge_revives_nothing(
 async def test_a_move_carries_rows_record_and_open_marks_where_it_went(
     monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
 ) -> None:
+    """A namespace's episodes carry no label: the carry reads none and copies each open
+    mark."""
     live = _row("k1", None, mark_id="e1")
     open_mark = _mark("k1", "e1")
     _held(monkeypatch, _record(None), [live], open_marks=[open_mark])
+
+    async def no_labels(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a namespace's episodes carry no label")
+
+    monkeypatch.setattr(document_marks, "episode_labels", no_labels)
     dst = _doc(namespace="notes", version=20)
     await anchoring.carry_code_state(_doc(), dst, actor="human:ada", at=RESTORED_AT)
     (wave,) = waves
@@ -400,6 +411,78 @@ async def test_a_move_carries_the_source_mark_of_a_page_without_anchors(
     assert [p["key"] for p in closed.after.parts] == ["e1"]
     (moved,) = wave.parses
     assert (moved["namespace"], moved["doc_version"]) == ("notes", 20)
+
+
+SHADOW = naming.shadow_of(NS)
+OWN_LABEL = EpisodeLabel((7, ()), withheld=False)  # the moved document's own
+
+
+@pytest.mark.parametrize(
+    ("dst_ns", "left"),
+    [
+        # carried through the document's parse from the document of set 9 it was written
+        # over, by a writer who reads both sets: withheld with set 9
+        ("notes", EpisodeLabel((9, ()), withheld=True)),
+        (NS, EpisodeLabel((9, ()), withheld=True)),
+        # raised by a wave that read the label of a version a reach erasure then took,
+        # which no reader holds
+        (NS, EpisodeLabel((5, ("erased",)), withheld=False)),
+        # an erasure took its episode and left its open row
+        (NS, None),
+    ],
+    ids=[
+        "moved-withheld",
+        "declassified-withheld",
+        "declassified-erased-label",
+        "declassified-no-episode",
+    ],
+)
+async def test_a_carry_out_of_a_shadow_copies_only_the_open_marks_its_readers_are_served(
+    monkeypatch: pytest.MonkeyPatch,
+    waves: list[WavePlan],
+    dst_ns: str,
+    left: EpisodeLabel | None,
+) -> None:
+    """A document of set 7 stored in the derived shadow holds its own open mark e1 and an
+    open mark e2 its readers are not served (`left`), each over an anchor. It is carried to
+    another address, or to its target by a declassification (`move.relabel`), whose new
+    episodes take the destination's label, served: the carry copies e1 alone, its anchor
+    naming the copy, and closes both `moved` where the document was; e2's anchor goes
+    with the document and names no mark. Fails when the destination holds a copy of e2,
+    which every reader there would be served."""
+    own = replace(_mark("k1", "e1"), namespace=SHADOW)
+    other = replace(_mark("k2", "e2"), namespace=SHADOW, section_key="s2")
+    rows = [
+        anchor_row(_row(k, None, mark_id=m), version=100, namespace=SHADOW)
+        for k, m in (("k1", "e1"), ("k2", "e2"))
+    ]
+    _held(monkeypatch, _record(None), rows, open_marks=[own, other])
+    asked: list[list[EpisodeKey]] = []
+
+    async def episode_labels(keys: Sequence[EpisodeKey], **_: Any) -> dict[EpisodeKey, Any]:
+        asked.append(sorted(keys))
+        labels = {"e1": OWN_LABEL, "e2": left}
+        return {k: labels[k[-1]] for k in keys if labels[k[-1]] is not None}
+
+    monkeypatch.setattr(document_marks, "episode_labels", episode_labels)
+    src = _doc(namespace=SHADOW, label_set_id=7)
+    await anchoring.carry_code_state(
+        src, _doc(namespace=dst_ns, version=20), actor="human:ada", at=RESTORED_AT
+    )
+    (wave,) = waves
+    there = [t for t in wave.marks.transitions if t.after.namespace == dst_ns]
+    assert [(t.before, t.after.section_key) for t in there] == [(None, "s1")]
+    (copy,) = there
+    assert copy.after.mark_id not in {"e1", "e2"}
+    closed = [t for t in wave.marks.transitions if t.after.namespace == SHADOW]
+    assert sorted((t.before.mark_id, t.after.closed_how) for t in closed if t.before) == [
+        ("e1", "moved"),
+        ("e2", "moved"),
+    ]
+    copies = {r["anchor_key"]: r["mark_id"] for r in wave.anchors if r["tombstoned_at"] is None}
+    assert {r["namespace"] for r in wave.anchors if r["tombstoned_at"] is None} == {dst_ns}
+    assert copies == {"k1": copy.after.mark_id, "k2": ""}
+    assert asked == [[(ORG, SHADOW, URI, "code", "e1"), (ORG, SHADOW, URI, "code", "e2")]]
 
 
 async def test_a_restore_reopens_the_source_mark_its_delete_closed_without_anchors(

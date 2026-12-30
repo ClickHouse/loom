@@ -59,7 +59,13 @@ from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.sections import DOCUMENT_KEY
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from server.knowledge.store.document_links import LinkRow
-from server.knowledge.store.document_marks import DocIdentity, DocRow, OpenMarkRow, open_row
+from server.knowledge.store.document_marks import (
+    DocIdentity,
+    DocRow,
+    EpisodeLabel,
+    OpenMarkRow,
+    open_row,
+)
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState, Resolution
@@ -117,13 +123,16 @@ class _Store:
     """The links and marks tables in memory, read by document, with the sources' heads;
     every insert is recorded with the claims held at it, and lands: an edge version
     replaces the edge's unless that one's is higher (`ReplacingMergeTree(version)`), an
-    open-mark version the document's source mark. Source claims
+    open-mark version the document's source mark, an episode version its episode's label
+    columns, which a shadow document's wave reads. Source claims
     are taken in memory (`leases`) and documents the reconcile is asked to look at are
     kept (`focused`)."""
 
     def __init__(self) -> None:
         self.edges: list[LinkRow] = []
         self.marks: dict[tuple[str, str], list[Mark]] = {}
+        # (org, namespace, source_uri, cause, mark_id) -> (version, label) of its newest
+        self.episodes: dict[tuple[str, ...], tuple[int, EpisodeLabel]] = {}
         self.reads: list[str] = []
         self.sequential: list[bool] = []  # whether each edges read was sequential
         self.dead: set[tuple[str, str]] = set()
@@ -162,13 +171,19 @@ class _Store:
             self.reads.append("marks")
             return {d: self.marks[d] for d in docs if d in self.marks}
 
-        async def open_rows_of_documents(org: str, docs: Any) -> list[OpenMarkRow]:
+        async def open_rows_of_documents(org: str, docs: Any, **_: Any) -> list[OpenMarkRow]:
             self.reads.append("marks")
             whose = DocRow(ORG, DocIdentity("-", "ada", "-"), "human:ada", {}, 1)
             return [open_row(m, whose) for d in docs for m in self.marks.get(d, [])]
 
         async def records(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
             return {}  # no parse record: each document's plan reads what it needs
+
+        async def text_stamps(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+            return {}  # no parse record, as `records` reads none
+
+        async def episode_labels(keys: Any, **_: Any) -> dict[Any, EpisodeLabel]:
+            return {k: self.episodes[k][1] for k in keys if k in self.episodes}
 
         async def open_key_versions(org: str, keys: Any, **_: Any) -> dict[Any, int]:
             held = {
@@ -197,6 +212,13 @@ class _Store:
 
         async def marks_in(table: str, rows: Any, **_: Any) -> None:
             self._landed(table, rows)
+            for r in rows if table == document_marks.EPISODES else ():
+                key = (r["org"], r["namespace"], r["source_uri"], r["cause"], str(r["mark_id"]))
+                label = EpisodeLabel(
+                    (int(r["label_set_id"]), tuple(r["reach_removed"])), bool(r["withheld"])
+                )
+                if key not in self.episodes or self.episodes[key][0] <= r["version"]:
+                    self.episodes[key] = (int(r["version"]), label)
             if table == document_marks.OPEN:
                 for r in rows:
                     m = document_marks.mark_of(r)
@@ -215,6 +237,8 @@ class _Store:
         monkeypatch.setattr(document_marks, "open_rows_of_documents", open_rows_of_documents)
         monkeypatch.setattr(document_marks, "open_key_versions", open_key_versions)
         monkeypatch.setattr(document_parses, "records", records)
+        monkeypatch.setattr(document_parses, "text_stamps", text_stamps)
+        monkeypatch.setattr(document_marks, "episode_labels", episode_labels)
         monkeypatch.setattr(link_targets, "document_heads", document_heads)
         monkeypatch.setattr(link_targets, "heads", heads)
         monkeypatch.setattr(anchor_reconcile, "focus", focus)

@@ -36,7 +36,6 @@ from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, TypeGuard, cast
 
-from server.auth.context import current_auth
 from server.code.app import memory_links
 from server.code.app.repo_scope import (
     AnchorTarget,
@@ -518,7 +517,8 @@ class WaveReads:
     and each repository scope's anchor targets and each namespace's rules, read once for
     all the plans that name them. The marks are read whatever the record holds: a page
     built from sources holds its source mark without any anchor. The plans read every
-    open mark; the replies only those the request is served (`unserved_of`)."""
+    open mark; a wave that answers the request's caller also reads which of them that
+    caller is not served, which its reply leaves out (`unserved_of`)."""
 
     def __init__(
         self,
@@ -545,12 +545,18 @@ class WaveReads:
 
     @classmethod
     async def read(
-        cls, documents: Iterable[tuple[str, str, str]], *, links_open: bool | None = None
+        cls,
+        documents: Iterable[tuple[str, str, str]],
+        *,
+        answers: bool,
+        links_open: bool | None = None,
     ) -> WaveReads:
         """The records and open marks of `documents`, each an (org, namespace,
         source_uri), with the decision links gate as the caller read it (`links_open`),
         else as read here: a caller that found the documents behind passes the read it
-        found them with, so the plans agree with that finding."""
+        found them with, so the plans agree with that finding. `answers`: whether the
+        wave's outcome answers the request's caller, whose unserved marks it then reads
+        (`_held_marks`)."""
         uris: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
         keys: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
         for org, ns, uri in documents:
@@ -561,7 +567,7 @@ class WaveReads:
                 asyncio.gather(
                     *(document_parses.records(org, ns, u) for (org, ns), u in uris.items())
                 ),
-                asyncio.gather(*(_held_marks(o, k) for o, k in keys.items())),
+                asyncio.gather(*(_held_marks(o, k, answers=answers) for o, k in keys.items())),
             )
         if links_open is None:
             links_open = await decision_gate.links_open()
@@ -630,9 +636,10 @@ async def plan_revision(
     plan reads its own. A draft's publish passes the commit its dry run anchored each
     code namespace at (`anchor_at`) and the (mark, part) pairs it closed
     (`draft_clears`): re-anchored rows start at those commits, and a changed text closes
-    no other open part, which keeps its follow state."""
+    no other open part, which keeps its follow state. Without a wave the outcome answers
+    no caller (a draft's dry run)."""
     org, ns, uri = row.org, row.namespace, row.source_uri
-    wave = wave or await WaveReads.read([(org, ns, uri)])
+    wave = wave or await WaveReads.read([(org, ns, uri)], answers=False)
     setting = await _Setting.read(row, wave, writer_reads)
     readable = setting.readable
     reads_scope = not _unread(setting.scope, readable)
@@ -669,14 +676,18 @@ async def plan_revision(
     )
 
 
-async def _held_marks(org: str, docs: Sequence[tuple[str, str]]) -> document_marks.HeldMarks:
-    """Every open mark of `docs`, and, under a caller, those of a derived shadow among
-    them the request is not served (`document_marks.held_marks`, one statement as for
-    the marks alone): one shadow address holds in turn the documents of label sets a
-    writer may not read, whose marks its write plans over and its reply leaves out. A
-    wave with no caller, a worker's, answers no one."""
+async def _held_marks(
+    org: str, docs: Sequence[tuple[str, str]], *, answers: bool
+) -> document_marks.HeldMarks:
+    """Every open mark of `docs`, and, for a wave that `answers` the request's caller,
+    those of a derived shadow among them the request is not served
+    (`document_marks.held_marks`, one statement as for the marks alone): one shadow
+    address holds in turn the documents of label sets a writer may not read, whose marks
+    its write plans over and its reply leaves out. A wave that answers no one (a
+    worker's, a move's, the one that ends what a document its writer is not served left)
+    reads no episode."""
     targets = sorted({naming.target_of(ns) for ns, _ in docs if naming.is_shadow(ns)})
-    if not targets or current_auth() is None:
+    if not targets or not answers:
         marks = await document_marks.open_of_documents(org, docs)
         return document_marks.HeldMarks(marks, frozenset())
     scope = await label_scope.scope(org, targets)
@@ -684,12 +695,14 @@ async def _held_marks(org: str, docs: Sequence[tuple[str, str]]) -> document_mar
 
 
 async def marks_open(org: str, namespace: str, source_uri: str) -> list[MarkRef]:
-    """The document's open marks with their open anchors, in text order, read now: what a
-    write that changed no text answers."""
-    wave = await WaveReads.read([(org, namespace, source_uri)])
+    """The document's open marks the request is served, with their open anchors, in text
+    order, read now: what a write that changed no text answers."""
+    wave = await WaveReads.read([(org, namespace, source_uri)], answers=True)
     rec = wave.record(org, namespace, source_uri)
     sections = from_record(rec["sections"]) if rec is not None else []
-    return mark_refs.settled(wave.open_marks(org, namespace, source_uri), (), sections)[1]
+    unserved = wave.unserved_of(org, namespace, source_uri)
+    held = [m for m in wave.open_marks(org, namespace, source_uri) if m.mark_id not in unserved]
+    return mark_refs.settled(held, (), sections)[1]
 
 
 @dataclass(frozen=True)
@@ -1946,7 +1959,7 @@ async def delete_plan(
     written by `writer`, the deleter, and its open marks, a source mark too, closed
     `document_deleted` by `writer` through `channel`. A record that holds no anchors
     costs no anchor read, as on the write path. `wave`: as `plan_revision`'s."""
-    wave = wave or await WaveReads.read([(org, namespace, source_uri)])
+    wave = wave or await WaveReads.read([(org, namespace, source_uri)], answers=False)
     rec = wave.record(org, namespace, source_uri)
     stored = await _anchor_rows(rec, with_tombstones=False) if _holds_anchors(rec) else []
     open_marks = wave.open_marks(org, namespace, source_uri)
@@ -2036,6 +2049,22 @@ def _identity(row: DocumentRow) -> DocIdentity:
     return DocIdentity(row.agent, row.user_id, row.session_id)
 
 
+async def _carried(src: DocumentRow, held: Sequence[Mark]) -> list[Mark]:
+    """Those of `held`, `src`'s open marks, that its readers are served, which a move
+    carries: in a derived shadow, each whose episode's newest stored version is not
+    withheld and carries `src`'s label (`document_marks.episode_labels`, one decision
+    read); in a namespace, every one, since its episodes carry no label. The others
+    describe a version `src`'s readers may not read (carried from the document it was
+    written over, of a label an erasure took, or with no stored version), and a copy's
+    new episode would take the destination's label, served."""
+    if not naming.is_shadow(src.namespace) or not held:
+        return list(held)
+    keys = [(src.org, m.namespace, m.source_uri, m.cause, m.mark_id) for m in held]
+    labels = await document_marks.episode_labels(keys)
+    own = document_marks.EpisodeLabel((src.label_set_id, tuple(src.reach_removed)), withheld=False)
+    return [m for m, k in zip(held, keys, strict=True) if labels.get(k) == own]
+
+
 def _moved_to(
     row: Any, dst: DocumentRow, actor: str, version: int, **fields: Any
 ) -> dict[str, Any]:
@@ -2063,31 +2092,35 @@ async def carry_code_state(
 ) -> None:
     """A moved document's code state, carried to where it went (under both claims, after
     the destination's publish and before its effects): its anchor rows with their follow
-    state and baselines, each open mark as a new episode there, and its parse record, which
-    the destination's parse then reads as its previous one, so nothing re-anchors. The
-    source's rows are tombstoned and its open marks close `moved`. `edges` are its links
-    copied to `dst` and the ends of those `dst` held (`link_effects.carry_on_move`); the
-    carried source mark's parts take the new ids (`edge_ids`, old -> new)."""
+    state and baselines, each open mark its readers are served as a new episode there
+    (`_carried`), and its parse record, which the destination's parse then reads as its
+    previous one, so nothing re-anchors. The source's rows are tombstoned and its open
+    marks close `moved`; an anchor whose mark was not carried names none there. `edges`
+    are its links copied to `dst` and the ends of those `dst` held
+    (`link_effects.carry_on_move`); the carried source mark's parts take the new ids
+    (`edge_ids`, old -> new)."""
     org = src.org
     rec, rows, open_marks = await _held_state(org, src.namespace, src.source_uri)
     if rec is None and not edges:
         return
+    served = {m.mark_id for m in await _carried(src, open_marks)}
     wave = WavePlan(links=list(edges))
     close = housekeeping_close(
         "moved", actor, at, channel=client_channel.resolve(None, actor=actor)
     )
     holder: dict[str, str] = {}
     for m in open_marks:
-        carried = replace(
-            carried_open(m, org=org, namespace=dst.namespace, source_uri=dst.source_uri, at=at),
-            version=0,
-        )
-        if m.cause == "source":
-            carried = rekeyed(carried, edge_ids or {})
-        wave.marks.add(org, _identity(dst), before=None, after=carried, actor=actor)
+        if m.mark_id in served:
+            carried = replace(
+                carried_open(m, org=org, namespace=dst.namespace, source_uri=dst.source_uri, at=at),
+                version=0,
+            )
+            if m.cause == "source":
+                carried = rekeyed(carried, edge_ids or {})
+            wave.marks.add(org, _identity(dst), before=None, after=carried, actor=actor)
+            holder |= {p["key"]: carried.mark_id for p in open_parts(carried)}
         if closed := close_parts(m, {p["key"] for p in open_parts(m)}, close):
             wave.marks.add(org, _identity(src), before=m, after=closed, actor=actor)
-        holder |= {p["key"]: carried.mark_id for p in open_parts(carried)}
     copies = [
         cast(
             AnchorRow,
