@@ -29016,6 +29016,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1123. **`run.reliance` lists a document or a skill only while a read of it finds it for
+      the caller** (no migration, no setting, no wire field). N judges each document and
+      skill a run's receipts name by the rule a read of it takes: a document while a head,
+      a deleted one included, under the namespace or a derived shadow the caller reads is
+      one its label scope admits (`source_claims.served_heads`), and a skill while an act is
+      stored for it and the scope hides none of its acts (`skills.acts_of`). One left out
+      answers as one the receipts never named. N's receipt read takes up to 5,000 items
+      whenever its wait for Postgres passed, and no document or skill after a failed wait or
+      past that bound, when `degraded` and the coverage's gap of the receipts name
+      `stored_keys_unread`. N-1 lists every document and skill the receipts name, so while
+      both builds serve, a reader can be listed on N-1 a document or a skill that N leaves
+      out, until N-1 stops serving. Nothing is stored, and a rollback has nothing to undo.
+      `tests/unit/test_run_reliance_keys.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

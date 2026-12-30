@@ -161,7 +161,9 @@ _GAP_PHRASES: dict[str, str] = {
     "cut": "the answer was cut at its bound",
     "below_precision": "the time asked is finer than the recorded precision",
     "todays": "today's state stands in for part of the content",
-    "stored_keys_unread": "memory items are left out: they could not be checked against access",
+    "stored_keys_unread": (
+        "memory, document and skill items are left out: they could not be checked against access"
+    ),
 }
 _STANDING = (
     "Content removed on request or by a retention window is not returned. "
