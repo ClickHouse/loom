@@ -4217,10 +4217,10 @@ The To decide tabs, in order:
   changed; review the new count before confirming." A run with more rows than one call
   takes (`declassify_rows_max`) is declassified in parts: the dialog takes a written-from
   and written-before time and dry-runs the run's rows written in that range.
-- **Other**: what waits in the worklist kinds that have no tab of their own, a section
-  per kind, headed as on the Worklist card (Contradicted by the user, Misleading
-  memories, Evidence changed, Possibly stale sections, Possibly stale terms, Stale
-  verifications, Reviews, Draft suite cases, Channels waiting for their notice and
+- **Other**: what waits in the kinds the Review queue counts that have no tab of their
+  own, a section per kind, headed as on the Worklist card (Contradicted by the user,
+  Misleading memories, Evidence changed, Possibly stale sections, Possibly stale terms,
+  Stale verifications, Reviews, Draft suite cases, Channels waiting for their notice and
   Questions). A section says why its rows wait, and each row opens where it is settled: a
   misleading memory opens [Clean up](#clean-up) at its row. A question is named by its
   text, as on the Worklist card, and a question whose text could not be read by its
