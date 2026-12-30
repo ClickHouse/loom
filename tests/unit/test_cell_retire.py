@@ -224,12 +224,13 @@ async def test_deleted_rows_count_each_table_once_a_batch_as_decision_reads(
     assert read_as == [(True, cell_retire.TAG)] * len(counted)
 
 
-async def test_deleted_rows_count_the_batch_logs_by_content_directory_id(
+async def test_deleted_rows_count_the_batch_logs_by_the_content_id_each_deletion_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under the Postgres authority, which every cell runs, the census also lists the batch
-    logs, which have no `org` column: they are counted by the ids of the batch's orgs in the
-    content directory, and not at all for a batch with none there."""
+    logs, which have no `org` column: they are counted by the content ids the batch's orgs'
+    deletions kept, which outlive their directory rows, and not at all for a batch with
+    none."""
     decision: list[bool] = []
 
     def counts(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -250,12 +251,17 @@ async def test_deleted_rows_count_the_batch_logs_by_content_directory_id(
     fake.install(monkeypatch)
 
     async def fetch(sql: str, arg: Any) -> list[dict[str, Any]]:
-        if "FROM loom.content_orgs" in sql:
+        if "FROM loom.org_deletions" in sql:
             return [{"org": o, "org_id": 9} for o in arg if o == "c"]
         return []
 
+    async def leases(sql: str, prefix: str) -> int:
+        assert "FROM loom.leases" in sql and prefix == "content-writer:9:"
+        return 0
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "fetchval", leases)
     monkeypatch.setattr(org_delete, "ORGS_PER_DELETE", 2)
     assert await cell_retire.deleted_rows(["a", "b", "c"]) == {
         "b": ["loom.agent_events"],

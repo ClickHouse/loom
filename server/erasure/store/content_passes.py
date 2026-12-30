@@ -25,8 +25,9 @@ from uuid import UUID
 
 from server.core import ch, governance_journal
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
-from server.erasure.store.census import CONTENT_MASKS, CONTENT_SHARD_SUBSTRATES
+from server.erasure.store.census import CONTENT_MASKS, CONTENT_MOVED, CONTENT_SHARD_SUBSTRATES
 from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
+from server.knowledge.domain.content_metering import STORED_BYTES, marker
 from server.knowledge.domain.org_lists import SummedVersion
 
 # The `pass_marks` passes: the masking pass's watermark, a slice's training mark (written by
@@ -194,11 +195,11 @@ def _key(table: str) -> tuple[str, str]:
     return f"({cols})", cols
 
 
-def mask_sql(table: str, states: Collection[str], dropping: bool) -> str:
+def mask_sql(table: str, states: Collection[str], dropping: bool, marker: str = "masking") -> str:
     """The run's one delete on `table`: the rows of the staged versions of `states`, but
     those of a deleted version a restore made live again or can still make live, and with
-    `dropping` every row of the run's dropped namespaces."""
-    return f"/* content:masking */ DELETE FROM {table} WHERE {named_sql(table, states, dropping)}"
+    `dropping` every row of the run's dropped namespaces; `marker` names the pass."""
+    return f"/* content:{marker} */ DELETE FROM {table} WHERE {named_sql(table, states, dropping)}"
 
 
 def named_sql(table: str, states: Collection[str], dropping: bool) -> str:
@@ -695,3 +696,171 @@ async def delete_heads(c: ch.ContentShardClient, run: int) -> None:
             {"run": run, "states": [HEAD]},
             settings=mask_settings("heads"),
         )
+
+
+# -- the retired-version purge -------------------------------------------------------------
+
+# The purge's watermarks, a namespace's newest end of each window it purged: superseded
+# versions past the retirement window, and deleted ones past the restore window.
+RETIRED_SUPERSEDED: Final = "retired_superseded"
+RETIRED_DELETED: Final = "retired_deleted"
+# The `pass_sets` kind of a version the purge deletes, one row a head row of it.
+RETIRED: Final = "retired"
+# The tables the purge deletes a version's rows from, in order: its segments and vectors,
+# the per-document tables a content document's rows live in, and last its heads, through
+# which a run cut short finds the version again. The masking pass deleted the index rows of
+# a superseded or deleted version already (`MASKED`).
+RETIRED_TABLES: Final = ("segments", "vectors", *CONTENT_MOVED, "heads")
+
+# A run's versions, in one insert: each version of an `imported` document whose newest
+# head is `superseded` since `superseded_upto` or earlier, or `deleted` since `deleted_upto`
+# or earlier, found by that head inserted in its namespace's window, one row a head row.
+_RETIRED_IN = """(
+    (state = 'superseded' AND ins_time > {superseded_since:Array(DateTime64(3))}[{at}]
+        AND ins_time <= {superseded_upto:DateTime64(3)})
+    OR (state = 'deleted' AND ins_time > {deleted_since:Array(DateTime64(3))}[{at}]
+        AND ins_time <= {deleted_upto:DateTime64(3)}))"""
+_STAGE_RETIRED = f"""/* content:retired_stage */
+INSERT INTO pass_sets ({_COLUMNS})
+SELECT org_id, ns_id, {{run:UInt64}}, '{RETIRED}', doc_key, content_version, head, org, namespace
+FROM (
+    SELECT org_id, ns_id, doc_key, content_version, any(org) AS org,
+           any(namespace) AS namespace,
+           toString(argMax(state, head_version)) AS newest,
+           argMax(source_class, head_version) AS class,
+           argMax(ins_time, head_version) AS ended,
+           groupArray(head_version) AS versions
+    FROM heads
+    WHERE (org_id, ns_id) IN {_KEYS}
+      AND (org_id, ns_id, doc_key, content_version) IN (
+          SELECT org_id, ns_id, doc_key, content_version FROM heads
+          WHERE (org_id, ns_id) IN {_KEYS} AND {_RETIRED_IN.replace("{at}", _AT)})
+    GROUP BY org_id, ns_id, doc_key, content_version
+    HAVING class = 'imported'
+       AND ((newest = 'superseded' AND ended <= {{superseded_upto:DateTime64(3)}})
+         OR (newest = 'deleted' AND ended <= {{deleted_upto:DateTime64(3)}}))
+)
+ARRAY JOIN versions AS head
+"""
+
+
+@dataclass(frozen=True)
+class Retired:
+    """A namespace's part of a purge run: its superseded heads inserted after
+    `superseded_since`, and its deleted heads inserted after `deleted_since`."""
+
+    org_id: int
+    ns_id: int
+    superseded_since: datetime
+    deleted_since: datetime
+
+
+async def stage_retired(
+    c: ch.ContentShardClient,
+    run: int,
+    windows: Sequence[Retired],
+    *,
+    superseded_upto: datetime,
+    deleted_upto: datetime,
+) -> None:
+    """Stage run `run`'s versions (`_STAGE_RETIRED`) of each namespace of `windows`."""
+    await c.execute(
+        _STAGE_RETIRED,
+        {
+            "run": run,
+            "keys": [(w.org_id, w.ns_id) for w in windows],
+            "superseded_since": [utc(w.superseded_since) for w in windows],
+            "deleted_since": [utc(w.deleted_since) for w in windows],
+            "superseded_upto": utc(superseded_upto),
+            "deleted_upto": utc(deleted_upto),
+        },
+        dedup=False,
+    )
+
+
+async def purge(c: ch.ContentShardClient, table: str, run: int) -> None:
+    """Run `run`'s one delete on `table` (`RETIRED_TABLES`): the rows of its staged
+    versions, returned once applied; on a table of `PATCHED` a patch part, which reads apply
+    and the next merge folds in, so no part is rewritten whole."""
+    sql = mask_sql(_table(table, RETIRED_TABLES), (RETIRED,), False, "retired_purge")
+    with governance_journal.not_journalled("content.retired_purge"):
+        await c.execute(sql, {"run": run, "states": [RETIRED]}, settings=mask_settings(table))
+
+
+# -- the compaction bound and the space pass -----------------------------------------------
+
+# Each org with an active namespace on the shard, with the bytes its active namespaces store
+# there at the shard's newest hour the metering worker metered them
+# (`server/knowledge/app/content_metering.py`): 0 for a namespace it has not metered.
+_ORG_STORED = """/* content:compaction_org_stored */
+WITH (SELECT max(hour) FROM metering
+      WHERE org_id = 0 AND ns_id = 0 AND metric = {stored_marker:String}) AS stored_hour
+SELECT p.org_id AS org_id, toInt64(sum(m.value)) AS stored_bytes
+FROM (SELECT DISTINCT org_id, ns_id FROM placement FINAL WHERE state = 'active') AS p
+LEFT JOIN (
+    SELECT org_id, ns_id, value FROM metering
+    WHERE (org_id, ns_id) IN (SELECT org_id, ns_id FROM placement FINAL WHERE state = 'active')
+      AND hour = stored_hour AND metric = {stored:String}
+) AS m ON m.org_id = p.org_id AND m.ns_id = p.ns_id
+GROUP BY p.org_id
+"""
+
+
+# The pass marks of a shard's compaction cadence, under org and namespace 0: when its masked
+# parts were last rewritten (`REWRITE`) and when its space pass last ran (`SPACE`).
+REWRITE: Final = "rewrite"
+SPACE: Final = "space"
+# The sealed table the space pass rewrites, whose masked rows no compaction does.
+SPACE_TABLE: Final = "segments"
+
+# Each partition of `segments` with masked parts, with its masked rows and its rows: the
+# masked ones are read past the deleted mask, and only from the partitions that have one.
+_SPACE_SHARES = """/* content:space_shares */
+SELECT _partition_id AS partition_id, countIf(NOT _row_exists) AS masked, count() AS total
+FROM segments
+WHERE _partition_id IN (
+    SELECT partition_id FROM system.parts
+    WHERE database = currentDatabase() AND table = 'segments' AND active
+      AND has_lightweight_delete)
+GROUP BY partition_id ORDER BY partition_id
+"""
+
+
+@dataclass(frozen=True)
+class Share:
+    """A `segments` partition's masked rows out of its rows."""
+
+    partition_id: str
+    masked: int
+    total: int
+
+
+def shard_mark_row(pass_: str, at: datetime) -> dict[str, Any]:
+    """The shard's `pass_` mark (`REWRITE`, `SPACE`) at `at`."""
+    return mark_row(0, 0, {"org": "", "namespace": ""}, pass_, at, UUID(int=0))
+
+
+async def org_stored(c: ch.ContentShardClient) -> dict[int, int]:
+    """Each org with an active namespace on the shard, with the bytes they store there."""
+    rows = await c.query_all(
+        _ORG_STORED, {"stored": STORED_BYTES, "stored_marker": marker(STORED_BYTES)}
+    )
+    return {int(r["org_id"]): int(r["stored_bytes"]) for r in rows}
+
+
+async def space_shares(c: ch.ContentShardClient) -> list[Share]:
+    rows = await c.query_all(_SPACE_SHARES, settings={"apply_deleted_mask": 0})
+    return [Share(str(r["partition_id"]), int(r["masked"]), int(r["total"])) for r in rows]
+
+
+async def apply_partition_mask(c: ch.ContentShardClient, partition_id: str) -> None:
+    """Rewrite `segments`' masked parts of the partition `partition_id` without their masked
+    rows, waited for. A partition id of `ns_id % 64` is digits: a statement cannot bind
+    one."""
+    if not partition_id.isdigit():
+        raise ValueError(f"{partition_id!r} is no partition of {SPACE_TABLE}")
+    await c.execute(
+        f"/* content:space */ ALTER TABLE {SPACE_TABLE} APPLY DELETED MASK "
+        f"IN PARTITION ID '{partition_id}'",
+        settings=_WAITED,
+    )
