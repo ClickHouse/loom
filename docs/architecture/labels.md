@@ -3955,16 +3955,22 @@ tombstoned one included.
   one answer for every version at the address the caller does not read and the write
   may not land on or remove, so the answer never says which, nor names a hold. Every
   `knowledge.upsert` over the wire, and each `knowledge.bulk_add` entry written alone,
-  reads the target's holds first, whatever the address holds, once per request
-  (`writes._target_holds`; a bulk call reads them before any write), before it is
-  judged against a kept version (`labels.refuse_over_other_side`) and before it embeds
-  anything. What a hold decides over a head the caller is not served comes from that
-  held set and the head's own source tags, with no read of either name's heads, so a
-  write at an empty address, one over a hidden head and one over a held or kept one
-  send the same statements, whatever tags the write carries; the removal under the
-  claim reads the holds again, for one placed since. Holds that cannot be read refuse
-  every such write 503 `HOLDS_UNREADABLE`, worded as the write's own hold check words
-  it, and so does a target with more active holds than the build takes
+  reads the target's holds before it claims the address, once per request
+  (`writes._target_holds`, beside the address's documents; a bulk call reads them
+  before any write), and again under the claim (`writes._holds_under_claim`): one
+  statement each, whatever the address holds. Before the claim the write checks a live
+  head there the caller is not served against them, before it is judged against a kept
+  version (`labels.refuse_over_other_side`) and before it embeds anything; before the
+  claim and again under it, a held source tag the write drops from such a head, live or
+  deleted; and the removal of a live one decides from the holds read under the claim.
+  Each check takes the held set and the head's own source tags, with no read of either
+  name's heads, so no statement for holds depends on a head the caller is not served or
+  on the tags the write carries. The head still changes the write's other statements:
+  an unguarded write over a hidden live head sends the removal's, and a refusal over a
+  held hidden deleted head comes from `prepare_text`, after the head, verdict and link
+  reads, where one over a held live head comes before them. Holds that cannot be read
+  refuse every such write 503 `HOLDS_UNREADABLE`, worded as the write's own hold check
+  words it, and so does a target with more active holds than the build takes
   (`MAX_ACTIVE_HOLDS`, [legal holds](legal-holds.md#fail-closed)). A head that moved
   since the claim's read, or one ClickHouse does not hold, answers 409 as the write's
   commit would (a `conflict` for a write that sends `expected_revision`). A
