@@ -1,0 +1,466 @@
+"""A write or delete over rows its caller is not served removes them as the process's work
+after the answer (`labels.hidden_work`), never as the request's: the request sends, counts
+and waits for what the same call over none of them does, so its answer, the statements it
+counts (which `Server-Timing`, its ledger row and its trace report), its `degraded` notes,
+its audit rows and its logs are those of that call. Each case runs the same call twice,
+inside an HTTP request whose work bag counts its statements: over a key, block, record or
+address whose other rows the caller is not served, and over one with none of them. Every
+statement the fakes take is noted with whether the request counted it
+(`request_work.current`, which private work hides); the hidden rows are still removed once
+the call's tasks ran."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import pytest
+
+from server.core import ch, governance_journal, request_work
+from server.memory import store as mr
+from server.memory.api.models_crud import MemoryDeleteInput
+from server.memory.app import after_write
+from server.memory.app import handlers as mem
+from server.memory.app.handlers import DELETED_LABEL_TRACE
+from server.observability import degradations
+from tests.unit.memory_store import MemoryStore
+from tests.unit.test_copy_embeds_in_the_call import writes  # noqa: F401 — fixture reuse
+from tests.unit.test_label_one_version import (
+    KEY,
+    LABELLED,
+    NS,
+    ORG,
+    SHADOW,
+    WHO,
+    _beside,
+    _body,
+    _live,
+    _scope,
+    store,  # noqa: F401 — fixture reuse
+)
+
+
+class _World:
+    """One call: each statement the fakes took, with whether the request counted it, its
+    answer, the request's `degraded` notes once it answered and the warnings logged
+    before it answered."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, bool]] = []
+        self.answer: Any = None
+        self.notes: list[str] = []
+        self.logs: list[str] = []
+
+    def note(self, what: str) -> None:
+        self.sent.append((what, request_work.current() is not None))
+
+    def counted(self) -> list[str]:
+        """The statements the request counted, in no order: concurrent ones may swap."""
+        return sorted(what for what, counted in self.sent if counted)
+
+
+class _Running:
+    """The world the fakes note on."""
+
+    def __init__(self) -> None:
+        self.world = _World()
+
+    def note(self, what: str) -> None:
+        self.world.note(what)
+
+
+async def _call(
+    running: _Running, call: Callable[[], Awaitable[Any]], caplog: pytest.LogCaptureFixture
+) -> _World:
+    """`call()` in a task of its own, inside an HTTP request whose bag counts its
+    statements, then every task it left; returns its world."""
+    world = running.world = _World()
+
+    async def in_request() -> None:
+        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            degradations.begin()
+            seen = len(caplog.records)
+            world.answer = await call()
+            world.notes = list(degradations.current())
+            world.logs = [
+                r.getMessage() for r in caplog.records[seen:] if r.levelno >= logging.WARNING
+            ]
+
+    await asyncio.create_task(in_request())
+    await after_write.drain()
+    assert after_write.pending() == 0
+    return world
+
+
+def _same_request(hidden: _World, none: _World) -> None:
+    """The two calls reached their callers alike."""
+    assert hidden.counted() == none.counted()
+    assert hidden.notes == none.notes == []
+    assert hidden.logs == none.logs == []
+
+
+# ------------------------------------------------------------------------ memory.delete
+
+
+def _noted_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, running: _Running) -> None:
+    """Every statement of the in-process store and of what a delete retires with a
+    version, noted on the running world. The summaries that cite a key are judged by
+    whether a version of it stays live once the versions the delete removes are gone,
+    those it names as leaving included: (1, 0) when none stays, else (0, 1)."""
+    client = ch.get_client()
+    insert, query_all, query_one = client.insert, client.query_all, client.query_one
+
+    async def noted_insert(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        running.note(f"insert {table}")
+        await insert(table, rows, **kw)
+
+    async def noted_all(sql: str, *a: Any, **kw: Any) -> Any:
+        running.note("query " + " ".join(sql.split())[:50])
+        return await query_all(sql, *a, **kw)
+
+    async def noted_one(sql: str, *a: Any, **kw: Any) -> Any:
+        running.note("query " + " ".join(sql.split())[:50])
+        return await query_one(sql, *a, **kw)
+
+    async def record(changes: Any, **_kw: Any) -> list[str]:
+        batch = [changes] if isinstance(changes, governance_journal.Change) else list(changes)
+        running.note("governance record")
+        return [c.record_id for c in batch]
+
+    def noter(what: str) -> Any:
+        async def noted(*_a: Any, **_kw: Any) -> None:
+            running.note(what)
+
+        return noted
+
+    async def summaries(org: str, namespace: str, key: str, **kw: Any) -> tuple[int, int]:
+        running.note("summaries")
+        leaving = {
+            (r.namespace, r.agent, r.user_id, r.session_id) for r in kw.get("leaving", ())
+        }
+        live = [
+            r
+            for r in _live(store, key).values()
+            if (r["namespace"], r["agent"], r["user_id"], r["session_id"]) not in leaving
+        ]
+        return (0, 1) if live else (1, 0)
+
+    monkeypatch.setattr(client, "insert", noted_insert)
+    monkeypatch.setattr(client, "query_all", noted_all)
+    monkeypatch.setattr(client, "query_one", noted_one)
+    monkeypatch.setattr(governance_journal, "record", record)
+    monkeypatch.setattr(mr, "tombstone_embeddings_for_key", noter("vectors"))
+    monkeypatch.setattr(mr, "delete_procedure_runs_by_key", noter("procedure_runs"))
+    monkeypatch.setattr(mr, "downgrade_consolidated_dependents", summaries)
+
+
+def _delete(key: str) -> Callable[[], Awaitable[Any]]:
+    async def call() -> Any:
+        out = await mem.handle_memory_delete(
+            MemoryDeleteInput(org=ORG, namespace=NS, memory_key=key, **WHO)
+        )
+        return out.model_dump(exclude={"version"})
+
+    return call
+
+
+def _tombstoned(store: MemoryStore, namespace: str, key: str = KEY) -> list[dict[str, Any]]:
+    """The tombstones the store holds of the key under `namespace`."""
+    return [
+        r
+        for r in store.final().values()
+        if (r["namespace"], r["memory_key"]) == (namespace, key) and r["tombstoned_at"]
+    ]
+
+
+async def test_a_delete_of_a_key_whose_versions_are_all_hidden_counts_as_one_of_a_missing_key(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the delete of a key whose only version the caller is not served sends
+    that version's tombstone, its governance record, what retires with it or the judging
+    of the summaries that cite the key as statements the request counts (its
+    `Server-Timing`, ledger row and trace would show work a delete of a missing key does
+    not do), or when its answer, notes or logs differ from that delete's. The version is
+    still removed, under its record, once the call's tasks ran."""
+    caplog.set_level(logging.WARNING)
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
+    _scope(monkeypatch, served=False)
+    running = _Running()
+    _noted_store(monkeypatch, store, running)
+    await _call(running, _delete("warm"), caplog)
+    hidden = await _call(running, _delete(KEY), caplog)
+    none = await _call(running, _delete("never"), caplog)
+    assert hidden.answer == none.answer and hidden.answer["tombstoned"] is False
+    _same_request(hidden, none)
+    assert _live(store) == {}
+    [tombstone] = _tombstoned(store, SHADOW)
+    assert tombstone["source_trace"] == DELETED_LABEL_TRACE
+    assert ("governance record", False) in hidden.sent
+
+
+async def test_a_delete_served_a_version_beside_a_hidden_one_counts_as_one_beside_none(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a delete served a version, beside a version of its key under the other
+    name that the caller is not served, sends that version's tombstone or what retires
+    with it as statements the request counts, or when its answer differs from the delete
+    of a key that holds the served version alone: the summaries that cite the key are
+    judged, and counted in the answer, as with no hidden version, so one that is still
+    live then is judged as gone. The hidden version is still tombstoned once the call's
+    tasks ran."""
+    caplog.set_level(logging.WARNING)
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
+    _beside(store)
+    await mem.handle_memory_set(_body("built from nothing", key="alone"))
+    _scope(monkeypatch, served=False)
+    running = _Running()
+    _noted_store(monkeypatch, store, running)
+    await _call(running, _delete("warm"), caplog)
+    hidden = await _call(running, _delete(KEY), caplog)
+    none = await _call(running, _delete("alone"), caplog)
+    assert hidden.answer == none.answer
+    assert (hidden.answer["tombstoned"], hidden.answer["dependents_tombstoned"]) == (True, 1)
+    _same_request(hidden, none)
+    assert _live(store) == {} and _live(store, "alone") == {}
+    [tombstone] = _tombstoned(store, SHADOW)
+    assert tombstone["source_trace"] == DELETED_LABEL_TRACE
+
+
+# ------------------------------------------------------------------------- the copy ops
+
+
+def _noted_tombstones(monkeypatch: pytest.MonkeyPatch, running: _Running) -> list[Any]:
+    """The versions tombstoned under the other name, each tombstone noted on the running
+    world; returns them."""
+    gone: list[Any] = []
+
+    async def unannounced(rows: Any, **_kw: Any) -> list[Any]:
+        for row in rows:
+            running.note(f"tombstone {row.namespace}")
+            gone.append(row)
+        return list(rows)
+
+    monkeypatch.setattr(mem, "tombstone_unannounced", unannounced)
+    return gone
+
+
+def _copy_call(name: str) -> Callable[[], Awaitable[Any]]:
+    from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
+    from server.memory.app import copy_ops
+
+    async def copy_to() -> Any:
+        out = await copy_ops.handle_memory_copy_to(
+            MemoryCopyToInput(
+                from_org="o", from_namespace="A", memory_key="deploy/freeze", to_namespace="b"
+            )
+        )
+        return out.model_dump(exclude={"target_memory_id"})
+
+    async def cross_promote() -> Any:
+        out = await copy_ops.handle_memory_cross_promote(
+            MemoryCrossPromoteInput(
+                from_org="o",
+                from_namespace="A",
+                from_memory_id="11111111-1111-1111-1111-111111111111",
+                to_namespace="b",
+            )
+        )
+        return out.model_dump(exclude={"target_memory_id"})
+
+    return {"copy_to": copy_to, "cross_promote": cross_promote}[name]
+
+
+@pytest.mark.parametrize("op", ["copy_to", "cross_promote"])
+async def test_a_copy_over_a_hidden_version_under_the_other_name_counts_as_one_over_none(
+    writes: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, op: str
+) -> None:
+    """Fails when a copy into `b`, whose key holds a version under `b`'s derived shadow
+    that the caller is not served, tombstones that version as a statement the request
+    counts, or answers, notes, audits or logs otherwise than a copy at a key with none.
+    The version is still tombstoned once the call's tasks ran."""
+    from server.memory.app import labels
+    from server.memory.domain.labels import Pair
+    from tests.unit.test_copy_embeds_in_the_call import _row
+
+    caplog.set_level(logging.WARNING)
+    hidden_version = _row("b~derived", agent="-", label_set_id=7, input_namespaces=["r1#0"])
+    versions: list[Any] = []
+
+    async def key_pair(identity: Any, key: str, **_kw: Any) -> Pair[Any]:
+        return Pair(served=None, hidden=tuple(versions), live=tuple(versions))
+
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    running = _Running()
+    gone = _noted_tombstones(monkeypatch, running)
+    await _call(running, _copy_call(op), caplog)
+    versions[:] = [hidden_version]
+    audited = len(writes.audited)
+    hidden = await _call(running, _copy_call(op), caplog)
+    hidden_audit = writes.audited[audited:]
+    versions[:] = []
+    audited = len(writes.audited)
+    none = await _call(running, _copy_call(op), caplog)
+    assert hidden.answer == none.answer
+    assert hidden_audit == writes.audited[audited:]
+    _same_request(hidden, none)
+    assert gone == [hidden_version] and hidden.sent == [("tombstone b~derived", False)]
+
+
+async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a copy rule's proposal, written over the source's earlier copy that
+    holds the key under the destination's other name and that the run's caller is not
+    served, tombstones that copy as a statement the request counts, or answers otherwise
+    than a proposal at a key with no copy. The copy is still tombstoned once the run's
+    tasks ran."""
+    from datetime import UTC, datetime
+
+    from server.core import label_scope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import copy_ops
+    from server.memory.domain.labels import LabelSet
+    from tests.unit.test_copy_embeds_in_the_call import _row
+
+    caplog.set_level(logging.WARNING)
+    src = _row("A")
+    earlier = _row(
+        "u~derived",
+        agent="-",
+        memory_id="33333333-3333-3333-3333-333333333333",
+        status="proposed",
+        content_sha256="0" * 64,
+        cross_promoted_from_memory_id=src.memory_id,
+        cross_promoted_from_namespace="A",
+        label_set_id=7,
+        input_namespaces=["r1#0"],
+    )
+    held: dict[Any, Any] = {}
+    running = _Running()
+
+    async def by_key(identity: Any, key: str, **_kw: Any) -> Any:
+        return src
+
+    async def heads(keys: list[Any], **_kw: Any) -> dict[Any, Any]:
+        running.note("query heads")
+        return {k: held[k[1]] for k in keys if k[1] in held}
+
+    async def insert(rows: list[Any], read: list[Any], **_kw: Any) -> int:
+        running.note("insert loom.memory")
+        return 0
+
+    async def nothing(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def unlabelled(*_a: Any, **_kw: Any) -> LabelSet:
+        return LabelSet((), (), "person", "person")
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets)  # no set of the shadow is read
+
+    monkeypatch.setattr(mr, "get_by_key", by_key)
+    monkeypatch.setattr(mr, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(mr, "insert_versions_over_heads", insert)
+    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", nothing)
+    monkeypatch.setattr("server.memory.app.embed_queue.queue_written", nothing)
+    monkeypatch.setattr("server.observability.audit.emit", nothing)
+    monkeypatch.setattr("server.memory.app.labels.label_for_copy", unlabelled)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    gone = _noted_tombstones(monkeypatch, running)
+
+    async def propose() -> Any:
+        done = await copy_ops.copy_one(
+            src,
+            namespace="u",
+            origin="copy_rule:runbooks@3",
+            selects=lambda _src: True,
+            scope=WHOLE_NAMESPACE,
+            actor="human:alice",
+            audit_actor="alice",
+            trigger="request",
+            now=datetime(2026, 9, 13, tzinfo=UTC),
+            ch=None,
+        )
+        return (done.outcome.status, done.outcome.reason, done.decided_by, done.everyone)
+
+    await _call(running, propose, caplog)
+    held["u~derived"] = earlier
+    hidden = await _call(running, propose, caplog)
+    held.clear()
+    none = await _call(running, propose, caplog)
+    assert hidden.answer == none.answer and hidden.answer[0] == "applied"
+    _same_request(hidden, none)
+    assert gone == [earlier] and ("tombstone u~derived", False) in hidden.sent
+
+
+# ------------------------------------------------------------------------------ a share
+
+
+async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_over_none(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the share of a kept row, whose key holds a shared version under the
+    other name that the caller is not served, judges that version's protection (a person
+    standing behind it would refuse the share, naming it) or tombstones it as a statement
+    the request counts, or answers otherwise than a share at a key with no shared
+    version. The version is still tombstoned once the call's tasks ran."""
+    from server.memory.app import labels, share
+    from server.memory.domain.labels import Pair
+    from server.memory.store import protection_gate
+    from tests.unit import test_kept_share as kept
+
+    caplog.set_level(logging.WARNING)
+    w = kept.World()
+    running = _Running()
+    gone = _noted_tombstones(monkeypatch, running)
+    shared_versions: list[Any] = []
+
+    async def revised_with_set(org: str, row: Any) -> Any:
+        return w.revised, 70
+
+    async def key_pair(identity: Any, key: str, **_kw: Any) -> Pair[Any]:
+        return Pair(served=None, hidden=tuple(shared_versions), live=tuple(shared_versions))
+
+    async def shared_outcome(org: str, home: str, items: Any, person: str) -> Any:
+        from server.memory.domain.labels import Resolved
+
+        return Resolved("labelled", tuple(items), person, "derived_from_mirror", outside=2)
+
+    async def record_write(*_a: Any, **_kw: Any) -> None:
+        running.note("label set")
+
+    async def refuse_early(heads: Any, action: str) -> None:
+        for head in heads:
+            running.note(f"protection of {head.namespace}")
+
+    async def serves(org: str, row: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(labels, "revised_with_set", revised_with_set)
+    monkeypatch.setattr(labels, "serves", serves)
+    monkeypatch.setattr(labels, "request_person", lambda: w.person)
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    monkeypatch.setattr(labels, "shared_outcome", shared_outcome)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(protection_gate, "refuse_early", refuse_early)
+
+    async def shared() -> Any:
+        prepared = await share.prepare(kept._input(), kept._row())
+        return await share.finished(prepared, "memory.update_by_id")
+
+    await _call(running, shared, caplog)
+    hidden_version = kept._row(kept.T, "r1#0")
+    shared_versions[:] = [hidden_version]
+    hidden = await _call(running, shared, caplog)
+    shared_versions[:] = []
+    none = await _call(running, shared, caplog)
+    assert hidden.answer == none.answer
+    _same_request(hidden, none)
+    assert gone == [hidden_version] and hidden.sent == [
+        ("label set", True),
+        (f"tombstone {kept.T}", False),
+    ]
