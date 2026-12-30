@@ -108,17 +108,26 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   presence or grep presence over a `namespaces` list, lists the refused ones between
   brackets, each quoted, or gives their count when they cannot be listed together: when
   one of them would read `(name not shown)`, or when together they are more than 2,046
-  bytes as an answer lists them or as the list writes them. A name that is empty, that is
-  not valid UTF-8, that is more than 2,046 bytes as an answer lists it (the bound of
-  [unknown fields](./http-api.md#unknown-and-removed-fields)), or whose quoted form is
-  more than 2,046 bytes, is written `(name not shown)` and is never cut.
-  `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH` and the refusal of branches that
-  could not be checked write the name they quote by the same rule, `(name not shown)`
-  included. The fields follow the name alone, as sent: the code or tracker index refusal
-  carries `namespace` whenever the namespace itself can be listed, also where the text
-  writes `(name not shown)` for the pair, and leaves it out otherwise; `UNKNOWN_BRANCH`
-  carries an empty `branch` for a branch that cannot be listed. The text is for a person:
-  a client reads `code` and `detail`.
+  bytes as an answer lists them or as the list writes them; the `UNKNOWN_FIELD` of a record
+  write lists the fields its schema does not declare, or gives their count, the same way. A
+  name that is empty, that is not valid UTF-8, that is more than 2,046 bytes as an answer
+  lists it (the bound of [unknown fields](./http-api.md#unknown-and-removed-fields)), or
+  whose quoted form is more than 2,046 bytes, is written `(name not shown)` and is never
+  cut. `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
+  that could not be checked and the record refusals that name a schema or a field a caller
+  chose (`SCHEMA_ACTIVE`, `SCHEMA_NOT_FOUND`, `UNKNOWN_FIELD`, `MISSING_REQUIRED_FIELD`,
+  `MISSING_IDENTITY_FIELD`, `BAD_FIELD_NAME`, and the refusal of the relation a record
+  schema's `link` names, from `memory.record.write` and `knowledge.links.confirm`) write
+  the name they quote by the same rule, `(name not shown)` included. A value is no name:
+  `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and `CONSTRAINT_VIOLATION` quote the value a record
+  write sent in at most 500 characters, and a longer one is cut and ends in `…`. The fields
+  follow the name alone, as sent: the code or tracker index refusal carries `namespace`
+  whenever the namespace itself can be listed, also where the text writes
+  `(name not shown)` for the pair, and leaves it out otherwise; `UNKNOWN_BRANCH` carries an
+  empty `branch` for a branch that cannot be listed; `UNKNOWN_FIELD` carries `fields`
+  whenever the undeclared names can be listed together, also where the text gives their
+  count, and leaves it out otherwise. The text is for a person: a client reads `code` and
+  `detail`.
 - Some codes add fields to `detail`: `errors`, `errors_more`, `ignored_args` and
   `did_you_mean` on a validation failure, `refused` and `position` on a regular
   expression that `code.grep`, `code.search`, `context.fetch` or `knowledge.grep`
