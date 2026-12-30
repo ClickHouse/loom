@@ -2237,11 +2237,11 @@ memory and document builders, `memory.set`, `memory.pin` and a version delete no
 labelled row they write. The reads that serve a request its rows note each labelled row they
 serve, a writer's own shadow row (`own_actor`) among them: the memory store's `get_by_key`,
 `get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
-pair serves (`labels.split_key`), the documents `document_pair`, `served_document` and
-`served_documents` serve, and the chunk read `knowledge.synthesize` serves. So an op that
-acts on a row it read there and writes nothing files an audit row that carries the row's
-entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with no pin, a
-repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
+pair serves (`labels.split_key`), the documents `document_pair`, `served_document`,
+`served_documents` and `served_heads` serve, and the chunk read `knowledge.synthesize`
+serves. So an op that acts on a row it read there and writes nothing files an audit row that
+carries the row's entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with
+no pin, a repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
 `memory.change_request_decide` reject. A write's read that leaves no row out
 (`get_by_key_for_write`, `heads_by_ids_for_write`, `kind_heads_for_write`) notes nothing.
 The ops that read a row with no label condition note it only when the request's label
@@ -2266,10 +2266,12 @@ readers, never to more, and a request that touches many labelled rows hides no o
 audit row. The versions a keyed write or delete leaves behind without serving them to its
 caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
 `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
-own audit row of the key or address is listed as it would be with no such version. The rows
-the owner's proposal rules decide under `run.grade` are noted for none either
-(`run._policy_apart`): the grade notes only the decided rows its answer names, those its
-caller's label scope admits.
+own audit row of the key or address is listed as it would be with no such version. A read
+judges inside `audit_label.unnoted` the rows it serves none of too: a search at a past time
+judges the heads of the ingestions it found under another embedding model only to tell
+whether its block lists `cut` (`past_time._left_out`). The rows the owner's proposal rules
+decide under `run.grade` are noted for none either (`run._policy_apart`): the grade notes
+only the decided rows its answer names, those its caller's label scope admits.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
