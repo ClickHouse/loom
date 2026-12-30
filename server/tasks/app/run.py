@@ -506,17 +506,20 @@ def _merge_recalled(existing: Any, incoming: Any, cap: int = 500) -> list[str]:
 
 
 async def _recalled(
-    ch: Any, org: str, ns: str, run: RunLedgerRow, *, also: Collection[str] = ()
+    ch: Any, org: str, ns: str, run: RunLedgerRow, *, also: Collection[str] | None = None
 ) -> tuple[list[str] | None, set[str]]:
     """The keys memory.search returned under `run` that the caller is served
     (`_served_recalled`), at most `DERIVED_LIMIT`, None when the trace log is off (absence
-    of telemetry is not zero recalls); and those of `also` served, judged with the first
-    page of the trace's keys. The log is read a page at a time in key order, each page
-    judged before the cut (`key_holders.run_keys_served`), so a key left out takes no place
-    in it, and from `_TRACE_CLOCK_MARGIN` before the run's start: a search labelled with
-    the run's id earlier than that, before its `run.begin`, is not counted."""
+    of telemetry is not zero recalls); and those of `also`, the recalled keys the run's row
+    stores (run.get's), served, judged with the first page of the trace's keys, or alone
+    when the log is off, empty or not, as an empty list and one of hidden keys must cost
+    the same. With no `also` (run.complete's) and the log off, nothing is judged. The log
+    is read a page at a time in key order, each page judged before the cut
+    (`key_holders.run_keys_served`), so a key left out takes no place in it, and from
+    `_TRACE_CLOCK_MARGIN` before the run's start: a search labelled with the run's id
+    earlier than that, before its `run.begin`, is not counted."""
     if not settings.search_trace_log_enabled:
-        return None, await _served_recalled(org, ns, also)
+        return None, set() if also is None else await _served_recalled(org, ns, also)
     started = run.get("started_at")
     return await key_holders.run_keys_served(
         org,
@@ -525,7 +528,7 @@ async def _recalled(
         runs_store.DERIVED_LIMIT,
         since=to_naive_utc(started) - _TRACE_CLOCK_MARGIN if started else None,
         judge=partial(_served_recalled, org, ns),
-        also=also,
+        also=also or (),
         ch=ch,
     )
 
@@ -547,21 +550,6 @@ async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> s
     asked = {k.strip() for k in keys if k.strip()}
     items = [k for k in asked if is_item_key(k)]
     return await key_holders.keys_read(org, namespace, asked, live_only=items)
-
-
-def _stored_recalled(run: RunRow) -> set[str]:
-    """The recalled keys `run` stores, stripped."""
-    return {k.strip() for k in _key_list(run.metadata, RECALLED) if k.strip()}
-
-
-def _keep_served(run: RunRow, served: AbstractSet[str]) -> None:
-    """Drop from the recalled keys `run` stores every key not among `served`
-    (`_served_recalled`). A begin and a close leave a private note's key out
-    (`private_notes.split_keys`); a read holds to the caller's labels whatever a row
-    holds."""
-    keys = _key_list(run.metadata, RECALLED)
-    if any(k.strip() not in served for k in keys):
-        run.metadata[RECALLED] = [k for k in keys if k.strip() in served]
 
 
 def _run_in_scope(run: RunLedgerRow) -> bool:
@@ -2386,6 +2374,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     # so it always reads the whole namespace.
     # The traced keys and the stored ones are judged together, the stored ones kept in
     # the metadata only while the caller is served them.
+    stored = _key_list(run.metadata, RECALLED)
     written, observations, (recalled, served), story, signals = await asyncio.gather(
         runs_store.written_keys(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
@@ -2393,11 +2382,19 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         runs_store.observation_count(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
         ),
-        _recalled(ch, input.org, input.namespace, existing, also=_stored_recalled(run)),
+        _recalled(
+            ch, input.org, input.namespace, existing, also={k.strip() for k in stored if k.strip()}
+        ),
         run_progress.run_story(ch, existing, input),
         _private_signals("run.get", input.org, input.namespace, [input.run_id]),
     )
-    _keep_served(run, served)
+    # A begin and a close leave a private note's key out (`private_notes.split_keys`); a
+    # read holds to the caller's labels whatever the row holds. A run whose stored keys
+    # are all hidden answers as one that stored none: an empty list would tell of them.
+    if kept := [k for k in stored if k.strip() in served]:
+        run.metadata[RECALLED] = kept
+    else:
+        run.metadata.pop(RECALLED, None)
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).

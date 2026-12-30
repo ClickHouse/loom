@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from collections.abc import Set as AbstractSet
-from contextlib import nullcontext
 from datetime import datetime
 from functools import partial
 from typing import Any, Final, NamedTuple
@@ -119,14 +118,14 @@ async def keys_read(
     as private work (`diagnostics.private_work`), with the op in each statement's
     `log_comment` (`ch.op_named`) and its log records kept: which reads run, and what they
     read, follow the kinds of key listed and the rows hidden from the request, so none of it
-    reaches the request's `Server-Timing`. The label scope is taken first, with or without
-    a key, where its notes reach the request, so that they do not tell a list of keys all
-    hidden from it from an empty one. No key, no other statement."""
+    reaches the request's `Server-Timing`. The label scope is taken first, where its notes
+    reach the request, and the wait for Postgres runs next, as private work: both run with
+    or without a key, so neither the scope's notes nor a refusal while ClickHouse lags tell
+    a list of keys all hidden from the request from an empty one. No key, no other
+    statement."""
     # The scope is taken here, where its notes reach the request; the reads use it.
     await label_scope.scope(org, [namespace])
     asked = {k for k in keys if k}
-    if not asked:
-        return set()
     chunk_at = {k: split_chunk_key(k) for k in asked if k.startswith("chunk:")}
     observed = {
         k: k.removeprefix(OBSERVATION_PREFIX) for k in asked if k.startswith(OBSERVATION_PREFIX)
@@ -142,6 +141,8 @@ async def keys_read(
     shadow = naming.shadow_of(namespace)
     with private_work(logs_after=True), op_named():
         async with pg_validation.published_reads(org, [namespace, shadow]):
+            if not asked:
+                return set()
             found = await memory_repo.read_chunks(org, namespace, pairs)
             # `gather_or_cancel` takes awaitables of one type: the results are typed here.
             reads: tuple[Awaitable[Any], ...] = (
@@ -188,28 +189,29 @@ async def run_keys_served(
     are served or a page comes back short, so a key left out takes no place in the cut,
     and no bound but the keys' own decides which served keys are read. A page past the
     first is read only because hidden keys left the cut short, so it and its judgment are
-    private work, with the op in each statement's `log_comment` and its log records kept
-    (`ch.op_named`, `private_work`'s `logs_after`). The label scope is taken first, whether
-    or not the log lists a key, so that its notes on the request do not tell a run whose
-    keys are all hidden from one that recalled none. `since`, a time before the run began,
-    lets each read skip the rows logged before it; with none, each page reads every row the
-    namespace's log keeps."""
+    private work. So is the first: its statement runs on every call, but the bytes it reads
+    include those of keys hidden from the request. Each runs with the op in its statements'
+    `log_comment` and its log records kept (`ch.op_named`, `private_work`'s `logs_after`).
+    The label scope is taken first, on the request, and each page is judged even when it
+    lists no key (`keys_read` then waits for Postgres alone), so neither the scope's notes
+    nor a refusal while ClickHouse lags tell a run whose keys are all hidden from one that
+    recalled none. `since`, a time before the run began, lets each read skip the rows
+    logged before it; with none, each page reads every row the namespace's log keeps."""
     judged_by = judge or partial(keys_read, org, namespace)
     await label_scope.scope(org, [namespace])
     served: list[str] = []
     pending = {k for k in also if k}
     held: set[str] = set()
     after = ""
-    while True:
-        with private_work(logs_after=True) if after else nullcontext(), op_named():
+    with private_work(logs_after=True), op_named():
+        while True:
             page = await memory_repo.run_trace_keys(
                 org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch
             )
-            if page or pending:
-                judged = await judged_by(set(page) | pending)
-                held |= pending & set(judged)
-                pending = set()
-                served += [k for k in page if k in judged]
-        if len(served) >= cut or len(page) < TRACE_KEYS_PAGE:
-            return served[:cut], held
-        after = page[-1]
+            judged = await judged_by(set(page) | pending)
+            held |= pending & set(judged)
+            pending = set()
+            served += [k for k in page if k in judged]
+            if len(served) >= cut or len(page) < TRACE_KEYS_PAGE:
+                return served[:cut], held
+            after = page[-1]

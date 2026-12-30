@@ -43,7 +43,8 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `code`                             | stored            | `run.progress` and `run.complete`: the commits the run made and the pull requests they resolved to, in `loom.code_run_links` ([commits and pull requests](#commits-and-pull-requests))                                                                                                                                                                                                                                                                                       |
 | `questions`                        | stored            | `question.ask`: the questions the run asked a person, newest first, the 50 newest, each with its status and, once answered, the answer ([questions](tasks-and-decisions.md#questions)); a question in another namespace's inbox only when you read that namespace; when your grant there cannot be read, it is left out and `degraded` names `identity: question_reads_unverified`                                                                                           |
 
-`recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and no `recalled_keys` were sent.
+`recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and none of the `recalled_keys`
+the run's close sent is served to you.
 It counts the searches logged under the `run_id` from a minute before the run began; a search
 labelled with the id more than a minute before its `run.begin` is not counted.
 
@@ -1184,7 +1185,9 @@ read. The plugins send no key served with `access: "per_item"` in
 whoever searched, and a label may have lapsed since. `run.get` serves, and `run.get` and
 `run.complete` count in `recalled`, only the recalled keys whose rows, chunks, digests or
 summaries your labels read now, as `memory.search_trace_log` lists them
-([labels](../architecture/labels.md)); a key no row holds any more is left out too.
+([labels](../architecture/labels.md)); a key no row holds any more is left out too. A run
+whose stored `recalled_keys` are all hidden from you answers with no `recalled_keys` in its
+`metadata`, as one that stored none does.
 `run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
 namespace's rows at every key a page of runs stores.
 `run.complete` counts its recalled keys before it writes anything, and what the run wrote

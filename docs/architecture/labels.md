@@ -2426,15 +2426,21 @@ search took, those a later reader cannot read included. The label scope is read 
 request's own work, with or without a key to judge, and the rule's reads then run as
 private work: their statements count in no part of `Server-Timing` or of the request's
 ledger row, so a read costs the same whatever kinds of hidden keys a row lists. They still
-carry the op in their `log_comment` (`ch.op_named`), and their log records are kept. The page is ordered and cut before any key is
-judged, by its columns other than the keys, their scores and their count, then by a hash of
-the keys and scores, which orders only rows equal in every other column.
+carry the op in their `log_comment` (`ch.op_named`), and their log records are kept. The
+wait for Postgres runs with or without a key too, so a refusal while ClickHouse lags does
+not tell a list of hidden keys from an empty one. The trace log's page read is private
+work as well, since the bytes it reads include those of hidden keys. The page is ordered
+and cut before any key is judged, by its columns other than the keys, their scores and
+their count, then by a hash of the keys and scores, which orders only rows equal in every
+other column.
 
 `run.get` judges the run's trace keys and the recalled keys its row stores in one read, and
 leaves the keys not served out of `recalled_keys`, its `recalled` count and the row's
-metadata. `run.list` leaves `recalled_keys` out of each row's metadata and judges none: a
-`memory_key IN` list cannot use `loom.memory`'s primary key, so judging a page's stored
-keys would read up to every row the namespace holds, on each page. `run.complete` leaves
+metadata; a row whose stored keys are all hidden answers with no `recalled_keys` in its
+metadata, as one that stored none does. `run.list` leaves `recalled_keys` out of each
+row's metadata and judges none: a `memory_key IN` list cannot use `loom.memory`'s primary
+key, so judging a page's stored keys would read up to every row the namespace holds, on
+each page. `run.complete` leaves
 them out of its `recalled` count, which it counts under a narrowed request too, as it names
 no key. A client's close counts before it writes anything, so a count that fails writes
 nothing and its retry starts clean; a close the server makes (an idle run's sweep, a
@@ -2444,10 +2450,11 @@ wait for Postgres.
 `run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace keys in key
 order, 10,000 a page (`key_holders.run_keys_served`), judge each page and read the next
 until the served keys fill the cut or the keys run out, so a key left out takes no place in
-the cut. The label scope is read first, whether or not the log lists a key. A page past the
-first is read only because hidden keys left the cut short, so it and its judgment are
-private work. The log is sorted by namespace and time, with no index
-on the run: `run.get` and `run.complete` read it from a minute before the run's start, which
+the cut. The label scope is read first, on the request, and each page is judged even when
+it lists none, so the wait for Postgres runs for every run. Each page and its judgment are
+private work: a page past the first is read only because hidden keys left the cut short,
+and the first reads the bytes of hidden keys. The log is sorted by namespace and time,
+with no index on the run: `run.get` and `run.complete` read it from a minute before the run's start, which
 skips the rows logged earlier, so a search labelled with the run's id more than a minute
 before its `run.begin` is not counted; `memory.outcome_run` holds no run row, so each page it reads
 scans every row the namespace's log keeps. `memory.outcome_run` neither credits nor counts in
