@@ -39,7 +39,7 @@ async def ch() -> Any:
 
 
 async def _compensate(ch: Any, org: str, groups: list[dict[str, Any]], tag: str) -> None:
-    rows = usage_credit.compensating_rows(org, "credit", groups, now=naive_utc_now())
+    rows = usage_credit.compensating_rows(org, groups, now=naive_utc_now())
     async with leases.holding(
         f"run.retract_credit/{org}/credit",
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
@@ -58,6 +58,7 @@ async def _compensate(ch: Any, org: str, groups: list[dict[str, Any]], tag: str)
 async def test_a_resent_compensation_lands_once_in_the_events_and_the_totals(ch: Any) -> None:
     org = unique_org("compensation-dedup")
     group = {
+        "namespace": "credit",
         "mid": str(uuid.uuid4()),
         "event_type": "used",
         "net": 1,
