@@ -28292,6 +28292,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1104. **The upstream rule hands a row to the other name's alive line where a stated end
+      or expiry passes on the version it serves** (no migration, no setting, no wire
+      field; no stored row changes shape). A person's kept version in the derived shadow
+      holds the memory id of the shared version beside it. When the version a reader of
+      both names is served reaches its `valid_to` or `expires_at`, which writes no
+      version, N reads the row from then on as the other name's newest version where that
+      one is alive, as `memory.get` serves it, and dates the row's departure by the line
+      that left last; N-1 reads the row as lapsed at that end. So on N a dependent hears
+      `revised` at the end where N-1 answers `expired`; a later delete or end of the
+      other line reads `retired` or `expired` at its own time; the expiry sweep's
+      anonymize marker that then takes the row reads `expired` at the marker, where N-1
+      answers `expired` at the end or `retired` at the marker; and `memory.link`, the
+      record ops and the decision key states read such a key as live, where N-1 reads it
+      as not live (`upstream_not_live`, a departed decision). A `memory.link` re-point to
+      the successor of another row at such a key re-affirms the old edge on N
+      (`kept_old_edge` with `live_rows_remain`) and removes every author's row of the old
+      edge from the key on N-1. A removal N-1 wrote stays, and an author who still rests
+      on the key links it again. Both builds read the same stored rows, and only a reader
+      of both names of a row held under both is answered differently; nothing is stored.
+      A rollback needs no step. `tests/unit/test_upstream_name_lists.py` and
+      `tests/unit/test_upstream.py` check N's side; the mixed-version gate does not check
+      this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

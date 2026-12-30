@@ -321,7 +321,8 @@ async def _namespace_notes(
     read = await read_keys(
         org, namespace, [*progress.edge_keys, *(e.to_key for e in edges)], scope=scope
     )
-    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress)
+    now = datetime.now(UTC)
+    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress, now)
     return await _fill_successors(org, namespace, found, scope)
 
 
@@ -334,19 +335,19 @@ async def _judge(
     scope: ReadFilters,
     with_others: bool,
     progress: Progress,
+    now: datetime,
 ) -> dict[RowRef, RowNotes]:
-    """The notes of each of `refs` that rests on one of `edges`, judged on `read`, without
-    the successors of departed rows (`_fill_successors`); a row whose history or an
-    upstream's cannot be read whole answers unknown, and `progress` says why."""
+    """The notes of each of `refs` that rests on one of `edges`, judged on `read` at `now`,
+    without the successors of departed rows (`_fill_successors`); a row whose history or
+    an upstream's cannot be read whole answers unknown, and `progress` says why."""
     lagging = lagging_ids(read.versions, read.heads)
-    states, corrections = _states(read.versions)
+    states, corrections = _states(read.versions, now)
     edges_of: dict[str, list[Edge]] = {}
     for e in edges:
         edges_of.setdefault(e.from_key, []).append(e)
     asked = [r for r in refs if r.memory_key in edges_of]
     cut = read.cut
     dependents = list(dict.fromkeys(asked + (_other_rows(asked, states) if with_others else [])))
-    now = datetime.now(UTC)
     same = SameClaims()
     found: dict[RowRef, RowNotes] = {}
     for attempt in range(_TEXT_ROUNDS + 1):
@@ -400,9 +401,10 @@ async def edge_notes(
     read = await read_keys(
         org, namespace, [*(e.from_key for e in edges), *(e.to_key for e in edges)], scope=scope
     )
-    states, _ = _states(read.versions)
-    refs = _live_rows(namespace, {e.from_key for e in edges}, states, datetime.now(UTC))
-    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress)
+    now = datetime.now(UTC)
+    states, _ = _states(read.versions, now)
+    refs = _live_rows(namespace, {e.from_key for e in edges}, states, now)
+    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress, now)
     return await _fill_successors(org, namespace, found, scope)
 
 
@@ -420,12 +422,13 @@ async def rows_notes(
     `key`), judged on `read`, which holds `key` and the edges' upstream keys. The changes
     name no successor: what a write settles lists only their kinds and times. A row whose
     notes cannot be judged answers unknown, and `op`'s answer says its notes are partial."""
-    states, _ = _states({key: read.versions.get(key, [])})
-    refs = _live_rows(namespace, [key], states, datetime.now(UTC))
+    now = datetime.now(UTC)
+    states, _ = _states({key: read.versions.get(key, [])}, now)
+    refs = _live_rows(namespace, [key], states, now)
     if not refs or not edges:
         return {}
     progress = Progress()
-    found = await _judge(org, namespace, refs, edges, read, scope, False, progress)
+    found = await _judge(org, namespace, refs, edges, read, scope, False, progress, now)
     if progress.unknown_reason:
         degradations.partial(op, "upstream_unavailable", progress.unknown_reason)
     return found
@@ -489,16 +492,16 @@ def lagging_ids(
 
 
 def _states(
-    versions: Mapping[str, list[Version]], *, redactions: bool = True
+    versions: Mapping[str, list[Version]], now: datetime, *, redactions: bool = True
 ) -> tuple[_States, dict[str, list[Version]]]:
-    """Each key's rows as their states, their times as `event_times` gives them, each
-    name's line of a row ended under its own name alone (`standing_lines`), and every row's
-    `memory.amend` corrections."""
+    """Each key's rows as their states at `now`, their times as `event_times` gives them,
+    each name's line of a row ended under its own name alone (`standing_lines`), and every
+    row's `memory.amend` corrections."""
     states: _States = {}
     corrections: dict[str, list[Version]] = {}
     for key, vs in versions.items():
         rows = states.setdefault(key, {})
-        held, fixes = event_times(standing_lines(vs), redactions=redactions)
+        held, fixes = event_times(standing_lines(vs, now), redactions=redactions)
         for v in held:
             rows.setdefault(v.memory_id, []).append(v)
         for c in fixes:
@@ -522,24 +525,27 @@ def _live_rows(
 
 def live_identities(read: KeysRead, key: str, now: datetime) -> set[KeyId]:
     """The identities holding a live row at `key` in `read`, a row live under either name
-    whose other name's line a delete or a supersession ended (`standing_lines`). Under the
-    Postgres authority one whose head the history does not hold yet counts as live: a write
-    answers at its commit, before its publication."""
-    live = {vs[-1].identity for vs in key_rows(read, key).values() if alive(vs[-1], now)}
+    whose other name's line a delete, a supersession or a stated end or expiry ended
+    (`standing_lines`). Under the Postgres authority one whose head the history does not
+    hold yet counts as live: a write answers at its commit, before its publication."""
+    live = {vs[-1].identity for vs in key_rows(read, key, now=now).values() if alive(vs[-1], now)}
     return live | {i for i in lagging_ids(read.versions, read.heads) if i[3] == key}
 
 
-def key_rows(read: KeysRead, key: str, *, redactions: bool = True) -> dict[str, list[Version]]:
-    """The rows of `key` in `read` as their states (memory id -> versions in version
-    order, their times as `event_times` gives them), `memory.amend` corrections left out."""
-    states, _ = _states({key: read.versions.get(key, [])}, redactions=redactions)
+def key_rows(
+    read: KeysRead, key: str, *, now: datetime, redactions: bool = True
+) -> dict[str, list[Version]]:
+    """The rows of `key` in `read` as their states at `now` (memory id -> versions in
+    version order, their times as `event_times` gives them), `memory.amend` corrections
+    left out."""
+    states, _ = _states({key: read.versions.get(key, [])}, now, redactions=redactions)
     return states.get(key, {})
 
 
 def held_keys(versions: Mapping[str, list[Version]], now: datetime) -> set[str]:
     """The keys of `versions` (as `upstream_reads.ladder_versions` reads them) that hold a
     row live at `now`."""
-    states, _ = _states(versions)
+    states, _ = _states(versions, now)
     return {r.memory_key for r in _live_rows("", versions, states, now)}
 
 
@@ -662,15 +668,15 @@ async def still_changed(
     reads = await asyncio.gather(
         *(read_keys(org, ns, sorted(asked), scope=scope) for ns, asked in keys.items())
     )
+    now = datetime.now(UTC)
     held = {
         ns: _History(
-            _states(read.versions, redactions=False)[0],
+            _states(read.versions, now, redactions=False)[0],
             read.cut,
             lagging_ids(read.versions, read.heads),
         )
         for ns, read in zip(keys, reads, strict=True)
     }
-    now = datetime.now(UTC)
     found, unread = _answers(asks, held, now)
     for _ in range(_TEXT_ROUNDS):
         if not unread:

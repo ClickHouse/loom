@@ -49,7 +49,7 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Final, Literal, NamedTuple, cast
 
 from server.core.datetimes import end_of_second
@@ -100,8 +100,9 @@ class Version:
     not say): a kept version and the shared one beside it can hold one memory id.
     `text_of` is the stored version whose text, hash, number, writer and stamp the version
     stands for, None for its own: a copy `standing_lines` puts in place of a version that
-    ended its name's line keeps that version's number, stamp and actor, which date and
-    name the change, and stands for the alive version (`text_source`)."""
+    ended its name's line keeps that version's number, stamp and actor, and one it puts
+    where a stated end or expiry passed is numbered and stamped at the end, with no actor;
+    either dates and names the change, and stands for the alive version (`text_source`)."""
 
     memory_key: str
     memory_id: str
@@ -273,23 +274,31 @@ def event_times(
     return states, corrections
 
 
-def standing_lines(versions: Sequence[Version]) -> list[Version]:
+def standing_lines(versions: Sequence[Version], now: datetime) -> list[Version]:
     """`versions` (any rows, any order) in version order per row, each name's line of a row
-    ended under its own name alone. A kept version and the shared one beside it hold one
-    memory id, each name's versions a line of their own. Walking a row's versions in
-    order, a version that ends its name's line (a delete, or a status no read serves, such
-    as a same-key supersession's or a move's) while the row's newest version under the
-    other name is alive at its stamp is replaced by a copy of that alive version: the copy
-    keeps the ending version's number, stamp and actor, which date and name the change,
-    and stands for the alive version (`text_of`), whose text, hash, number, writer and
-    stamp it serves. From then on the row holds that text, as a reader of both names is
-    served it. A person's delete of their kept version leaves them the shared one, a
-    delete or a supersession of the shared one leaves the kept one beside it, and the
-    tombstone a keyed write leaves under the other name (`labels.SUPERSEDED_TRACE`) leaves
-    the row it wrote. A dependent that stood behind the ended line's text hears the row's
-    text change to the alive one's at that version. A version written under the ended name
-    later starts its line again, and one that ends its line while no other name's line is
-    alive is kept: it ends the row, naming its successor if it has one."""
+    ended under its own name alone, as a reader of both names is served the row at `now`.
+    A kept version and the shared one beside it hold one memory id, each name's versions a
+    line of their own. Walking a row's versions in order, a version that ends its name's
+    line (a delete, or a status no read serves, such as a same-key supersession's or a
+    move's) while the row's newest version under the other name is alive at its stamp is
+    replaced by a copy of that alive version: the copy keeps the ending version's number,
+    stamp and actor, which date and name the change, and stands for the alive version
+    (`text_of`), whose text, hash, number, writer and stamp it serves. From then on the row
+    holds that text, as a reader of both names is served it. A person's delete of their
+    kept version leaves them the shared one, a delete or a supersession of the shared one
+    leaves the kept one beside it, and the tombstone a keyed write leaves under the other
+    name (`labels.SUPERSEDED_TRACE`) leaves the row it wrote. A dependent that stood behind
+    the ended line's text hears the row's text change to the alive one's at that version.
+    A version written under the ended name later starts its line again, and one that ends
+    its line while no other name's line is alive is kept: it ends the row, naming its
+    successor if it has one.
+
+    A stated end or expiry writes no version, so its passing ends a line where no version
+    lands (`_lapses`): where the version the row serves reaches one, before the next
+    version's stamp or by `now`, while the other name's newest version is alive then, a
+    copy of that alive version follows it, numbered and stamped at the end, by no actor.
+    One that passes while no other name's line is alive ends the row there, as the
+    version's own end."""
     out: list[Version] = []
     by_id: dict[str, list[Version]] = {}
     for v in sorted(versions, key=lambda v: v.version):
@@ -299,6 +308,7 @@ def standing_lines(versions: Sequence[Version]) -> list[Version]:
         # Each name's newest version walked so far, one that ended its line included.
         heads: dict[str, Version] = {}
         for v in rows:
+            line += _lapses(line, heads, now, v)
             if v.correction:
                 line.append(v)
                 continue
@@ -320,8 +330,49 @@ def standing_lines(versions: Sequence[Version]) -> list[Version]:
                     text_of=h,
                 )
             )
-        out += line
+        out += line + _lapses(line, heads, now, None)
     return out
+
+
+def _lapses(
+    line: Sequence[Version], heads: Mapping[str, Version], now: datetime, landing: Version | None
+) -> list[Version]:
+    """The copies that follow `line`, a row's versions walked so far, where a stated end or
+    expiry passes on the version the row serves (the last one that is no correction) before
+    `landing`, the version walked next, lands, or by `now` when none is: each a copy of the
+    other name's newest version in `heads` alive at that end, numbered and stamped at it.
+    The served version ends there at its stamp at the earliest, for one stored with an end
+    already past. A copy is numbered by its time as a version stamp, above the version
+    before it (two above a correction, the number after which `event_times` skips), and
+    only below `landing`'s number: an end that passes at `landing`'s stamp, or with no
+    number left between the version before and `landing`, is judged once `landing` has
+    landed. A copy can itself reach the end its alive version carries, so the walk goes on
+    from it."""
+    out: list[Version] = []
+    served = next((v for v in reversed(line) if not v.correction), None)
+    while served is not None and standing(served) and not anonymized(served):
+        ends = _ends(served)
+        if not ends:
+            break
+        at = max(min(ends), served.stamped_at)
+        if at > now or (landing is not None and at >= landing.stamped_at):
+            break
+        others = [h for name, h in heads.items() if name != served.namespace and alive(h, at)]
+        if not others:
+            break
+        last = (out or line)[-1]
+        number = max(_stamp_of(at), last.version + (2 if last.correction else 1))
+        if landing is not None and number >= landing.version:
+            break
+        h = max(others, key=lambda h: h.version)
+        served = replace(h, version=number, stamped_at=at, actor="", moved_from=None, text_of=h)
+        out.append(served)
+    return out
+
+
+def _stamp_of(at: datetime) -> int:
+    """The version stamp taken at `at` (`rows.next_version`): epoch nanoseconds."""
+    return (at - EPOCH) // timedelta(microseconds=1) * 1000
 
 
 def standing(v: Version) -> bool:
@@ -684,7 +735,9 @@ def changes(
     held its claim. A row live then and gone now is `expired`, `superseded` or `retired`
     by how it left: walking back from its last live span, a lapse inside that span is an
     expiry (the sweep's later tombstone or anonymize marker changes nothing), else the
-    next version is a supersession or a retirement, naming what replaced it."""
+    next version is a supersession or a retirement, naming what replaced it, or the
+    sweep's anonymize marker of a version under the other name whose expiry passed while
+    the span's line was served, an expiry dated by the marker."""
     rows = {mid: vs for mid, vs in rows.items() if vs}
     if not rows:
         return []
@@ -729,7 +782,10 @@ def _departure(
 ) -> Change:
     """How a row live at `t` and gone now left: the last span (a state from its event time,
     or from `t` for the first, to the next state's) whose state was live at its start
-    ended in a lapse (`expired`), else in the next state (`superseded` or `retired`)."""
+    ended in a lapse (`expired`), else in the next state (`superseded` or `retired`, or
+    `expired` for an anonymize marker). Where one name's line ended beside the other's
+    alive line, the copy that took its place (`standing_lines`) carries the alive
+    version's ends, so the row leaves when, and as, the line that left last left."""
     first = next(i for i, v in enumerate(states) if v is then)
     spans = [
         (v, max(v.at, t), states[i + 1].at if i + 1 < len(states) else now)
@@ -743,6 +799,10 @@ def _departure(
     if lapse is not None:
         return Change(edge, states[-1], "expired", lapse, None, then)
     leave = spans[last + 1][0]
+    if anonymized(leave):
+        # The sweep's marker of a version whose expiry passed while the other name's line
+        # was served: the row is served the marker, which holds no claim, from then on.
+        return Change(edge, states[-1], "expired", leave.at, None, then)
     return Change(
         edge,
         states[-1],

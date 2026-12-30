@@ -11,8 +11,9 @@ read and on a write alike: whether it exists changes no answer. Under the Postgr
 authority a head the request may not read is judged by the name it is under in the same
 way. The worklist's change read finds a change between an identity's versions under one
 name and between its versions under both names taken together. Each name's line of a row
-is ended under its own name alone, by a delete or a supersession judged where it lands:
-the other name's alive text takes its place.
+is ended under its own name alone, by a delete or a supersession judged where it lands,
+or by a stated end passing on its newest version: the other name's alive text takes its
+place, and the row leaves when its last line leaves.
 """
 
 from __future__ import annotations
@@ -816,6 +817,25 @@ _TURNS: dict[
 }
 
 
+def _served_changes(found: upstream.RowNotes) -> list[tuple[Any, ...]]:
+    """Each change of `found` as the wire serves it: its kind, time and writer, then
+    `version_then` with its stamp and writer, and `version_now`."""
+    return [
+        (
+            c.kind,
+            entry.changed_at,
+            entry.changed_by,
+            entry.version_then,
+            entry.version_then_at,
+            entry.version_then_by,
+            entry.version_now,
+        )
+        for n in found.notes
+        for c in n.changes
+        if (entry := upstream.change_entry(n, c, {}, None))
+    ]
+
+
 @pytest.mark.parametrize("turn", sorted(_TURNS))
 async def test_a_line_s_end_is_judged_against_the_other_line_alive_when_it_lands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, turn: str
@@ -835,27 +855,13 @@ async def test_a_line_s_end_is_judged_against_the_other_line_alive_when_it_lands
     dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
     _on(monkeypatch, _kept(tmp_path, dep, *history), [Edge(DEP, KEY, "depends_on", written)])
     read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
-    lines = sorted(standing_lines(read.versions[KEY]), key=lambda v: v.version)
+    lines = sorted(standing_lines(read.versions[KEY], NOW), key=lambda v: v.version)
     assert [(v.namespace, v.version) for v in lines] == standing
     assert bool(upstream.live_identities(read, KEY, NOW)) is (turn != "both_deleted")
     notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
     found = notes[_DEP_REF]
-    served = [
-        (
-            c.kind,
-            entry.changed_at,
-            entry.changed_by,
-            entry.version_then,
-            entry.version_then_at,
-            entry.version_then_by,
-            entry.version_now,
-        )
-        for n in found.notes
-        for c in n.changes
-        if (entry := upstream.change_entry(n, c, {}, None))
-    ]
     state, changes = heard
-    assert (found.state, served) == (
+    assert (found.state, _served_changes(found)) == (
         state,
         [
             (kind, _version_at(at), by, str(then), _version_at(then_at), then_by, str(now))
@@ -893,35 +899,237 @@ async def test_a_kept_line_no_longer_alive_leaves_the_shared_row_s_departure_as_
     assert upstream_settle.key_rows(read, KEY, NOW) == upstream_settle.KeyRows(
         written=True, live=False, replaced=(successor,)
     )
-    (row,) = upstream.key_rows(read, KEY).values()
+    (row,) = upstream.key_rows(read, KEY, now=NOW).values()
     assert row[-1].version == V3 and row[-1].text_of is None
     assert upstream.moved_out(row) == (MOVED_ID if left == "moved" else "")
 
 
-async def test_a_lapse_of_one_name_s_newest_version_lapses_the_row_for_a_reader_of_both(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+def _stamp(at: datetime) -> int:
+    """The version stamp of `at`, a whole second."""
+    return int(at.timestamp()) * 1_000_000_000
+
+
+def _quarter_past(hour: int) -> datetime:
+    return START + timedelta(hours=hour, minutes=15)
+
+
+# Stated ends, half past the hour of a version's write.
+END1, END2, END3 = (_stamp(_half_past(h)) for h in (1, 2, 3))
+# A row's versions under both names, a name's newest of which reaches its stated end,
+# which writes no version; when the dependent's edge into the key was written; each
+# version of the row as the rule runs it, a copy of the other name's alive version put
+# where the end passed, numbered and stamped at it; whether the row is live now; and what a
+# reader of both names resting on the row since the edge hears, served as in `_TURNS`.
+# Bob's kept version, newer than Alice's shared one, ends after the edge rested on it
+# ("kept_newer_ends"); Alice's shared version, newer than the kept one beside it, ends
+# ("shared_newer_ends"); the kept version ends and Carol deletes the shared one later
+# ("then_shared_deleted"), or the shared one ends later ("then_shared_ends"); the shared
+# version ended before the kept one does ("shared_ended_first"); or the edge rests on the
+# row after the kept version ended and before Carol deletes the shared one
+# ("rested_after_the_end").
+_LAPSES: dict[
+    str,
+    tuple[tuple[str, ...], datetime, list[tuple[str, int]], bool, tuple[str, list[_Served]]],
+] = {
+    "kept_newer_ends": (
+        (_shared(V1, "A"), _kept_by_bob(V2, "K", valid_to=END2)),
+        _quarter_past(2),
+        [(NS, V1), (SHADOW, V2), (NS, END2)],
+        True,
+        ("changed", [("revised", END2, None, V2, V2, BOB, V1)]),
+    ),
+    "shared_newer_ends": (
+        (_shared(V1, "A"), _kept_by_bob(V2, "K"), _shared(V3, "B", valid_to=END3)),
+        _quarter_past(3),
+        [(NS, V1), (SHADOW, V2), (NS, V3), (SHADOW, END3)],
+        True,
+        ("changed", [("revised", END3, None, V3, V3, ALICE, V2)]),
+    ),
+    "then_shared_deleted": (
+        (_shared(V1, "A"), _kept_by_bob(V2, "K", valid_to=END2), _ended(NS, V4, "A")),
+        _quarter_past(2),
+        [(NS, V1), (SHADOW, V2), (NS, END2), (NS, V4)],
+        False,
+        ("changed", [("retired", V4, None, V2, V2, BOB, V4)]),
+    ),
+    "then_shared_ends": (
+        (_shared(V1, "A", valid_to=END3), _kept_by_bob(V2, "K", valid_to=END2)),
+        _quarter_past(2),
+        [(NS, V1), (SHADOW, V2), (NS, END2)],
+        False,
+        ("changed", [("expired", END3, None, V2, V2, BOB, V1)]),
+    ),
+    "shared_ended_first": (
+        (_shared(V1, "A", valid_to=END1), _kept_by_bob(V2, "K", valid_to=END2)),
+        _quarter_past(2),
+        [(NS, V1), (SHADOW, V2)],
+        False,
+        ("changed", [("expired", END2, None, V2, V2, BOB, V2)]),
+    ),
+    "rested_after_the_end": (
+        (_shared(V1, "A"), _kept_by_bob(V2, "K", valid_to=END2), _ended(NS, V4, "A")),
+        _quarter_past(3),
+        [(NS, V1), (SHADOW, V2), (NS, END2), (NS, V4)],
+        False,
+        ("changed", [("retired", V4, None, V1, V1, ALICE, V4)]),
+    ),
+}
+
+
+@pytest.mark.parametrize("lapse", sorted(_LAPSES))
+async def test_a_name_s_line_that_reaches_its_stated_end_hands_the_row_to_the_other_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, lapse: str
 ) -> None:
-    """Records the rule's answer to a known limit. Bob's kept version beside Alice's shared
-    one ends at `V2` plus half an hour, after the dependent's edge rested on it. A stated
-    end writes no version, so `standing_lines` does not hand the row to the shared line
-    there, though `memory.get` still serves the shared version to a reader of both names:
-    the row reads as lapsed from that end, and the dependent hears it expire. A change that
-    hands the row back to the alive line changes these answers."""
+    """A stated end writes no version, and `memory.get` serves a reader of both names the
+    other name's alive version once it passes on one name's newest. Fails when the end
+    ends the row there: the row reads as lapsed while the other line is alive, a dependent
+    that stood behind the ended text hears it expire, one whose row is gone later hears
+    the expiry dated at the end of a line that did not leave last, and one that rested on
+    the row after the end hears nothing of the delete that took it. The row's text goes
+    back to the alive line's where the end passed (`revised`, by nobody), and the row
+    leaves when, and as, its last line leaves."""
     _both(monkeypatch)
+    history, written, standing, live, heard = _LAPSES[lapse]
     dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
-    ended = int(_half_past(2).timestamp()) * 1_000_000_000
-    history = (_shared(V1, "A"), _kept_by_bob(V2, "K", valid_to=ended))
-    edge = Edge(DEP, KEY, "depends_on", START + timedelta(hours=2, minutes=10))
-    _on(monkeypatch, _kept(tmp_path, dep, *history), [edge])
+    _on(monkeypatch, _kept(tmp_path, dep, *history), [Edge(DEP, KEY, "depends_on", written)])
     read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
-    assert upstream.live_identities(read, KEY, NOW) == set()
+    lines = sorted(standing_lines(read.versions[KEY], NOW), key=lambda v: v.version)
+    assert [(v.namespace, v.version) for v in lines] == standing
+    assert upstream.live_identities(read, KEY, NOW) == ({SHARED} if live else set())
     assert upstream_settle.key_rows(read, KEY, NOW) == upstream_settle.KeyRows(
-        written=True, live=False, replaced=()
+        written=True, live=live, replaced=()
     )
     notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
     found = notes[_DEP_REF]
-    served = [(c.kind, c.changed_at) for n in found.notes for c in n.changes]
-    assert (found.state, served) == ("changed", [("expired", _half_past(2))])
+    state, changes = heard
+    assert (found.state, _served_changes(found)) == (
+        state,
+        [
+            (kind, _version_at(at), by, str(then), _version_at(then_at), then_by, str(now))
+            for kind, at, by, then, then_at, then_by, now in changes
+        ],
+    )
+
+
+def _recorded(monkeypatch: pytest.MonkeyPatch, ch: KeptCH, sent: list[str]) -> KeptCH:
+    """`ch`, each statement it answers appended to `sent`."""
+    answer = ch.query_all
+
+    async def query_all(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        sent.append(sql)
+        return await answer(sql, params, **kw)
+
+    monkeypatch.setattr(ch, "query_all", query_all)
+    return ch
+
+
+@pytest.mark.parametrize("lapse", sorted(_LAPSES))
+async def test_a_reader_of_the_shared_line_alone_reads_it_whatever_the_kept_line_does(
+    reader: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, lapse: str
+) -> None:
+    """The reader does not read Bob's kept version. Fails when its line, its end or the
+    copy an end puts in its place changes what the reader hears, which rows it reads live,
+    or which statements it sends: the reader is answered as over a key that never held
+    the kept version."""
+    history, written, _, _, _ = _LAPSES[lapse]
+    dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
+    edges = [Edge(DEP, KEY, "depends_on", written)]
+    answers, sent = [], []
+    without = [r for r in history if SHADOW not in r]
+    for name, rows in (("with_kept", history), ("without_kept", without)):
+        statements: list[str] = []
+        (tmp_path / name).mkdir()
+        _on(
+            monkeypatch,
+            _recorded(monkeypatch, _kept(tmp_path / name, dep, *rows), statements),
+            edges,
+        )
+        read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+        notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
+        answers.append(
+            (
+                upstream.live_identities(read, KEY, NOW),
+                upstream_settle.key_rows(read, KEY, NOW),
+                notes[_DEP_REF].state,
+                _served_changes(notes[_DEP_REF]),
+            )
+        )
+        sent.append(statements)
+    assert answers[0] == answers[1]
+    assert sent[0] == sent[1]
+
+
+async def test_a_re_point_keeps_every_author_s_edge_while_the_shared_row_outlives_a_kept_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Alice's shared row at the key is live, Bob's newer kept version of it reached its
+    stated end, and another writer's row there was superseded by a row at `NEXT`. Fails
+    when the kept version's end ends the row for a reader of both names: a re-point to
+    `NEXT` then reads no live row at the key and tombstones every author's edge to it,
+    Carol's too, though the shared row they rest on is live."""
+    _both(monkeypatch)
+    history = (
+        _row(NS, V0, "B", agent="b", memory_id=OTHER_ID),
+        _row(NS, V1, "B", agent="b", memory_id=OTHER_ID, superseded_by=NEXT_ID),
+        _shared(V2, "A"),
+        _kept_by_bob(V3, "K", valid_to=END3),
+    )
+    _on(monkeypatch, _kept(tmp_path, *history), [])
+    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    rows = upstream_settle.key_rows(read, KEY, NOW)
+    assert rows == upstream_settle.KeyRows(written=True, live=True, replaced=(NEXT_ID,))
+
+    async def live_successors(*_: Any, **__: Any) -> list[Successor]:
+        return [Successor(NEXT, NEXT_ID, "b", "-", "-", "n" * 64)]
+
+    monkeypatch.setattr(upstream_settle, "live_successors", live_successors)
+    edges = [
+        {
+            "from_key": DEP,
+            "to_key": KEY,
+            "relation": "depends_on",
+            "author": author,
+            "confidence": 0.9,
+            "tombstoned_at": None,
+        }
+        for author in ("alice", "carol")
+    ]
+    row = edges[0] | {"org": ORG, "namespace": NS}
+    plan = await upstream_settle._repoint(
+        row,
+        edges[0],
+        {(KEY, "depends_on"): edges[0]},
+        {(KEY, "depends_on"): edges},
+        NEXT,
+        rows,
+        NOW,
+    )
+    assert plan.kept_old_edge is not None and plan.kept_old_edge.reason == "live_rows_remain"
+    assert [(w["to_key"], w["author"], w["tombstoned_at"]) for w in plan.writes] == [
+        (NEXT, "alice", None),
+        (KEY, "alice", None),
+    ]
+
+
+async def test_a_decision_whose_kept_version_ended_beside_the_shared_one_stays_live(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Bob's kept version of the shared decision, the newer, reached its stated end. Fails
+    when the end ends the row for a reader of both names: the key reads as not live and
+    departed `expired`, so a write resolving a reference to it would call it gone while
+    the shared decision is served."""
+    _both(monkeypatch)
+    decision = partial(_row, key=DECISION, memory_type="decision")
+    history = (decision(NS, V1, "A", actor=ALICE), decision(SHADOW, V2, "K", valid_to=END2))
+    _on(monkeypatch, _kept(tmp_path, *history), [])
+    _no_records(monkeypatch)
+    state = (await decision_targets.key_states(ORG, NS, [DECISION], now=NOW))[DECISION]
+    assert (state.exists, state.live, state.team_live, state.departure) == (
+        True,
+        True,
+        True,
+        None,
+    )
 
 
 async def test_a_refuted_upstream_reads_by_the_writer_of_the_dependent_s_text(
