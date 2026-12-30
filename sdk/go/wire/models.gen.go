@@ -8129,6 +8129,7 @@ type CuratorFlagged struct {
 
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass struct {
+	Maintenance *map[string]int64         `json:"maintenance,omitempty"`
 	RunID       string                    `json:"run_id"`
 	StartedAt   string                    `json:"started_at"`
 	Status      string                    `json:"status"`
@@ -8149,6 +8150,19 @@ type CuratorLastReminder struct {
 	Week      string `json:"week"`
 	Status    string `json:"status"`
 	CreatedAt string `json:"created_at"`
+}
+
+// CuratorMaintenance is a model used by Loom operations.
+type CuratorMaintenance struct {
+	Mode        *string  `json:"mode,omitempty"`
+	KeyPrefix   string   `json:"key_prefix"`
+	Actions     []string `json:"actions"`
+	MaxChanges  *int64   `json:"max_changes,omitempty"`
+	ExpiryDays  *int64   `json:"expiry_days,omitempty"`
+	PinSessions *int64   `json:"pin_sessions,omitempty"`
+	PinDays     *int64   `json:"pin_days,omitempty"`
+	PinCap      *int64   `json:"pin_cap,omitempty"`
+	ConvertDays *int64   `json:"convert_days,omitempty"`
 }
 
 // CuratorOpinion is a model used by Loom operations.
@@ -27724,11 +27738,12 @@ type ProposalCitationCheck struct {
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy struct {
-	Mode             *string                 `json:"mode,omitempty"`
-	MinPasses        *int64                  `json:"min_passes,omitempty"`
-	MaxFails         *int64                  `json:"max_fails,omitempty"`
-	RejectAfterFails *int64                  `json:"reject_after_fails,omitempty"`
-	Promotion        Optional[TeamPromotion] `json:"promotion,omitempty"`
+	Mode             *string                      `json:"mode,omitempty"`
+	MinPasses        *int64                       `json:"min_passes,omitempty"`
+	MaxFails         *int64                       `json:"max_fails,omitempty"`
+	RejectAfterFails *int64                       `json:"reject_after_fails,omitempty"`
+	Maintenance      Optional[CuratorMaintenance] `json:"maintenance,omitempty"`
+	Promotion        Optional[TeamPromotion]      `json:"promotion,omitempty"`
 }
 
 // ProposalSource is a model used by Loom operations.

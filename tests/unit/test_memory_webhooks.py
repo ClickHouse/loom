@@ -1055,8 +1055,8 @@ async def test_dedup_resolve_announces_the_side_it_tombstones(
         dup_id: _memory_row("dup/key", memory_id=dup_id, status="duplicate", duplicate_of=canon_id),
     }
 
-    async def get(memory_id: str, **k: Any) -> MemoryRow:
-        return rows[memory_id]
+    async def served(org: str, namespace: str, ids: list[str], *a: Any, **k: Any) -> Any:
+        return {memory_id: rows[memory_id] for memory_id in ids}
 
     async def tombstone(org: str, memory_id: str, **k: Any) -> list[dict[str, Any]]:
         return [memory_change(rows[memory_id], 42)]
@@ -1064,7 +1064,7 @@ async def test_dedup_resolve_announces_the_side_it_tombstones(
     async def clear(*a: Any, **k: Any) -> bool:
         return True
 
-    monkeypatch.setattr(memory_repo, "get_by_id", get)
+    monkeypatch.setattr(memory_repo, "served_heads_by_ids", served)
     monkeypatch.setattr(memory_repo, "tombstone_by_id", tombstone)
     monkeypatch.setattr(memory_repo, "clear_duplicate_tag", clear)
     await dedup.handle_memory_dedup_resolve(
