@@ -477,6 +477,11 @@ class _Bound:
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
+# The namespaces a `withheld_held` block noted as cut, kept from the bound request; None
+# outside one.
+_WITHHELD_HELD: ContextVar[dict[str, WithheldReason] | None] = ContextVar(
+    "loom_reach_withheld_held", default=None
+)
 
 
 @contextmanager
@@ -523,7 +528,7 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     the block too, which takes those the request read: for work whose reads the rows a
     caller may not read decide (a write's citation, `namespace_labels.citing`), so a later
     read of the request reads what it would have had the block not run. Nothing changes
-    outside a bound request."""
+    outside a bound request. A `withheld_held` block around it holds none of its cuts."""
     held = _BOUND.get()
     if held is None:
         yield
@@ -531,11 +536,13 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     handles = dict(held.login_handles) if reads_apart else held.login_handles
     apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles)
     token = _BOUND.set(apart)
+    unheld = _WITHHELD_HELD.set(None)
     quiet = _METERED.set(False)
     try:
         yield
     finally:
         _METERED.reset(quiet)
+        _WITHHELD_HELD.reset(unheld)
         _BOUND.reset(token)
 
 
@@ -762,13 +769,6 @@ async def _person_reach(org: str, handle: str) -> set[str]:
                 found.add(ns)
     found |= await directory().audience_granted(org, [*groups, PUBLIC])
     return found
-
-
-# The namespaces a `withheld_held` block noted as cut, kept from the bound request; None
-# outside one.
-_WITHHELD_HELD: ContextVar[dict[str, WithheldReason] | None] = ContextVar(
-    "loom_reach_withheld_held", default=None
-)
 
 
 def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:

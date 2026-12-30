@@ -192,7 +192,8 @@ def _operator_reads(
     `pub` and `ops`, the namespaces the reader reads, under a group audience, and what it
     leaves. The reach check is the gate's own (`check_authorized`), its decision faked:
     the audience cuts each of `cut` as the gate's audience step does, the check of each of
-    `unverified` could not read a grant, and that of each of `taken` takes a label scope
+    `unverified` could not read a grant (one of `cut` reaches the audience step all the
+    same, which refuses it unverified), and that of each of `taken` takes a label scope
     whose build a platform grant admitted on VAULT. `world.withheld` holds the documents a
     read of their namespace leaves out."""
     world.reach.add(OPS)
@@ -213,7 +214,8 @@ def _operator_reads(
             raise PermissionError("no grant")
         if namespace in unverified:
             request_work.note_unreadable()
-            raise PermissionError("no grant read")
+            if namespace not in cut:
+                raise PermissionError("no grant read")
         if namespace in taken:
             request_work.note_platform_access(org, VAULT)
         if namespace in cut:
@@ -366,6 +368,28 @@ async def test_an_unverified_check_of_a_namespace_whose_rows_are_withheld_notes_
     assert edges(got.graph) == [(Q, SEED)]
     assert (got.graph, *got.notes()) == (without.graph, *without.notes())
     assert got.notes() == ([(ORG, "pub")], _checked("pub"), [])
+
+
+async def test_an_unverified_check_that_noted_a_cut_notes_it_again_only_for_a_row_kept(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check of `ops` that could not read a grant and that the request's audience then
+    cut is unverified and noted the cut: the read notes it again for a row of `ops` the
+    withheld-copies read keeps, and not for one withheld, whose read leaves what a world
+    without that row leaves."""
+    read = _operator_reads(world, monkeypatch, cut=frozenset({OPS}), unverified=frozenset({OPS}))
+    world.link(Q, Q, SEED)
+    without = await read()
+    hidden = _asserted(world, "docs/ops-withheld.md", withheld=True)
+
+    withheld = await read()
+    world.withheld.discard((OPS, hidden))
+    served = await read()
+
+    assert (withheld.graph, *withheld.notes()) == (without.graph, *without.notes())
+    assert withheld.notes() == ([(ORG, "pub")], _checked("pub"), [])
+    assert edges(served.graph) == [(Q, SEED)]
+    assert served.notes() == ([(ORG, "pub")], _checked("pub"), [OPS])
 
 
 async def test_a_withheld_row_in_a_namespace_the_audience_cuts_marks_no_cut(

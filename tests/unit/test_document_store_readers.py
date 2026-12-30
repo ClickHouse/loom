@@ -380,6 +380,7 @@ APPLIES = frozenset(
         "knowledge.app.link_targets.readable",
         "knowledge.app.link_targets.readable_rows",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read._readable_rows",
         "knowledge.app.links_read.named_sources",
         "knowledge.app.links_read.serve",
         "knowledge.app.list_directory.list_directory",

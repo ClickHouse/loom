@@ -2369,8 +2369,10 @@ again, while a read takes at most 10,000 edges. The pages it reads are rows the 
 read found, so their checks and withheld-copies reads count in no part of the request
 (`item_links_read.uncounted`), and a check keeps what it notes only for a namespace with
 a page kept (`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility)
-describes): a page the reader may not read changes no figure, audit row or recorded
-check of the request.
+describes): a page the reader may not read changes none of those checks' figures, no
+audit row and no recorded check of the request. The reverse read and its re-read
+(`document_links.naming`) are counted work over the edges of every page, one the reader
+may not read too, and whether a document reads again follows how many edges it has.
 
 **Confirm.** `link_confirm.confirm_sources` checks that the caller reads every
 `seen_source` before any part is looked up (a grant it could not read answers 503, not

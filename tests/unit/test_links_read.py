@@ -11,12 +11,15 @@ plain `live` on `knowledge.get` or `knowledge.inspect` while its part stays open
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, reach
+from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_marks, link_targets, links_read, marks_read
@@ -33,15 +36,17 @@ from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import OpenRead
 from server.knowledge.store.documents import PageDocument
 from server.observability.event_args import request_work_columns
+from server.operations.base import Role
 from server.transport.http import server_timing_header
+from tests.unit.principals import acting_as
 
 ORG, NS, SECRET = "acme", "docs", "secret-hr"
 PAGE = (NS, "kb/summary.md")
 OPEN_SRC, HIDDEN_SRC = (NS, "kb/refunds.md"), (SECRET, "salaries/2026.md")
 HIDDEN = (SECRET, "salaries/2026.md", "Salary bands 2026")  # what no answer may hold
 AT = datetime(2026, 12, 1, 9, 0)
-# The check of which pages the caller may know of, before the reader fixture stands in.
-_READABLE_ROWS = link_targets.readable_rows
+# The checks of which documents the caller may know of, before the reader fixture stands in.
+_READABLE, _READABLE_ROWS = link_targets.readable, link_targets.readable_rows
 
 
 def _edge(
@@ -303,9 +308,84 @@ async def test_derived_into_reads_past_the_dependants_it_does_not_list(
     assert [(d.namespace, d.source_uri) for d in listed] == pages[140:] and more is False
 
 
+OPS = "ops"
+_GROUP = reach.Reach(org=ORG, audience=reach.Audience("group", name="eng", sent="group:eng"))
+_OPERATOR = AuthInfo(
+    subject="sa:operator",
+    org="operators",
+    namespaces=("*",),
+    roles=(Role.PLATFORM_ADMIN,),
+    is_service_account=True,
+)
+
+
 def _statement() -> None:
     """One statement of the request (`request_work.note_ch_summary`)."""
     request_work.note_ch_summary({"read_rows": 1, "read_bytes": 4096, "elapsed_ns": 10**6})
+
+
+@dataclass(frozen=True)
+class _Left:
+    """What one read by an operator under a group audience leaves: its answer, the
+    request's `Server-Timing` and ledger row figures, the `namespace.platform_access`
+    pairs, the checks the stored answer of an idempotent call records, the namespaces the
+    audience cut and those whose withheld copies were read."""
+
+    answer: Any
+    timing: str
+    ledger: dict[str, str]
+    audit: list[Any]
+    checks: dict[Any, Any]
+    cut: list[str]
+    withheld_reads: list[str]
+
+    def notes(self) -> tuple[str, dict[str, str], list[Any], dict[Any, Any], list[str]]:
+        return self.timing, self.ledger, self.audit, self.checks, self.cut
+
+
+def _gate(
+    monkeypatch: pytest.MonkeyPatch, *, withheld: set[tuple[str, str]], cut: frozenset[str]
+) -> Callable[[Callable[[], Awaitable[Any]]], Awaitable[_Left]]:
+    """The gate's own check (`check_authorized`) and withheld-copies read, each noting one
+    statement of the request: a platform grant admits the operator on every namespace but
+    those of `cut`, which the request's audience cuts as the gate's audience step does,
+    and a read of a namespace leaves out its addresses in `withheld`."""
+    reads: list[str] = []
+
+    async def claims(auth: object, role: object, org: str, namespace: str, **_: object) -> bool:
+        _statement()  # the gate's reads
+        if namespace in cut:
+            reach.note_withheld(namespace)
+            raise reach.AudienceWithheld("cut")
+        return True
+
+    async def served(org: str, namespace: str, uris: Any, **_: object) -> list[str]:
+        _statement()
+        reads.append(namespace)
+        return [u for u in uris if (namespace, u) not in withheld]
+
+    monkeypatch.setattr(link_targets, "readable", _READABLE)
+    monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
+
+    async def left(call: Callable[[], Awaitable[Any]]) -> _Left:
+        reads.clear()
+        with acting_as(_OPERATOR), request_work.http_owner({}), reach.bound(_GROUP):
+            bag = request_work.begin()
+            with request_work.handler_checks_noted():
+                answer = await call()
+            return _Left(
+                answer,
+                server_timing_header(9, 8, narrowed=False),
+                request_work_columns(bag),
+                request_work.take_platform_access(),
+                request_work.handler_checks(),
+                sorted(reach.withheld_namespaces()),
+                sorted(set(reads)),
+            )
+
+    return left
 
 
 async def test_a_namespace_whose_every_dependant_is_withheld_counts_no_statement(
@@ -315,34 +395,70 @@ async def test_a_namespace_whose_every_dependant_is_withheld_counts_no_statement
     page of `ops` that a read of `ops` leaves out was built from OPEN_SRC, and the gate's
     check of `ops` and the read of its withheld copies would count in the request's
     `Server-Timing` and ledger row, which a world without that page leaves alone."""
-    withheld = ("ops", "kb/withheld.md")
+    withheld = (OPS, "kb/withheld.md")
+    left = _gate(monkeypatch, withheld={withheld}, cut=frozenset())
 
-    async def claims(auth: object, role: object, org: str, namespace: str, **_: object) -> bool:
-        _statement()  # the gate's reads
-        return False
-
-    async def served(org: str, namespace: str, uris: Any, **_: object) -> list[str]:
-        _statement()
-        return [u for u in uris if (namespace, u) != withheld]
-
-    monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
-    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
-    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
-
-    async def figures() -> tuple[Any, str, dict[str, str]]:
-        with request_work.http_owner({}):
-            bag = request_work.begin()
-            into = await links_read.derived_into(ORG, [OPEN_SRC])
-            header = server_timing_header(9, 8, narrowed=False)
-        return into, header, request_work_columns(bag)
+    def read() -> Awaitable[Any]:
+        return links_read.derived_into(ORG, [OPEN_SRC])
 
     naming.edges = _dependants(OPEN_SRC, 1)
-    without = await figures()
+    without = await left(read)
     naming.edges.append(_edge("withheld", OPEN_SRC, withheld))
-    got = await figures()
+    got = await left(read)
 
-    assert [d.namespace for d in got[0][OPEN_SRC][0]] == [NS]
-    assert got == without
+    assert [d.namespace for d in got.answer[OPEN_SRC][0]] == [NS]
+    assert (got.answer, *got.notes()) == (without.answer, *without.notes())
+
+
+async def test_the_withheld_copies_read_of_a_namespace_the_audience_cuts_counts_nowhere(
+    naming: _Naming, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page of `ops`, which the operator reads and the request's audience cuts, was
+    built from OPEN_SRC: the check reads `ops`'s withheld copies to learn whether the page
+    stands behind the cut, which it notes, and neither that read nor the check counts in
+    the request's `Server-Timing` or ledger row."""
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset({OPS}))
+
+    def read() -> Awaitable[Any]:
+        return links_read.derived_into(ORG, [OPEN_SRC])
+
+    naming.edges = _dependants(OPEN_SRC, 1)
+    without = await left(read)
+    naming.edges.append(_edge("cut", OPEN_SRC, (OPS, "kb/cut.md")))
+    got = await left(read)
+
+    assert [d.namespace for d in got.answer[OPEN_SRC][0]] == [NS]
+    assert OPS in got.withheld_reads and got.cut == [OPS] and without.cut == []
+    assert (got.timing, got.ledger) == (without.timing, without.ledger)
+
+
+@pytest.mark.parametrize("how", ["platform", "cut"])
+async def test_a_withheld_replacer_leaves_no_audit_pair_recorded_check_cut_or_statement(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when the check of a page's replacers, rows the reverse read found, notes or
+    counts what a withheld one decides: an operator whom a platform grant admits on `ops`,
+    or whose request's audience cuts `ops`, reads PAGE, and a document of `ops` that a read
+    of `ops` leaves out replaces it. Its check would leave the `ops` pair for a
+    `namespace.platform_access` audit row and the recorded check, or the audience's cut of
+    `ops`, and its gate and withheld-copies reads would count in the request's
+    `Server-Timing` and ledger row, all of which a world with no replacer leaves alone. The
+    page's sources are still checked as addresses: OPEN_SRC notes its namespace."""
+    replacer = (OPS, "kb/new.md")
+    cut = frozenset({OPS}) if how == "cut" else frozenset()
+    left = _gate(monkeypatch, withheld={replacer}, cut=cut)
+    declared = {PAGE: [_edge("src", OPEN_SRC)]}
+    replaces = _edge("new", PAGE, replacer, kind="replaces")
+
+    without = await left(lambda: links_read.serve(ORG, PageLinks(declared)))
+    got = await left(lambda: links_read.serve(ORG, PageLinks(declared, [replaces])))
+
+    assert got.notes() == without.notes()
+    assert (got.audit, got.checks, got.cut) == (
+        [(ORG, NS)],
+        {(ORG, NS): ("VIEWER", int(Role.VIEWER))},
+        [],
+    )
 
 
 async def test_a_drafts_review_refuses_a_source_its_publish_could_not_record(
