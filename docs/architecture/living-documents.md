@@ -1689,8 +1689,10 @@ under the server's embedding model (the cosine of two sums is the cosine of two 
 Every chunk read leaves out the chunks of passages the original hid (`hidden = 0`, [hidden
 text](#hidden-text)), so their embeddings are never compared. The rule reads, per
 namespace and model on the chunks' sort key: each document's sections and highest chunk
-index (`section_counts`, which leaves out a document kept out of the content checks),
-then, side by side, the sections whose chunks cover 400 characters or more
+index (`section_counts`, which leaves out a document kept out of the content checks; a
+person's kept document in the derived shadow and the shared one in the target at one
+address are two documents, each read by its namespace, address and version, and never a
+pair of each other), then, side by side, the sections whose chunks cover 400 characters or more
 (`section_spans`, no vector; overlapping windows count once, a hidden passage between two
 chunks not at all) and the chunk vectors in pages of about 16 MiB of float32, as
 fixed-width RowBinary rows of the column's own BFloat16 (`section_vectors_page`; a cast to

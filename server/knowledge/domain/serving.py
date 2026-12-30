@@ -84,10 +84,13 @@ def in_history_of(name: str, stored_in: str, names: Mapping[str, StoredName]) ->
     (`names`): one of its own name, or of the name it moved from, which holds its deleted
     document. A labelled write over an unlabelled document moves it to the derived shadow,
     and an unlabelled write over a labelled one moves it back, but no write moves a
-    person's kept document (`labels.on_kept_side`): a deleted kept document lends the
-    shared one none of its ingestions, and a name that holds no document at the address
-    lends none."""
+    person's kept document (`labels.on_kept_side`) or moves a document to one: a kept
+    document's history is its own name's, a deleted kept document lends the shared one
+    none of its ingestions, and a name that holds no document at the address lends
+    none."""
     if stored_in == name:
         return True
-    other = names.get(stored_in)
+    own, other = names.get(name), names.get(stored_in)
+    if own is not None and own.kept:
+        return False
     return other is not None and not other.live and not other.kept

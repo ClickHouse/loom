@@ -103,9 +103,12 @@ async def _world(ch: KeptCH) -> None:
 async def test_the_counts_name_the_compared_documents(ch: KeptCH) -> None:
     await _world(ch)
     counts = await store.section_counts("acme", "docs", model=MODEL, ch=ch)
-    assert [(c["source_uri"], c["doc_version"], c["sections"], c["idx_end"]) for c in counts] == [
-        ("a.md", 1, 3, 4),
-        ("b.md", 5, 1, 1),
+    assert [
+        (c["namespace"], c["source_uri"], c["doc_version"], c["sections"], c["idx_end"])
+        for c in counts
+    ] == [
+        ("docs", "a.md", 1, 3, 4),
+        ("docs", "b.md", 5, 1, 1),
     ]
     assert {c["dim"] for c in counts} == {DIM}
     assert await store.other_model_documents("acme", "docs", model=MODEL, ch=ch) == 1
@@ -130,7 +133,7 @@ async def test_the_spans_are_the_long_sections_of_the_versions_compared(ch: Kept
         "acme",
         "docs",
         model=MODEL,
-        versions=[("a.md", 1), ("b.md", 5), ("h.md", 1)],
+        versions=[("docs", "a.md", 1), ("docs", "b.md", 5), ("docs", "h.md", 1)],
         min_chars=400,
         limit=10,
         ch=ch,
@@ -152,7 +155,7 @@ async def test_a_headingless_document_s_section_is_the_text_its_chunks_cover(
     for idx, start in enumerate((0, 250)):
         await _chunk(ch, "n.md", idx, [1.0], start=start, chars=300, headed=False)
     spans = await store.section_spans(
-        "acme", "docs", model=MODEL, versions=[("n.md", 1)], min_chars=400, limit=10, ch=ch
+        "acme", "docs", model=MODEL, versions=[("docs", "n.md", 1)], min_chars=400, limit=10, ch=ch
     )
     assert [(s["source_uri"], s["path_raw"], s["char_start"], s["chars"]) for s in spans] == [
         ("n.md", "", 0, 550)
@@ -161,7 +164,7 @@ async def test_a_headingless_document_s_section_is_the_text_its_chunks_cover(
 
 async def test_a_page_of_vectors_decodes_into_what_was_stored(ch: KeptCH) -> None:
     await _world(ch)
-    docs = [("a.md", 1, 4), ("b.md", 5, 1)]
+    docs = [("docs", "a.md", 1, 4), ("docs", "b.md", 5, 1)]
     for rows_per_page in (2, 8):  # ranges of one document, then whole documents
         acc: dict[tuple[int, int], nd.Floats] = {}
         seen = []
@@ -197,7 +200,7 @@ async def test_a_page_reads_at_most_its_rows_wherever_hidden_chunks_fall(ch: Kep
     (count,) = await store.section_counts("acme", "docs", model=MODEL, ch=ch)
     assert count["idx_end"] == 15
     pages = nd.vector_pages(
-        [(count["source_uri"], count["doc_version"], count["idx_end"])],
+        [(count["namespace"], count["source_uri"], count["doc_version"], count["idx_end"])],
         2,
         widths=store.page_widths,
         field_bytes=FIELD_BYTES,
@@ -215,14 +218,18 @@ async def test_a_page_reads_at_most_its_rows_wherever_hidden_chunks_fall(ch: Kep
 
 async def test_the_full_vectors_are_each_sections_sum(ch: KeptCH) -> None:
     await _world(ch)
-    sections = [("b.md", 0, '["Guide"]'), ("a.md", 0, '["Guide","Setup"]'), ("a.md", 7, "[]")]
+    sections = [
+        ("docs", "b.md", 0, '["Guide"]'),
+        ("docs", "a.md", 0, '["Guide","Setup"]'),
+        ("docs", "a.md", 7, "[]"),
+    ]
     data = await store.section_vectors(
         "acme",
         "docs",
         model=MODEL,
         dim=DIM,
         sections=sections,
-        versions={"a.md": 1, "b.md": 5},
+        versions={("docs", "a.md"): 1, ("docs", "b.md"): 5},
         ch=ch,
     )
     o, v = nd.decode_section_vectors(data, DIM)
@@ -246,14 +253,14 @@ async def test_every_list_a_statement_binds_fits_a_form_field(tmp_path: Path) ->
         f" FROM numbers({MANY})"
     )
     counts = await store.section_counts("acme", "docs", model=MODEL, ch=ch)
-    versions = [(c["source_uri"], c["doc_version"]) for c in counts]
+    versions = [(c["namespace"], c["source_uri"], c["doc_version"]) for c in counts]
     assert len(versions) == MANY
     spans = await store.section_spans(
         "acme", "docs", model=MODEL, versions=versions, min_chars=400, limit=MANY, ch=ch
     )
-    assert [s["source_uri"] for s in spans] == [u for u, _ in versions]
+    assert [s["source_uri"] for s in spans] == [u for _, u, _ in versions]
     pages = nd.vector_pages(
-        [(u, v, 1) for u, v in versions],
+        [(ns, u, v, 1) for ns, u, v in versions],
         nd.page_rows(DIM),
         widths=store.page_widths,
         field_bytes=FIELD_BYTES,
@@ -273,8 +280,10 @@ async def test_every_list_a_statement_binds_fits_a_form_field(tmp_path: Path) ->
         "docs",
         model=MODEL,
         dim=DIM,
-        sections=[(s["source_uri"], s["section_idx"], s["path_raw"]) for s in spans],
-        versions=dict(versions),
+        sections=[
+            (s["namespace"], s["source_uri"], s["section_idx"], s["path_raw"]) for s in spans
+        ],
+        versions={(ns, u): v for ns, u, v in versions},
         ch=ch,
     )
     o, v = nd.decode_section_vectors(data, DIM)

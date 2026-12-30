@@ -117,6 +117,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as store
 from server.knowledge.store import past_time as past_store
 from server.memory.app import decision_lineage
+from server.memory.app import labels as write_labels
 from server.memory.app.query import document_decision_tally
 from server.memory.app.search import pg_validation
 from server.memory.domain import labels as label_rules
@@ -1255,11 +1256,14 @@ class _Inspect:
     async def names_at(self, uris: list[str]) -> Names:
         """What each name the request reads holds at each of `uris` (`store.stored_names`):
         whether its document there is live, and whether that document is a person's kept
-        one under the request's label scope (`labels.on_kept_side`)."""
+        one under the request's label scope (`labels.on_kept_side`), with the kept sets a
+        capped shadow's loader did not read read by id (`labels.with_capped_kept`). That
+        read's 503 fails the report, as a store that is down does (`guarded`)."""
         i = self.inp
         rows, scope = await asyncio.gather(
             store.stored_names(i.org, i.namespace, uris), label_scope.scope(i.org, [i.namespace])
         )
+        scope = await write_labels.with_capped_kept(i.org, scope, rows)
         out: dict[str, dict[str, serving.StoredName]] = {}
         for r in rows:
             out.setdefault(str(r["source_uri"]), {})[str(r["namespace"])] = serving.StoredName(
@@ -1288,7 +1292,10 @@ class _Inspect:
             rows = await past_store.document_ingestions(i.org, i.namespace, uris)
             retired = await past_store.retirements(i.org, i.namespace, uris)
             # The live revision's note from its row, by the name that stores it; earlier
-            # ones from the drafts kept, which are the target's.
+            # ones from the drafts kept. Every draft is the target's (a write stored in the
+            # shadow is never held as one, `writes._verdict`) and its publish writes the
+            # draft's namespace (`drafts._body`), so a draft's note is the target's
+            # revision's, never a shadow revision's of the same number.
             published, head = await asyncio.gather(
                 document_drafts.published_notes(i.org, i.namespace, uris),
                 store.head_notes(i.org, i.namespace, uris),

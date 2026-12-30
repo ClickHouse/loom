@@ -2706,11 +2706,11 @@ async def served_chunks(
     the original hid were left out. None when no document is served there, and none of
     another document at the address: a person's kept document beside the shared one, or
     the older of the two when the served one has no chunk under the model. A chunk the
-    original hid is read only with
-    `include_hidden` (a person's read), and any chunk with a hidden-text reason is led by
-    its label for the model. Empty for a document chunked under another model, until
-    `loom rechunk`, and for a copy of an assigned source nobody verified within the bound
-    or a document of a native source withheld past its deletion bound."""
+    original hid is read only with `include_hidden` (a person's read), and any chunk with
+    a hidden-text reason is led by its label for the model. Empty for a document chunked
+    under another model, until `loom rechunk`, and for a copy of an assigned source nobody
+    verified within the bound or a document of a native source withheld past its deletion
+    bound."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo

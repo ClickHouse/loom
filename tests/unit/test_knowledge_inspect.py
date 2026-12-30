@@ -406,6 +406,26 @@ def _stored(namespace: str, uri: str, *, live: bool = True, label: int = 0) -> d
     return {"namespace": namespace, "source_uri": uri, "live": int(live), "label_set_id": label}
 
 
+def _shadow_sets(monkeypatch: pytest.MonkeyPatch, *, kept: int = 7, shared: int = 8) -> None:
+    """The request reads two label sets of the derived shadow of `ns`, both loaded: `kept`,
+    a person's kept one, and `shared`, one a labelled write over the shared document
+    stores."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+
+    shadow = naming.shadow_of("ns")
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets,
+            shadows={shadow: (kept, shared)},
+            loaded={shadow: frozenset({kept, shared})},
+            kept={shadow: frozenset({kept})},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
 class Stubs:
     """Every read the handler makes, each replaceable, with the calls recorded."""
 
@@ -2006,7 +2026,7 @@ async def test_under_postgres_a_listed_labelled_document_is_checked_where_it_is_
 
 @pytest.mark.asyncio
 async def test_a_kept_document_and_the_shared_one_at_one_address_are_listed_apart(
-    stubs: Stubs,
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A person's kept document in the derived shadow beside the shared one in the
     target, at one address, is two listed documents, each with its own chunks, retired
@@ -2016,6 +2036,7 @@ async def test_a_kept_document_and_the_shared_one_at_one_address_are_listed_apar
     target, where no document is live."""
     from server.core import naming
 
+    _shadow_sets(monkeypatch)
     shadow, uri = naming.shadow_of("ns"), "docs/k.md"
     kept = {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6}
     shared = {**NEWEST[0], "source_uri": uri, "version": 4}
@@ -2047,8 +2068,9 @@ async def test_a_kept_document_and_the_shared_one_at_one_address_are_listed_apar
 
     assert await listed() == [(6, 5, 2, [6, 5, 2]), (4, 3, 1, [4, 3])]
 
-    stubs.answers["newest_documents"] = [kept]
-    stubs.answers["stored_names"] = [_stored("ns", uri, live=False), _stored(shadow, uri, label=7)]
+    moved = {**kept, "label_set_id": 8}
+    stubs.answers["newest_documents"] = [moved]
+    stubs.answers["stored_names"] = [_stored("ns", uri, live=False), _stored(shadow, uri, label=8)]
     assert await listed() == [(6, 5, 3, [6, 5, 4, 3, 2])]
 
 
@@ -2063,15 +2085,10 @@ async def test_a_deleted_kept_document_lends_the_shared_one_no_history(
     when a name with no live document lends its history whatever it held. A labelled
     document an unlabelled write moved back to the target (set 8) left its history
     there, which the shared document keeps."""
-    from server.core import label_scope, naming
-    from server.core.label_scope import LabelScope
+    from server.core import naming
 
+    _shadow_sets(monkeypatch)
     shadow, uri = naming.shadow_of("ns"), "docs/k.md"
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={shadow: (7, 8)}, kept={shadow: frozenset({7})})
-
-    monkeypatch.setattr(label_scope, "_loader", load)
     stubs.answers["newest_documents"] = [{**NEWEST[0], "source_uri": uri, "version": 4}]
     stubs.answers["document_retired_versions"] = {(shadow, uri): 2, ("ns", uri): 1}
     stubs.answers["stored_names"] = [
@@ -2089,13 +2106,16 @@ async def test_a_deleted_kept_document_lends_the_shared_one_no_history(
 
 
 @pytest.mark.asyncio
-async def test_each_document_of_a_kept_pair_keeps_its_own_change_notes(stubs: Stubs) -> None:
+async def test_each_document_of_a_kept_pair_keeps_its_own_change_notes(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A person's kept document and the shared one at one address, both at revision 3,
     and the target's draft published as revision 2: each live revision carries the note of
     its own document's row, and the shadow's revision 2 takes no note of the target's
     draft. Fails when the notes are keyed by address and revision alone."""
     from server.core import naming
 
+    _shadow_sets(monkeypatch)
     shadow, uri = naming.shadow_of("ns"), "docs/k.md"
     stubs.answers["newest_documents"] = [
         {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6, "revision": 3},
@@ -2119,6 +2139,84 @@ async def test_each_document_of_a_kept_pair_keeps_its_own_change_notes(stubs: St
     ] == [
         [(6, "The kept wording", "human:kim"), (5, "", "")],
         [(4, "The shared wording", "human:dana"), (3, "The shared draft", "human:bo")],
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capped", [False, True], ids=["loaded", "capped"])
+async def test_a_kept_document_takes_no_history_of_the_deleted_shared_one(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, capped: bool
+) -> None:
+    """A person's kept document in the derived shadow, and the shared one in the target
+    deleted since: no write moved the kept document, so the shared one's ingestions and
+    retired versions are not in its history. Fails when only the name that lends them is
+    judged, not the kept document that takes them. In a capped shadow whose loader did not
+    read the kept set, the set is read by id (`labels.with_capped_kept`): fails when the
+    loaded scope alone decides, which takes the set for a shared one."""
+    from server.auth import namespace_labels
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+
+    shadow, uri = naming.shadow_of("ns"), "docs/k.md"
+    read_by_id: list[tuple[str, list[int]]] = []
+    if capped:
+
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return LabelScope(targets=targets, capped=frozenset({shadow}), org=org)
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+    else:
+        _shadow_sets(monkeypatch)
+
+    async def sets_by_id(org: str, name: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        read_by_id.append((name, sorted(ids)))
+        return {7: ("r1#0", label_scope.kept_entry("human:kim"))}
+
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+    stubs.answers["newest_documents"] = [
+        {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6, "label_set_id": 7}
+    ]
+    stubs.answers["document_retired_versions"] = {(shadow, uri): 1, ("ns", uri): 2}
+    stubs.answers["stored_names"] = [_stored("ns", uri, live=False), _stored(shadow, uri, label=7)]
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v}
+        for ns, v in ((shadow, 6), (shadow, 5), ("ns", 4), ("ns", 3))
+    ]
+    stubs.answers["retirements"] = {}
+    (doc,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    assert (doc.retired_versions, [r.doc_version for r in doc.revisions or []]) == (1, [6, 5])
+    assert read_by_id == ([(shadow, [7])] if capped else [])
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_document_keeps_the_note_of_a_draft_published_before_it_moved(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document published from a draft in the target, then moved to the derived shadow
+    by a labelled write (set 8, not a kept one): every draft is the target's, so the
+    revision the draft published keeps its note and publisher in the shadow document's
+    history, and its live revision carries its own row's. Fails when a draft's note is
+    keyed to another name than the one that stores the revision it published."""
+    from server.core import naming
+
+    _shadow_sets(monkeypatch)
+    shadow, uri = naming.shadow_of("ns"), "docs/m.md"
+    stubs.answers["newest_documents"] = [
+        {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6, "revision": 4}
+    ]
+    stubs.answers["stored_names"] = [_stored("ns", uri, live=False), _stored(shadow, uri, label=8)]
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v, "revision": rev}
+        for ns, v, rev in ((shadow, 6, 4), ("ns", 4, 3), ("ns", 3, 2))
+    ]
+    stubs.answers["retirements"] = {}
+    stubs.answers["head_notes"] = {(shadow, uri, 4): ("The labelled wording", "human:kim")}
+    stubs.answers["published_notes"] = {(uri, 3): ("The reviewed draft", "human:bo")}
+    (doc,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    assert [(r.doc_version, r.change_note, r.published_by) for r in doc.revisions or []] == [
+        (6, "The labelled wording", "human:kim"),
+        (4, "The reviewed draft", "human:bo"),
+        (3, "", ""),
     ]
 
 

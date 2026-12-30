@@ -149,8 +149,12 @@ async def _answers(ch: LocalCH) -> dict[str, Any]:
     per_doc = await inspect_repo.document_chunks("o", "ns", ["docs/l.md"], MODEL, ch=ch)
     health = await inspect_repo.chunk_health("o", "ns", MODEL, ch=ch)
     sections = await near.section_counts("o", "ns", model=MODEL, ch=ch)
+    # The labelled document's retired version 3, under the name the counts give it.
+    retired_at = [
+        (s["namespace"], s["source_uri"], 3) for s in sections if "/l." in s["source_uri"]
+    ]
     spans = await near.section_spans(
-        "o", "ns", model=MODEL, versions=[("docs/l.md", 3)], min_chars=1, limit=10, ch=ch
+        "o", "ns", model=MODEL, versions=retired_at, min_chars=1, limit=10, ch=ch
     )
     others = await near.other_model_documents("o", "ns", model=MODEL, ch=ch)
     retired = await inspect_repo.retired_versions("o", "ns", ch=ch)
@@ -223,6 +227,16 @@ async def _per_document(ch: LocalCH) -> dict[str, Any]:
     health = await inspect_repo.chunk_health("o", "ns", MODEL, ch=ch)
     chunks = await inspect_repo.document_chunks("o", "ns", uris, MODEL, ch=ch)
     ingestions = await past_store.document_ingestions("o", "ns", uris, ch=ch)
+    sections = await near.section_counts("o", "ns", model=MODEL, ch=ch)
+    spans = await near.section_spans(
+        "o",
+        "ns",
+        model=MODEL,
+        versions=[(s["namespace"], s["source_uri"], s["doc_version"]) for s in sections],
+        min_chars=1,
+        limit=10,
+        ch=ch,
+    )
     assert health is not None
     return {
         "live_docs": int(health["live_docs"]),
@@ -233,6 +247,8 @@ async def _per_document(ch: LocalCH) -> dict[str, Any]:
         ),
         "retired": await inspect_repo.document_retired_versions("o", "ns", uris, ch=ch),
         "ingestions": [(r["namespace"], int(r["doc_version"])) for r in ingestions],
+        "sections": [(s["namespace"], s["doc_version"], s["sections"]) for s in sections],
+        "spans": [(s["namespace"], s["chars"]) for s in spans],
         "names": sorted(
             (r["namespace"], int(r["live"]), int(r["label_set_id"]))
             for r in await inspect_repo.stored_names("o", "ns", uris, ch=ch)
@@ -246,8 +262,9 @@ def test_a_kept_document_and_the_shared_one_at_one_address_are_answered_apart(
     """Fails when a per-document read groups by address alone: the shared and the kept
     document's live chunks would read as one document of two versions (`mixed_versions`
     for both), their chunk counts, retired versions and ingestions would be summed into
-    one entry. A caller who reads no set of the shadow is answered of the shared document
-    alone."""
+    one entry, and the near-duplicate rule would compare the newer one alone, with the
+    sections of both. A caller who reads no set of the shadow is answered of the shared
+    document alone."""
     _reader(monkeypatch, reads_shadow=True)
     assert asyncio.run(_per_document(LocalCH(*TABLES, *KEPT_PAIR))) == {
         "live_docs": 2,
@@ -255,6 +272,8 @@ def test_a_kept_document_and_the_shared_one_at_one_address_are_answered_apart(
         "chunks": [("ns", 1, 1, 16), (SHADOW, 1, 1, 14)],
         "retired": {("ns", "docs/k.md"): 1, (SHADOW, "docs/k.md"): 1},
         "ingestions": [(SHADOW, 6), (SHADOW, 5), ("ns", 4), ("ns", 3)],
+        "sections": [("ns", 4, 1), (SHADOW, 6, 1)],
+        "spans": [("ns", 16), (SHADOW, 14)],
         "names": [("ns", 1, 0), (SHADOW, 1, READ_SET)],
     }
 
@@ -265,5 +284,7 @@ def test_a_kept_document_and_the_shared_one_at_one_address_are_answered_apart(
         "chunks": [("ns", 1, 1, 16)],
         "retired": {("ns", "docs/k.md"): 1},
         "ingestions": [("ns", 4), ("ns", 3)],
+        "sections": [("ns", 4, 1)],
+        "spans": [("ns", 16)],
         "names": [("ns", 1, 0)],
     }

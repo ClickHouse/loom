@@ -127,11 +127,11 @@ async def _retired_chunks(
     so it is counted through the chunks of the ingestion it retires, which carry their
     document's label: a retirement of a version whose chunks the request does not read, a
     labelled document's under a set it does not hold among them, or one no chunk backs,
-    counts nowhere. The retirements are read in
-    every namespace the condition reads, the readable shadow included
-    (`label_scope.read_names`), bound as `nss`; `narrowed` is a further term both sides
-    take. The chunks are matched on the retirement's whole key, whose first three columns
-    are the chunks' sort key after `org`, so the primary index prunes by address."""
+    counts nowhere. The retirements are read in every namespace the condition reads, the
+    readable shadow included (`label_scope.read_names`), bound as `nss`; `narrowed` is a
+    further term both sides take. The chunks are matched on the retirement's whole key,
+    whose first three columns are the chunks' sort key after `org`, so the primary index
+    prunes by address."""
     scope = await label_scope.scope(org, [namespace])
     params["nss"] = label_scope.read_names(scope)
     names = label_scope.namespaces_sql(scope, params, prefix="lr")

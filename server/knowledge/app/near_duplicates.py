@@ -10,7 +10,10 @@ of their full vectors, at or above the embedder's calibrated duplicate threshold
 chunks' spans, their pages of vectors and the same texts are read side by side, a read
 that fails stopping the others, and a page is projected while the next one is read. The
 default report compares up to `SECTIONS_INLINE` sections and skips the rule above that,
-naming the finding mode, which compares up to `SECTIONS_MAX`.
+naming the finding mode, which compares up to `SECTIONS_MAX`. A person's kept document in
+the derived shadow and the shared one in the target at one address are two compared
+documents, each with its own sections; being two versions of one address, they are never
+a pair of each other.
 """
 
 from __future__ import annotations
@@ -127,10 +130,11 @@ async def find(org: str, namespace: str, *, source_uri: str, full: bool) -> Near
 
 @dataclass(frozen=True)
 class _Row:
-    """A compared section: its span and its document's ordinal."""
+    """A compared section: its span and the ordinals of its document and its address."""
 
     span: SectionSpan
-    doc: int
+    doc: int  # among the documents compared
+    address: int  # among their addresses
 
 
 async def _verified(
@@ -141,9 +145,10 @@ async def _verified(
     threshold: float,
     source_uri: str,
 ) -> tuple[list[tuple[_Row, _Row, float]], bool]:
-    """The pairs of sections of different documents whose full vectors' cosine reaches
-    `threshold`, among the candidates the projection found (with `source_uri`, those of
-    a section of that document), and whether candidates were left for want of room."""
+    """The pairs of sections of documents at different addresses whose full vectors'
+    cosine reaches `threshold`, among the candidates the projection found (with
+    `source_uri`, those of a section of a document there), and whether candidates were
+    left for want of room."""
     # with source_uri its sections are the queries: none when it has no chunk under the model
     if not any(not source_uri or c["source_uri"] == source_uri for c in compared):
         return [], False
@@ -151,10 +156,11 @@ async def _verified(
     # A readable shadow's copy may lack a chunk: the statements read its chunks' own
     # vectors beside (`store.section_vectors_page`, `store.section_vectors`).
     copy = vector_copy.complete(namespace)
-    versions = [(c["source_uri"], c["doc_version"]) for c in compared]
-    ordinal = {uri: i for i, (uri, _) in enumerate(versions)}
+    versions = [(c["namespace"], c["source_uri"], c["doc_version"]) for c in compared]
+    ordinal = {(ns, uri): i for i, (ns, uri, _) in enumerate(versions)}
+    address = {uri: i for i, uri in enumerate(dict.fromkeys(uri for _, uri, _ in versions))}
     pages = nd.vector_pages(
-        [(c["source_uri"], c["doc_version"], c["idx_end"]) for c in compared],
+        [(c["namespace"], c["source_uri"], c["doc_version"], c["idx_end"]) for c in compared],
         nd.page_rows(dim),
         widths=store.page_widths,
         field_bytes=FIELD_BYTES,
@@ -173,15 +179,16 @@ async def _verified(
     await gather_or_cancel(spanned, projected)
     spans, sums = spanned.result(), projected.result()
     rows = [
-        _Row(sp, ordinal[sp["source_uri"]])
+        _Row(sp, ordinal[(sp["namespace"], sp["source_uri"])], address[sp["source_uri"]])
         for sp in spans
-        if (ordinal[sp["source_uri"]], sp["section_idx"]) in sums
     ]
+    rows = [r for r in rows if (r.doc, r.span["section_idx"]) in sums]
     if len(rows) < 2:
         return [], False
     x, kept = nd.unit_rows(np.stack([sums[(r.doc, r.span["section_idx"])] for r in rows]))
     rows = [rows[i] for i in kept]
-    doc = np.array([r.doc for r in rows], np.int64)
+    # The two documents of one address are never a pair.
+    doc = np.array([r.address for r in rows], np.int64)
     queries = (
         np.array([i for i, r in enumerate(rows) if r.span["source_uri"] == source_uri], np.int64)
         if source_uri
@@ -200,7 +207,7 @@ async def _verified(
         model=model,
         dim=dim,
         sections=[_section(rows[i].span) for i in need],
-        versions=dict(versions[rows[i].doc] for i in need),
+        versions={(ns, uri): v for ns, uri, v in (versions[rows[i].doc] for i in need)},
         copy=copy,
     )
     o, v = nd.decode_section_vectors(data, dim)
@@ -251,8 +258,8 @@ def _add_page(
         nd.add_projections(sums, projected)
 
 
-def _section(span: SectionSpan) -> tuple[str, int, str]:
-    return span["source_uri"], span["section_idx"], span["path_raw"]
+def _section(span: SectionSpan) -> tuple[str, str, int, str]:
+    return span["namespace"], span["source_uri"], span["section_idx"], span["path_raw"]
 
 
 def _path(span: SectionSpan) -> tuple[str, ...]:
