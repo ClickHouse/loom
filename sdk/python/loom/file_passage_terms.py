@@ -513,6 +513,8 @@ def _returned(
         first = start_line // passages.SECTION_LINES
     elif "." not in name:
         return
+    if name.startswith(("self.", "this.")):
+        name = name.partition(".")[2]
     parts = _value_words(name)
     if len(parts) >= 2:
         key = digest(" ".join(parts))

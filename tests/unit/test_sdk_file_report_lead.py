@@ -190,6 +190,26 @@ def test_the_return_can_use_a_member_or_a_local_value(result: str) -> None:
     assert index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD) == (reports._OWNER,)
 
 
+@pytest.mark.parametrize(
+    "expression, matched",
+    [
+        ("self.invoice_balance", True),
+        ("self.invoice.balance", True),
+        ("self.invoice_balance_type", False),
+        ("other.invoice_balance", False),
+    ],
+)
+def test_only_a_leading_receiver_can_be_implicit_in_a_return(
+    expression: str, matched: bool
+) -> None:
+    body = reports._LOCAL[reports._OWNER].replace("settle(", "settle(self, ")
+    body = body.replace("return balance", f"return {expression}")
+    text = "class Ledger:\n" + "".join("    " + line for line in body.splitlines(True))
+    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+    expected = (reports._OWNER,) if matched else ()
+    assert index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD) == expected
+
+
 _FILES = {
     _PATH: (
         "def calculate_discounts(order):\n"
@@ -455,6 +475,22 @@ def test_stale_or_missing_evidence_declines(before: str, after: str) -> None:
     local = _catalog(files).with_sources(files, expected_commit=_REV)
     assert local
     assert not local._check_preview(_QUERY, "main", "code-parcel", _reply())
+
+
+@pytest.mark.parametrize("verb", ["delete", "update", "correct"])
+@pytest.mark.parametrize(
+    "statement", ["print(item.surcharge)", "amount = item.surcharge", "amount += other.surcharge"]
+)
+def test_a_comment_and_two_reads_cannot_establish_an_action(verb: str, statement: str) -> None:
+    text = (
+        _FILES[_PATH]
+        .replace("# Correct", "# " + verb.title())
+        .replace("amount += item.surcharge", statement)
+    )
+    files = _FILES | {_PATH: text}
+    local = _catalog(files).with_sources(files, expected_commit=_REV)
+    query = _QUERY.replace("corrected?", verb.removesuffix("e") + "ed?")
+    assert local and not local._check_preview(query, "main", "code-parcel", _reply())
 
 
 @pytest.mark.parametrize(

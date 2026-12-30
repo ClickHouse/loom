@@ -146,6 +146,23 @@ def _write(
     return write if write.owner and write.attribute else None
 
 
+class _Adjustment(NamedTuple):
+    fields: frozenset[bytes]
+    start: int
+    end: int
+
+
+def _adjustment(node: ast.If, digest: _Digest) -> _Adjustment | None:
+    # Keep the condition and arithmetic operand together on the same object.
+    match node.test, node.body:
+        case ast.Attribute(ast.Name(owner), guard), [
+            ast.AugAssign(_, ast.Add() | ast.Sub(), ast.Attribute(ast.Name(source), field)) as step
+        ] if owner == source:
+            fields = terms.terms(guard, digest) | terms.terms(field, digest)
+            return _Adjustment(frozenset(fields), node.lineno, step.lineno)
+    return None
+
+
 class Body(NamedTuple):
     first: int
     last: int
@@ -154,6 +171,7 @@ class Body(NamedTuple):
     controls: frozenset[int]
     calls: tuple[tuple[frozenset[bytes], int], ...]
     guards: tuple[tuple[frozenset[bytes], int, int], ...]
+    adjustments: tuple[_Adjustment, ...]
     writes: tuple[_Write, ...]
     opening: tuple[bytes, ...]
 
@@ -187,6 +205,7 @@ def body(
         return None
     calls: list[tuple[frozenset[bytes], int]] = []
     guards: list[tuple[frozenset[bytes], int, int]] = []
+    adjustments = []
     writes: list[_Write] = []
     controls = set()
     checked_scope = False
@@ -215,6 +234,8 @@ def body(
             ):
                 controls.add(node.lineno)
             if isinstance(node, ast.If) and isinstance(node.test, (ast.Name, ast.Attribute)):
+                if change := _adjustment(node, digest):
+                    adjustments.append(change)
                 condition = node.test.id if isinstance(node.test, ast.Name) else node.test.attr
                 if last := node.body[-1].end_lineno:
                     guards.append((frozenset(terms.terms(condition, digest)), node.lineno, last))
@@ -245,6 +266,7 @@ def body(
         frozenset(controls),
         tuple(calls),
         tuple(guards),
+        tuple(adjustments),
         tuple(writes),
         opening,
     )
@@ -333,8 +355,20 @@ def _explains(
             and target & words <= code
             and any(operation & call and line in window.lines for call, line in facts.calls)
         )
-    # Two nouns alone do not distinguish different actions on the same object.
-    return words <= window.evidence and len(code) >= 2
+    if change := re.search(r"\s(?:adjusted|corrected|recalculated)$", part, re.I):
+        fields = terms.terms(part[: change.start()], digest)
+        return (
+            words <= window.evidence
+            and len(fields) >= 2
+            and any(
+                fields == entry.fields and entry.start in window.lines and entry.end in window.lines
+                for entry in facts.adjustments
+            )
+        )
+    # Noun reads and a comment alone cannot establish an operation.
+    return words <= window.code and any(
+        words <= call and line in window.lines for call, line in facts.calls
+    )
 
 
 def supports(lead: Lead, doc: terms.Document, facts: Body, digest: _Digest) -> bool:
