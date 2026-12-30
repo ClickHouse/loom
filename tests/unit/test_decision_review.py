@@ -1052,16 +1052,28 @@ async def test_a_ready_fleet_is_cached_and_a_fleet_behind_never(
 
 
 async def shadow_decision(
-    monkeypatch: pytest.MonkeyPatch, path: Path, *records: tuple[int, str, str, datetime]
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    *records: tuple[int, str, str, datetime],
+    attested_by: str = "",
 ) -> tuple[MemoryRow, KeptCH]:
     """A decision stored in its namespace's derived shadow at version 200 under the set 7,
     which the caller reads, whose key held version 100 of the same text under the set 8,
     which the caller does not, with `records` of its content (the version each was made
     on, 0 for one a build before migration 533 stored, its actor, action and time), read
-    and stored by the store's own statements on clickhouse-local. The head, and the
-    store."""
+    and stored by the store's own statements on clickhouse-local. With `attested_by`, the
+    head's attestation columns name that actor at its content and `T0`, as the projection
+    of an older build, or a share or relabel of a kept version, writes them. The head, and
+    the store."""
     shadow = shadow_of("ns")
-    head = _decision(namespace=shadow, version=200, label_set_id=7, input_namespaces=["r1#0"])
+    attested = (
+        {"verified_by": attested_by, "verified_sha256": SHA, "verified_at": T0}
+        if attested_by
+        else {}
+    )
+    head = _decision(
+        namespace=shadow, version=200, label_set_id=7, input_namespaces=["r1#0"], **attested
+    )
     kept = KeptCH(path, ddl("memory_versions"), ddl("decision_reviews"))
     ident = {"namespace": shadow, "agent": head.agent, "memory_key": head.memory_key}
     stored = {**ident, "org": "o", "user_id": "-", "session_id": "-", "memory_id": MID}
@@ -1143,12 +1155,16 @@ async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
     world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str, earlier: int
 ) -> None:
     """Ben confirmed the content of a shadow-stored decision (`shadow_decision`) on a version
-    the caller does not read, or through a build that stored no version: no answer folds
-    that confirm, so memory.verify and stewardship.review of the decision by Ben record a
-    new one, made on the version they act on. Fails when the repeat is decided on every
-    record of the id, which finds the earlier confirm and records nothing."""
+    the caller does not read, or through a build that stored no version, and the head's
+    attestation columns still name him: no answer folds that confirm, only the columns, so
+    memory.verify and stewardship.review of the decision by Ben record a new one, made on
+    the version they act on. Fails when the repeat is decided on every record of the id,
+    which finds the earlier confirm, or on the upgrade record the answer adopts for the
+    columns, which is stored nowhere, and records nothing."""
     ben = "human:ben@x"
-    head, kept = await shadow_decision(monkeypatch, tmp_path, (earlier, ben, "confirm", T0))
+    head, kept = await shadow_decision(
+        monkeypatch, tmp_path, (earlier, ben, "confirm", T0), attested_by=ben
+    )
     world.heads[MID] = head
     if op == "verify":
         plan = await dr.on_verify(head, actor=ben, revoke=False, sha=SHA)

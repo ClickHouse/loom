@@ -786,7 +786,9 @@ revision they share from it, which keeps its text. A share or a relabel writes t
 attestation columns, though, and every reader of the revision folds those columns as a confirmation that names the kept
 version's confirmer. On such a decision a review record that names no version folds for no reader. The `confirmation`
 `decision.review` answers is folded the same way, and a person whose earlier confirm folds for no reader has their next
-one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. A mark that
+one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds
+where the attestation columns still name them too: the confirmation readers fold from those columns is stored as no
+record, so it is no repeat, and their withdraw takes back the record behind it. A mark that
 folds for no reader still leaves the decision `rejected`, since the mark wrote its status: the decision reads `rejected`
 with no `marked_wrong`, its marker's withdraw finds no mark of theirs, and only a namespace admin can reopen it.
 When a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline`
@@ -1506,19 +1508,29 @@ An experiment's `tests` names each hypothesis once with its outcome: `supports` 
 `refutes` write that link, and `inconclusive` writes a `tests` link, which assesses
 nothing. Each tested key the caller cannot read, or with no live row, is listed in
 `tests_missing` with no link; the record keeps the whole list as sent. A changed outcome
-removes the experiment's other evidence link to that hypothesis in the same insert, every
-author's row of it, and a hypothesis the call leaves out keeps its links. An outcome
-recorded again with the same result writes nothing; a `done` experiment recorded again
-with a new `result` or `evidence_refs` ran again, so each outcome it names is a new
-assessment, dated now. Each link the record writes names in its `evidence`, beside
-`experiment.record`, the record's `assessment_id` after `assessed:`. The server sets that
-opaque id and keeps it while the writer's `result` and `evidence_refs` stay the same, so
-a link holds no text of the result. While they stay the same, whether an outcome is new
-is read from the record holding the id its link names, whichever writer or key wrote it:
-another writer's record of the same result, or one at the key `memory.move` gave the
-experiment, writes nothing, and the same call sent again after its links failed to land
-still writes them. A link whose record was erased or lies outside the caller's read scope
-is written again, so the answer tells nothing of a record the caller cannot read.
+removes the caller's own row of the experiment's other evidence link to that hypothesis,
+in the same insert as its new link. Each author holds its own row of a link, as each
+writer holds its own record: another author's row of the old outcome stays, and the
+hypothesis reads the latest assessment. The author is the calling token's subject, so the
+writers under one subject (an agent's sessions, the users one service token writes for,
+every writer with auth off) share one row of a link. A hypothesis the call leaves out
+keeps its links. An outcome recorded again with the same result writes nothing, unless
+the caller also holds a row of another evidence link to that hypothesis, such as one it
+linked with `memory.link`: that row is removed and counted in `edges_written`. A `done`
+experiment recorded again with a new `result` or `evidence_refs` ran again, so each
+outcome it names is a new assessment, dated now. Each link the record writes names in its
+`evidence`, beside `experiment.record`, the record's `assessment_id` after `assessed:`.
+The server sets that opaque id and keeps it while the writer's `result` and
+`evidence_refs` stay the same, so a link holds no text of the result. While they stay the
+same, whether an outcome is new is read from the record holding the id that the caller's
+own row of the link names, or the link's newest row when the caller holds none, whichever
+writer or key wrote that record: another writer's record of the same result, or one at
+the key `memory.move` gave the experiment, is no new assessment, and the same call sent
+again after its links failed to land still writes them. When only other authors' rows
+hold such a link, the record writes the caller's own row of it, dated as the link was
+declared, so the caller's outcome stays when those authors remove theirs. A link whose
+record was erased or lies outside the caller's read scope is written again, so the answer
+tells nothing of a record the caller cannot read.
 `memory.record.write` under the `experiment` schema refuses `assessment_id`. A `planned`
 experiment takes only `inconclusive`, and is refused over a live `supports`, `validates`
 or `refutes` link of its own (422 `planned_has_outcome`): remove that link first with

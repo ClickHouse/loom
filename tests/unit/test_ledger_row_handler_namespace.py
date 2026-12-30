@@ -1598,7 +1598,7 @@ def _callers_of(finder: tuple[str, str]) -> set[tuple[str, str]]:
 def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
-    by the four checks that note the namespace they admitted the caller on, once each.
+    by the five checks that note the namespace they admitted the caller on, once each.
     `files_row` is passed by the checks of the seventeen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. The transport passes it once,

@@ -879,22 +879,26 @@ record that applied at that world time: among the records that had started by th
 written last decides the key. It is served while it holds: its status is `active` or
 `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
 `valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
-serves nothing, and no older record of the key comes back. A record written with no key is
-its own logical key. Filters and predicates select as they do with no time field.
+serves nothing, and no older record of the key comes back. A requirement, hypothesis or
+experiment record is its writer's own, and the query with no time field returns each
+writer's record of a key, so with `as_of` the record that applied is chosen in each
+writer's records of the key, one for each writer: a record the caller may not read, or
+one that serves nothing, leaves out that writer's record alone. A record written with no
+key is its own logical key. Filters and predicates select as they do with no time field.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
 `valid_basis` (`stated` or `first_write`). The coverage block names the memory kind at
 `exact`, lists `before_retained_history` for a record time before the namespace's first
-record version and `pending` inside the settle window, and under `as_of` counts the rows
-that state no date under `date_not_stated`. An answer that holds a record is never before
-the retained history, so by default the read asks where the record history starts only
-for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every read asks and reports
-it as `retained_from` ([coverage](#coverage)). A record an erasure removed is not
-returned at any time: the erasure deletes its version history, a read that runs during
-the erasure drops the records it may reach, and a record whose current row is gone or
-was tombstoned in place is dropped. A redaction of a decision deletes its record, and no
-other record stands in for it.
+record version the caller may read and `pending` inside the settle window, and under
+`as_of` counts the rows that state no date under `date_not_stated`. An answer that holds a
+record is never before the retained history, so by default the read asks where the record
+history starts only for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every
+read asks and reports it as `retained_from` ([coverage](#coverage)). A record an erasure
+removed is not returned at any time: the erasure deletes its version history, a read that
+runs during the erasure drops the records it may reach, and a record whose current row is
+gone or was tombstoned in place is dropped. A redaction of a decision deletes its record,
+and no other record stands in for it.
 
 `memory.definitions.list` takes `known_as_of`. It lists the definitions the namespace
 shared at that record time, from the history of shared copies, and grades each against

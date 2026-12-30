@@ -133,6 +133,17 @@ bundle and restarts the export from the first read. User, speaker,
 reserved and unknown scopes keep the
 org-wide check.
 
+For a ClickHouse import the plan includes the completed erasure ids of
+every destination org that receives a namespace. Accounts and grants can
+reach beyond the destination namespace. An unfinished request stops the
+plan. A new request changes the digest even if it completes before apply,
+while its receipt is visible. Session requests count for six days. Other
+receipts expire after 90 days. The importer checks the ledger before
+writing, after waiting for retention clauses and before recording
+completion. A refusal leaves any rows already written for review. A
+queued import still clears its saved map and warns the operator about
+rows written after an erasure counted them.
+
 The task row and the Keeper lease must agree on the inbox, id, fence and
 idle state for a task to enter the backlog. Every other eligible task
 requires owner review even when the destination trusts the poster. The
@@ -541,7 +552,10 @@ instead of replacing:
   can also translate a pending alias, password contact or unverified
   discussion address whose source identifier already appears in the
   directory, address history, a suppression or a completed email receipt.
-  That match leaves ownership and verification unchanged. The pass
+  A discussion participant's own email can also reproduce its stored
+  person key. This match translates only that key, even when other turns
+  refer to it. It supplies no directory, title or suppression mapping.
+  Neither match changes ownership or verification. The pass
   recomputes email, title and form
   hashes under the destination org and translates the person keys of
   participants, entity pairs and decision sources under the destination
@@ -556,10 +570,15 @@ instead of replacing:
   document work list retains its original kinds for hold releases. Work
   on runs outside the scope stops the rename. An unmatched
   identifier stops the pass before it claims the name. Staging checks each
-  mapping again. Person tags, personal collection names and pending
-  erasures still require the original name. The
+  mapping again. Person tags and personal collection names still require
+  the original name. The
   [operator guide](../operations/consolidation.md#keep-both-histories-when-org-names-match)
   describes the checks.
+- **Source erasures.** Every ClickHouse-only absorb checks the original
+  org names for unfinished erasures before copying. It records the completed
+  request ids in memory and checks again before releasing accounts and
+  at the end of each copy, including a live pass. Even a request that
+  finishes between checks stops that pass.
 - **Passes and the cutover.** Each attached partition is recorded in `move_partitions`
   under the absorb's id with the source's part set and a digest of the run's orgs. The id
   is `*` for a run that brings every org the source holds, whether it names them or not,

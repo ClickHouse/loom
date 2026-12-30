@@ -3271,6 +3271,14 @@ The row shows no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision. Writers can approve another person's draft.
 An administrator can publish it, send it back or approve it so the author can publish.
+A row under Changes agents ask for is a memory an agent asks to change: it shows the
+memory's key, the agent, "Waiting for a person" and the newest change asked for. A row under
+Kinds and links Loom suggested is a suggestion: it shows the key of the memory it is listed
+under, "Waiting for review" and what is suggested, a kind with its status or a link in the
+relation's words. Both open the Review queue's Suggestions tab. The count of Kinds and links
+Loom suggested holds every pending suggestion, so where the card read the kind whole and
+lists fewer, a line under the rows says "The count includes suggestions that name memories
+you cannot read or that changed since.", in the tab's words for what it does not show.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied
@@ -4211,10 +4219,10 @@ The To decide tabs, in order:
   changed; review the new count before confirming." A run with more rows than one call
   takes (`declassify_rows_max`) is declassified in parts: the dialog takes a written-from
   and written-before time and dry-runs the run's rows written in that range.
-- **Other**: what waits in the worklist kinds that have no tab of their own, a section
-  per kind, headed as on the Worklist card (Contradicted by the user, Misleading
-  memories, Evidence changed, Possibly stale sections, Possibly stale terms, Stale
-  verifications, Reviews, Draft suite cases, Channels waiting for their notice and
+- **Other**: what waits in the kinds the Review queue counts that have no tab of their
+  own, a section per kind, headed as on the Worklist card (Contradicted by the user,
+  Misleading memories, Evidence changed, Possibly stale sections, Possibly stale terms,
+  Stale verifications, Reviews, Draft suite cases, Channels waiting for their notice and
   Questions). A section says why its rows wait, and each row opens where it is settled: a
   misleading memory opens [Clean up](#clean-up) at its row. A question is named by its
   text, as on the Worklist card, and a question whose text could not be read by its

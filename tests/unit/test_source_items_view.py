@@ -309,6 +309,78 @@ async def test_each_source_of_private_channels_is_asked_for_its_own_admin(world)
     assert set(mirrored.visibility.values()) == {"hidden"} and mirrored.shows_follow_names is False
 
 
+async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_shown(
+    world,
+) -> None:
+    """An update shows the admin who sent it a channel waiting for its notice by name,
+    the follow item and the offers of a propose item. On a request narrowed to an
+    audience its view is the one a list answers a reader who is no admin: the waiting
+    channel, the follow item and each offer are left out, and `audience_channels` keeps
+    the channels that view shows. An audience that names the person read as narrows
+    nothing: the admin's view, and every channel."""
+    items = [
+        {"type": "channel", "id": SECRET, "read_from": CONFIRMED_AT},
+        {"type": "follow", "include": ["seeded-*"]},
+    ]
+    attested = dataclasses.replace(ATTESTED, items=items)
+    waiting = KnowledgeSourceChannel(id=WAITING, name="seeded-waiting", follow=PENDING)
+    channels = [*CHANNELS, waiting]
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+    alone = await source_items_view.update_view(attested, channels)
+    assert (alone.visibility[WAITING], alone.shows_follow_names) == ("name_only", True)
+    assert source_items_view.apply_items(items, alone) == items
+    with reach.bound(audience):
+        narrowed = await source_items_view.update_view(attested, channels)
+        assert narrowed == await _view(attested, channels=channels)
+        assert source_items_view.audience_channels(channels, narrowed) == CHANNELS
+    assert (narrowed.visibility[WAITING], narrowed.shows_follow_names) == ("hidden", False)
+    assert source_items_view.apply_items(items, narrowed) == [items[0]]
+    shown = source_items_view.apply_channels(channels, narrowed)
+    assert [c.id for c in shown] == [SECRET, QUIET]
+
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+        assert await source_items_view.update_view(attested, channels) == alone
+        assert source_items_view.audience_channels(channels, narrowed) == channels
+
+    proposing = KnowledgeSource(
+        ORG, NS, "chat", "slack", SID, items=[{"type": "propose", "include": ["seeded-*"]}]
+    )
+    offer = KnowledgeSourceChannel(
+        id=WAITING, name="seeded-waiting", follow="proposed", origin="propose"
+    )
+    alone = await source_items_view.update_view(proposing, [*CHANNELS, offer])
+    assert (alone.proposals, alone.visibility[WAITING]) == (True, "name_only")
+    with reach.bound(audience):
+        narrowed = await source_items_view.update_view(proposing, [*CHANNELS, offer])
+    assert (narrowed.proposals, narrowed.visibility[WAITING]) == (False, "hidden")
+
+
+async def test_an_update_of_a_mirrored_source_narrowed_to_an_audience_marks_its_request(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update of a mirrored source of private channels marks its request where an
+    admin may read a listing, as a list marks its own: for the caller alone, who is
+    shown each channel by name, and on a request narrowed to an audience, which is
+    shown no channel and no follow name."""
+    world["plan"] = _Plan(lists=[])
+    marks: list[str] = []
+    monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: True)
+    monkeypatch.setattr(source_items_view, "mark_mirrored", lambda: not marks.append("marked"))
+
+    alone = await source_items_view.update_view(MEMBERS, CHANNELS)
+    assert marks == ["marked"]
+    assert alone.visibility == {SECRET: "name_only", QUIET: "name_only"}
+    assert alone.shows_follow_names is True
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+    with reach.bound(audience):
+        narrowed = await source_items_view.update_view(MEMBERS, CHANNELS)
+    assert marks == ["marked", "marked"]
+    assert narrowed.visibility == {SECRET: "hidden", QUIET: "hidden"}
+    assert narrowed.shows_follow_names is False
+
+
 async def test_a_mirrored_count_read_keeps_the_answer_s_query_tag(world) -> None:
     """Fails when the statements an answer runs after judging a member's access lists
     are tagged as the mirror check's rather than the answer's own op."""

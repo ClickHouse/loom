@@ -774,14 +774,12 @@ def _by_namespace(keys: Iterable[MemoryKey]) -> dict[str, list[str]]:
 
 
 async def _active_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, str]:
-    """key -> the id of its writer's active decision record, one read per namespace the
-    keys are stored under, each under the label scope of that name's target, as
-    `_records_round` reads them."""
+    """key -> the id of its writer's active decision record, one read per namespace."""
     if not keys:
         return {}
     by_ns = _by_namespace(keys)
     found = await asyncio.gather(
-        *(active_decision_records(org, target_of(ns), names) for ns, names in by_ns.items())
+        *(active_decision_records(org, ns, names) for ns, names in by_ns.items())
     )
     return {
         (ns, *rec.identity, rec.memory_key): rec.record_id

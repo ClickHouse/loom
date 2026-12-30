@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import itertools
+import logging
 import shlex
 from collections.abc import Iterator, Sequence
 from datetime import timedelta
@@ -31,7 +32,7 @@ from server.auth.namespace_labels import (
 from server.cli import evaluate
 from server.cli import okf as cli_okf
 from server.cli.access import _add_mint_token_parser
-from server.core import label_scope, per_item_scope, request_work
+from server.core import ch, label_scope, per_item_scope, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     DerivationPendingError,
@@ -1102,7 +1103,7 @@ async def test_a_cited_memory_whose_label_the_writer_lacks_adds_what_a_missing_o
 
     async def label() -> tuple[Any, tuple[int, int, int]]:
         bag = request_work.RequestWork()
-        with request_work.bind(bag):
+        with request_work.http_owner({}), request_work.bind(bag):
             got = await _label(refs=("memory:r1/k",))
         return got, (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
 
@@ -1114,6 +1115,35 @@ async def test_a_cited_memory_whose_label_the_writer_lacks_adds_what_a_missing_o
     hidden = await label()
     assert hidden == missing and hidden[0].entries == () and missing[1] == (0, 0, 0)
     assert (world.item_reads, world.set_reads, world.state_reads) == reads
+
+
+async def test_a_cited_heads_read_logs_once_it_ends_and_names_the_op(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the read of the cited memories' heads in the shadow, uncounted in the
+    request (`labels._cited_rows`), drops a record it logs or sends an empty `log_comment`:
+    the request counts neither its statement nor its bytes, but an operator still finds its
+    records once it ends and its statements in `system.query_log` under the op."""
+    sent: list[str] = []
+
+    async def heads(org: str, at: str, keys: list[str], **_: Any) -> Any:
+        sent.append(ch.query_settings().get("log_comment", ""))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100})
+        logging.getLogger("server.core.ch").warning("the cited heads read ran short")
+        return []
+
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", heads)
+    bag = request_work.RequestWork()
+    with (
+        caplog.at_level(logging.WARNING, logger="server.core.ch"),
+        request_work.http_owner({}),
+        request_work.bind(bag),
+        ch.query_tag("memory.set req-1"),
+    ):
+        assert await labels._cited_rows("acme", "r1", ["k"]) == []
+    assert sent == ["memory.set"]
+    assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (0, 0, 0)
+    assert [r.getMessage() for r in caplog.records] == ["the cited heads read ran short"]
 
 
 async def test_an_unverifiable_item_reach_is_derivation_pending(

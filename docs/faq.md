@@ -159,6 +159,10 @@ the change ([the instruction block](features/integrations/claude-code.md#the-ins
 Other clients paste the block from
 [agent instructions](features/integrations/agent-instructions.md).
 
+### Why does my CLAUDE.md or AGENTS.md keep growing?
+
+A rules file picks up lines that repeat another instruction file, and lines that still name a path that moved. [Check a public repository](https://loom.clickhouse.com/agents-md-check) for those paths, a CLAUDE.md past 200 lines, and repeated lines. ClickHouse Loom checks the same paths on an indexed repository and flags a lesson when the code it names changes ([memory linked to code](use-cases/memory-linked-to-code.md)).
+
 ### How do I detect stale memories in my coding agent after the code changes?
 
 Index the repository. Save the lesson with its `repo:<id>` tag, or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a lesson on a code read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `use_guidance.next_step` is `recheck_source`, and `changed_since` names the commit when one is known. Call `namespace.validate` and read the `code_links_stale` findings. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. None of them rewrites the memory. An uncommitted edit is not in the index. [Memory linked to code](use-cases/memory-linked-to-code.md#what-a-refactor-does-to-a-lesson).
