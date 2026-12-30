@@ -1844,6 +1844,7 @@ def _park_with_head_reads(
         return "page/abc"
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(search_pages, "store_page", store_page)
     search_env.hits = [
         replace(_svc_hit(k, sim=s), identity=("a", "-", "-"), version=42)
