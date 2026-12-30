@@ -4560,8 +4560,8 @@ memory intake into the shadow waits for it ([memory consent](memory-consent.md))
 into its target does, so no labelled `loom.memory` write (the refusal policy's intake)
 lands in the shadow after the steps swept it: `scopes.may_cover_intake` judges a shadow row
 by its target. Knowledge document writes, conversation turns and working-memory blocks
-take no intake hold (a Postgres block write refuses only while an erasure page holds its
-names, `refusals.lock_postgres`). The erasure's first step,
+take no intake hold (a Postgres block write refuses only while an erasure page locks its
+names or its user, `refusals.lock_postgres`). The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
 the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
 same row and a replayed older erasure never takes a newer one back. A label entry of an
