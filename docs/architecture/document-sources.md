@@ -6202,7 +6202,7 @@ are purged the same way; a day whose messages all moved is retired through `sync
 and queued in `slack_purge_whole`, purged whole an hour later (`removed_doc_ids` the
 retired head, `vectors="window"`). Each queue holds at most 500 entries and a turn purges
 at most 100 of each, oldest first; of the moved days, the 100 oldest that neither the
-turn's held set nor a legal hold at its read beside the call covers
+legal holds the turn read at its start nor one at its read beside the call covers
 ([older versions and originals](legal-holds.md#older-versions-and-originals)).
 
 Slack can stop returning a channel's older history, under the workspace's plan or

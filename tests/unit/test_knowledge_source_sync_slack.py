@@ -2922,7 +2922,7 @@ def test_the_whole_purge_sends_the_oldest_moved_days_no_hold_covers_at_its_read(
     held = HeldSet({"plans": (1,)}, {})
     kept = _moved_days(docs, "kept", 100, 300, "eng-slack", "plans")
     free = _moved_days(docs, "free", 5, 120, "eng-slack")
-    t = _purging(held=held, whole={**free, **kept})
+    t = _purging(held=held, whole={u: list(e) for u, e in {**free, **kept}.items()})
     t.ns = "b"
     asked = _holds_now(monkeypatch, held)
     asyncio.run(source_sync_slack._purge_queued(t))
@@ -2951,7 +2951,7 @@ def test_a_full_queue_of_moved_days_costs_one_read_and_one_call_of_a_hundred(
     # In queued order a kept day and a free day alternate, 0.6 s and 0.4 s apart.
     free = _moved_days(docs, "free", 150, 479.99, "eng-slack")
     held = HeldSet({"plans": (1,)}, {u: (2,) for u in own})
-    t = _purging(held=held, whole={**free, **kept, **own})
+    t = _purging(held=held, whole={u: list(e) for u, e in {**free, **kept, **own}.items()})
     t.ns = "b"
     asked = _holds_now(monkeypatch, held)
     asyncio.run(source_sync_slack._purge_queued(t))
@@ -2971,7 +2971,7 @@ def test_holds_unread_beside_the_whole_purge_keep_every_queued_day(
     queued day and the entry of older versions; once they are read, each call sends what
     no hold covers, the whole purge its hundred oldest days."""
     days = _moved_days(docs, "day", 150, 300, "eng-slack")
-    t = _purging(below={"u1": [2, _ago(90)]}, whole=dict(days))
+    t = _purging(below={"u1": [2, _ago(90)]}, whole={u: list(e) for u, e in days.items()})
     t.ns = "b"
     asked = _holds_now(monkeypatch, HoldsUnreadable("the holds did not answer"))
     asyncio.run(source_sync_slack._purge_queued(t))
@@ -2991,7 +2991,7 @@ def test_a_queue_of_moved_days_younger_than_an_hour_reads_no_holds(
     hour on it makes one read, in the source's org and the namespace the turn stores in,
     and one call of its days."""
     days = _moved_days(docs, "day", 3, 10, "eng-slack")
-    t = _purging(whole=dict(days))
+    t = _purging(whole={u: list(e) for u, e in days.items()})
     t.ns = "b"
     asked = _holds_now(monkeypatch, held_set_of([]))
     asyncio.run(source_sync_slack._purge_queued(t))
