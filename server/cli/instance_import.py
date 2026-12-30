@@ -1755,7 +1755,7 @@ async def _write_history(
             d.target_org, d.target, rows[0].get("entities") or [], ch=run.ch
         )
         run.count(d, "memories", 1)
-        run.count(d, "memory_revisions", len(revisions))
+        run.count(d, "revisions", len(revisions))
 
 
 async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
@@ -2198,7 +2198,7 @@ def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> lis
     content = carried(bundle)
     if bundle.manifest.get("version") == HISTORY_VERSION:
         n = sum(
-            counts.get("memory_revisions", 0)
+            counts.get("revisions", 0)
             for names in bundle.manifest["counts"].values()
             for counts in names.values()
         )

@@ -47,7 +47,7 @@ class PassResult:
 
 
 async def first_pass_due() -> bool:
-    """Skip the stagger only when this process can seal the journal's first key."""
+    """Skip the boot wait only when this process can seal the journal's first key."""
     return secrets_at_rest.sealing_state() == "ready" and not await audit_keys.ready()
 
 

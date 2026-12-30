@@ -1317,7 +1317,8 @@ async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> No
     text = "".join(answer.text)
     if answer.clarification is None:
         answer.citations, answer.unknown_names = checked.citations, checked.unknown_names
-        await citation_rows.fill(ticket.org, ticket.members, answer.citations)
+        with _reach_again(ticket):
+            await citation_rows.fill(ticket.org, ticket.members, answer.citations)
         answer.support = evidence.support(
             text, checked.receipts, answer.citations, unknown_names=answer.unknown_names
         )
@@ -1334,6 +1335,16 @@ async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> No
             answer.charts, answer.charts_dropped = list(charting.charts), charting.dropped()
             for dropped in answer.charts_dropped:
                 metrics.record_assistant_chart_dropped(dropped.reason)
+
+
+def _reach_again(ticket: Ticket) -> contextlib.AbstractContextManager[None]:
+    """The answer's reach around a read the answer makes once its text ended, bound again
+    where it streams after the block its route bound the reach in: what the read masks is
+    then decided for every party of the request (`field_access.held`), as inside an op's
+    gate. Nothing changes inside a bound request."""
+    if ticket.answer_reach is None or reach.current() is not None:
+        return contextlib.nullcontext()
+    return reach.rebound(ticket.answer_reach)
 
 
 def _decision_history(answer: Answer) -> list[DecisionHistory]:

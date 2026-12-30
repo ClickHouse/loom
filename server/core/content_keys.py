@@ -175,7 +175,12 @@ class RetiredKeyTable:
 RETIRED_KEY_TABLES: tuple[RetiredKeyTable, ...] = (
     RetiredKeyTable("loom.content_source_keys", ("namespace", "source_id", "key_no")),
     RetiredKeyTable("loom.content_speaker_keys", ()),
+    RetiredKeyTable("loom.content_hold_keys", ("namespace", "hold_no")),
 )
+
+# Tables of keys wrapped under a legal hold's key (`loom.content_hold_keys`), not the org's
+# wrap: a retirement re-wraps the hold's key and leaves their rows as they are.
+HOLD_WRAPPED_TABLES: tuple[str, ...] = ("loom.content_hold_source_keys",)
 
 # The org's speaker key, wrapped under its newest wrap.
 _INSERT_SPEAKER_KEY = f"""

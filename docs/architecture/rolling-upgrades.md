@@ -175,6 +175,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    counts `as_of`, and a build that reads links at depth 1 alone refuses with a 422 a
    cursor past hop 1 and a `cap` cut's `next` that keeps `links`. Each refusal names what
    to send instead, and the read started again is served by either build.
+   N seals at once the cursors of `audit.list` and `memory.auto_retirements` and the
+   `cursor` and `last_cursor` of an `erasure.export` continuation (`cursors.seal_bound`),
+   since the position one carries can be a row its caller is not served, and N-1's are
+   readable: a cursor written in N-1's form would tell that row's time and request id. Each
+   build refuses the other's with a 422 (N's is `CURSOR_INVALID` for a listing), and the
+   client starts the listing or the export again
+   ([reading the trail](../features/observability/audit.md#reading-the-trail)).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. N also cuts its dependents drain leg as `org/namespace:drain`: N-1's
@@ -24311,18 +24318,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      as stored, so a caller who does not read the source gets the digest from an N-1
      replica and none from an N one. For a `user_id` scope, N's export serves an audit row
      only when a part of its subject that the caller is answered as stored holds the user
-     id, and a page reads on past the rows it does not serve, in at most eight reads of
-     stored rows for one user id; N-1 serves every row whose stored subject holds the id,
-     with the names the caller does not read blank. A page of N can hold fewer rows than
+     id, and a page reads on past the rows it does not serve, within the scan bounds of
+     an audit page; N-1 serves every row whose stored subject holds the id, with the
+     names the caller does not read blank. A page of N can hold fewer rows than
      `section_limit`, or none, and still name its `next`, which a client or an SDK a
-     release behind follows as any other. The cursor is the same in both builds, a
-     position in the audit log's key. In a person's export a row that holds an earlier
-     user id of the person only in a name the caller is not answered, and a later one in
-     clear, is N-1's under the earlier id and N's under the later: a walk whose pages the
-     two builds share serves it twice when N-1 answers the earlier id's pages and N the
-     later one's, and leaves it out the other way round. It serves every other row at most
-     once. Both builds store the same audit rows, and a rollback leaves behind only the
-     ledger digests above
+     release behind follows as any other. In a person's export a row that holds an
+     earlier user id of the person only in a name the caller is not answered, and a later
+     one in clear, is N-1's under the earlier id and N's under the later. N seals the
+     cursor, and each build refuses the other's (rule 4), so a walk that moves to the
+     other build starts the export again: each walk is one build's, and serves every row
+     at most once. Both builds store the same audit rows, and a rollback leaves behind
+     only the ledger digests above
      ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)).
      `tests/unit/test_ledger_keyed_args.py`,
      `tests/unit/test_copy_rule_audit_projection.py` and
@@ -27683,6 +27689,71 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_live_query_budget.py`, `tests/unit/test_read_envelope.py` and
       `tests/unit/test_composite_run.py` check N's side; the mixed-version gate does not
       check this rule.
+
+1087. **The deep pass of `memory.ask` takes its row cap a row of each memory at a time**
+      (no migration; no wire field added or removed; no stored row changes shape). The
+      deep pass joins the evidence links of the memories it opens to their source turns,
+      the rows ordered by memory key, and of one memory its scoped turns first, then its
+      oldest. Of the rows probation does not hold, N keeps 400, taken one row of each
+      memory at a time, before the high-content check and the character bounds read them,
+      where N-1 keeps the first 400 in that order. N leaves the window turns of a memory
+      that has a scoped turn, which never open, out of that count; N-1 counts them. One
+      extraction call links a memory to every turn of its window when it finds no turn
+      that supports the memory, and a memory that later calls restate gains their links,
+      so one memory can hold 400 links or more. Where the memory whose key sorts first
+      holds that many, an ask whose deep pass runs on N-1 opens that memory's turns and
+      none of the memories sorted after it, and the same ask on N opens turns of those
+      memories too, inside the character bounds, so its answer and its `deep_chars` can
+      differ between the two builds while both serve. Where the memories an ask opens hold
+      400 such rows or fewer between them, both builds keep every row and open the same
+      turns. The read writes nothing, so a rollback needs no step, and no operator step is
+      needed. `tests/unit/test_memory_ask_deep_evidence.py` and
+      `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
+      mixed-version gate does not check this rule.
+
+1088. **`curator.status` says when it did not count the proposal decisions** (no
+      migration, no stored form; one wire field added, `proposals.decided_unavailable`):
+      when the decisions of the last 30 days carry more than 1,000 labels, N counts none
+      of them and answers `decided_unavailable: "too_large"` with `decided_7d`,
+      `accepted_7d`, `rejected_7d`, `accepted_30d` and `rejected_30d` at 0, and the rest
+      of the section as always. N-1 sends no such field. N's dashboard and
+      `loom curator status` read a missing field as counts that were computed, so they
+      show what an N-1 replica answers; N-1's dashboard and SDKs ignore the field, so a
+      tab on N-1's bundle shows the zeros an N replica answers past the bound as counts.
+      Nothing is stored, so a rollback leaves nothing behind.
+      `tests/unit/test_curator_status.py`, `tests/unit/test_cli_curator.py` and
+      `frontend/src/views/admin/Curator.test.tsx` check N's side; the mixed-version gate
+      does not check this rule.
+
+1089. **A `conflicts.list` row names the class its text is read by, and keeps `memory_id`
+      under `fields`** (no migration, no setting; one optional output field,
+      `source_class`, on `_ConflictRow` in `server/memory/api/models_conflicts.py`;
+      `list_conflicted` in `server/memory/store/conflicts.py`; `UNCLASSED_PEOPLE_UNDER` in
+      `server/memory/domain/prompt_fence.py`). N names `source_class` on a
+      `conflicts.list` row whose memory stores `imported` or `external`, `imported` for
+      one that stores no class or one it does not know, and on a decision's row served
+      with its record's people the stricter copied class of the row and that record, so an
+      MCP reply fences the row's `value`, `memory_type` and people as on any row that
+      names a copied class; N-1 names no class on the row and fences its people alone. N
+      keeps `memory_id` and that class on every row under `fields`, and fences a person
+      with no basis on a row under `rows` that holds `memory_id`, as on one that holds
+      `memory_key`, which a lean reply leaves out when it is empty; N-1 keeps `memory_key`
+      and `sensitivity` alone and tells the row by its key. N-1 refuses a `fields` list
+      that names `source_class` (422 `unknown_field`); a caller never needs to name it,
+      since N keeps it under every projection. Both builds read the same stored columns, N
+      the class with the rows its listing already locates, and nothing is stored: the
+      class is named and the fence applied when the reply is written. The field is
+      optional and left out for a row written in Loom. So during the upgrade the same call
+      names the class or not, and the same MCP reply holds those markers or not, by the
+      build that serves it, and a row that names no class is no sign that it was written
+      in Loom until every replica runs N. A `cut.next` of a `conflicts.list` reply names
+      the digest of its rows (`reply_set`), which holds every field of every row, so a
+      continuation of a page one build cut is served by the other with `set_changed: true`
+      where a row names a class or the call names `fields`, though no row changed. A
+      rollback needs no step. `tests/unit/test_conflicts_list.py`,
+      `tests/unit/test_high_rows_sql.py`, `tests/unit/test_untrusted_fence.py` and
+      `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
