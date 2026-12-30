@@ -218,6 +218,26 @@ describe("RepairsPanel", () => {
     expect(first[1]).toBe(new Date("2000-01-02T03:04").toISOString());
   });
 
+  it("a preview that changes nothing the caller reads still asks, and rolls back when confirmed", async () => {
+    // The memories the caller cannot read are not counted: the rollback still returns them.
+    vi.mocked(api.rollbackNamespace)
+      .mockResolvedValueOnce({ reinstate: 0, remove: 0, truncated: false })
+      .mockResolvedValueOnce({ reinstate: 0, remove: 0, truncated: false });
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() => expect(api.rollbackNamespace).toHaveBeenCalledTimes(2));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Every memory you can read already stands as it did then.",
+        confirmLabel: "Roll back",
+      }),
+    );
+    expect(vi.mocked(api.rollbackNamespace).mock.calls.map((c) => c[2])).toEqual([true, false]);
+    expect(toast).toHaveBeenCalledWith("Rolled back: 0 reinstated, 0 removed", "ok");
+    expect(screen.getByRole("button", { name: "Roll back" })).toBeEnabled();
+  });
+
   it("a rollback's confirm says how many memories rest on the rows it changes", async () => {
     // The preview samples 2 of the 4 rows it changes, so the count is a lower bound.
     vi.mocked(api.rollbackNamespace).mockResolvedValueOnce({
@@ -234,6 +254,23 @@ describe("RepairsPanel", () => {
       expect(confirmAction).toHaveBeenCalledWith(
         expect.objectContaining({
           message: expect.stringContaining("At least 12 memories rest on rows this rollback changes."),
+        }),
+      ),
+    );
+  });
+
+  it("a truncated preview's confirm says more change past the bound, not that it counts the first keys", async () => {
+    // The counts can take in memories past the bound, so they may exceed it.
+    vi.mocked(api.rollbackNamespace).mockResolvedValueOnce({ reinstate: 7000, remove: 1, truncated: true });
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            "7000 memories go back to their version then and 1 created since are deleted. More change past this run's bound: run it again for them.",
         }),
       ),
     );

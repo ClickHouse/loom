@@ -1045,6 +1045,43 @@ LEAN_CODE_OPS: frozenset[str] = frozenset(
 )
 
 
+def tour_evidence(out: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+    """Give a general orientation a stopping point only when the evidence is present."""
+    if out.get("source") != "orientation" or any(
+        args.get(k) for k in ("pr_number", "task", "page")
+    ):
+        return out
+    text = out.get("context")
+    if not isinstance(text, str) or not text.startswith("Indexed commit "):
+        return out
+    if out.get("degraded") or out.get("partial") or out.get("cut") or "context truncated" in text:
+        return out
+    _, _, tour = text.partition("\n## Runtime tour\n")
+    paths, _, more = tour.partition("\n### Entry points and nearby code\n")
+    nearby, _, tests = more.partition("\n## Test examples\n")
+    if " calls `" not in paths or "→" not in paths or not nearby or not tests.startswith("- `"):
+        return out
+    return {
+        "evidence": {
+            "revision": text.splitlines()[0],
+            "source": "Numbered excerpts are indexed source. Cite their locations directly.",
+            "paths": "Call sites and target spans come from static analysis. "
+            "Dynamic dispatch and branch execution can differ.",
+            "selection": "Ranked examples. Test links use imports or matching names. "
+            "They do not establish test coverage.",
+        },
+        "next": {
+            "action": "answer",
+            "scope": "repository orientation",
+            "reason": "This result already contains the entry points, paths into implementation, "
+            "source citations, related code and tests for a repository overview. "
+            "Select one of the main paths and explain it. Consult another source only for "
+            "a missing requirement or a different revision.",
+        },
+        **out,
+    }
+
+
 def lean_code(
     op_name: str,
     payload: Any,

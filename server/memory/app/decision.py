@@ -541,11 +541,14 @@ async def _write_decision(
     mirror, stores as a name alone an owner the write sets that the list of its item does
     not admit, or cannot be judged to (`decision_review_rights.owner_for_write`); one the
     write keeps from `prior`, the fields of the active record it replaces (None for a new
-    decision), stays as stored."""
+    decision), stays as stored. A value the payload keeps from `prior` that its field
+    refuses is left out before the row is written (`svc.restated`), so the write answers
+    no refusal for a field its caller did not send."""
     from server.memory.app.records import write_record
 
     if label is not None and label.stored_apart:
         raise ValueError("a decision cannot carry a label that names a namespace")
+    payload = svc.restated(payload, prior)
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
     if is_mirror_name(namespace):
@@ -844,8 +847,8 @@ async def copy_version(
     the copy's row a later version is written over, which makes the write conditional, or
     `absent` for the copy's first; `label` the label the copied decision's row stored;
     `carried_pin` the copied decision's pin (`provenance.carried_pin`), None when it holds
-    none."""
-    payload = {k: v for k, v in record.items() if k != "revision"}
+    none. A value of `record` its field refuses is left out of the copy (`svc.restated`)."""
+    payload = svc.restated({k: v for k, v in record.items() if k != "revision"}, record)
     agent, user_id, session_id = EXTRACTOR_WRITER
     return await _write_decision(
         org=org,
@@ -881,9 +884,11 @@ async def _write_history(
     memory id, and in a mirror an owner other than the current record `target` stores
     that the list of its item does not admit kept as a name alone
     (`decision_review_rights.owner_for_write`). A record the blacklist refuses raises
-    first. The version said just before it is closed at `said_at` first, over the version
-    read, so the intervals never overlap; one that moved since its read refuses, writing
-    nothing, and the caller reads the decision again."""
+    first, and one a field refuses before the version said just before it is touched. That
+    version is closed at `said_at` first, over the version read, so the intervals never
+    overlap; one that moved since its read refuses, writing nothing, and the caller reads
+    the decision again. A value kept from `target` that its field refuses is left out
+    (`svc.restated`)."""
     from server.memory.app.records import RecordChange, restamp_records, write_closed_record
     from server.memory.domain.decision_versions import (
         VersionStamp,
@@ -893,6 +898,7 @@ async def _write_history(
     )
 
     org, namespace, key = row.org, row.namespace, row.memory_key
+    payload = svc.restated(payload, target)
     await check_version_blacklist(org, namespace, payload)
     if is_mirror_name(namespace):
         payload = await decision_review_rights.owner_for_write(org, namespace, payload, target)
@@ -904,7 +910,10 @@ async def _write_history(
         stamps = [stamp_of(r) for r in held if r.identity == ident[1:]]
         before, after = place_between(stamps, VersionStamp("", said_at, utc_now()))
         prior = next((r for r in held if before and r.record_id == before.record_id), None)
-        if prior is not None:
+
+        async def close_prior() -> None:
+            if prior is None:
+                return
             closed = RecordChange(
                 svc.parse_record_json(prior.record_json),
                 read_version=prior.version,
@@ -917,6 +926,7 @@ async def _write_history(
                     f"decision {key!r} changed while a version was placed in its history; "
                     "mine it again"
                 )
+
         return await write_closed_record(
             MemoryRecordWriteInput(
                 org=org,
@@ -932,6 +942,7 @@ async def _write_history(
                 source_class=source_class,
             ),
             removals=row.reach_removed,
+            before=close_prior,
         )
 
 
@@ -1063,9 +1074,10 @@ async def handle_decision_record(
     computed for them (`_write_decision`). The extractor passes the `key` it derived for
     the decision, its `scope` (a per-item document's list origin in the namespace's mirror)
     and, for a per-item decision, the item it was mined from (`origin_item`); none is a
-    wire field. A new decision whose key the collection's other store holds takes a
-    disambiguated one, where a later record of it revises it (`recorded_key`), so a wire
-    call and the extractor share one rule."""
+    wire field. A new per-item decision whose key the collection holds takes a
+    disambiguated one, where a later record of it revises it (`recorded_key`); a decision
+    of the whole collection, as every wire call's is, takes its key whatever a mirror
+    holds."""
     scope = scope or scope_of(input.namespace)
     # superseded_prior needs only whether an active record exists; a revision of its claims
     # names the documents resting on it.
