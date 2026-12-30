@@ -50,7 +50,7 @@ from server.core.naming import is_mirror_name, target_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
-from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
+from server.memory.api.models_crud import DecisionReviewText, MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import (
     PEOPLE_SERVED,
     CheckFlagOut,
@@ -81,7 +81,9 @@ from server.memory.app.provenance import deciding_actor
 from server.memory.app.use_guidance import guidance_source_states
 from server.memory.domain import decision_versions, memory_stage, trust
 from server.memory.domain.decision_people import People, PeopleAddresses, read_people
-from server.memory.domain.decision_schema import OWNER_TAG, outcome_open
+from server.memory.domain.decision_schema import OWNER_TAG, PROPOSED_TAG, outcome_open
+from server.memory.domain.decision_scope import scope_value
+from server.memory.domain.decision_statement import alternatives, memory_value
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.lineage import (
     AUTHOR_STANCES,
@@ -216,6 +218,7 @@ class TrustFields:
     rederiving: bool = False
     confirmation: Confirmation = field(default_factory=Confirmation)
     reviews: list[ReviewEntry] | None = None  # only for a read with include_reviews
+    review_text: DecisionReviewText | None = None  # only for an edit by id
     # Only for a read with `with_actions`: the caller's review actions and refusals.
     review_actions: list[str] | None = None
     review_refusals: dict[str, str] | None = None  # action -> reason
@@ -1057,6 +1060,7 @@ async def trust_fields(
     want: frozenset[str] | None = None,
     timeout_s: float | None = None,
     active: Mapping[MemoryKey, str] | None = None,
+    review_item: str | None = None,
 ) -> dict[str, TrustFields]:
     """memory_id -> the trust fields of each decision among `rows` (MemoryRows, or head
     dicts with the identity tuple, `memory_id`, `memory_type` and `source_resource_id`;
@@ -1192,6 +1196,7 @@ async def trust_fields(
             row_docs=row_docs,
             rederiving=rederiving,
             with_kinds=actions,
+            review_item=review_item,
             timeout_s=_left(deadline),
         )
     if "check_flags" in wanted:
@@ -1210,6 +1215,7 @@ async def _set_reviews(
     row_docs: Mapping[str, CitedFacts] | None,
     rederiving: Collection[str] | None,
     with_kinds: bool,
+    review_item: str | None,
     timeout_s: float | None,
 ) -> None:
     """The review fields of `out` from `reviews`: which decisions the caller reviews
@@ -1232,6 +1238,11 @@ async def _set_reviews(
     )
     if with_kinds and reviews.records is not None:
         await _set_kinds(org, out, decisions, reviews, reviewing, records.unadmitted)
+    if review_item is not None:
+        for row in decisions:
+            mid = str(_field(row, "memory_id"))
+            if mid in out and "correct" in (out[mid].review_actions or ()):
+                out[mid].review_text = _review_text(row, records.held.get(mid), review_item)
 
 
 async def _reviewing(
@@ -1365,6 +1376,23 @@ class ActiveRecord(NamedTuple):
         agent = rec.identity[0]
         people = read_people(fields, writer_agent=agent)
         return cls(str(rec.record_id), fields, people, agent, rec.version, rec.source_class)
+
+
+def _review_text(row: Row, active: ActiveRecord | None, item: str) -> DecisionReviewText | None:
+    """Only the record for the row and source the caller just read. A rewrite can
+    replace the statement or move the record between these two reads."""
+    if active is None or not isinstance(row, MemoryRow):
+        return None
+    record = active.record
+    if (not item and scope_value(record)) or item != decision_mirror.governing_item(record):
+        return None
+    if memory_value(record, proposed=PROPOSED_TAG in (row.tags or ())) != row.value:
+        return None
+    return DecisionReviewText(
+        outcome=str(record.get("outcome") or ""),
+        reasoning=str(record.get("reasoning") or ""),
+        alternatives=alternatives(record),
+    )
 
 
 class _Records(NamedTuple):
@@ -2235,8 +2263,12 @@ def row_trust(
     *,
     with_reviews: bool = False,
     guidance_op: str = "",
+    review_item: str | None = None,
 ) -> Coroutine[Any, Any, RowTrust]:
-    """The read of the trust fields a `fields` whitelist serves (all without one) of a row
+    """For an edit by id, `review_item` names the source item that admitted the caller, or
+    the empty string for a namespace decision. None requests no text.
+
+    The read of the trust fields a `fields` whitelist serves (all without one) of a row
     read alone (memory.get, memory.get_by_id), its people fields among them, with the
     cited document's facts and the review actions the caller may take, and with
     `with_reviews` its review records; with `guidance_op`, the op name, the reads its use
@@ -2256,16 +2288,27 @@ def row_trust(
         audited = current_budget_shape() == "audited"
         shape = "decision_reviews" if with_reviews else "decision"
         note_budget_shape(f"audited_{shape}" if audited and not with_reviews else shape)
-    return _row_trust(org, row, want, with_reviews, guidance_op)
+    return _row_trust(org, row, want, with_reviews, guidance_op, review_item)
 
 
 async def _row_trust(
-    org: str, row: MemoryRow, want: frozenset[str] | None, with_reviews: bool, guidance_op: str
+    org: str,
+    row: MemoryRow,
+    want: frozenset[str] | None,
+    with_reviews: bool,
+    guidance_op: str,
+    review_item: str | None,
 ) -> RowTrust:
     if not _reads_trust(row, want):
         return RowTrust()
     found = trust_fields(
-        org, [row], with_links=True, with_reviews=with_reviews, with_actions=True, want=want
+        org,
+        [row],
+        with_links=True,
+        with_reviews=with_reviews,
+        with_actions=True,
+        want=want,
+        review_item=review_item,
     )
     if not guidance_op:
         return RowTrust((await found).get(str(row.memory_id)))

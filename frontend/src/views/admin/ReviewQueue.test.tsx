@@ -3094,6 +3094,19 @@ describe("ReviewQueue", () => {
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Decisions1"]), WAIT);
+    expect(
+      await screen.findByText(
+        "You can review a private decision if you took part in the original discussion and can still read the source.",
+        {},
+        WAIT,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Check a decision against its source before confirming it. Use Edit and confirm… to correct the details or change the owner.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText("A writer of ns-a decides the rest.")).toBeNull();
   });
 
   // Fails if the Decisions tab's kind filter follows the reader to another tab.
