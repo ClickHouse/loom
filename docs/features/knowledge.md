@@ -12224,13 +12224,13 @@ default 20) bounds the listed documents and every finding's samples.
   write), its retired versions, its live chunks (searchable, unembedded, under another
   model, distinct versions, characters per chunk) and its decisions. A person's kept
   document in the namespace's derived shadow beside the shared one at its address is
-  listed as a document of its own, with its own chunks, retired versions, `revisions`,
-  change notes, anchors, open marks, `derived_from` and `derived_into`, and on a report of
-  that one document its own `stale_history`, which for a document stored in the shadow
-  holds the closed episodes of the versions the caller reads and none of a document the
-  caller is not served. A document a write moved between the namespace and its shadow
-  keeps the retired versions, revisions and mark episodes it left under the other name. A
-  kept
+  listed as a document of its own, with its own chunks, retired versions, `revisions` and
+  change notes, the anchors, open marks and edges (`derived_from`, `derived_into`) stored
+  under its name ([labels](../architecture/labels.md#reading-a-shadow)), and on a report
+  of that one document a `stale_history`, which for a document stored in the shadow holds
+  the closed episodes of the versions the caller reads and none of a document the caller
+  is not served. A document a write moved between the namespace and its shadow keeps the
+  retired versions, revisions and mark episodes it left under the other name. A kept
   document neither takes the history of a deleted shared one nor lends its own to the
   shared one. A caller whose labels do not admit the kept document is served the shared
   one, with the shared one's sections alone.

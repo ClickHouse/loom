@@ -1876,7 +1876,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # would fail the census of every erasure a hold outlives), finished by the release leg's
     # run_released and deleted with every version by hold_waits.delete_done 90 days after
     # they finished, once the ledger row they extend has expired; the audit row
-    # erasure.hold_wait.finished (an address hash, no user id) is the lasting record.
+    # erasure.hold_wait.finished (a keyed address hash, no user id) is the lasting record.
     "erasure_hold_waits.record": ("loom.erasure_hold_waits",),
     # The org's other cache: its cached query vectors (never their text), deleted
     # org-wide beside the replay bodies at both scopes but not counted, since any
@@ -2179,7 +2179,13 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.audit_log": (
         "the audit trail, including of the deletion itself; `subject` names keys, ids, "
         "principals, document addresses and vocabulary values, and a row built from an op's "
-        "input holds other text as its length alone (`audit.input_subject`). The read of a "
+        "input holds other text as its length alone (`audit.input_subject`). A document's "
+        "removal, deferral, purge, rewrite, exclusion, listed retirement or hold wait names "
+        "it by a hash of its address keyed by the root secret and bound to the row's org "
+        "and namespace (`removal_audit.address_hmac`), not by the address or an unkeyed "
+        "hash a reader could confirm a guessed address against; a sync's retirement of one "
+        "document (`source_sync.retire`) names the address in `source_uri`, as a person's "
+        "delete does. The read of a "
         "per-item decision names the item it was read through by its mirror and a hash of "
         "its address keyed by the root secret, never the address, which can hold an "
         "upstream title's words (`audit_label.item_entry`), kept with the row as its other "

@@ -501,11 +501,13 @@ off before it recorded the mark's state; a later state of the section holds. Cod
 details are redacted as on every read.
 
 A labelled document's marks are stored with it in the namespace's derived shadow, so a
-person's kept version and the shared one each have their own. The shadow can hold, at
-one address, a document you read and earlier a document you cannot, so each closed
-episode there is shown to the readers of the document version it belongs to, and to
-nobody else. When a labelled write moved the document between the namespace and its
-shadow, its history also lists the episodes it left under the other name.
+person's kept version and the shared one each show the anchors, open marks and edges
+stored under the name that holds it
+([labels](../architecture/labels.md#reading-a-shadow)). The shadow can hold, at one
+address, a document you read and earlier a document you cannot, so each closed episode
+there is shown to the readers of the document version it belongs to, and to nobody else.
+When a labelled write moved the document between the namespace and its shadow, its
+history also lists the episodes it left under the other name.
 
 `knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks
 of the document level and of sections no entry lists in `document_marks`.

@@ -332,16 +332,36 @@ def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() ->
 
 
 def test_redact_by_key_statements_are_org_scoped_has_lookups() -> None:
+    """The delete of the cached answers, and of the precedents, that list a key matches
+    the key across the org, and the number it answers is of the rows an ask of the
+    redacted memory's namespace stored, read by the statement that counts them all."""
     ch = _RecCH(count=2)
-    n = asyncio.run(memory_repo.delete_llm_response_cache_by_key("o", "user_employer", ch=ch))
-    assert n == 2
+    every_row = ch.query_one
+
+    async def counted(sql: str, params: Any = None) -> dict[str, int]:
+        return {**(await every_row(sql, params)), "reported": 1}
+
+    ch.query_one = counted  # type: ignore[method-assign]
+    n = asyncio.run(
+        memory_repo.delete_llm_response_cache_by_key("o", "user_employer", namespace="n", ch=ch)
+    )
+    assert n == 1
+    ((count_sql, count_params),) = ch.queries
+    assert count_sql.startswith("SELECT count() AS n, countIf(namespace = {ns:String}) AS reported")
+    assert count_params["ns"] == "n"
     sql, params = ch.commands[0]
     assert sql.startswith(
         "ALTER TABLE loom.llm_response_cache DELETE WHERE org = {org:String} AND has(window_keys, {key:String})"
     )
     assert params["org"] == "o" and params["key"] == "user_employer"
     ch = _RecCH(count=1)
-    asyncio.run(memory_repo.delete_ask_precedents_by_key("o", "user_employer", ch=ch))
+    n = asyncio.run(
+        memory_repo.delete_ask_precedents_by_key("o", "user_employer", namespace="n", ch=ch)
+    )
+    assert n == 0, "the stand-in's count names no row of the namespace"
+    ((count_sql, count_params),) = ch.queries
+    assert count_sql.startswith("SELECT count() AS n, countIf(namespace = {ns:String}) AS reported")
+    assert count_params["ns"] == "n"
     assert "has(arrayConcat(window_keys, cited_keys), {key:String})" in ch.commands[0][0]
 
 
@@ -399,17 +419,21 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         return {""}
 
     deleted: list[tuple[str, str, str]] = []
+    counted_in: list[str] = []  # the namespace whose rows each delete counts
 
-    async def _cache(org, key, *, ch=None):
+    async def _cache(org, key, *, namespace, ch=None):
         deleted.append(("cache", org, key))
+        counted_in.append(namespace)
         return 2
 
-    async def _prec(org, key, *, ch=None):
+    async def _prec(org, key, *, namespace, ch=None):
         deleted.append(("prec", org, key))
+        counted_in.append(namespace)
         return 1
 
-    async def _code(org, key, *, ch=None):
+    async def _code(org, key, *, namespace, ch=None):
         deleted.append(("code", org, key))
+        counted_in.append(namespace)
         return 3
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
@@ -481,8 +505,10 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         redacted_by="ops",
     )
     out = await cur.handle_memory_redact(inp)
-    # the model response cache's rows and code.ask's cached answers
+    # the model response cache's rows and code.ask's cached answers, and the precedents,
+    # counted in the redacted memory's namespace
     assert out.redacted is True and out.cache_rows_deleted == 5 and out.precedent_rows_deleted == 1
+    assert counted_in == ["n", "n", "n"]
     # The key and the live head the handler checked go with the scrub, for its
     # transaction to recheck.
     key = ("o", "n", "a", "u", "s", "user_employer")
