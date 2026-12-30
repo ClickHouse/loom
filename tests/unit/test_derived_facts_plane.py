@@ -11,7 +11,8 @@ Covers:
     gate), aggregate result shaping, empty→None.
   * write_derived_facts (write leg) — per-occurrence row build:
     category canonicalization, subject default, numeric coercion, occurred_at
-    fallback, the per-memory cap, and the empty-derived no-op.
+    fallback, the per-memory cap, the empty-derived no-op, and the version of the
+    memory row each fact was written from.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _Bu
 from server.memory.app import retrieval as ms
 from server.memory.domain.search_parsing import expand_predicate_class
 from server.memory.store.sql import probationary_sql
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration
 
 # ----------------------------------------------------------------------
 # Read leg — fetch_derived_aggregate
@@ -297,6 +298,82 @@ async def test_write_canonicalizes_category_and_predicate() -> None:
     assert r["numeric_value"] == 540.0  # str coerced to float
     assert r["memory_key"] == "k1"
     assert r["user_id"] == "alice"
+
+
+@pytest.mark.asyncio
+async def test_write_stamps_each_fact_with_the_version_its_entry_wrote() -> None:
+    """Each fact carries the version of the memory row its entry wrote, which a redaction
+    of that version deletes it by. An entry's facts share its version, and a result that
+    names no version stamps 0."""
+    from server.memory.app.triple_projections import write_derived_facts
+
+    operands = [{"predicate": "buy", "object": o} for o in ("bike", "helmet")]
+    inp = _input_with_derived(operands)
+    inp.entries.append(_BulkSetEntry(memory_key="k2", value="v", derived=operands[:1]))
+    inp.entries.append(_BulkSetEntry(memory_key="k3", value="v", derived=operands[:1]))
+    results = [
+        _BulkSetResult(memory_key="k1", version=11),
+        _BulkSetResult(memory_key="k2", version=12),
+        _BulkSetResult(memory_key="k3", version=0),
+    ]
+    ch = _InsertCH()
+    await write_derived_facts(inp, results, ch=ch)
+    [(_table, rows, _settings)] = ch.inserts
+    assert [(r["memory_key"], r["object"], r["version"]) for r in rows] == [
+        ("k1", "bike", 11),
+        ("k1", "helmet", 11),
+        ("k2", "bike", 12),
+        ("k3", "bike", 0),
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_written_fact_reads_back_with_every_column(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row the writer inserts is stored whole in `loom.derived_facts`, under the
+    version of its memory row. Fails when the insert names a column the table lacks or
+    leaves one of the table's columns to its default."""
+    from server.memory.app import triple_projections
+
+    monkeypatch.setattr(triple_projections, "naive_utc_now", lambda: datetime(2024, 3, 4, 5, 6, 7))
+    ch = KeptCH(tmp_path, ddl("derived_facts"), *migration("533_derived_facts_version.sql"))
+    operand = {
+        "subject": "Alice",
+        "predicate": "bought",
+        "object": "trek bike",
+        "category": "Bikes",
+        "numeric_value": "540",
+        "unit": "USD",
+        "occurred_at": "2023-05-01",
+    }
+    inp = _input_with_derived([operand])
+    inp.entries[0] = inp.entries[0].model_copy(update={"confidence": 0.5})
+    await triple_projections.write_derived_facts(
+        inp, [_BulkSetResult(memory_key="k1", version=7)], ch=ch
+    )
+    [stored] = await ch.query_all(
+        "SELECT * REPLACE (toUInt32(version) AS version) FROM loom.derived_facts"
+    )
+    assert stored == {
+        "org": "dev",
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "alice",
+        "memory_key": "k1",
+        "subject": "alice",
+        "predicate": "buy",
+        "object": "trek bike",
+        "category": "bike",
+        "numeric_value": 540.0,
+        "unit": "USD",
+        "occurred_at": datetime(2023, 5, 1),
+        "session_id": "s1",
+        "confidence": 0.5,
+        "created_at": datetime(2024, 3, 4, 5, 6, 7),
+        "version": 7,
+    }
 
 
 @pytest.mark.asyncio

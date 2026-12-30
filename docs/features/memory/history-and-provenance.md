@@ -1190,6 +1190,7 @@ personal detail that leaked into an earlier version.
 | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
 | `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
+| `loom.derived_facts`                                                  | The operands a `memory.bulk_set` entry stated beside a redacted version (its `derived` list) are deleted, by the memory `version` each one carries, and those stored with no version; the key's other operands stay.       |
 | The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
 | `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
 | The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
@@ -1211,6 +1212,15 @@ that kind's record here, whether Loom or a caller registered the schema
 (`memory.schema.register`). It is also retired when a row of that kind at its key is
 deleted and its own writer has no live row of that kind left there, whoever deleted the
 row.
+
+An operand counts in a search's count or sum while its key holds a live memory, whichever
+version stated it, so a redaction deletes the operands of the version it names and of the
+later versions that copy its text. None is rebuilt. An operand stored with no version, as a
+server one release behind writes it, is deleted with any redaction of its key, one the live
+head stated included, since nothing says which version it came from: state it again with
+`memory.bulk_set`. A version that an earlier build redacted keeps its operands
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)) until the redaction
+is made again: a repeat of `memory.redact` on the same `(memory_id, version)` deletes them.
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
@@ -1285,6 +1295,11 @@ Writes that race the redaction of a shared copy:
 A write that races the redaction of a decision's record: a `decision.record` of the same
 key that lands while the purge runs can copy the record being deleted, as the superseded
 row it leaves behind. A repeat of the redaction deletes that copy.
+
+A write that races the redaction of a version's operands: `memory.bulk_set` stores an
+entry's operands after its memory row, without waiting for the table to take them. An
+operand of a version that is replaced and redacted before then lands after the purge and
+is counted while its key holds a live memory. A repeat of the redaction deletes it.
 
 A copy that a later promotion of its key replaced, and that `loom.shared` has since merged
 away, is found in `loom.shared_versions`, the history of shared copies, and scrubbed

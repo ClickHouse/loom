@@ -28210,6 +28210,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_get_by_id_revision.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1101. **A redaction deletes the operands its versions stated**
+      (`533_derived_facts_version.sql` adds `loom.derived_facts.version`, default 0; no
+      setting, no wire field; `write_derived_facts` in
+      `server/memory/app/triple_projections.py`, `derived_fact_scrub` in
+      `server/memory/store/redaction.py`). N's `memory.bulk_set` stores each operand of an
+      entry's `derived` list with the version of the memory row the entry wrote, and N's
+      `memory.redact` deletes the operands at the redacted key that carry the version it
+      names or a later version that copies its text, so the search's aggregate no longer
+      counts them. N-1 names no version in its insert, so the operands it writes, and
+      every operand stored before the upgrade, carry 0. No statement of N-1 names the
+      column: both builds' aggregates count the same stored rows, and no build rewrites an
+      operand, so none loses its version (the table is append-only; rule 2 covers the
+      version tables alone). N deletes an operand that carries 0 with any redaction of its
+      key, one stated beside the live head included, since nothing says which version
+      stated it; its writer states it again with `memory.bulk_set`. N-1's `memory.redact`
+      deletes no operand. So a redaction an N-1 replica serves during the rollout, and
+      every redaction made before the upgrade, leaves the operands of its versions counted
+      until the redaction is made again on N: a repeat of `memory.redact` on the same
+      `(memory_id, version)` deletes them. Under the Postgres memory authority the
+      operands stay in ClickHouse and the redaction deletes them the same way. After a
+      rollback N-1 writes operands that carry 0 and deletes none, and the operands N
+      stamped keep their version. The upgrade itself deletes no operand: once every
+      replica runs N, an operator repeats each `memory.redact` made before then, which
+      deletes the operands of its versions.
+      `tests/unit/test_redact_derived_facts.py` and
+      `tests/unit/test_derived_facts_plane.py` check N's side, and
+      `tests/integration/test_memory_history_redact.py` the redaction against a running
+      server; the mixed-version gate does not check this rule
+      ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -614,7 +614,10 @@ async def write_derived_facts(
     ONE row per occurrence — never deduped/summed at write time — so
     cross-session SUM / COUNT / max-min(occurred_at) stay correct at read
     time. Mirrors write_entity_triples: shared canonicalizer, names as written,
-    fail-open, async insert. Empty `derived` produces zero rows.
+    fail-open, async insert. Empty `derived` produces zero rows. Each row carries the
+    version of the memory row its entry wrote (`_BulkSetResult.version`; 0 for a result
+    that names none), by which a redaction of that version deletes it
+    (`redaction.derived_fact_scrub`).
     """
     from server.memory.app.extract import MAX_DERIVED_PER_FACT
     from server.memory.domain.graph_quality import canonical_entity_text
@@ -671,6 +674,7 @@ async def write_derived_facts(
                     "session_id": input.session_id or "",
                     "confidence": _conf,
                     "created_at": now,
+                    "version": result.version,
                 }
             )
             kept += 1
