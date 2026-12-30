@@ -14,6 +14,7 @@ from typing import Any, Final
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_names, ch_params, pg_mirrors
+from server.core.event_source import ALL_EVENTS, STORE_PARTS_WITHHELD
 from server.core.replicas import CPU_SQL, on_every_replica
 from server.core.repo_base import _CHClient
 from server.insights.store.cost import MODEL_ENTRY_SQL, scan_source, select_dims
@@ -108,13 +109,15 @@ async def storage_by_namespace(
     return {str(r["namespace"]): int(r["bytes"]) for r in rows}
 
 
-def compute_sql(where: str, *, dims: Sequence[str], keys: str, include_marked: bool) -> str:
+def compute_sql(
+    where: str, *, dims: Sequence[str], keys: str, include_marked: bool, include_withheld: bool
+) -> str:
     """CPU seconds per `dims` of the window's ledger rows `where` admits, each row joined to
     the statements tagged with its operation and request id. Grouped, it answers only the
     tuples the term `keys` admits (the summary's rows, as `compute_rows` binds them) and
     the total, the row with `whole` 1. `compute_cpu_s` counts a call in each row its ledger
     rows fall in: like `ops`, in each `idp_group` or `model` row it belongs to. The total
-    counts it once."""
+    counts it once. `_left_out` names the calls whose statements join no row."""
     keyed = select_dims([d for d in dims if d not in ("model", "operation")])
     if "model" in dims:
         model = f"arrayJoin(arrayMap(x -> tupleElement(x, 'model'), {MODEL_ENTRY_SQL})) AS model"
@@ -145,12 +148,41 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, include_marked: b
                 WHERE org = {{org:String}}
                   AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
                   AND request_id != ''
-                  {"" if include_marked else "AND mirror_marked = 0"}
                   {where}
             )
+            {_left_out(include_marked=include_marked, include_withheld=include_withheld)}
         ) AS r USING (request_id, operation)
         {grouping}
     """
+
+
+def _left_out(*, include_marked: bool, include_withheld: bool) -> str:
+    """The WHERE term that leaves out each call (its operation and request id) of which any
+    of the org's ledger rows is a marked one, without `include_marked`, or one whose
+    request held its store parts back (`STORE_PARTS_WITHHELD`), without
+    `include_withheld`: what a held call's statements read depends on rows its caller may
+    not be admitted to. The call is left out whole, with every row of it in any namespace,
+    since its statements carry only its operation and request id: a call of the same
+    operation that a caller sent under the same id (`X-Request-Id`) shares them. Its rows
+    are read from a day before the window to a day after it, as a call's statements may
+    fall on another day than its row. The term reads the keys of `args` alone
+    (`args.keys`), not its values; '' when it leaves nothing out."""
+    hidden = [
+        *([] if include_marked else ["mirror_marked != 0"]),
+        *([] if include_withheld else [f"has(args.keys, '{STORE_PARTS_WITHHELD}')"]),
+    ]
+    if not hidden:
+        return ""
+    return f"""
+            WHERE (request_id, operation) NOT IN (
+                SELECT request_id, operation
+                FROM {ALL_EVENTS}
+                WHERE org = {{org:String}}
+                  AND toDate(ts) BETWEEN subtractDays({{from_d:Date}}, 1)
+                                     AND addDays({{to_d:Date}}, 1)
+                  AND request_id != ''
+                  AND ({" OR ".join(hidden)})
+            )"""
 
 
 async def compute_rows(
@@ -160,6 +192,7 @@ async def compute_rows(
     dims: Sequence[str],
     of_rows: Sequence[Mapping[str, Any]],
     include_marked: bool,
+    include_withheld: bool,
     groups: ExternalData | None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], float]:
@@ -175,7 +208,13 @@ async def compute_rows(
         tuples = [[str(r[d]) for d in dims] for r in of_rows]
         keys, key_params = ch_params.one_of(f"[{texts}]", tuples, "keys", of="Array(String)")
         bound.update(key_params)
-    sql = compute_sql(where, dims=dims, keys=keys, include_marked=include_marked)
+    sql = compute_sql(
+        where,
+        dims=dims,
+        keys=keys,
+        include_marked=include_marked,
+        include_withheld=include_withheld,
+    )
     found = await on_every_replica(ch, sql, "system.query_log", bound, external_data=groups)
     rows = [r for r in found if not dims or not r["whole"]]
     total = sum(float(r["compute_cpu_s"]) for r in found if r["whole"])

@@ -28360,6 +28360,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_kind_records.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1106. **A held request's ledger row says it held its store parts back, and `cost.summary`
+      counts its compute for an org admin alone** (no migration, no wire field; one
+      `args` entry more on a row): N writes `store_parts_withheld = "true"` in the `args`
+      of the row of a request that holds its store parts back
+      (`request_work.withhold_store_parts`), payload-free or marked as well, even when it
+      ran no statement. N's `cost.summary` compute read leaves out, for a caller who is no
+      org admin of the org on a token it uses itself, every call (operation and request
+      id) of which any row of the org carries that key, from a day before the window to a
+      day after it, the namespace-day totals that fold marked calls in included; and,
+      where marked calls are not folded in, every call of which any row is marked, where
+      N-1 leaves out the marked rows alone. A call sent under the same request id as such
+      a call, in any namespace, is left out with it, since its statements carry the same
+      tag. N-1 writes no such entry, so N counts the compute of a held request N-1 served
+      for every caller who reads compute, as N-1 does, until the window passes it; and
+      N-1 reads no entry, so a summary N-1 answers counts the compute of a held request N
+      served, and of a call sent under a marked call's id. A viewer's compute figure can
+      differ by the build that answers while both serve. An org admin's figure is the same
+      on both builds. A rollback needs no step: the entry stays on the rows N wrote and
+      N-1 ignores it. `tests/unit/test_usage_measures.py`,
+      `tests/unit/test_cost_summary_measures.py`, `tests/unit/test_request_ch_cost.py`
+      and `tests/unit/test_server_timing.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

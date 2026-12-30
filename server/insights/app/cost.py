@@ -250,8 +250,12 @@ async def _measures_and_names(
     output's measure totals (the rows and totals as they are without `measures`), and
     the names of the sources the rows book to (`_source_names`). The reads run side by
     side: the measures over the summary's own scope (`scope_where`, the fragment `where`
-    holds), compute only for the tuples of `raw_rows`. The first read that fails cancels
-    the others and raises, so no partial figure is answered."""
+    holds), compute only for the tuples of `raw_rows`. Compute counts the calls that held
+    their store parts back for an org admin of the org alone, even where `include_marked`
+    folds marked calls into namespace-day totals for other callers: what their statements
+    read depends on rows their caller may not be admitted to, and a viewer could difference
+    such a total around one call. The first read that fails cancels the others and raises,
+    so no partial figure is answered."""
     named = _source_names(input, dims, raw_rows, scope)
     if not input.measures:
         return raw_rows, {}, await named
@@ -270,6 +274,7 @@ async def _measures_and_names(
             dims=dims,
             of_rows=raw_rows,
             include_marked=include_marked,
+            include_withheld=_org_admin(input.org),
             groups=groups,
             ch=ch,
         )

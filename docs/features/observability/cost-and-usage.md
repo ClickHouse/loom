@@ -269,7 +269,14 @@ What the measures leave out:
   write's reads of the memories it cites, `labels.sets_by_id` for a label set read by
   id)) and statements already rotated out of `system.query_log` count nothing. A request
   id a caller chose (`X-Request-Id`) and reused for calls of the same operation in the
-  org counts the statements of all of them in each of their rows.
+  org counts the statements of all of them in each of their rows. A
+  [held request](../../guides/debugging.md#1-capture-the-requests-ids), whose
+  `Server-Timing` and ledger row leave out its statement figures, counts nothing except
+  for an org admin of the org on a token it uses itself, in the namespace-day totals too:
+  what its statements read depends on rows its caller may not be admitted to. A
+  [marked](../../architecture/live-broker.md#marked-requests) request counts only where
+  its spend does. Either leaves out every call of its operation under its request id, in
+  any namespace of the org, since those calls' statements carry the same tag.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide

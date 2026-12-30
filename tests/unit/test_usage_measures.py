@@ -22,6 +22,7 @@ from clickhouse_connect.driver.external import ExternalData
 
 from server.core import pg, pg_groups, replicas
 from server.core.ch_params import FIELD_BYTES
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
@@ -435,6 +436,7 @@ def _compute(
                 dims=dims,
                 of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
                 include_marked=False,
+                include_withheld=False,
                 groups=groups,
                 ch=client,  # type: ignore[arg-type]
             )
@@ -444,6 +446,113 @@ def _compute(
 
 # req-a, req-b, the turn and req-c, each once.
 ONCE = 2.0 + 0.5 + 4.0 + 1.0
+
+
+def _withheld_compute(
+    hidden_us: int, *, include_marked: bool, include_withheld: bool, dims: list[str]
+) -> tuple[dict[tuple[Any, ...], float], float]:
+    """CPU seconds per `dims` row of team-a and the total, of an ordinary call (2 s), a
+    marked one (0.5 s), and two calls that held their store parts back, one of them marked
+    too, whose statements took `hidden_us` microseconds each: what they read depends on
+    rows their caller may not be admitted to. The held call req-h is team-b's, and a call
+    of team-a sent under its id (0.25 s) shares its tag, as one under the marked call's id
+    shares that call's."""
+    flag = {STORE_PARTS_WITHHELD: "true"}
+    ordinary = _events(
+        {"request_id": "req-a", "subject": ALICE, "agent": "agent-a"},
+        {"request_id": "req-h", "subject": BOB, "namespace": "team-b", "args": flag},
+        # The caller's own id, sent again: its statements carry the held call's tag.
+        {"request_id": "req-h", "subject": ALICE, "agent": "agent-a"},
+        {"request_id": "req-k", "subject": ALICE, "agent": "agent-a"},
+    )
+    marked = _events(
+        {"request_id": "req-k", "subject": CAROL, "agent": "agent-a", "mirror_marked": True},
+        {
+            "request_id": "req-m",
+            "subject": CAROL,
+            "agent": "agent-b",
+            "mirror_marked": True,
+            "args": flag,
+        },
+    )
+    log = [
+        ("acme:" + ALICE, "memory.ask req-a", 2_000_000),
+        ("acme:" + BOB, "memory.ask req-h", hidden_us),
+        ("acme:" + ALICE, "memory.ask req-h", 250_000),
+        ("acme:" + CAROL, "memory.ask req-k", 500_000),
+        ("acme:" + CAROL, "memory.ask req-m", hidden_us),
+    ]
+    values = ", ".join(
+        f"(today(), 'QueryFinish', '{q}', '{c}', "
+        f"map('UserTimeMicroseconds', {us}, 'SystemTimeMicroseconds', 0))"
+        for q, c, us in log
+    )
+    client = LocalCH(
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        insert_sql("loom.agent_events", ordinary),
+        insert_sql("loom.agent_events_private", marked),
+        "CREATE TABLE loom.query_log_copy (event_date Date, type String, quota_key String, "
+        "log_comment String, ProfileEvents Map(String, UInt64)) "
+        "ENGINE = MergeTree ORDER BY event_date",
+        f"INSERT INTO loom.query_log_copy VALUES {values}",
+    )
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
+        return await client.query_all(sql.replace("{source}", "loom.query_log_copy"), bound)
+
+    keys = [("agent-a",), ("agent-b",)] if dims else [()]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(usage_measures, "on_every_replica", on_every_replica)
+        rows, total = asyncio.run(
+            usage_measures.compute_rows(
+                where,
+                params,
+                dims=dims,
+                of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
+                include_marked=include_marked,
+                include_withheld=include_withheld,
+                groups=None,
+                ch=client,  # type: ignore[arg-type]
+            )
+        )
+    return {tuple(r[d] for d in dims): round(float(r["compute_cpu_s"]), 6) for r in rows}, total
+
+
+@sql_test
+@pytest.mark.parametrize("dims", [[], ["agent"]], ids=["ungrouped", "by-agent"])
+def test_compute_leaves_out_a_call_that_held_its_store_parts_back_except_for_an_org_admin(
+    dims: list[str],
+) -> None:
+    """A call that held its store parts back counts no compute for a caller who is no org
+    admin, marked or not, so the answer is the same however much its hidden work cost: for
+    a caller who reads no marked call, and for the namespace-day totals that fold marked
+    calls in. A call sent under its id in another namespace, which shares its statements'
+    tag, counts none either, nor does one sent under a marked call's id for a caller who
+    reads no marked call. An org admin counts every call. A read that judges each ledger
+    row alone, or the summary's namespace alone, fails the first."""
+    for hidden_us in (1_000_000, 9_000_000):
+        plain = _withheld_compute(
+            hidden_us, include_marked=False, include_withheld=False, dims=dims
+        )
+        assert plain == ({("agent-a",): 2.0} if dims else {(): 2.0}, 2.0)
+        folded = _withheld_compute(
+            hidden_us, include_marked=True, include_withheld=False, dims=dims
+        )
+        assert folded == ({("agent-a",): 2.5} if dims else {(): 2.5}, 2.5)
+    hidden = 9.0
+    admin = _withheld_compute(9_000_000, include_marked=True, include_withheld=True, dims=dims)
+    whole = 2.0 + (hidden + 0.25) + 0.5 + hidden
+    assert admin == (
+        {("agent-a",): 2.75 + hidden, ("agent-b",): hidden} if dims else {(): whole},
+        whole,
+    )
 
 
 @sql_test
@@ -528,6 +637,7 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
             include_marked=False,
+            include_withheld=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )
@@ -663,6 +773,7 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
             dims=[],
             of_rows=[],
             include_marked=False,
+            include_withheld=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )

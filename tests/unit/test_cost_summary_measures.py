@@ -79,9 +79,12 @@ class _Reads:
         *,
         dims: list[str],
         of_rows: list[dict[str, Any]],
+        include_marked: bool,
+        include_withheld: bool,
         **_: Any,
     ) -> Any:
         self.calls.append(("compute", list(dims)))
+        self.reach = (include_marked, include_withheld)
         assert of_rows == self.rows  # the summary's own rows bound the read
         # A call in every row, counted once in the total.
         return [{**{d: r.get(d) for d in dims}, "compute_cpu_s": 6.0} for r in of_rows], 6.0
@@ -228,3 +231,29 @@ def test_a_price_no_measure_of_a_row_holds_puts_no_estimate_on_it(
 def test_the_measures_shape_has_its_own_budget() -> None:
     op = OPERATIONS_BY_NAME["cost.summary"]
     assert op.shape_budgets_p99_ms["measures"] > op.budget_p99_ms
+
+
+@pytest.mark.parametrize(
+    ("org_admin", "group_by", "reach"),
+    [
+        pytest.param(True, ["operation"], (True, True), id="org-admin"),
+        pytest.param(False, ["namespace", "day"], (True, False), id="namespace-day-totals"),
+        pytest.param(False, ["operation"], (False, False), id="by-operation"),
+    ],
+)
+def test_only_an_org_admin_reads_the_compute_of_calls_that_held_their_store_parts_back(
+    monkeypatch: pytest.MonkeyPatch,
+    org_admin: bool,
+    group_by: list[GroupDim],
+    reach: tuple[bool, bool],
+) -> None:
+    """The compute read counts the calls that held their store parts back only for an org
+    admin of the org: what their statements read depends on rows their caller may not be
+    admitted to. The namespace-day totals that fold marked calls in for other callers leave
+    them out, since a viewer could difference such a total around one call. A read that
+    counts them wherever it counts marked calls fails the second case."""
+    monkeypatch.setattr(h, "_org_admin", lambda org: org_admin)
+    values = {"namespace": "team-a", "day": FROM, "operation": "memory.ask"}
+    reads = _Reads(monkeypatch, [_row(**{d: values[d] for d in group_by})])
+    _summary(group_by, measures=["compute"])
+    assert reads.reach == reach

@@ -3987,10 +3987,12 @@ through `guidance_heads`, which reads Postgres heads there.
   scope that counts, or a recency list that folds in or asks for the per-item decisions)
   skips the probe and reads `loom.memory`, which answers it the same with or without a
   hidden row's ref, and every list under `instruction_state` leaves its statement count
-  and bytes read out of `Server-Timing`. A score-ordered list the probe answers empty
-  loads no label scope: it serves no row, so the run's record holds the listed namespace
-  alone, as a loaded scope would leave it, and its coverage reads the audience the gate
-  noted. A `known_version` poll under `instruction_state` is never answered `unchanged`:
+  and bytes read out of `Server-Timing` and of its ledger row, and its compute out of
+  `cost.summary` except for an org admin
+  ([held rows](../guides/debugging.md#1-capture-the-requests-ids)). A score-ordered list
+  the probe answers empty loads no label scope: it serves no row, so the run's record
+  holds the listed namespace alone, as a loaded scope would leave it, and its coverage
+  reads the audience the gate noted. A `known_version` poll under `instruction_state` is never answered `unchanged`:
   a sync writes refs and no version of the namespace, so the namespace version stands
   while the memories the filter matches change. `marker` lists the memory whose id
   starts with the marker's 12 hex digits and reads `loom.memory` only, since a marker in
