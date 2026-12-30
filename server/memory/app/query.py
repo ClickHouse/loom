@@ -1574,10 +1574,13 @@ async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> l
 
     if pg.enabled():
         return await memory_repo.served_rows_counted(rows)
-    totals = await memory_repo.usage_totals_by_id(
-        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=get_client()
+    totals = await memory_repo.usage_totals_of_rows(
+        input.org, [(str(r["namespace"]), str(r["memory_id"])) for r in rows], ch=get_client()
     )
-    return [{**r, **usage_counters.raised(r, totals.get(str(r["memory_id"])))} for r in rows]
+    return [
+        {**r, **usage_counters.raised(r, totals.get((str(r["namespace"]), str(r["memory_id"]))))}
+        for r in rows
+    ]
 
 
 def _within_quotas(

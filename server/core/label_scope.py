@@ -125,6 +125,15 @@ TURN_PER_ITEM_MIGRATION: Final = 499
 # deletes those a fact it erases links. A capture drawn from per-item reads stores its
 # turns there only once every live build runs it, and none of them before.
 CAPTURE_TURNS_MIGRATION: Final = 507
+# The first build that erases the chunks an evidence import stores with no user in its
+# target's derived shadow (schemas/migrations/533_import_chunks_apart_gate.sql, no
+# statement): its user erasure deletes and counts such a chunk, and its links there, when
+# the user's row of the chunk's parent key lies in the target. It also names a chunk with
+# no user in the target by the links of the chunks there its caller admits, where an older
+# build takes every link at its session and index. An import that would store a chunk with
+# no user in the shadow, or in the target under a label that carries a removal, is refused
+# until every live build runs it.
+IMPORT_CHUNKS_MIGRATION: Final = 533
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
