@@ -31,7 +31,7 @@ SHADOW = naming.shadow_of(NS)
 MIRROR_A, MIRROR_B = "acl-a", "acl-b"
 OWN, ONE, TWO = "guide.md", "plan.md", "notes.md"
 # The store's head read as written, before the fixture replaces it.
-_HEAD_REACH = documents_repo.head_reach
+_store_head_reach = documents_repo.head_reach
 
 
 def _head(namespace: str, uri: str, **label: Any) -> dict[str, Any]:
@@ -347,7 +347,7 @@ async def test_the_shadows_statements_count_in_no_work_of_the_request(
         return found
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(documents_repo, "head_reach", _HEAD_REACH)
+    monkeypatch.setattr(documents_repo, "head_reach", _store_head_reach)
     monkeypatch.setattr(documents_repo, "_read", read)
 
     async def counted(shadow: set[str]) -> tuple[int, int, int, int]:

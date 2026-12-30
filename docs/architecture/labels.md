@@ -1503,8 +1503,9 @@ but reads no cited set by its id and checks no item, and it leaves out the heads
 removal the writer does not hold hides. A cited set the shadow's loaded sets lack then
 takes one read by id, and the scope the heads are read under checks the items of the cited
 sets alone. Those reads and those checks run as private work, with memos of their own for
-their scopes, gate checks and item loads, counted in no part of `Server-Timing` or of the
-request's ledger row. They note nothing as served, no namespace its audience cut and no
+their scopes, gate checks and item loads, counted in no `ch` or `pg` part of
+`Server-Timing` or of the request's ledger row; the reads of the cited heads' columns
+send the op as their `log_comment` (`ch.uncounted_in_request`). They note nothing as served, no namespace its audience cut and no
 check a repeat of the call must pass, and they read copies of the request's memos
 (`request_work.memos_apart`), of those binding its principal binds, such as a delegated
 token's creator grants and its caller's reach of each label namespace
@@ -3902,18 +3903,22 @@ tombstoned one included.
   holds there: the bytes of its first statement and, under the Postgres authority, the
   statements a head owed, unbacked or headless takes (the purge records, the text, a
   read at sequential consistency). So inside a request every read of a shadow's
-  documents by address through `documents._newest`, `document_heads`, `revision_heads`
-  or `tags_of` runs apart from the request (`ch.apart_from_request`): as private work, in
-  no `ch` or `pg` part of `Server-Timing`, the request's ledger row or its write trace,
-  its statements in `system.query_log` under the op alone, with no request id, and its
-  log records logged once it ends. That holds for `knowledge.get`
-  (`source_claims.served_document`), the heads `served_heads` and `served_documents` read,
-  the rows `documents.label_split` judges, the heads of the documents a write cites
-  (`document_reads.readable_heads`), those an item link's hits are placed by
-  (`item_links_read.head_rows`) and a write's own reads of its shadow head. A row the
-  caller's labels hide there adds nothing to those counts, and neither does a row it is
-  served; only the request's time grows with the statements a hidden head takes. A worker
-  pass reads for no caller, and counts its reads of a shadow where it counts its work.
+  document heads by address through `documents._newest`, `document_heads` or
+  `revision_heads` runs uncounted (`ch.uncounted_in_request`): as private work, in no
+  `ch` or `pg` part of `Server-Timing`, the request's ledger row or its write trace, its
+  statements in `system.query_log` under the first word of the query tag (the op), with
+  no request id, and its log records logged once it ends. Its memos and its notes of what
+  it served stay the request's: `revision_heads` takes the label scope it judges a
+  shadow's heads by before the read, whatever the shadow holds. That holds for
+  `knowledge.get` (`source_claims.served_document`), the heads `served_heads` and
+  `served_documents` read, the rows `documents.label_split` judges, the heads of the
+  documents a write cites (`document_reads.readable_heads`), those an item link's hits
+  are placed by (`item_links_read.head_rows`), the pair every `knowledge.upsert` and
+  `knowledge.delete` reads (`source_claims.document_pair`) and a write's own reads of its
+  shadow head. A row the caller's labels hide there adds nothing to those counts, and
+  neither does a row it is served; only the request's time grows with the statements a
+  hidden head takes. A worker pass reads for no caller, and counts its reads of a shadow
+  where it counts its work.
   `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
   write is stored, and once its revision is published, removes the document under the
@@ -3976,8 +3981,8 @@ another replica than the writer's, until the label set watermark moves
 of the heads' set ids the shadow's loaded sets lack, in one primary-key statement
 (`namespace_labels.sets_by_id`) in the org its caller names, since a working-memory or
 document head carries no org and a scope whose sets went unread names none, and adds each
-kept one to the pair's scope. Inside a request the read runs apart from it
-(`ch.apart_from_request`), in no `ch` or `pg` part of `Server-Timing` or the request's
+kept one to the pair's scope. Inside a request the read runs uncounted in it
+(`ch.uncounted_in_request`), in no `ch` or `pg` part of `Server-Timing` or the request's
 ledger row, since a head the caller is not served may carry such a set. A failed read,
 or a call that names no org, refuses the call
 503 `label_state_unavailable` (`retry_after_s` 5) with nothing changed: a version no read

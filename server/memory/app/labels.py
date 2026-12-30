@@ -88,8 +88,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
-from server.core.ch import apart_from_request
-from server.core.diagnostics import private_work
+from server.core.ch import uncounted_in_request
 from server.core.error_summary import error_summary
 from server.core.errors import (
     RUN_INCOMPLETE_NEXT_STEP,
@@ -2256,14 +2255,15 @@ async def _cited_items(org: str, rows: Sequence[Mapping[str, Any]]) -> tuple[Ite
 async def _cited_rows(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
     """The key, version and label columns of the live heads at `keys` in `namespace`'s
     derived shadow, under any identity the request's scope reads and under any label
-    (`memory_repo.label_rows_by_keys`), read as private work: a hidden head there must add
-    to no count the writer is served. No rows for a reserved namespace, which has no
-    shadow. Raises what the read raises, past its bound of rows too."""
+    (`memory_repo.label_rows_by_keys`), read uncounted in the request
+    (`ch.uncounted_in_request`): a hidden head there must add to no count the writer is
+    served. No rows for a reserved namespace, which has no shadow. Raises what the read
+    raises, past its bound of rows too."""
     if naming.is_reserved_name(namespace):
         return []
     import server.memory.store as memory_repo
 
-    with private_work():
+    with uncounted_in_request():
         return await memory_repo.label_rows_by_keys(
             org, naming.shadow_of(namespace), keys, scope=request_scope()
         )
@@ -2621,12 +2621,12 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     the caller names, since a head may carry no org and an unread scope names none, and
     added to `kept` when its entries hold a kept entry (`label_scope.holds_kept`), so
     `rules.on_kept_side` answers for every head as the head's own entries do. Inside a
-    request the reads run apart from it (`ch.apart_from_request`): a head the request is
-    not served may carry such a set, and must add nothing to the request's counted work.
-    A failed read refuses the call (503 `label_state_unavailable`), with nothing written:
-    a head is neither removed in passing nor taken for a kept one, and so does a call that
-    names no org. A shadow read whole takes no statement. Every pair reader calls it
-    before `rules.pair_of`."""
+    request the reads run uncounted in it (`ch.uncounted_in_request`): a head the request
+    is not served may carry such a set, and must add nothing to the request's counted
+    work. A failed read refuses the call (503 `label_state_unavailable`), with nothing
+    written: a head is neither removed in passing nor taken for a kept one, and so does a
+    call that names no org. A shadow read whole takes no statement. Every pair reader
+    calls it before `rules.pair_of`."""
     unknown = _unknown_sets(scope, heads)
     if not unknown:
         return scope
@@ -2635,7 +2635,7 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     more: dict[str, set[int]] = {}
     for shadow, ids in unknown.items():
         try:
-            with apart_from_request():
+            with uncounted_in_request():
                 found = await namespace_labels.sets_by_id(org, shadow, ids)
         except Exception as e:  # any failure refuses the call: no head is taken for kept or shared
             raise LabelStateUnavailable(KEPT_SETS_UNREAD_TEXT) from e

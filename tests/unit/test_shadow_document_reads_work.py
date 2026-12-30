@@ -6,10 +6,10 @@ the same ClickHouse and Postgres statements, rows and bytes, and so the same `ch
 `pg` parts of `Server-Timing`. A row there is read under every label, and under the
 Postgres authority a head found there that is owed, unbacked or headless takes more
 statements (`documents._newest`), so inside a request the shadow's read is private work
-whose statements still name the op in `log_comment` (`ch.apart_from_request`); a worker
-pass, which reads for no caller, counts it. The statements are those the fakes below
-note, one for each read the store sends, each with the `log_comment` the client would
-send (`ch.query_settings`)."""
+whose statements still name the op in `log_comment` (`ch.uncounted_in_request`); a
+worker pass, which reads for no caller, counts it. The statements are those the fakes
+below note, one for each read the store sends, each ClickHouse one with the
+`log_comment` the client would send (`ch.query_settings`)."""
 
 from __future__ import annotations
 
@@ -20,8 +20,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
-from server.core import ch, label_scope, naming, pg, request_work
+from server.core import ch, diagnostics, label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import source_claims
 from server.knowledge.store import document_removals, document_text, pg_documents
@@ -80,8 +79,27 @@ class _CH:
             for u in params["uris"]
             if (params["ns"], u) in self.rows
         ]
+        if "text_bytes" in sql:  # a head read without its text (`revision_heads`)
+            for row in found:
+                row["text_bytes"] = len(row["content"])
+                row["deleted"] = row["superseded_at"] is not None
         _sent(self.comments, params["ns"], len(found))
         return found
+
+
+class _LabelSets:
+    """`loom.label_sets` read by id under the ClickHouse authority
+    (`namespace_labels._by_id`), each statement noted (`_sent`): every id holds a set of
+    one entry."""
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        self.state = state
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        assert "FROM loom.label_sets FINAL" in sql, sql
+        self.state["sets_read"].append(sorted(params["ids"]))
+        _sent(self.state["comments"], params["shadow"], len(params["ids"]))
+        return [{"label_set_id": i, "input_namespaces": ["hr#0"]} for i in params["ids"]]
 
 
 # How the shadow holds the hidden document at the address: its head and its ClickHouse row.
@@ -114,6 +132,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "sets_read": [],
         # (namespace, log_comment) of each ClickHouse statement, in order.
         "comments": [],
+        # The names of each label scope taken, and whether it was taken in private work.
+        "scopes": [],
     }
     scope = LabelScope(
         targets=(NS,),
@@ -137,22 +157,39 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         request_work.note_pg_statement(1.0)
         return {u: {c: "text" for c in columns} for u in at}
 
-    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+    async def head_revisions(
+        org: str, namespace: str, held: Any
+    ) -> dict[str, pg_documents.HeadRevision]:
+        request_work.note_pg_statement(1.0)
+        found = {u: h for u in held if (h := state["heads"].get((namespace, u))) is not None}
+        return {
+            u: pg_documents.HeadRevision(
+                int(h.row["version"]), int(h.row["revision"]), deleted=False, text_bytes=0
+            )
+            for u, h in found.items()
+        }
+
+    async def fetch_rows(sql: str, org: str, shadow: str, ids: list[int]) -> list[Any]:
+        """`loom.label_sets` read by id under the Postgres authority: one statement."""
+        assert "FROM loom.label_sets" in sql, sql
+        request_work.note_pg_statement(1.0)
         state["sets_read"].append(sorted(ids))
-        _sent(state["comments"], shadow, 1)
-        return {i: ("hr#0",) for i in ids}
+        return [{"label_set_id": i, "input_namespaces": ["hr#0"]} for i in ids]
 
     async def scope_of(org: str, names: Any) -> LabelScope:
-        assert list(names) == [NS]
-        return scope
+        state["scopes"].append((tuple(names), diagnostics.codes_only()))
+        assert list(names) in ([NS], [SHADOW])
+        return scope if list(names) == [NS] else LabelScope(targets=(SHADOW,))
 
     monkeypatch.setattr(
         documents_repo, "_default_client", lambda: _CH(state["rows"], state["comments"])
     )
     monkeypatch.setattr(pg_documents, "heads", heads)
+    monkeypatch.setattr(pg_documents, "head_revisions", head_revisions)
     monkeypatch.setattr(document_removals, "purges", purges)
     monkeypatch.setattr(document_text, "text_at", text_at)
-    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+    monkeypatch.setattr(ch, "get_client", lambda: _LabelSets(state))
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
     monkeypatch.setattr(label_scope, "scope", scope_of)
     return state
 
@@ -254,26 +291,69 @@ async def test_a_hidden_heads_unknown_set_counts_no_work_on_the_request(
 
 
 @pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
-async def test_a_shadow_reads_statements_name_the_op_alone(
+async def test_a_shadow_reads_statements_name_the_tags_first_word(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """Fails when a statement of the shadow's private read reaches `system.query_log` with
-    no `log_comment`, where an operator groups statements by op (`ch.op_named`), or with
-    the request id, which would join it to the request's ledger row: each names the op
-    alone, the read by id of the hidden head's set included, and the target's statement
-    the whole tag with its step (`documents.head_reach`). The hidden head is owed under
-    the Postgres authority, so the purge records are read too."""
+    """Fails when a ClickHouse statement of the shadow's uncounted read reaches
+    `system.query_log` with no `log_comment`, where an operator groups statements by op
+    (`ch.op_named`), or with the request id, which would join it to the request's ledger
+    row: each sends the first word of the query tag it runs under, the op for the shadow's
+    reads and `labels.sets_by_id` for the read by id of the hidden head's set, which sets
+    its own tag, while the target's statement sends the whole tag with its step
+    (`documents.head_reach`). The hidden head is owed under the Postgres authority, so the
+    purge records are read too, and the set is read by id in Postgres, which sends no
+    `log_comment` and is counted nowhere either."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     head, row = _STATES["owed"] if postgres else _CH_STATES["stored"]
     world["heads"][(SHADOW, URI)] = head
     if row is not None:
         world["rows"][(SHADOW, URI)] = row
-    await _counted(_served_documents)
+    _, work, _ = await _counted(_served_documents)
     comments = world["comments"]
     assert [c for n, c in comments if n == NS] == [f"{TAG} label_heads"]
     shadow = [c for n, c in comments if n == SHADOW]
-    # Its first read, the purge records under the Postgres authority, and the set by id.
-    assert shadow == [OP] * (3 if postgres else 2)
+    # The first read, then the purge records under the Postgres authority, or the set by id.
+    assert shadow == ([OP, OP] if postgres else [OP, "labels.sets_by_id"])
+    assert world["sets_read"] == [[HIDDEN]]
+    assert work == _target_work(postgres)
+
+
+async def test_a_read_inside_private_work_sends_the_comment_that_work_chose() -> None:
+    """Fails when a shadow's read nested in private work that names no op (a label scope's
+    build apart from the request) turns `ch.op_named` on: its statements would carry the
+    op where the work around them chose an empty `log_comment`."""
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
+        with ch.uncounted_in_request():
+            assert ch.query_settings().get("log_comment") == OP
+        with diagnostics.private_work(), ch.uncounted_in_request():
+            assert ch.query_settings().get("log_comment", "") == ""
+
+
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+async def test_a_shadows_revision_heads_in_a_request_count_no_work(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when `documents.revision_heads` of a shadow inside a request (the heads a
+    decision sample reads at each decision's stored address) counts its statements on the
+    request, or builds its label scope inside the uncounted read: a scope is built only
+    for a live head found, so its build there would fill the request's memo of scopes, and
+    note what it lets in, only where the shadow holds a head. The scope is taken before
+    the read, outside private work, whatever the shadow holds."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+
+    async def read() -> Any:
+        return await documents_repo.revision_heads(ORG, SHADOW, [URI])
+
+    empty, empty_work, empty_timing = await _counted(read)
+    empty_scopes = list(world["scopes"])
+    world["scopes"].clear()
+    world["heads"][(SHADOW, URI)], world["rows"][(SHADOW, URI)] = _STATES["published"]
+    held, held_work, held_timing = await _counted(read)
+    assert (empty, held) == ({}, {URI: documents_repo.RevisionHead(2, 2, 4)})
+    assert held_work == empty_work == (0, 0, 0, 0)
+    assert held_timing == empty_timing
+    assert world["scopes"] == empty_scopes == [((SHADOW,), False)]
 
 
 @pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])

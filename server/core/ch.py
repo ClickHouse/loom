@@ -197,16 +197,23 @@ def _private_comment() -> str:
 
 
 @contextmanager
-def apart_from_request(when: bool = True) -> Iterator[None]:
+def uncounted_in_request(when: bool = True) -> Iterator[None]:
     """When `when`, inside an HTTP request (`request_work.in_request`), the block as private
-    work (`diagnostics.private_work`) under `op_named`: its statements count in no part of
-    `Server-Timing`, the request's ledger row or its write trace and carry the op alone in
-    `log_comment`, its spans are not recorded, and the records it logs are logged once it
-    ends (`logs_after`). For a read whose cost depends on rows the request's caller may not
-    read, such as a derived shadow's rows read by address under every label and judged
-    after the read. Outside a request (a worker pass, a CLI) the read is for no caller and
-    the block runs as written, counted where its pass counts work."""
-    if not (when and request_work.in_request()):
+    work (`diagnostics.private_work`) under `op_named`: its statements count in no `ch` or
+    `pg` part of `Server-Timing`, the request's ledger row or its write trace, and carry the
+    first word of the current query tag in `log_comment` (the op, or a tag the read sets
+    itself, such as `labels.sets_by_id`); its spans are not recorded, and the records it
+    logs are logged once it ends (`logs_after`). The request's time still includes it. For
+    a read whose cost depends on rows the request's caller may not read, such as a derived
+    shadow's rows read by address under every label and judged after the read. It keeps
+    apart only what the request counts: the request's memos, its notes of what it served
+    and of the handler checks a repeat must pass, and the audience cut's notes are the
+    request's inside it too (`namespace_labels._apart_from_request` keeps those apart). A
+    block already inside private work runs as that work does, so its statements send the
+    `log_comment` the enclosing work chose. Outside a request (a worker pass, a CLI) the
+    read is for no caller and the block runs as written, counted where its pass counts
+    work."""
+    if not (when and request_work.in_request()) or diagnostics.codes_only():
         yield
         return
     with diagnostics.private_work(logs_after=True), op_named():
