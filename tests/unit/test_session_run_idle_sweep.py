@@ -153,10 +153,10 @@ async def test_both_legs_of_a_pass_share_one_deadline(monkeypatch) -> None:
 
 
 def test_the_pass_deadline_leaves_room_for_the_close_budget() -> None:
-    from server.workers.registry import _WORKERS, _spec_for
+    from server.workers.registry import worker_spec
 
-    (row,) = [w for w in _WORKERS if w.name == "mcp_session_run_sweep"]
-    assert _spec_for(row).deadline_seconds() == 2 * run_handlers.IDLE_CLOSE_BUDGET_S
+    spec = worker_spec("mcp_session_run_sweep")
+    assert spec.deadline_seconds() == 2 * run_handlers.IDLE_CLOSE_BUDGET_S
 
 
 @pytest.mark.asyncio
