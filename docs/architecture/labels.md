@@ -806,49 +806,51 @@ beside each, so a restatement of the target's pinned text does not let it stand 
 another text pinned in its own set. Where rows of both names refuse it, the refusal names
 the first one the caller reads, and names none only when every refusing row is hidden from
 it. A write that says again the text its served version holds in that scope passes beside
-each, as beside the pin of a single name: the stored label holds that version's label, so
-every reader of the row it stores already reads that version, except where a disclosure
-drops items or a kept entry from it. `memory.set` reads it beside the key's versions for
-its own label, and again once the label it stores adds the served version's, or keeps that
-label for a write that computed none. The read leaves none of those rows out: one the
-caller may not read refuses the write, its own text included, and its refusal names no id,
-since no write lands above that row. A pinned row of the write's own set that the caller's
-scope admits is named, as a target's pinned row the caller reads is; one its per-item mode
-leaves out (`include_per_item` false or `own`, or a client that sends none and reads its
-own rows of the documents it is served) refuses unnamed. Where the request's scope may
-leave out a set the caller reads, the guard judges that set itself
-(`conflict_candidates._reads_unseen`). A set of no items in a capped shadow, whose sets
-the loader did not load whole, is read when the caller holds every entry it names. A set
-that carries items is never read where the loader checked every item of it and refused it
-(`LabelScope.items_judged`, kept per set, so a bound or an unverified check of another set
-changes nothing). Where no check of the scope judged it (`include_per_item` false on
-`memory.set`, a `none` ceiling, `label_scope.per_item_ceiling`, or a check of item sets
-that stopped at a bound or could not be verified, `items_past_bound`, `items_unchecked`),
-a label the write computed is read when the request's own settlement of its items found
-every item's list admitting the caller (`Resolved.names_items`) and the caller holds every
-entry it names. An update or a restore keeps its row's label, whose items no check of the
-request answers: where the check of item sets could not be verified (`items_unchecked`),
-such a write is refused, as for unread label sets below, with no statement added; after a
-bound or under a `none` ceiling it reads no pin of that set, so a caller whose access to
-an item was revoked learns nothing of the set's pins, and such a pin does not hold the key
-against the write. A copy computes its label (`labels.label_for_copy`) and carries no
-items. The caller holds an entry as the loader judged what the request holds
-(`LabelScope.held`, a person by whom the request reads as), on either backend, and an
-entry the loader did not find held as the gate judges it now
-(`namespace_labels.entries_held`, through `pin_guard.entries_held`), at its current
-incarnation, and where the gate cannot answer, or its check fails, the write is refused as
-for unread label sets below: the loader judges only the namespaces its loaded sets name,
-so a set past a capped shadow's cut may name one it never judged. What the writer's runs
-read once does not count, since a grant revoked since leaves the caller without it. Such a
-row refuses unnamed, but in a capped shadow under ClickHouse, where a read's term admits
-it, it is named. A caller's write never reads a set that names a namespace or a person the
-caller does not hold, nor one whose items the loader refused, on either backend, so
-nothing a write's label declares tells the caller of another identity's pins. Where the
-shadow's label sets could not be read whole (`shadows_unread`) and the request's scope
-does not read the write's own set, neither is known: a labelled write is refused 503
-`label_state_unavailable` (`retry_after_s` 5) before any pinned row is read, whatever pins
-its set holds. The guard of a labelled write takes the request's label scope of the target
-before its read and notes nothing that scope lets in as served
+each, as beside the pin of a single name, where the label it stores holds that version's
+entries and items, so that every reader of the row it stores already reads that version.
+Where it drops one, as a labelled revision of the writer's kept version drops the kept
+entry and a disclosure drops the items, the text is new to those readers, and each pin
+judges it as a new text, an agent's restated pin too (`pin_guard.reaches_past`).
+`memory.set` reads the pinned rows beside the key's versions for its own label, and again
+once the label it stores adds the served version's, or keeps that label for a write that
+computed none. The read leaves none of those rows out: one the caller may not read refuses
+the write, its own text included, and its refusal names no id, since no write lands above
+that row. A pinned row of the write's own set that the caller's scope admits is named, as
+a target's pinned row the caller reads is; one its per-item mode leaves out
+(`include_per_item` false or `own`, or a client that sends none and reads its own rows of
+the documents it is served) refuses unnamed. Where the request's scope may leave out a set
+the caller reads, the guard judges that set itself (`conflict_candidates._reads_unseen`).
+A set of no items in a capped shadow, whose sets the loader did not load whole, is read
+when the caller holds every entry it names. A set that carries items is never read where
+the loader checked every item of it and refused it (`LabelScope.items_judged`, kept per
+set, so a bound or an unverified check of another set changes nothing). Where no check of
+the scope judged it (`include_per_item` false on `memory.set`, a `none` ceiling,
+`label_scope.per_item_ceiling`, or a check of item sets that stopped at a bound or could
+not be verified, `items_past_bound`, `items_unchecked`), a label the write computed is
+read when the request's own settlement of its items found every item's list admitting the
+caller (`Resolved.names_items`) and the caller holds every entry it names. An update or a
+restore keeps its row's label, whose items no check of the request answers: where the
+check of item sets could not be verified (`items_unchecked`), such a write is refused, as
+for unread label sets below, with no statement added; after a bound or under a `none`
+ceiling it reads no pin of that set, so a caller whose access to an item was revoked
+learns nothing of the set's pins, and such a pin does not hold the key against the write.
+A copy computes its label (`labels.label_for_copy`) and carries no items. The caller holds
+an entry as the loader judged what the request holds (`LabelScope.held`, a person by whom
+the request reads as), on either backend, and an entry the loader did not find held as the
+gate judges it now (`namespace_labels.entries_held`, through `pin_guard.entries_held`), at
+its current incarnation, and where the gate cannot answer, or its check fails, the write
+is refused as for unread label sets below: the loader judges only the namespaces its
+loaded sets name, so a set past a capped shadow's cut may name one it never judged. What
+the writer's runs read once does not count, since a grant revoked since leaves the caller
+without it. Such a row refuses unnamed, but in a capped shadow under ClickHouse, where a
+read's term admits it, it is named. A caller's write never reads a set that names a
+namespace or a person the caller does not hold, nor one whose items the loader refused, on
+either backend, so nothing a write's label declares tells the caller of another identity's
+pins. Where the shadow's label sets could not be read whole (`shadows_unread`) and the
+request's scope does not read the write's own set, neither is known: a labelled write is
+refused 503 `label_state_unavailable` (`retry_after_s` 5) before any pinned row is read,
+whatever pins its set holds. The guard of a labelled write takes the request's label scope
+of the target before its read and notes nothing that scope lets in as served
 (`request_work.uncollected`), so the run's record of the reply takes nothing from it;
 beside a pinned row it takes the scope as a read does, and the guard of an unlabelled
 write takes it only then. A write with no caller, such as a pipeline's revision, has no

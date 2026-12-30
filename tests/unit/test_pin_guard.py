@@ -991,29 +991,6 @@ async def test_a_write_that_restates_its_targets_pin_meets_another_text_pinned_i
     assert refused.value.detail["pinned_blocker_id"] == _PIN
 
 
-@pytest.mark.pinned_holders
-async def test_a_restatement_of_the_writers_served_text_passes_beside_its_sets_other_pin(
-    pins: Any,
-) -> None:
-    """Fails when memory.set refuses a restatement of the text its served version holds,
-    under the write's own set, beside another text pinned in that set: every reader of the
-    row it stores reads that version already (the stored label holds its label), so the
-    restatement shows no reader anything new, as beside the pin of a single name."""
-    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
-    served = _labelled_head().model_copy(update=said)
-    other = {"value": _OTHER, "content_sha256": sha256_value(_OTHER)}
-    await _hold(
-        pins,
-        _pinned_in("n", 2, version=9),
-        _pinned_in(_SHADOW, 3, agent="pinner-3", **_set_columns(_HELD), **other),
-    )
-    label = _computed(_HELD)
-    body = _set(_PINNED)
-    holder = await write._key_holder(body, [], pins.ch, label=label)
-    assert holder is not None and [h.memory_id[-1] for h in holder.each_name] == ["2", "3"]
-    assert await _guard_existing_row(served, body, "", holder, label=label) == (True, None)
-
-
 def _set_columns(entries: tuple[str, ...], items: int = 0) -> dict[str, Any]:
     """The label columns of a row of the set that names `entries` and carries `items`."""
     return {
@@ -1310,6 +1287,72 @@ async def test_a_per_item_row_meets_the_pin_of_its_own_set_whatever_rows_its_req
         await _revise(_labelled_head(_PER_ITEM), "update", pins.ch)
     assert refused.value.status_code == 409
     assert refused.value.detail["pinned_blocker_id"] == (_PIN if mode == "admitted" else "")
+
+
+# The version memory.set is served, as the label it stores over it (`_label_over`) holds
+# it or not: the stored label holds its entries and items; a labelled revision of the
+# writer's kept version drops its kept entry; a disclosure drops its items.
+_SERVED: dict[str, tuple[int, tuple[str, ...], tuple[tuple[str, ...], int]]] = {
+    "labelled": (_PER_ITEM, _HELD, (_HELD, _ITEMS)),
+    "kept": (
+        label_scope.label_identity((*_HELD, label_scope.kept_entry("alice")), _ITEMS),
+        (*_HELD, label_scope.kept_entry("alice")),
+        (_HELD, _ITEMS),
+    ),
+    "disclosed": (_PER_ITEM, _HELD, (_HELD, 0)),
+}
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("pinning", [False, True], ids=["unpinned", "agents-pin"])
+@pytest.mark.parametrize("served_as", list(_SERVED))
+async def test_a_restatement_meets_its_sets_other_pin_where_it_reaches_new_readers(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, served_as: str, pinning: bool
+) -> None:
+    """Fails when memory.set lets a restatement of the text its served version holds pass
+    a different text pinned in its own set where the row it stores reaches readers that
+    version does not (a labelled revision of the writer's kept version, a disclosure): the
+    text is new to them, so the pin refuses it 409, and a person's pin refuses an agent's
+    restated pin 423, each named. Fails too when a restatement the stored label keeps to
+    the version's readers is refused: they read that text already, as beside one name's
+    pin. The target's pin of the text, an agent's, refuses nothing."""
+    per_item, _fields = _MODES["admitted"]
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        named = [t for t in targets or () if not naming.is_reserved_name(t)]
+        shadows = {naming.shadow_of(t): (_HELD_SET, _PER_ITEM) for t in named}
+        return LabelScope(
+            targets=targets,
+            org=org,
+            shadows=shadows,
+            per_item={shadow: frozenset({_PER_ITEM}) for shadow in shadows},
+            **_holding(pins, *_HELD),
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    set_id, entries, (stored, items) = _SERVED[served_as]
+    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
+    pinned = {"pinned": True, "pinned_by": "agent"} if pinning else {}
+    served = _labelled_head(set_id, entries).model_copy(update=said | pinned)
+    other = {"value": _OTHER, "content_sha256": sha256_value(_OTHER)}
+    persons = _pinned_in(_SHADOW, 3, agent="pinner-3", **_set_columns(stored, items), **other)
+    await _hold(pins, _pinned_in("n", 2, version=9, pinned_by="agent"), persons)
+    label = _computed(stored, items)
+    body = _set(_PINNED)
+    rules = PEOPLE_ONLY if pinning else {("o", "n"): NamespaceRules()}
+    with per_item_scope.bound(per_item), review_policy.known(rules):
+        holder = await write._key_holder(body, [], pins.ch, label=label)
+        assert holder is not None and [h.memory_id[-1] for h in holder.each_name] == ["3", "2"]
+        if served_as == "labelled":
+            assert await _guard_existing_row(served, body, "", holder, label=label) == (True, None)
+            return
+        refusal = MemoryProtectedError if pinning else HTTPException
+        with pytest.raises(refusal) as refused:
+            await _guard_existing_row(served, body, "", holder, label=label)
+    if pinning:
+        assert refused.value.extra["memory_id"] == _PIN
+    else:
+        assert refused.value.detail["pinned_blocker_id"] == _PIN
 
 
 async def _per_item_write(how: str, value: str, ch: Any) -> None:

@@ -14,7 +14,7 @@ from fastapi import HTTPException
 
 from server.auth import namespace_labels
 from server.auth.context import current_auth
-from server.core import naming
+from server.core import label_scope, naming
 from server.core.error_summary import error_summary
 from server.core.hashing import served_row_value
 from server.core.logging_config import log_value
@@ -22,7 +22,7 @@ from server.memory.app import change_requests
 from server.memory.app.set_commit import _peer_in_read_scope
 from server.memory.domain import fact_scope, protection
 from server.memory.domain.conflicts import pinned_key_text
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, row_label
 from server.memory.domain.protection import AGENT, MemoryProtectedError, RefusedChange
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import LIVE_STATUSES, past_end
@@ -158,9 +158,9 @@ def refusing(
     rows beside it under the write's other names (`PinnedHolder.each_name`, `refuses`):
     the first that refuses and that the writer may read, else the first hidden one, so
     which row is named never tells whether a hidden pin outranks a readable one; None
-    where none refuses, or there is no holder. `head` is the writer's served version,
-    whose label the stored row's holds: a text it serves in that scope already stays
-    beside each, as beside one (`refuses`)."""
+    where none refuses, or there is no holder. `head` is the writer's served version, None
+    where the stored row reaches a reader it does not (`reaches_past`): a text it serves in
+    that scope already stays beside each, as beside one (`refuses`)."""
     if holder is None:
         return None
     blocking = [h for h in holder.each_name if refuses(h, sha, head, valid_to=valid_to)]
@@ -171,6 +171,24 @@ def outranked(holder: PinnedHolder) -> bool:
     """Whether an agent's new pin or pinned text would stand beside a row of another
     identity that a person stands behind, over which reads would rank it."""
     return not holder.own and bool(holder.held_by)
+
+
+def reaches_past(served: Any, label: LabelSet | None) -> bool:
+    """Whether a row stored with `label` over `served`, the version its writer is served,
+    reaches a reader `served` does not: `label` lacks an entry of that version's label, as
+    a labelled revision of a kept version lacks its kept entry, or lacks the items it
+    carries, as a disclosure does. Its text is new to that reader, so saying it again
+    restates nothing beside a pinned row (`refusing`, `pin_stands`). A label set that
+    carries items has another id than that of its entries alone
+    (`label_scope.label_identity`)."""
+    if served is None:
+        return False
+    entries, _removed = row_label(served)
+    if not set(entries) <= set(label.entries if label is not None else ()):
+        return True
+    set_id = int(row_field(served, "label_set_id") or 0)
+    items = bool(set_id) and set_id != label_scope.label_identity(entries, 0)
+    return items and not (label is not None and (label.item_set_id or label.items))
 
 
 def pin_stands(

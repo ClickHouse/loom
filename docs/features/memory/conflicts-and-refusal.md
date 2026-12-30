@@ -462,9 +462,11 @@ A pin is a write-time rule, not a ranking hint:
   `expires_at`, or when the write's own `valid_to` has passed; a `memory.set` by the row's
   own agent, user and session, which would replace its text, is still refused.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
-  pin, and of the pinned text by another writer, whose row stands beside it. An update
-  that changes only tags or other fields of a row beside the pin passes as well, unless
-  it moves the row into the pinned row's scope, as new scope tags or
+  pin, and of the pinned text by another writer, whose row stands beside it. A restatement
+  stored for readers its served version did not reach, as a labelled revision of the
+  writer's kept row and a disclosure are, is new to them and is judged as a new text. An
+  update that changes only tags or other fields of a row beside the pin passes as well,
+  unless it moves the row into the pinned row's scope, as new scope tags or
   `memory.apply_everywhere` do, or brings the row's text back to reads, as `revive=true`
   does for an expired row. A head the caller's label scope leaves out, which a read
   answers as missing, restates nothing, so its own value is refused as a changed one is,

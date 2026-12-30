@@ -261,10 +261,12 @@ async def _guard_existing_row(
     change request for its text (`pin_guard.held_change`).
 
     Returns ``(restated, refusal)``. A byte-identical value is a restatement: it passes every
-    guard, and a restatement of a pinned row keeps the pin. A changed value meets the lock
-    first, then the pin: a write that does not itself pin never evicts a pinned row, nor
-    stands beside one — 409 PINNED_CONFLICT, the refusal a close write against a pinned
-    peer gets, applied also to the same key the peer search excludes. A restatement that
+    guard, and a restatement of a pinned row keeps the pin, but one stored for readers its
+    served version does not reach meets the pins as a new text does
+    (`pin_guard.reaches_past`). A changed value meets the lock first, then the pin: a write
+    that does not itself pin never evicts a pinned row, nor stands beside one — 409
+    PINNED_CONFLICT, the refusal a close write against a pinned peer gets, applied also to
+    the same key the peer search excludes. A restatement that
     keeps its row's scope answers to the pin there. Where only people change protected
     memories, an agent's new pin, and a new text or scope under a pin it has, stands beside
     none either (423, `pin_guard.pin_refusal`), and an entry a bulk write writes alone is
@@ -292,6 +294,9 @@ async def _guard_existing_row(
                 input, blocker, retyped_from, e.message, e.to_detail()
             )
     own_pin = bool(getattr(existing, "pinned", False))
+    # A restatement stored where its served version is not read tells those readers its text
+    # anew, so the pinned rows beside it judge it as a new text.
+    said = restated and not pin_guard.reaches_past(existing, label)
     if restated and (
         (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
     ):
@@ -299,14 +304,14 @@ async def _guard_existing_row(
         # them, beside whoever else holds the key there.
         holder = (
             None
-            if own_pin and served_now(existing)
+            if own_pin and served_now(existing) and said
             else await _key_holder(input, kept, get_client(), own_pin=own_pin, label=label)
         )
     apart = label is not None and label.stored_apart
     if input.pinned or (own_pin and restated):
         over = None
         if holder is not None and not pin_guard.pin_stands(
-            existing, holder.scope_id, restated=restated
+            existing, holder.scope_id, restated=said
         ):
             over = await pin_guard.pin_refusal(holder, input, input.value, apart=apart)
         if over is None:
@@ -325,7 +330,7 @@ async def _guard_existing_row(
     else:
         # A create over the writer's own row is told that the row exists.
         absent = input.if_match_sha256 == "absent" and not _absent(existing)
-        head = existing if restated else None
+        head = existing if said else None
         blocking = (
             None if absent else pin_guard.refusing(holder, sha, head, valid_to=input.valid_to)
         )

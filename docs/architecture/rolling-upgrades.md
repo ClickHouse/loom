@@ -27955,14 +27955,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before reading any. So `memory.set`, a `memory.bulk_set` entry written alone, an
       update, a restore and a copy of a labelled row are refused 409 `PINNED_CONFLICT`
       beside another identity's pinned row of that set, and an agent's new pin 423
-      (`pin_guard.pin_refusal`) beside a person's row of it. N's `memory.set` takes its
-      conflict peers by the set its row stores, the computed label with the served
-      version's added; N-1 takes them by the computed label. N-1 reads no pinned row of
-      the shadow for such a write, so the same write served by an N-1 replica stands
-      beside that pin, lands where the request's label sets or the gate could not be read
-      or its check of item sets verified, and is weighed against the rows of the label it
-      computed, until every replica runs N. Both builds read the same stored columns and
-      store nothing new, so a rollback needs no step and no operator step is needed.
+      (`pin_guard.pin_refusal`) beside a person's row of it. N's `memory.set` judges a
+      restatement of the text its served version holds as a new text, beside a pin of
+      either name, where the label it stores drops an entry or the items of that version,
+      as a labelled revision of the writer's kept version and a disclosure do
+      (`pin_guard.reaches_past`); N-1 lets it pass. N's `memory.set` takes its conflict
+      peers by the set its row stores, the computed label with the served version's added;
+      N-1 takes them by the computed label. N-1 reads no pinned row of the shadow for such
+      a write, so the same write served by an N-1 replica stands beside that pin, lands
+      where the request's label sets or the gate could not be read or its check of item
+      sets verified, and is weighed against the rows of the label it computed, until every
+      replica runs N. Both builds read the same stored columns and store nothing new, so a
+      rollback needs no step and no operator step is needed.
       `tests/unit/test_pin_guard.py`, `tests/unit/test_copy_labels.py` and
       `tests/unit/test_label_storage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
