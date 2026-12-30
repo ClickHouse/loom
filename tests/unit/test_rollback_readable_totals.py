@@ -2253,17 +2253,18 @@ async def test_a_delete_the_commit_refuses_a_live_copy_over_is_left_after_a_seco
     assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
 
 
-@pytest.mark.parametrize("moved", [True, False], ids=["moved", "unmoved"])
+@pytest.mark.parametrize("moved", ["moved", "erased", "unmoved"])
 @pytest.mark.parametrize("refusal", ["suite", "review"])
 async def test_an_admission_refusal_over_a_head_written_since_reads_the_batch_again(
-    monkeypatch: pytest.MonkeyPatch, moved: bool, refusal: str
+    monkeypatch: pytest.MonkeyPatch, moved: str, refusal: str
 ) -> None:
     """The call's apply of the shadow's reinstates, whose commit's admission refuses the
     batch (a required suite, the review rule), as it judges the heads it reads under its
     fences. With the first key's head written since the batch read it, under a label the
-    caller does not read and with another text, the refusal may be of that head: fails when
-    it reaches the caller rather than the batch reading its heads again, which leaves that
-    key. With no head moved, fails when the refusal does not reach the caller."""
+    caller does not read and with another text, or erased since, the refusal may be of that
+    head: fails when it reaches the caller rather than the batch reading its heads again,
+    which leaves that key. With no head moved, fails when the refusal does not reach the
+    caller."""
     from server.core.errors import AuthInsufficientError
 
     world = _Applied(monkeypatch)
@@ -2278,8 +2279,10 @@ async def test_an_admission_refusal_over_a_head_written_since_reads_the_batch_ag
     async def _commit(rows: list, read: list, *, landed: Any, on_commit: Any, **_k: object) -> int:
         commits.append([r["memory_key"] for r in rows])
         if len(commits) == 1:
-            if moved:
+            if moved == "moved":
                 world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced other", _THEIRS)
+            elif moved == "erased":
+                del world.heads["raced"]
             raise error
         world.inserted.extend(rows)
         on_commit()
@@ -2287,22 +2290,59 @@ async def test_an_admission_refusal_over_a_head_written_since_reads_the_batch_ag
         return len(rows)
 
     monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
-    if not moved:
+    if moved == "unmoved":
         with pytest.raises(type(error)):
             await world.apply(plan, apart=False)
         assert (commits, world.inserted) == ([["raced", "later"]], [])
         return
     applied = await world.apply(plan, apart=False)
     assert commits == [["raced", "later"], ["later"]]
-    assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+    # An erased key has no head to count as written since: it is one with no head.
+    assert (applied.reinstated, applied.reinstate_moved) == (1, int(moved == "moved"))
 
 
-async def test_a_batch_refused_at_every_round_answers_503(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The call's apply of a batch of the shadow whose commit is refused with
-    `AdmissionContendedError` at every read. Fails when it is read again more than
-    LOOM_PG_ADMISSION_ROUNDS times past the first, writes anything, or answers other than
-    503 `ADMISSION_CONTENDED` with a retry hint."""
-    from server.memory.store.pg_memory import AdmissionContendedError
+@pytest.mark.parametrize("refusal", ["head", "suite"])
+async def test_a_refusal_raised_once_the_batch_landed_is_not_read_again(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """The call's apply of the shadow's reinstates, whose commit marks the batch in and
+    then raises a moved head's refusal, or a required suite's with a head moved since the
+    read. Fails when the batch is committed a second time, which a batch in already is not,
+    or when the refusal does not reach the caller."""
+    from server.memory.store.pg_memory import HeadChangedError
+
+    world = _Applied(monkeypatch)
+    plan = _two_keys(world, "reinstate")
+    commits: list[list[str]] = []
+    error = (
+        HeadChangedError("the memory changed while it was read")
+        if refusal == "head"
+        else ChecksRequiredError([])
+    )
+
+    async def _commit(rows: list, read: list, *, on_commit: Any, **_k: object) -> int:
+        commits.append([r["memory_key"] for r in rows])
+        world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced other", _THEIRS)
+        on_commit()
+        raise error
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    with pytest.raises(type(error)):
+        await world.apply(plan, apart=False)
+    assert commits == [["raced", "later"]]
+
+
+@pytest.mark.parametrize("refusal", ["head", "policy"])
+async def test_a_batch_refused_at_every_round_answers_503(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """The call's apply of a batch of the shadow whose commit is refused at every read,
+    for a head that changed since the read or for a write policy changed since its check.
+    Fails when a moved head is read again other than LOOM_PG_ADMISSION_ROUNDS times past
+    the first, when a changed policy, which no read clears, is read again at all, when
+    anything is written, or when the call answers other than 503 `ADMISSION_CONTENDED`
+    with a retry hint."""
+    from server.memory.store.pg_memory import AdmissionContendedError, HeadChangedError
     from server.settings import settings
 
     world = _Applied(monkeypatch)
@@ -2311,12 +2351,14 @@ async def test_a_batch_refused_at_every_round_answers_503(monkeypatch: pytest.Mo
 
     async def _commit(rows: list, read: list, **_k: object) -> int:
         commits.append([r["memory_key"] for r in rows])
+        if refusal == "head":
+            raise HeadChangedError("the memory changed while it was read")
         raise AdmissionContendedError("the write policy changed while it was checked")
 
     monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
     with pytest.raises(AdmissionContendedError) as refused:
         await world.apply(plan, apart=False)
-    assert len(commits) == 1 + settings.pg_admission_rounds
+    assert len(commits) == (1 + settings.pg_admission_rounds if refusal == "head" else 1)
     assert world.inserted == []
     detail = refused.value.to_detail()
     assert (refused.value.status_code, detail["code"]) == (503, "ADMISSION_CONTENDED")

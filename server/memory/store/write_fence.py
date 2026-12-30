@@ -27,7 +27,7 @@ from server.memory.domain.admission import admit, other_names
 from server.memory.domain.expire_reasons import is_sweep_tombstone
 from server.memory.domain.proposal_review import other_name
 from server.memory.store import protection_gate, review_gate, suite_gate
-from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved, SourceDeletedError
+from server.memory.store.pg_memory import HeadChangedError, HeadMoved, SourceDeletedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
 from server.observability.otel import traced
@@ -238,7 +238,7 @@ async def checked_write(
                 memory_head_state(current.get(key)) != memory_head_state(head)
                 for key, head in checked_heads.items()
             ):
-                raise AdmissionContendedError("the memory changed while it was read")
+                raise HeadChangedError("the memory changed while it was read")
         with traced("memory.write.refusals"):
             await refusals.check_clickhouse(ch, rows)
         if before_write is not None:

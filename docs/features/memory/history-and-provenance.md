@@ -1368,10 +1368,11 @@ version it was written over, and the rollback's audit row names who rolled back
   under `skipped_already_gone`; `sample` and `held` do not name the key; and no required
   suite, blacklist pattern or deletion check judges the key by it. A live row written
   while the call writes its batch is left the same way: the batch reads its live rows
-  again and leaves that key. Only when a batch's live rows keep changing past
-  `LOOM_PG_ADMISSION_ROUNDS` reads does the call stop with 503 `ADMISSION_CONTENDED`: the
-  batches before it stay, the audit row records what was written with
-  `completed: false`, and the same rollback can be sent again.
+  again and leaves that key. When a batch's live rows keep changing past
+  `LOOM_PG_ADMISSION_ROUNDS` reads, or the namespace's write policy changes while a batch
+  is written, the call stops with 503 `ADMISSION_CONTENDED`: the batches before it stay,
+  the audit row records what was written with `completed: false`, and the same rollback
+  can be sent again.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does
   not read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.
@@ -1400,9 +1401,9 @@ version it was written over, and the rollback's audit row names who rolled back
   key that a required suite holds, that a blacklist pattern or a deletion refuses, or
   whose live row only a person may change is left as it is, and a write that fails leaves
   the rest of its page, the keys it did not write, as they are; the call answers and
-  audits the same, and a key that comes into the caller's reads is counted as planned. These writes
-  leave an audit row of their own, with `apart: true`, that counts the keys written,
-  those a check `left` and those whose live row turned protected since
+  audits the same, and a key that comes into the caller's reads is counted as planned.
+  These writes leave an audit row of their own, with `apart: true`, that counts the keys
+  written, those a check `left` and those whose live row turned protected since
   (`skipped_protected`), says whether the pass read every key and wrote every page it
   read (`completed`), and carries the label of every row written, left or kept and every
   row under them, so only a reader who reads all of them is served it. A server that
