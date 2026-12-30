@@ -397,17 +397,16 @@ async def test_a_page_of_holds_that_never_finish_leaves_the_later_holds_to_be_le
 
 
 async def test_the_read_of_the_holds_let_go_sends_its_limit_and_its_start() -> None:
-    sent: list[tuple[str, tuple[Any, ...]]] = []
+    sent: list[tuple[Any, ...]] = []
 
     class Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            sent.append((sql, args))
+            sent.append(args)
             return [{"org": "acme", "namespace": "team", "hold_no": 3}]
 
     assert await hold_keys.let_go(Conn(), 100, 2**62) == [("acme", "team", 3)]
     # What the statement returns for a start is held on Postgres, by the integration case.
-    [(_sql, args)] = sent
-    assert args == (100, 2**62)
+    assert sent == [(100, 2**62)]
 
 
 # -- a step's keys -------------------------------------------------------------------------

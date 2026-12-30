@@ -273,6 +273,28 @@ must show a simple signature and the opening brace. This check skips methods
 and runs only when the question names no symbols and the preview has no
 Python implementation files.
 
+A report with two questions can point to one top-level Python function.
+The first preview hit must have both lexical and vector support. Its
+opening and line range must match the function in the catalog. The SDK
+checks for a unique name that matches the report, then looks for both
+actions near that name in the body. Each action needs a distinct call
+or write. A comment can corroborate that evidence. A nested function or a
+competing declaration prevents this suggestion. The check requires a
+linked catalog with 2 to 64 Python files totaling at most 1 MiB and up
+to 4,096 declarations. The SDK checks these limits before reading files
+for this suggestion.
+
+Two questions that ask where operations happen can also have one answer
+in the local catalog. The same file must lead both searches, and each
+operation needs its own evidence in the body. For a question about where
+a limit is applied, the SDK looks for a comparison of the named values
+in a simple condition on one line. For a returned value, it looks for a
+return or yield of the named field. A Python return needs the catalog limits
+above. The SDK can also follow a local name assigned once to that field
+in the same function body. The assignment and return must fit within
+two adjacent eight-line sections. A request for two files still rules
+out one result.
+
 For a question about one behavior, two test files in a three-file preview
 can help identify the implementation. The SDK checks the opening of a
 Python or Go function or method, or a TypeScript module function. The
@@ -1252,6 +1274,25 @@ whether the format gets changed to ZIP?” For Python, the client checks
 that the factory tests the field and the flag together before writing
 the constant to the returned object.
 
+When a Python wrapper and a direct call behave differently, describe both
+results and the input that fails. For example, “A report respects a filter
+through the dashboard but returns the full dataset directly. Which default
+controls this behavior? Why do multiple filters fail?” In a Python-only
+source catalog of up to 1 MiB without a directory filter, the client can
+suggest the file that forwards a different boolean default and the file
+that rejects the collection size. It checks the return type and requires
+one method that accepts the arguments.
+
+The client follows simple assignments and conditional exits. For a direct
+call to a named class, it skips subclasses with a base other than the
+built-in `object`, even when the call has no arguments. It also skips
+constructors it cannot verify and calls that pass an input field or a
+local alias to the constructor. An earlier method check needs a visible
+path through independent fields or
+membership tests. The client skips checks that require a call it cannot
+trace. Inspect other control flow and runtime overrides of the returned
+class separately.
+
 For a Python class that maps format names to converters, you can ask
 “A Parcel record uses kilogram weights. Which converter rejects null
 values before scaling the input to grams?”
@@ -1538,6 +1579,13 @@ Use links as leads. A missing link does not rule out a dependency.
 Loom skips test files and uncertain owners. It can omit all links when
 the graph is unavailable, the reply would exceed its budget or the
 bounded read runs out of time. Declarations can still be available.
+
+By default each link query has 100 ms. The queries share up to 200 ms
+from the listing budget. Raising `LOOM_LATENCY_BUDGET_MULTIPLIER` raises
+these limits up to 200 ms per query and 400 ms in total. The listing
+keeps at least the usual 100 ms allowance for links when little time
+remains. A longer budget changes neither the number of reads nor the
+checks on their results.
 
 A file can also carry `local_functions`. Its `total` counts nested functions
 across this reply. Its `spans` list belongs to this file. Each entry gives
