@@ -3299,7 +3299,10 @@ async def handle_memory_get_by_id(
         known_as_of=input.known_as_of,
         as_of=input.as_of,
         stated_dates_only=input.stated_dates_only,
-        todays={"with_entity_types": input.with_entity_types},
+        todays={
+            "with_entity_types": input.with_entity_types,
+            "include_review_text": input.include_review_text,
+        },
     )
     if instants is not None:
         if in_namespace is not None:
@@ -3396,7 +3399,11 @@ async def handle_memory_get_by_id(
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
         names(),
         row_trust(
-            input.org, row, with_reviews=input.include_reviews, guidance_op="memory.get_by_id"
+            input.org,
+            row,
+            with_reviews=input.include_reviews,
+            guidance_op="memory.get_by_id",
+            review_item=item if input.include_review_text and not omit_value else None,
         ),
     )
     out = _by_id_output(
@@ -3408,6 +3415,11 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
+        review_text=(
+            trust.fields.review_text
+            if input.include_review_text and not omit_value and trust.fields is not None
+            else None
+        ),
         # A per-item decision's label view would name the mirror.
         label=None if collection else await labels.view_of(input.org, row, disclosable=True),
     )

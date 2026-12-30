@@ -1888,6 +1888,12 @@ census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing 
 statement its deposed holder sent still lands (`server/core/leases.py`). After the takeover
 the gate releases the held statements and judges the other checks, not the stale-term one.
 
+The `postgres` profile keeps the governance journal in Postgres, so the reconcile after
+its failover passes with exit 3: it cannot show which removals the failover lost ([exit
+codes](../operations/backup-and-recovery.md#replaying-the-governance-journal)). The gate
+takes that one reason and fails on any other. The oracle judges the removals itself, but
+for a deleted key that a later write set again.
+
 A run also fails on a phase past its budget or when the host's memory use, sampled every
 five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
 answers by code, the failover rebuild and reconcile times, and the copies of an erased write
@@ -1977,16 +1983,19 @@ report gives each phase's rate per op. Each quiesce is bounded by 600 s plus twi
 the rung's write rate takes to produce what was owed when the writers stopped.
 
 The faults are the cell's own where it has them: F1 is the provider's failover call, after
-which the gate waits until another primary answers (its address and start time), F5 and
-F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
+which the gate waits until another primary answers (its address and start time). The
+reconcile Job after it takes only exit 0, and the run stops there at present: the dry run
+exits 3 for a governance journal in that Postgres, and with one in a bucket for each
+memory delete since the restore point, which it lists for the operator to make again. F5
+and F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
 embedding base URL names. The others set the fault proxy sidecars the chart's `faultProxy`
 block adds to the web and workers pods ([fault
-proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its mode.
-The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request of one
-pod stands in for a stopped process. Org deletion, compaction and the leakage file stay with
-the local profiles. The report keeps the provider's answer to the failover call; whether
-the provider's record confirms the three conditions under which a failover keeps every
-acknowledged write ([after a Postgres
+proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its
+mode. The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request
+of one pod stands in for a stopped process. Org deletion, compaction and the leakage file
+stay with the local profiles. The report keeps the provider's answer to the failover call;
+whether the provider's record confirms the three conditions under which a failover keeps
+every acknowledged write ([after a Postgres
 failover](../operations/backup-and-recovery.md#after-a-postgres-failover)) is judged from
 it by hand.
 
