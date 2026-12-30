@@ -2830,8 +2830,11 @@ the org active again, and its name is never given to another org.
   journal](governance-journal.md)); a refused write leaves the org waiting for the next pass.
   A cell whose registry is not required starts no deletion, and says so in a log line each
   pass.
-- **The erasure.** On a cell, the source workers first delete the tokens of the org's worker
-  accounts, as for a namespace erasure ([worker account
+- **The erasure.** On a cell, the content key step comes first: the org's content namespaces
+  stop and leave every read, in the org's share of the pass's time, and one transaction
+  deletes their source and hold keys, after which no sealed byte of the org opens ([deleting
+  an org](content-shards.md#deleting-an-org)). Then the source workers delete the tokens of
+  the org's worker accounts, as for a namespace erasure ([worker account
   stores](mcp-source-worker-boundary.md#worker-account-stores)): an account's row goes once
   its worker confirmed, and one no worker can be asked about goes with the Postgres tables.
   While an account is unconfirmed the org stays at this step, and a pass that confirmed none
@@ -2839,16 +2842,19 @@ the org active again, and its name is never given to another org.
   `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each saving its place in
   the record. A removed delivery's publisher is waited out, and the audit rows it still owed
   move to the outbox, which the worker publishes for the org, since every other pass refuses
-  it; a row parked after its attempts is left for the count to find. Then the steps no `org`
-  column reaches (instance transfers, the link target check worker's cursors, the document
-  bucket, the external backends), the org's usage meter totals, kept in the record, and one
-  delete a ClickHouse table naming every org due, up to 1,000, never while the table's last
-  one runs; the content writers' [batch logs](content-writers.md#the-batch-log), with no
-  `org` column, take theirs by the orgs' ids in the content directory. While a
-  `loom authority migrate` pre-copy exists, each org is then deleted from its Postgres too,
-  refusals included ([authority migration](authority-migration.md)), in transactions of at
-  most `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share
-  of the pass's time, never less than one Postgres statement's bound
+  it; a row parked after its attempts is left for the count to find. Then the content shard
+  step: the org's rows leave its pooled shards and its dedicated shards' databases are
+  dropped, with their backups and caches, before its content directory rows go. Then the
+  steps no `org` column reaches (instance transfers, the link target check worker's cursors,
+  the document bucket, the external backends), the org's usage meter totals, kept in the
+  record, and one delete a ClickHouse table naming every org due, up to 1,000, never while
+  the table's last one runs; the content writers' [batch
+  logs](content-writers.md#the-batch-log), with no `org` column, take theirs by the content
+  ids the deletions recorded at the content key step. While a `loom authority migrate`
+  pre-copy exists, each org is then deleted from its Postgres too, refusals included
+  ([authority migration](authority-migration.md)), in transactions of at most
+  `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of
+  the pass's time, never less than one Postgres statement's bound
   (`LOOM_PG_STATEMENT_TIMEOUT_MS`) while the pass has that much left. An org its share runs
   out on, or that finds every long Postgres session of the process in use, goes on at the
   next pass; one the step cannot reach otherwise counts a round. The audit trail, the
@@ -2861,12 +2867,13 @@ the org active again, and its name is never given to another org.
   pass. A replica sync or count of the batch logs that does not end in most of a pass is such
   a failure; one that other work left less time waits for the next pass and counts no round.
   After three such rounds the org stays, named in a log line and the
-  `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again. A delete
-  still failing is found again by every org that reaches its table, so clear it first: fix
-  its cause, or end it with `KILL MUTATION` on the table's mutation whose command names
-  `loom.org_delete`. One org's failed erase step holds up no other org. The calls a deleting
-  or deleted org's clients still send are refused, and their request rows name no org, so
-  the count does not find them.
+  `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again, but leaves
+  a deletion still in its stop wait to that wait. A delete still failing is found again by
+  every org that reaches its table, so clear it first: fix its cause, or end it with
+  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. One org's
+  failed erase step holds up no other org. The calls a deleting or deleted org's clients
+  still send are refused, and their request rows name no org, so the count does not find
+  them.
 - **The close.** The org's cell posts `POST /cells/v1/cells/<cell>/orgs/deleted` to the
   router, which moves the row to `deleted`, clears its display name and claim, frees its
   placement slot (`placed - 1`) and writes an `org_deleted` audit row. The placement stays,
