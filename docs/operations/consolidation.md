@@ -179,8 +179,9 @@ on the source and keep the source or a restorable backup for excluded data.
 Use `--with-mirrored-turns` to include turns that depend on a mirrored
 document's reader list. This includes `--with-activity`. Before exporting,
 select the conversation namespace and each namespace that owns a cited
-mirror. On the destination, enable authentication and mirrored sources,
-register and sync each source under the same name and reader policy, and
+mirror. On the destination, enable authentication and mirrored sources.
+Both the dry run and the import require green mirror readiness.
+Register and sync each source under the same name and reader policy, and
 map its namespace with `merge`. The registration ids can differ. Keep the
 source registrations and permissions stable until the import finishes.
 

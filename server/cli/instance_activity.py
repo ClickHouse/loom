@@ -275,12 +275,11 @@ async def transfer(run: _Run, *, dry: bool) -> None:
         from server.core import label_scope
 
         if run.bundle.rows("mirrored_turns"):
-            if (
-                not settings.knowledge_mirrored_sources_enabled
-                or not settings.auth_actually_required()
-            ):
+            from server.knowledge.app import mirror_readiness
+
+            if not settings.auth_actually_required() or not await mirror_readiness.serving():
                 raise TransferRefused(
-                    "mirrored turns require authentication and enabled mirrored sources"
+                    "mirrored turns require authentication and green mirror readiness"
                 )
             await machines.require_fleet(run.ch, label_scope.TURN_PER_ITEM_MIGRATION)
         sections.append("mirrored_turns")
