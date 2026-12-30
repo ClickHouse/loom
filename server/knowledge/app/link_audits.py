@@ -36,7 +36,7 @@ from itertools import batched, islice
 from typing import Any, Final
 
 from server.auth.context import current_auth, org_quota_key
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, tenant_pool
 from server.core.ch import query_tag, sequential_reads, set_quota_key
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.field_classes import MASKED, Masking
@@ -275,11 +275,16 @@ def _shared_read(org: str, *, max_age_s: float = math.inf) -> asyncio.Future[Ser
 
 async def _read_index(org: str) -> ServingIndex:
     """The org's index read for every caller that takes it (`_shared_read`), charged to
-    the org. Its statements read every source, profile and sample of the org, another
-    namespace's too, so they count in no request's work: no caller's `Server-Timing` or
-    ledger row carries rows its caller may not read. A failed read stores nothing: the
-    callers waiting for it take its error, and a held index answers until its life ends."""
+    the org: its quota key, and its tenant key (`tenant_pool`), so it takes the org's
+    slots of the ClickHouse and Postgres pools rather than those every task outside a
+    request shares. Its statements read every source, profile and sample of the org,
+    another namespace's too, so they count in no request's work: no caller's
+    `Server-Timing` or ledger row carries rows its caller may not read. As background work
+    it waits up to the statement timeout for a pooled Postgres connection, not the
+    request's acquire wait. A failed read stores nothing: the callers waiting for it take
+    its error, and a held index answers until its life ends."""
     set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     generation, began = _serving.generation, time.monotonic()
     with query_tag("knowledge.extractor_serving"):
         found = await sources_store.index_sources_of(org)

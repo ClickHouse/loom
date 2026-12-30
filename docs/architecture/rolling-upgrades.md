@@ -29221,14 +29221,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       every source, profile and sample of the org, another namespace's too, count in no
       `ch` or `pg` part of the caller's `Server-Timing` and in none of its ledger row's
       statement figures, carry `knowledge.extractor_serving` and no request id in
-      `log_comment`, and send the org's quota key (`<org>:`). N-1 reads an index a caller
-      misses in that caller's context, so it counts those statements in the request of
-      the first caller to miss it and sends that caller's quota key: that request's
-      figures and compute CPU move with the sources and samples of every namespace of the
-      org on N-1 alone. While both serve, a request's figures follow the build that
-      served it; the index, and so every caller's answer, is the same on both. A rollback
-      needs no step. `tests/unit/test_link_audits_app.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      `log_comment`, and send the org's quota key (`<org>:`) under the org's tenant key.
+      As background work, the read waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` for each
+      pooled Postgres connection its statements take (the sources, and the mirrors when a
+      source is mirrored, under the Postgres authority), so a caller that misses the index
+      while that pool is exhausted waits that long where N-1 sheds at
+      `LOOM_PG_ACQUIRE_WAIT_MS`. N-1 reads an index a caller misses in that caller's
+      context, so it counts those statements in the request of the first caller to miss
+      it and sends that caller's quota key: that request's figures move with the sources
+      and samples of every namespace of the org on N-1 alone. While both serve, a
+      request's figures follow the build that served it; the index, and so every
+      caller's answer, is the same on both. A rollback needs no step.
+      `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

@@ -205,8 +205,9 @@ async def test_concurrent_cold_misses_wait_on_one_probe() -> None:
 @pytest.mark.asyncio
 async def test_the_probe_runs_outside_the_searchs_context() -> None:
     """Every search of the namespace reads the probe's answer: it carries its own tag, the
-    org's quota key and no search's deadline."""
+    org's quota key and tenant key, and no search's deadline."""
     from server.core import ch as ch_mod
+    from server.core import tenant_pool
 
     seen: dict[str, Any] = {}
 
@@ -216,6 +217,7 @@ async def test_the_probe_runs_outside_the_searchs_context() -> None:
         ) -> list[dict[str, Any]]:
             seen.update(
                 quota=ch_mod.quota_key_var.get(),
+                tenant=tenant_pool.current_key(),
                 tag=ch_mod.current_query_tag(),
                 timeout=ch_mod.statement_timeout_var.get(),
             )
@@ -226,7 +228,12 @@ async def test_the_probe_runs_outside_the_searchs_context() -> None:
     with ch_mod.statement_timeout(0.5):
         await key_axis_auto("clickhouse", "ns", ch=_Seen(0.5), settings_obj=_settings())
     assert ch_mod.current_query_tag() == "memory.search req-1"
-    assert seen == {"quota": "clickhouse:", "tag": "memory.key_axis_probe", "timeout": 0.0}
+    assert seen == {
+        "quota": "clickhouse:",
+        "tenant": "clickhouse",
+        "tag": "memory.key_axis_probe",
+        "timeout": 0.0,
+    }
 
 
 @pytest.mark.asyncio
