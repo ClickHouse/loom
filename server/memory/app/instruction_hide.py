@@ -1,6 +1,6 @@
 """Leaving out of a served answer the memories a repository's instruction file already
-carries, through a per-replica cache of the refs that decide it, and a per-replica answer
-of whether an org holds any ref, which memory reads ask.
+carries, through a per-replica cache of the refs that decide it; and the per-replica
+answer of whether an org holds any ref, which memory reads ask.
 
 A request names its repository with `X-Loom-Repo` and its client with `X-Loom-Client`
 (`server.memory.domain.request_repo`). A memory is hidden from it while a `present` or

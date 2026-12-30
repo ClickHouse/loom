@@ -4055,21 +4055,21 @@ through `guidance_heads`, which reads Postgres heads there.
   the read, since whether it ran, and so whether it could fail, would depend on refs of
   namespaces the caller does not read. A sync drops its replica's cache at once, and
   another replica serves the old answer for at most a minute; a read under way when a sync
-  drops the cache serves its request and is not kept. The cache holds at most 4,096
-  repositories and 500,000 refs per replica (`process_cache_entries` resizes it by its
-  name, `memory.instruction_refs_present`): past them the least recently used entry is
-  dropped and read again at its next request, so requests that name many repositories cost
-  reads, never an answer. The read selects refs of every namespace of the org, including
-  those the caller does not read, so it runs as private work: the request counts it in
-  neither its statements nor its `Server-Timing`, its `log_comment` names the op alone,
-  and what it logs is logged once it ends. A failed read serves every memory and notes a
-  partial answer (`instruction_refs_unread`). A ref in a namespace the caller does not
-  read still changes the request's time, by the rows the read selects: `app` and `handler`
-  in `Server-Timing`, the ledger row's duration, and the waits of its other statements for
-  a share slot. The read keeps at most 5,000 refs of the repository in sort-key order, by
-  namespace and memory id, so refs of namespaces that sort first can push the caller's out
-  of it; their memories are then served. The dashboard, the SDKs and a plain MCP client
-  send no header and see every memory.
+  drops the cache serves its request and is not kept. Each replica's cache holds at most
+  4,096 (org, repository) entries, a count `process_cache_entries` resizes by the name
+  `memory.instruction_refs_present`, and 500,000 present or kept refs in all: past either
+  bound the least recently used entry is dropped and read again at its next request, so
+  requests that name many repositories cost reads, never an answer. The read selects refs
+  of every namespace of the org, including those the caller does not read, so it runs as
+  private work: the request counts it in neither its statements nor its `Server-Timing`,
+  its `log_comment` names the op alone, and what it logs is logged once it ends. A failed
+  read serves every memory and notes a partial answer (`instruction_refs_unread`). A ref
+  in a namespace the caller does not read still changes the request's time, by the rows
+  the read selects: `app` and `handler` in `Server-Timing`, the ledger row's duration, and
+  the waits of its other statements for a share slot. The read keeps at most 5,000 refs of
+  the repository in sort-key order, by namespace and memory id, so refs of namespaces that
+  sort first can push the caller's out of it; their memories are then served. The
+  dashboard, the SDKs and a plain MCP client send no header and see every memory.
   `memory.for_file`'s documents (`include_documents`) read the same `X-Loom-Client`: no
   section of a repository file the client loads by itself is offered, by the table of
   those files in `server/memory/domain/instruction_lines.py` (`HOST_LOADED`), which the
@@ -4103,17 +4103,19 @@ through `guidance_heads`, which reads Postgres heads there.
   not read too. The read of the repository's refs selects every namespace's, so it runs as
   private work, counted nowhere in the request, with the op alone in its `log_comment`. It
   keeps the refs of each readable shadow name, a row under a label set the caller does not
-  read included, until the read of label columns forgets them, and a marker of such a ref
-  adds its key to that read: whether the read runs, and how many rows it reads, depend on
-  a row the caller does not read. So every plan's answer leaves its statement count and
-  bytes read out of `Server-Timing` (`request_work.withhold_store_parts`), as the sync's
-  does; its ledger row and compute still count them. The text match that marks a stated
-  rule is one way and admits only a few filler words around the rule's words; an embedding
-  match lists the pair as close and never adds or marks, since a cosine cannot tell a
-  paraphrase from a contradiction. A block `loom instructions sync` generated is read and
-  never edited: its lines state rules and its markers count, and the learned section ends
-  at its header or is added above it, so a plan leaves the copy current and below the
-  lesson lines. The pure line logic (parse, restatement, edits, diff) is
+  read included; the read of label columns forgets those a marker names. A marker of such
+  a ref adds its key to that read, so whether the read runs, and how many rows it reads,
+  depend on a row the caller does not read: it runs as private work too, with no span. The
+  restricted names check items only when the shadows hold a tagged rule under a set that
+  carries items, which the plan never serves, so every plan's answer leaves its statement
+  count and bytes read out of `Server-Timing` (`request_work.withhold_store_parts`), as
+  the sync's does; its ledger row and compute count that check. The text match that marks
+  a stated rule is one way and admits only a few filler words around the rule's words; an
+  embedding match lists the pair as close and never adds or marks, since a cosine cannot
+  tell a paraphrase from a contradiction. A block `loom instructions sync` generated is
+  read and never edited: its lines state rules and its markers count, and the learned
+  section ends at its header or is added above it, so a plan leaves the copy current and
+  below the lesson lines. The pure line logic (parse, restatement, edits, diff) is
   `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and

@@ -537,7 +537,9 @@ class _Planner:
         plan's read of every head it serves (`read_heads`), which reads in full only the
         heads it serves. A scope that reads no label column reads nothing: it holds of
         every version of a key alike. A marked ref of a row the scope leaves out joins the
-        read, so the plan withholds its store parts (`handle_instructions_plan`)."""
+        read, so it runs as private work with the op alone in its `log_comment`, as
+        `read_refs` does, and with no span: its statements, rows and bytes, and whether it
+        ran, would tell such a row. What it logs is logged once it ends."""
         label = await label_scope.scope(self.org, self.namespaces)
         if not label.reads_labels:
             return
@@ -546,7 +548,7 @@ class _Planner:
         rows += [ref for ref in self.refs.values() if id12(ref.memory_id) in marked]
         if not rows:
             return
-        with traced("instructions.labels"):
+        with private_work(logs_after=True), op_named():
             heads = await label_heads(identity_of(self.org, r) for r in rows)
         hidden = {key for key, head in heads.items() if not label_scope.admits(head, label)}
         self.located = [r for r in self.located if identity_of(self.org, r) not in hidden]
@@ -1413,9 +1415,9 @@ def _outcome(out: InstructionsPlanOutput) -> str:
 
 
 async def handle_instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
-    # The statements a plan runs depend on refs of memories the caller is not served: a
-    # marked ref of a readable shadow's row under a label set the caller does not read
-    # joins the read of label columns (`_Planner.forget_unreadable`).
+    # The statements a plan runs past its private reads depend on rows the caller is not
+    # served: the restricted names check items only when the shadows hold a tagged rule
+    # under a set that carries items (`_Planner.name_restricted`).
     request_work.withhold_store_parts()
     # The plan's text lands in a repository file, read by whoever reads the repository,
     # whom no item's check ran for: it reads no row whose label carries items.

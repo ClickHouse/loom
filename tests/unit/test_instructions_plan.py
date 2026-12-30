@@ -710,29 +710,42 @@ async def test_cited_line_of_a_derived_shadow_row_the_request_may_not_read_stays
 
 
 @pytest.mark.parametrize("located", [False, True], ids=["alone", "beside-a-located-memory"])
-async def test_a_marked_ref_of_a_shadow_row_the_caller_does_not_read_changes_no_timing(
+async def test_a_marked_ref_of_a_shadow_row_the_caller_does_not_read_changes_no_count_or_timing(
     world: World, monkeypatch: pytest.MonkeyPatch, located: bool
 ) -> None:
     """A ref stored under a readable shadow's name whose memory sits under a label set the
     caller does not read (set 3, where it reads set 1) is kept by the refs read, and the
     file's marker of it adds its key to the plan's read of label columns: alone it decides
     whether that read runs, beside a located memory how many rows it reads. Each read of
-    label columns is noted as one statement of 2 kB a key. The answer and the
-    `Server-Timing` are the same with or without the ref, and the request is marked as
-    withholding its store parts. Fails when the plan's `Server-Timing` shows them."""
+    label columns is noted as one statement of 2 kB a key, and one more statement is noted
+    once the step that reads them returns. The answer, the statements, rows and bytes the
+    request counts, its ledger columns and its `Server-Timing` are the same with or without
+    the ref, and the request is marked as withholding its store parts. Fails when the read
+    of label columns counts, or none past it, or the plan's `Server-Timing` shows its
+    store parts."""
     from server.core import request_work
+    from server.observability.event_args import request_work_columns
     from server.transport.http import server_timing_header
 
+    def note(keys: int) -> None:
+        request_work.note_ch_summary(
+            {"read_rows": keys, "read_bytes": 2048 * keys, "elapsed_ns": 1}
+        )
+
     label_heads = instructions.label_heads_by_identity_keys
+    forget_unreadable = instructions_plan._Planner.forget_unreadable
 
     async def counted(keys: list[tuple[str, ...]], **kw: Any) -> Any:
         heads = await label_heads(keys, **kw)
-        request_work.note_ch_summary(
-            {"read_rows": len(keys), "read_bytes": 2048 * len(keys), "elapsed_ns": 1}
-        )
+        note(len(keys))
         return heads
 
+    async def then_counted(self: Any) -> None:
+        await forget_unreadable(self)
+        note(0)
+
     monkeypatch.setattr(instructions, "label_heads_by_identity_keys", counted)
+    monkeypatch.setattr(instructions_plan._Planner, "forget_unreadable", then_counted)
     _label_scope(monkeypatch, shadows={SHADOW: (1,)})
     if located:
         world.memory(2, "Keep migrations additive.")
@@ -749,9 +762,11 @@ async def test_a_marked_ref_of_a_shadow_row_the_caller_does_not_read_changes_no_
             header = server_timing_header(0, 0, narrowed=False)
         finally:
             request_work._current.set(None)
-        seen.append((out.model_dump(), header))
+        work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+        seen.append((out.model_dump(), work, request_work_columns(bag), header))
         withheld.append(bag.store_parts_withheld)
     assert seen[0] == seen[1]
+    assert seen[0][1] == (1, 0, 0)
     assert withheld == [True, True]
 
 

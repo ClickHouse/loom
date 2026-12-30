@@ -1198,6 +1198,34 @@ async def test_a_served_ref_resolves_its_marker_beside_a_hidden_ref_of_the_id(
         assert world.row(1, SHADOW) == hidden
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-a-hidden-ref"])
+async def test_a_marker_a_served_ref_resolves_beside_a_hidden_ref_names_no_unwritable_namespace(
+    world: World, beside: bool
+) -> None:
+    """P is synced at the commit, so no namespace applies it, and a loaded marker that no
+    single served ref of the call resolves is judged for `unwritable_namespaces`. X, which
+    the call reads and cannot write, holds a ref of memory 1 and is older than the commit.
+    P holds a served ref of memory 101, whose id shares memory 1's 12 hex digits, and in
+    one case P's shadow holds a hidden ref of memory 1 (set 21, which the caller does not
+    read). The served ref resolves the marker with or without the hidden one, so X is not
+    named. Fails when the hidden ref counts toward the several refs that leave the marker
+    unresolved."""
+    world.readable = {"X"}
+    world.taken_up = ["X"]
+    world.read_sets = {SHADOW: (22,)}
+    world.watermark("P", T1)
+    world.memory(1, "X")
+    world.ref(1, "X")
+    world.memory(101, memory_id=TWIN)
+    world.ref(101, "P", memory_id=TWIN)
+    if beside:
+        world.memory(1, SHADOW, label=21)
+        world.ref(1, SHADOW)
+    out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
+    assert (out.applied, out.unmatched, out.unwritable_namespaces) == (False, 0, [])
+    assert world.inserts == []
+
+
 async def test_refs_of_a_namespace_the_call_does_not_name_change_no_sync_count(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
