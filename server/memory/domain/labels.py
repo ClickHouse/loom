@@ -990,21 +990,47 @@ def drops_kept(served: Any, row: Any) -> bool:
     return bool(kept - set(row_label(row)[0]))
 
 
-def reads_links_wider(head: Any, row: Any) -> bool:
-    """Whether `row`, a version a write stores in a derived shadow over `head`, its key's
-    head there (a deleted one too, whose label columns its tombstone carries; None for a
-    key with no version there), may serve its memory id's links to readers the turns they
-    name were not read for. Either `row`'s label leaves out an entry or a removal of
-    `head`'s, so it admits readers `head`'s did not, or `head` holds another id, so the
-    label `row`'s id was last stored under is not read here. A keyed write stores the
-    union of the replaced label, so only a writer that puts back a stored version (a
-    rollback, a restore, a copy) can do either."""
+def reads_links_wider(
+    head: Any, row: Any, items: Mapping[int, Collection[ItemRef]] | None = None
+) -> bool:
+    """Whether `row`, a version a write stores in a derived shadow over `head`, a version
+    of its id there or its key's head there (a deleted one too, whose label columns its
+    tombstone carries; None for none), may serve its memory id's links to readers the turns
+    they name were not read for. Either `row`'s label leaves out an entry, a removal or an
+    item of `head`'s, so it admits readers `head`'s did not, or `head` holds another id, so
+    the label `row`'s id was last stored under is not read here. A label's items are those
+    of its label set (`items`, by label set id, none for 0): where its entries and
+    removals do not decide and the two label sets differ, a label set `items` does not
+    hold counts as one whose items are dropped (`items_asked`)."""
     if head is None:
         return False
     if str(column(head, "memory_id")) != str(column(row, "memory_id")):
         return True
     (held, removed), (entries, removals) = row_label(head), row_label(row)
-    return bool(set(held) - set(entries) or set(removed) - set(removals))
+    if set(held) - set(entries) or set(removed) - set(removals):
+        return True
+    was, now = _label_set(head), _label_set(row)
+    if was == now:
+        return False
+    if items is None or (was and was not in items) or (now and now not in items):
+        return True
+    return bool(set(items.get(was, ())) - set(items.get(now, ())))
+
+
+def items_asked(head: Any, row: Any) -> bool:
+    """Whether `reads_links_wider` over `head` and `row` reads their label sets' items:
+    both are of one id, `row` keeps every entry and removal of `head`'s, and their label
+    sets differ."""
+    if head is None or str(column(head, "memory_id")) != str(column(row, "memory_id")):
+        return False
+    (held, removed), (entries, removals) = row_label(head), row_label(row)
+    if set(held) - set(entries) or set(removed) - set(removals):
+        return False
+    return _label_set(head) != _label_set(row)
+
+
+def _label_set(row: Any) -> int:
+    return int(column(row, "label_set_id", 0) or 0)
 
 
 # A stored row's label as a read admits it: its label set's id and its removals, sorted.

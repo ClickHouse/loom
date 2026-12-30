@@ -78,6 +78,7 @@ from server.memory.app.set_commit import (
     finished,
     set_peers,
     settled,
+    stored_items,
 )
 from server.memory.domain import fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import labels as label_rules
@@ -1530,7 +1531,12 @@ async def _after_stored(w: _SetWrite) -> None:
             await kind_status.after_set([w.memory_row], [w.existing])
     finally:
         await labels.retire_kept_links_landed(
-            w.memory_row, w.existing, w.head, confirmed=w.inserted, op="memory.set"
+            w.memory_row,
+            w.existing,
+            w.head,
+            items=stored_items(w),
+            confirmed=w.inserted,
+            op="memory.set",
         )
 
 

@@ -53,7 +53,7 @@ def _no_client(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(declassify_places, "get_client", lambda: object())
-    monkeypatch.setattr(apart_turns, "retire_links", no_links)
+    monkeypatch.setattr(apart_turns, "retire_links_of", no_links)
 
 
 def _row(i: int) -> store.Selected:

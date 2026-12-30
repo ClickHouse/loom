@@ -22,6 +22,7 @@ from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import ItemRef
 from server.core.naming import SENTINEL, is_shadow, named
 from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_scope
@@ -498,9 +499,10 @@ async def _store_label_state(w: _SetWrite) -> None:
     is refused here as its commit would refuse it, and so is one that repeats a version its
     request is not served (`early_admission.refuse_hidden_text`). A row stored in the
     shadow that drops the kept entry of a version it is written over there under its id,
-    the one it is served or the head it lands on, a deleted one too, first retires the
-    links it would read to the turns stored beside them (`labels.retire_kept_links`); a
-    retirement that fails refuses the write with nothing stored. A dry run stores none."""
+    the one it is served or the head it lands on, a deleted one too, or that lands on a
+    head there whose label it reads wider, first retires the links it would read to the
+    turns stored beside them (`labels.retire_kept_links`); a retirement that fails refuses
+    the write with nothing stored. A dry run stores none."""
     input = w.input
     if input.dry_run:
         return
@@ -508,11 +510,17 @@ async def _store_label_state(w: _SetWrite) -> None:
         if w.label is not None and labels.carries_label(w.label):
             await protection_gate.refuse_row(w.memory_row, w.pair.live)
         await early_admission.refuse_hidden_text(w.memory_row, w.pair)
-    await labels.retire_kept_links(w.memory_row, w.existing, w.head)
+    await labels.retire_kept_links(w.memory_row, w.existing, w.head, items=stored_items(w))
     if w.label is not None:
         # A rename's carried label counts no per-item outcome: no read of the move settled it.
         record = labels.record_carried if input._label_carried else labels.record_write
         await record(input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or "")
+
+
+def stored_items(w: _SetWrite) -> tuple[ItemRef, ...]:
+    """The items of the label the write's row stores, whose label set may not be stored
+    when its links are judged (`labels.retire_kept_links`)."""
+    return w.label.items if w.label is not None else ()
 
 
 async def finished[T](w: _SetWrite, step: Awaitable[T]) -> T:

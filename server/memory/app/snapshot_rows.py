@@ -43,7 +43,7 @@ from server.core import (
     secrets_at_rest,
     usage_counters,
 )
-from server.core.ch import decision_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import fits_datetime_column, to_naive_utc
 from server.core.errors import (
     ChecksRequiredError,
@@ -753,36 +753,40 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
 
 
 async def links_widened(
-    rows: Sequence[Mapping[str, Any]], planned: Sequence[RestoredRow], *, ch: Any = None
+    rows: Sequence[Mapping[str, Any]], *, ch: Any = None
 ) -> list[Mapping[str, Any]]:
-    """Of a restore's `rows`, each the row of its `planned` payload row, those stored in a
-    derived shadow whose memory id's links to turns stored there may reach readers the
-    turns were not read for: a row over a head at its identity there whose label it
-    narrows, or of another id (`label_rules.reads_links_wider`), and a row written at
-    another identity than its payload row's (its agent rebound, or a kept row filed under
-    its person), whose id may hold links beside the payload identity's version. The heads
-    are read with sequential consistency and the decision settings, before any row is
-    written."""
-    shadowed = [
-        (r, p.memory)
-        for r, p in zip(rows, planned, strict=True)
-        if naming.is_shadow(str(r["namespace"]))
-    ]
-    if not shadowed:
-        return []
-    with decision_reads():
-        heads = await store.memory_rows_by_identity_keys(
-            sorted({identity_key(r) for r, _ in shadowed}),
-            ch=ch,
-            sequential=True,
-            include_tombstoned=True,
-        )
-    return [
-        r
-        for r, m in shadowed
-        if label_rules.reads_links_wider(heads.get(identity_key(r)), r)
-        or (str(r["agent"]), str(r["user_id"])) != (str(m.agent), str(m.user_id))
-    ]
+    """Of a restore batch's `rows`, those stored in a derived shadow whose memory id's
+    links to turns stored there may reach readers the turns were not read for: a row whose
+    id the shadow holds, at any key or identity, a deleted version too, under a label the
+    row's leaves out an entry, a removal or an item of (`labels.links_wider`, judged by
+    the newest version of the id there), and a row whose id the shadow holds no version
+    of. Links name a key and an id, not an identity, so a row written at another identity
+    than the version of its id there (its agent rebound, or a kept row filed under its
+    person) reads that version's links. Links of an id with no version there have no label
+    to be judged by: the memory retention window removes a key's versions and leaves its
+    links and turns, which no window reaches, and a restore brings the id back; a write
+    since that gave the key another id left them too. In a shadow that holds none of the
+    ids, as one the restore creates, the retirements read no link and write nothing. One
+    read of the heads of the ids, with sequential consistency and the decision settings,
+    before the batch is written."""
+    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for r in rows:
+        if naming.is_shadow(str(r["namespace"])):
+            groups.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
+    pairs: list[tuple[Any, Mapping[str, Any]]] = []
+    with sequential_reads(), decision_reads():
+        for (org, shadow), group in groups.items():
+            held = await store.heads_by_ids_for_write(
+                org,
+                shadow,
+                sorted({str(r["memory_id"]) for r in group}),
+                ch=ch,
+                strong=True,
+                include_tombstoned=True,
+            )
+            pairs += [(held.get(str(r["memory_id"])), r) for r in group]
+    wider = await labels.links_wider(pairs)
+    return [row for (head, row), w in zip(pairs, wider, strict=True) if head is None or w]
 
 
 async def without_erased(
@@ -868,7 +872,13 @@ async def insert_version_rows(
     writes no vector: each batch that reached ClickHouse is queued for the embedding
     worker, and the delivery worker queues a batch it publishes
     (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment and hypothesis rows
-    set the status of the hypotheses they change (`hear_new_rows`)."""
+    set the status of the hypotheses they change (`hear_new_rows`). A batch's rows that
+    put an id back in a derived shadow under a label wider than the one it is held under
+    there (`links_widened`) have their links to turns stored there retired around the
+    batch's insert or commit (`labels.links_retired`), each pass of it: a retirement that
+    fails before it refuses the restore with the batches before it in, and one after it
+    runs once the batch was sent, whatever a later batch does, recording a failure for
+    repair when it fails or the batch is not confirmed in."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 
@@ -881,15 +891,24 @@ async def insert_version_rows(
         """One pass over a batch: the rows of it that went in."""
         nonlocal publish_now
         kept, _ = await without_protected(batch, ch=ch)
-        try:
-            await store.insert_memory_versions(kept, ch=ch, publish_now=publish_now, policy=policy)
-        except pg_lease.PublicationPending:
-            publish_now = False
-        except pg_memory.MemoryErased:
-            raise PreconditionFailedError(
-                "an erasure that removed some of the snapshot's memories from this namespace "
-                "landed while it was restored; restore it again to leave them out"
-            ) from None
+        wider = await links_widened(kept, ch=ch)
+        async with labels.links_retired(wider, op="namespace.restore", ch=ch) as landing:
+            try:
+                await store.insert_memory_versions(
+                    kept,
+                    ch=ch,
+                    publish_now=publish_now,
+                    policy=policy,
+                    on_send=landing.send,
+                    on_inserted=landing.confirm,
+                )
+            except pg_lease.PublicationPending:
+                publish_now = False
+            except pg_memory.MemoryErased:
+                raise PreconditionFailedError(
+                    "an erasure that removed some of the snapshot's memories from this "
+                    "namespace landed while it was restored; restore it again to leave them out"
+                ) from None
         return kept
 
     for start in range(0, len(rows), step):

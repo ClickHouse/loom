@@ -4429,6 +4429,8 @@ async def _declassified_links(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 # A live link of the memory, so the read of its turns renders.
 _LIVE_LINK = {
+    "key": "k",
+    "mid": _UUID,
     "eid": _UUID,
     "support_type": "window",
     "char_start": 0,
