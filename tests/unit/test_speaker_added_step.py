@@ -81,7 +81,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w.on_hold: set[str] = {HELD}  # type: ignore[attr-defined]
     w.deleted: set[str] = set()  # type: ignore[attr-defined]
     w.gone: set[str] = set()  # type: ignore[attr-defined]
-    # The held set each rewrite of the person's items was handed.
+    # The held set each read of the holds answered, and the one each rewrite of the
+    # person's items was handed.
+    w.read: list[HeldSet] = []  # type: ignore[attr-defined]
     w.handed: list[HeldSet] = []  # type: ignore[attr-defined]
     world_waits = hold_waits.record_waits
 
@@ -93,7 +95,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         }
 
     async def held_set(org: str, ns: str) -> HeldSet:
-        return HeldSet({}, {HELD: (7,)})
+        answered = HeldSet({}, {HELD: (7,)})
+        w.read.append(answered)  # type: ignore[attr-defined]
+        return answered
 
     async def held_documents(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
         return {u: (7,) for u in uris if u in w.on_hold}  # type: ignore[attr-defined]
@@ -269,9 +273,11 @@ async def test_the_persons_items_are_rewritten_by_the_held_set_the_batch_read(
     world: World,
 ) -> None:
     """The rewrite of the person's items is handed the held set the batch's outcomes were
-    recorded from, so a page judges its documents by the read their records rest on."""
+    recorded from, the one read of the holds the batch made, so a page judges its
+    documents by the read their records rest on."""
     await speaker_added.step(_run())
-    assert world.handed == [HeldSet({}, {HELD: (7,)})]  # type: ignore[attr-defined]
+    [read], [handed] = world.read, world.handed  # type: ignore[attr-defined]
+    assert handed is read
 
 
 async def test_each_item_keeps_its_heads_removals_and_heads_are_matched_a_page_at_a_time(

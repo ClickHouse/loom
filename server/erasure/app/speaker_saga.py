@@ -2073,8 +2073,8 @@ async def step_rewrite(run: SpeakerRun) -> int:
     retitled notes, each document recorded with a turn removed is recorded again with no
     turn removed (`_record_kept`) when its head is the revision just above the one
     recorded, has nothing left to change and holds a turn the record names as removed.
-    Page by page: each page reads the legal holds after its load, and its documents are
-    recorded before its writes."""
+    Page by page: each live page reads the legal holds after its load, each deleted page
+    before it records a removal, and a page's documents are recorded before its writes."""
     written = names = 0
     for ns in run.namespaces:
         sel = await run.selection(ns)
@@ -3869,13 +3869,18 @@ async def _release_headless(
     """Every row of the released `erased` documents with no head left, as
     `speaker.purge_versions` purges them, in calls of at most PURGE_BATCH addresses, each
     right after a read of the namespace's holds: an address a hold covers at that read, by
-    the address or by the source its wait row names (`row_of`), as no head names one,
-    keeps every row. Answers the addresses left: those held, and all of a call's while any
-    row of them remains."""
+    the address, by the source its wait row names (`row_of`) or by the source tags of a
+    head written at the address since, keeps every row. Answers the addresses left: those
+    held, and all of a call's while any row of them remains."""
     left: set[str] = set()
     for part in batched(uris, speaker_decisions.PURGE_BATCH):
         held = await legal_holds.held_set(org, namespace)
-        free = [u for u in part if not held.covers(row_of[u].get("source_name") or None, u)]
+        tagged = await legal_holds.held_documents(org, namespace, list(part), held=held)
+        free = [
+            u
+            for u in part
+            if u not in tagged and not held.covers(row_of[u].get("source_name") or None, u)
+        ]
         res = await speaker_documents.purge_headless(
             org, namespace, free, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
         )

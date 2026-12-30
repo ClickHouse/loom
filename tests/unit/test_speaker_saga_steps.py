@@ -1347,6 +1347,40 @@ async def test_a_deleted_page_reads_the_holds_before_its_removal_records(
     assert [h.covers(None, STANDUP) for h in handed] == [(7,)]
 
 
+async def test_each_deleted_page_reads_the_holds_for_itself(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each page of deleted documents reads the holds before it records a removal: the
+    second page's document, which a hold placed as the first page's removal is recorded
+    covers, is listed and left with a wait row, with no `deleted` item and no removal
+    record."""
+    world.add(
+        sw.meeting(INTERVIEW, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        deleted=True,
+    )
+    monkeypatch.setattr(speaker_saga, "PAGE", 1)
+    remove_deleted = speaker_documents.remove_deleted
+
+    async def placing(org: str, ns: str, docs: Any, **kw: Any) -> Any:
+        res = await remove_deleted(org, ns, docs, **kw)
+        world.holds[(NS, STANDUP)] = (7,)
+        return res
+
+    # The hold read by address itself: a held set handed to it holds only what that set read.
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(speaker_documents, "remove_deleted", placing)
+    run = _run(world, selection=_selected(INTERVIEW, STANDUP))
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert set(world.recorded("held", NS)) == {STANDUP}
+    [wait] = world.waits
+    assert wait["docs"] == {STANDUP: (7,)}
+    assert set(world.recorded("deleted", NS)) == {INTERVIEW}
+    assert set(world.privacy) == {(NS, INTERVIEW)}
+    removals = [c for c in world.calls if c.startswith("remove_deleted:")]
+    assert [c.partition(":")[2].split(",") for c in removals] == [[INTERVIEW]]
+
+
 async def test_a_second_try_stopped_inside_record_waits_has_recorded_no_address_held(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
