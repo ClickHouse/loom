@@ -98,8 +98,18 @@ saved turns and a separate section for work requiring review. A reader
 that would lose a save or run a claimed task refuses this version.
 The import waits for the destination retention clause before writing
 historical turns. It writes a mapped save on the initial insert so an
-unsave between attempts stands. Turns tied to runs or item sets stay
-with their original access checks on the source.
+unsave between attempts stands. Turns tied to runs stay on the source.
+
+Version 8 puts mirrored turns in their own section. Each item names the
+mirror's owning namespace, source registration name and upstream address.
+The export binds the document text, host id, access list and registration
+policy to that item. The plan checks each active counterpart and binds
+its mirror and registration id to the plan digest. Apply checks the copies
+again and writes the local item set and label before the message in the
+derived shadow. An exact retry looks under that label even when the CLI
+has no reader identity. A private turn requires the mapped user's exact
+directory handle so a user erasure reaches it. No access list or membership
+is installed from the bundle.
 
 The task row and the Keeper lease must agree on the inbox, id, fence and
 idle state for a task to enter the backlog. Every other eligible task
@@ -488,9 +498,7 @@ instead of replacing:
   record comes back when its origin next writes its key here, hashed under this
   deployment's key, and until then the copied alias rows of its address lead to no record.
   The entity pairs (`loom.entity_pairs`), keyed by org and address, are copied with the
-  admins' decisions they hold. An open suggestion is written again once its records are; a
-  decided pair keeps its person keys under the source's key, which no erasure step reads:
-  a user erasure finds the pairs its user wrote or revoked by name.
+  admins' decisions they hold. An open suggestion is written again once its records are.
   A ClickHouse CLI absorb with `--org A --as-org B` reads and fences A but claims,
   checks, copies and announces B. The record key ends in `*=A=B` so a pass cannot
   change that mapping. Both names must be DNS labels. Staging takes the whole org
@@ -506,8 +514,19 @@ instead of replacing:
   clears their hashes and validity windows and retains the claim version
   for reissue. Completed session, namespace and user receipts and document
   removals keep their original evidence.
-  Each pass refuses records whose protections depend on the original name, including
-  person tags, personal collection names and suppression hashes. The
+  For a rename, each pass derives a mapping from linked sign-in addresses
+  and verified participant addresses. It recomputes email, title and form
+  hashes under the destination org and translates the person keys of
+  participants, entity pairs and decision sources under the destination
+  entity key. The pass checks the full participant key set against each
+  discussion row. It applies the same address mapping to history, directory
+  rows, email suppressions and completed speaker receipts. Preview metadata
+  must belong to a completed email-only receipt. The pass checks both copies
+  of the preview against that receipt and binds the identifiers to the
+  destination org. A detailed work list stops the rename. An unmatched
+  identifier stops the pass before it claims the name. Staging checks each
+  mapping again. Person tags, personal collection names and pending
+  erasures still require the original name. The
   [operator guide](../operations/consolidation.md#keep-both-histories-when-org-names-match)
   describes the checks.
 - **Passes and the cutover.** Each attached partition is recorded in `move_partitions`
