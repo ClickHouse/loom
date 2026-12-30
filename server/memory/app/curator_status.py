@@ -149,7 +149,12 @@ class _Section:
     partial: str = ""
     citing_unavailable: str = ""
     reports: CuratorReports | None = None
-    limit: int | None = None
+    # A source change can have several candidate rows until we read its revision.
+    reason_count: int | None = None
+
+    @property
+    def count(self) -> int:
+        return len(self.listed) if self.reason_count is None else self.reason_count
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,14 +542,14 @@ async def count_sections(
     for name, read in (("flagged", _flagged), ("stale", _stale), ("pin", _pin)):
         if name in sections:
             found = await read(org, ns, limit)
-            out[name] = (len(found.listed), found.unavailable)
+            out[name] = (found.count, found.unavailable)
     primer, unpin = await _pinned(
         org, ns, limit, primer="primer" in sections, unpin="unpin" in sections
     )
     if primer is not None:
         out["primer"] = (int(primer.over), primer.unavailable)
     if unpin is not None:
-        out["unpin"] = (len(unpin.listed), unpin.unavailable)
+        out["unpin"] = (unpin.count, unpin.unavailable)
     return out
 
 
@@ -744,13 +749,14 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     ]
     # Resolve all reasons for the same ID before the limit. A tag on a
     # different copy must not displace a citation of the selected record.
-    # The tag and citation are one reason. A stale code link is separate.
-    reasons = dict.fromkeys((item.memory_id, item.code == codes.STALE_LINK) for item in listed)
-    selected = {mid for mid, _ in list(reasons)[:limit]}
+    # Each code link counts once. A tag and a citation share one source change.
+    reasons = [str(link["memory_id"]) for link in links]
+    reasons.extend(dict.fromkeys(item.memory_id for item in listed[len(links) :]))
+    selected = set(reasons[:limit])
     return _Section(
         tuple(item for item in listed if item.memory_id in selected),
         citing_unavailable=citing_unavailable,
-        limit=limit,
+        reason_count=min(limit, len(reasons)),
     )
 
 
@@ -976,8 +982,9 @@ def _findings(
         revision = revisions.get(f.memory_id)
         if (
             revision is None
-            # Counts by ID alone cannot identify one of several restored copies.
-            or (f.at_key is None and revision.get("ambiguous_id"))
+            # Usage and pin eligibility are counted by ID even when a reader
+            # count also identifies the key.
+            or ((f.at_key is None or f.code == codes.SERVED_OFTEN) and revision.get("ambiguous_id"))
             or (f.at_key is not None and key_in_namespace(revision) != f.at_key)
             or (f.version is not None and int(revision["version"]) != f.version)
             or (
@@ -1003,7 +1010,7 @@ def _findings(
                 apply=_apply(org, ns, f.code, revision),
             )
         )
-        if len(items) == section.limit:
+        if len(items) == section.count:
             break
     # The one code a section carries as `partial` is the pin section's.
     partial = (
@@ -1069,14 +1076,16 @@ def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApp
             guard=guard,
         )
 
+    # An ID edit can address another key. Even a key-based unpin may reach
+    # a different copy under the writer's own labels.
+    if revision.get("ambiguous_id"):
+        return None
     # '' for a fact whose hash a report does not cite (high sensitivity, a value over
     # the report's hash bound): an empty `if_match_sha256` guards nothing, so such a
     # fact is listed without a guarded write.
     sha = str(revision["content_sha256"])
     if code not in (codes.SERVED_OFTEN, codes.UNUSED_PIN, codes.OVER_BUDGET_PIN):
-        # A report cites the visible key. A write by ID can instead reach
-        # another key with the same text, even when the hash matches.
-        if not sha or revision.get("ambiguous_id"):
+        if not sha:
             return None
         args = {"memory_id": str(revision["memory_id"]), "if_match_sha256": sha}
         return write(codes.APPLY_OP, args, complete=False, guard=codes.APPLY_GUARD)

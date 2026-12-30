@@ -259,8 +259,9 @@ async def _revise(
             continue
         # read again right before the judge: one rewritten, held or labelled `high`
         # since is judged no further, what was judged of it dropped
-        if not await _unchanged(org, row):
-            return _Revised()
+        unchanged = await _unchanged(org, row)
+        if not unchanged:
+            return None if unchanged is None else _Revised()
         try:
             link = await _judge(claim, a, texts, head, budget, writer=str(row.get("actor") or ""))
         except customer.HOLDS + (LLMDisabledError,):
@@ -272,24 +273,27 @@ async def _revise(
             continue
         if link is not None:
             out.updated[key] = link
-            result.suggested += bool(link["suggestion"])
-    if out.updated and not await _unchanged(org, row):
-        return _Revised()
+    if out.updated:
+        unchanged = await _unchanged(org, row)
+        if not unchanged:
+            return None if unchanged is None else _Revised()
+        result.suggested += sum(bool(a["suggestion"]) for a in out.updated.values())
     return None if len(out.due) == len(changed) else out
 
 
-async def _unchanged(org: str, row: dict[str, Any]) -> bool:
-    """Whether memory `row` is still as read, and the judge may still read it."""
+async def _unchanged(org: str, row: dict[str, Any]) -> bool | None:
+    """Whether the same row can still be judged. Defer when the ID no longer
+    identifies this holder. Its mark must survive until the next pass."""
     live = [
         h for h in await store.memory_heads(org, [row["mid"]]) if h.get("tombstoned_at") is None
     ]
-    return (
-        len(live) == 1
-        and live[0]["namespace"] == row["namespace"]
-        and key_in_namespace(live[0]) == key_in_namespace(row)
-        and inputs_now(org, live[0]) == inputs_now(org, row)
-        and _judgeable(live[0])
-    )
+    if (
+        len(live) != 1
+        or live[0]["namespace"] != row["namespace"]
+        or key_in_namespace(live[0]) != key_in_namespace(row)
+    ):
+        return None
+    return inputs_now(org, live[0]) == inputs_now(org, row) and _judgeable(live[0])
 
 
 def _judgeable(row: dict[str, Any]) -> bool:

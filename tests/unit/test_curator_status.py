@@ -2302,6 +2302,7 @@ async def test_a_pin_budget_names_the_copy_it_selected(
     assert b is not None and b.items == []
 
 
+@needs_clickhouse
 async def test_a_pin_budget_measures_each_restored_copy() -> None:
     ch = LocalCH(
         ddl("memory"),
@@ -3367,6 +3368,27 @@ async def test_a_fact_tagged_and_citing_is_listed_once(monkeypatch: pytest.Monke
     # The section is cut at `limit`, as before.
     cut = (await _status(sections=["stale"], limit=3)).stale
     assert cut is not None and [i.memory_key for i in cut.items] == ["a", "b", "c"]
+    for limit, expected in ((3, 3), (20, 4)):
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (expected, "")}
+
+
+async def test_a_scheduled_pass_counts_separate_code_links_and_one_document_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _row(1, "a")
+    _store(
+        monkeypatch,
+        rows=[row],
+        links=[_link(1, "a", "app.py"), _link(1, "a", "main.py")],
+        tagged=[row],
+        citing=[_cites(1, ("docs/gone", _sha(1)))],
+    )
+    for limit, expected in ((1, 1), (2, 2), (20, 3)):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None and len(stale.items) == expected
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (expected, "")}
 
 
 async def test_a_stale_tag_cannot_hide_another_copys_citation(
@@ -3382,6 +3404,7 @@ async def test_a_stale_tag_cannot_hide_another_copys_citation(
     stale = (await _status(sections=["stale"], limit=1)).stale
     assert stale is not None
     assert [(i.memory_key, i.code) for i in stale.items] == [("new", codes.SOURCE_GONE)]
+    assert await curator_status.count_sections(ORG, NS, ["stale"], 1) == {"stale": (1, "")}
 
 
 async def test_a_kept_edge_survives_a_citation_on_a_different_key(
@@ -3414,14 +3437,19 @@ async def test_an_id_edit_can_read_a_newer_rejected_copy() -> None:
     assert row is not None and (row.memory_key, row.status) == ("other", "rejected")
 
 
+@pytest.mark.parametrize("readers", [False, True])
 async def test_a_use_count_cannot_name_one_of_several_holders(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, readers: bool
 ) -> None:
     first = _row(1, "first")
     other = _row(1, "other") | {"version": 2}
     single = _row(2, "single")
     _store(
-        monkeypatch, rows=[first, other, single], harmed=[(1, 5), (2, 1)], served=[(1, 6), (2, 4)]
+        monkeypatch,
+        rows=[first, other, single],
+        harmed=[(1, 5), (2, 1)],
+        served=[(1, 6), (2, 4)],
+        broad=[("other", 9, 9)] if readers else [],
     )
 
     async def revisions(*args: Any, **kwargs: Any) -> dict[str, dict[str, Any]]:
@@ -3441,7 +3469,7 @@ async def test_copies_outside_the_report_cannot_receive_an_id_edit(
     from server.memory.store.rows import IdHead
 
     visible = _row(1, "listed")
-    _store(monkeypatch, rows=[visible], tagged=[visible])
+    _store(monkeypatch, rows=[visible], tagged=[visible], pinned=[(1, 95)], labelled=True)
 
     # Use the report's real revision lookup with a visible key and a second
     # write target, reachable only as the writer of a labelled copy.
@@ -3464,9 +3492,11 @@ async def test_copies_outside_the_report_cannot_receive_an_id_edit(
     monkeypatch.setattr(finding_evidence, "live_revisions", revisions)
     monkeypatch.setattr(provenance, "writer_actor", lambda: "human:reader")
     monkeypatch.setattr(reads, "live_heads", targets)
-    stale = (await _status(sections=["stale"])).stale
-    assert stale is not None
-    assert [(i.memory_key, i.apply) for i in stale.items] == [("listed", None)]
+    out = await _status(sections=["stale", "unpin"])
+    assert out.stale is not None
+    assert [(i.memory_key, i.apply) for i in out.stale.items] == [("listed", None)]
+    assert out.unpin is not None
+    assert [(i.memory_key, i.apply) for i in out.unpin.items] == [("listed", None)]
     assert seen == ["human:reader"]
 
 

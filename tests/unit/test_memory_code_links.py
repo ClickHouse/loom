@@ -553,25 +553,30 @@ def _checked_long_ago(monkeypatch) -> datetime:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restored", [True, False])
-async def test_ambiguous_policy_rechecks_the_holder_before_judgement(
-    world, monkeypatch, restored
+@pytest.mark.parametrize("during", [False, True])
+async def test_ambiguous_policy_rechecks_the_holder_around_judgement(
+    world, monkeypatch, restored, during
 ) -> None:
     world.rows["m"] = _row("m")
     world.states["m"] = ["changed"]
     world.policy["agent-a"] = code_change.REVISE
-    first = True
+    calls = 0
 
     async def heads(org, selected):
-        nonlocal first
-        if first:
-            first = False
+        nonlocal calls
+        calls += 1
+        if calls <= 1 + int(during):
             return [world.rows["m"]]
         other = _row("m", agent="other")
         return [world.rows["m"], other] if restored else [other]
 
     monkeypatch.setattr(code_links.store, "memory_heads", heads)
-    assert not (await _apply()).errors
-    assert world.judged == []
+    result = await _apply()
+    assert not result.errors
+    assert world.judged == (["m"] if during else [])
+    assert not _cleared(world)
+    assert not result.suggested
+    assert not any(r["suggestion"] for r in world.cleared)
 
 
 @pytest.mark.asyncio
