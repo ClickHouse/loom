@@ -189,7 +189,7 @@ def test_a_path_no_parser_reads_is_retired_from_the_rounds_reads(model: str) -> 
         return repo, reads, stats
 
     repo, reads, stats = asyncio.run(go())
-    assert reads.parsed["bin/grep"] == (None, "") and stats.skipped
+    assert reads.parsed["bin/grep"] == (None, "", True) and stats.skipped
     for method in (
         "live_contracts_for_paths",
         "live_registrations_for_paths",

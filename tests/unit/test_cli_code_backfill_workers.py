@@ -14,6 +14,7 @@ starts three interpreters and takes a few seconds. Two workers cut 1000 files ev
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import dataclasses
 import functools
@@ -265,6 +266,11 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _get_state(self: object, org: str, ns: str, key: str) -> str:
         return state.get(key, "")
 
+    async def _state_entries(
+        self: object, pairs: list[tuple[str, str]], key: str
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        return {pair: {"value": state[key], "detail": ""} for pair in pairs} if key in state else {}
+
     async def _set_state(self: object, org: str, ns: str, key: str, value: str, **_k: Any) -> None:
         state[key] = value
         saved.write_text(json.dumps(state))
@@ -387,6 +393,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     CodeRepo.registry_rows = _rows
     CodeRepo.get_state = _get_state
     CodeRepo.set_state = _set_state
+    CodeRepo.state_entries = _state_entries
     CodeRepo.live_path_set = _live_path_set
     CodeRepo.file_identities = _file_identities
     CodeRepo.inherits_written_since = _rewritten
@@ -407,6 +414,14 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     bootstrap.record_backfill_stamps = _noop
     code_backfill._Run.open = classmethod(_open)  # type: ignore[method-assign,assignment]
     if not opts.get("is_worker"):
+        # A first index runs only under a confirmed refresh lease: one held at once.
+        from server.core import leases
+
+        @contextlib.asynccontextmanager
+        async def held(*_a: object, **_k: object) -> Any:
+            yield None
+
+        leases.cluster_lease = held  # type: ignore[assignment]
         # The workers this command starts run `_worker`, which stubs them the same way.
         worker = functools.partial(_worker, log, {**opts, "is_worker": True})
         pool._worker_main = worker  # type: ignore[assignment]
@@ -563,7 +578,11 @@ def test_an_edge_batch_that_fails_a_write_stops_the_run_and_a_resume_runs_the_pa
     events = _events(first_log)
     assert sorted(e["first"] for e in events if e["event"] == "edges") == ["f0.py", "f75.py"]
     state = {e["key"]: e["value"] for e in events if e["event"] == "state"}
-    assert state == {"backfill_edges_owed:index": "workers", "backfill_cursor:index": "600"}
+    assert state == {
+        "backfill_edges_owed:index": "workers",
+        "backfill_cursor:index": "600",
+        "backfill_head:index": "f" * 40,  # the commit a worker resumes the cursor at
+    }
     resume, resume_log = _spawn(tmp_path, 1, files=600)
     resume.join(120)
     assert resume.exitcode == 0
@@ -788,7 +807,7 @@ def test_the_files_below_a_rewritten_class_are_resolved_again_across_the_workers
     again = [e for e in edges if e["first"] == "f7.py"]
     assert len(again) == 1 and again[0]["role"] == "worker"
     assert edges[-1] == again[0]  # after every batch of the pass
-    assert again[0]["seq"] and not any(e["seq"] for e in edges[:-1])
+    assert all(e["seq"] for e in edges)  # read after the other worker's inserts
 
 
 def test_a_write_that_fails_when_a_file_is_resolved_again_fails_the_run_and_keeps_the_pass_owed(

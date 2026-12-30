@@ -340,6 +340,29 @@ def test_a_super_call_two_files_up_binds_once_its_base_row_is_read():
     assert not callees({}) & {target, "m.other::Other::get_source_expressions"}
 
 
+@pytest.mark.parametrize("edges_only", [False, True], ids=["ingest", "edges-only"])
+def test_a_failed_hierarchy_read_fails_only_an_edges_only_pass(edges_only: bool) -> None:
+    """A full ingest binds what it can without the rows; the edges-only pass keeps the
+    file's live calls instead of retiring those a partial hierarchy no longer binds."""
+    import asyncio
+
+    from server.code.app.index import ingest_edges
+
+    _present, parsed, name_table, _ = _corpus(SUPER_UP)
+    pf = parsed["m/functions/math.py"]
+
+    class _Repo:
+        async def edges_for_symbols(self, *_a: object, **_k: object) -> list[dict[str, str]]:
+            raise TimeoutError("inherits read timed out")
+
+    read = ingest_edges._py_class_bases(_Repo(), "o", "n", pf, name_table, edges_only=edges_only)  # type: ignore[arg-type]
+    if edges_only:
+        with pytest.raises(TimeoutError):
+            asyncio.run(read)
+    else:
+        assert asyncio.run(read) == {}
+
+
 DOTTED = {
     "web/db/__init__.py": b"from web.db.base import *\n",
     "web/db/base.py": b"class Model:\n    def save(self):\n        return 1\n",

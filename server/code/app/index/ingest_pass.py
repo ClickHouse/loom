@@ -50,7 +50,7 @@ from server.code.domain.index.state import (
 )
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import leases, org_registry, pg, pg_registry
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -475,22 +475,37 @@ async def _run_leg(
 
 
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
-    """The first index is built a slice per pass with a cursor; the slice's
-    rounds stop starting at the budget."""
-    from server.code.app.index.bootstrap import CURSOR_KEY, index_slice
+    """The first index is built a slice per pass with a cursor, every slice at one commit
+    (`first_index_head`); the slice's rounds stop starting at the budget. A watermark
+    another slice wrote ends the first index: the plan's read can come from a replica
+    behind that slice, and a slice beside it would start the index again and leave the
+    entry `indexing`, which no later pass settles."""
+    from server.code.app.index.bootstrap import CURSOR_KEY, first_index_head, index_slice
 
-    cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
+    with sequential_reads():
+        if await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, "git_head"):
+            return
+    head = await first_index_head(plan.cfg, plan.repo, plan.head)  # may reset the cursor
+    with sequential_reads():  # the reset just written, not a replica's older cursor
+        cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
     before = int(cursor) if str(cursor).isdigit() else 0
-    with git_text_source(plan.cfg.git_dir, plan.head):
-        progress = await index_slice(plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after)
+    with git_text_source(plan.cfg.git_dir, head):
+        progress = await index_slice(plan.cfg, plan.repo, head, stop_after=budget.stop_after)
     done = int(progress.get("done") or 0)
     total = int(progress.get("total") or 0)
     planned = min(int(settings.code_bootstrap_files_per_pass), max(0, total - before))
-    result.files_planned += planned
-    result.files_done += max(0, done - before)
+    resolved = int(progress.get("edges_resolved") or 0)  # by the edge pass
+    result.files_planned += planned + resolved
+    result.files_done += max(0, done - before) + resolved
     result.bootstrap_files += max(0, done - before)
+    if failed := progress.get("edge_errors"):
+        result.errors.append(
+            f"{plan.cfg.label}: edge pass: {failed} files failed and keep the edges they "
+            "were indexed with"
+        )
     if progress.get("partial"):
-        result.cut(f"{plan.cfg.namespace}:bootstrap@{done}/{progress.get('total')}", cfg=plan.cfg)
+        at = f"edges{progress['edges_done']}" if "edges_done" in progress else done
+        result.cut(f"{plan.cfg.namespace}:bootstrap@{at}/{total}", cfg=plan.cfg)
     result.note = f"bootstrap {progress['stage']}: {progress['done']}/{progress['total']}"
 
 

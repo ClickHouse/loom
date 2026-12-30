@@ -1182,7 +1182,7 @@
         "code_bootstrap_files_per_pass": {
           "default": 400,
           "type": "integer",
-          "description": "Files indexed per pass while a new entry's initial index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate)."
+          "description": "Files indexed, or their edges resolved, per pass while a new entry's initial index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate)."
         },
         "code_bootstrap_mirror_refresh_s": {
           "default": 5.0,
@@ -1844,7 +1844,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Queued dependents an entry's drain leg re-extracts per ingest pass, within its share of the pass time; also what a first index slice's drains share."
+          "description": "Queued dependents an entry's drain leg re-extracts per ingest pass, within its share of the pass time."
         },
         "code_ingest_dependents_enabled": {
           "default": true,

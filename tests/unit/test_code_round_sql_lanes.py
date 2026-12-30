@@ -13,6 +13,7 @@ import pytest
 from server.code.app.index import ingest, ingest_edges
 from server.code.app.index.ingest_edges import _EdgeNames, _language_pass_edges
 from server.code.app.index.ingest_parse import parse_for_ingest
+from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.index.round_reads import RoundReads
 from server.settings import settings
 
@@ -126,7 +127,7 @@ def _count_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 async def _edges(repo: Any, pf: Any) -> list[Any]:
     names = _EdgeNames(calls={}, reads={}, member_sites=[], chains={})
-    return await _language_pass_edges(repo, ORG, NS, pf, [], names)
+    return await _language_pass_edges(repo, ORG, NS, pf, [], names, FileIngestStats(path=pf.path))
 
 
 async def _alone(path: str, store: _Store | None = None) -> list[Any]:

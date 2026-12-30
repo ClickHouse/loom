@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.cli import code_backfill
+from server.code.app.index import edge_pass
 from server.code.store.index import CodeRepo, version_now
 from server.code.store.index import edges as edge_store
 from server.core.ch import sequential_reads_active
@@ -89,7 +90,7 @@ class _Store:
         return sorted(c for c in found if c[0] > after)[: edge_store.INHERITS_WRITTEN_PAGE]
 
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
-        assert lang == "python"
+        assert lang == "python" and sequential_reads_active()
         return sorted({path for path, _c, _b in CLASSES} | {"expressions.py"})
 
     async def edges_for_symbols(
@@ -142,12 +143,14 @@ def _indexed(*unbound: str) -> _Store:
 def _resolver(
     store: _Store, run: Any, resolved: list[tuple[str, bool]], fails: str = ""
 ) -> Callable[[list[str]], Awaitable[str]]:
-    """An edges-only resolution of each file against the store as it stands; `fails`
-    fails in the pass, not when resolved again."""
+    """An edges-only resolution of each file against the store as it stands, read
+    sequentially right after other connections' inserts; `resolved` notes each file and
+    whether it was resolved before. `fails` fails in the pass, not when resolved again."""
 
     async def edge_batch(paths: list[str]) -> str:
+        assert sequential_reads_active()
         for path in paths:
-            again = sequential_reads_active()
+            again = any(p == path for p, _ in resolved)
             resolved.append((path, again))
             if path == fails and not again:
                 run.edges["errors"] += 1
@@ -180,10 +183,9 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again(
 
     for cls in ("Round", "Half", "Floor", "Trunc", "Lower", "Upper", "StdDev"):
         assert store.calls_func(cls), cls
-    # one more round over the pass's files below Transform and Aggregate, each read
-    # sequentially after other connections' writes, and none after it; lookups.py takes
-    # Transform's bases from its own parse, not from Transform's rows, so only the file
-    # below Lower is resolved again
+    # one more round over the pass's files below Transform and Aggregate, and none after
+    # it; lookups.py takes Transform's bases from its own parse, not from Transform's
+    # rows, so only the file below Lower is resolved again
     assert resolved == [
         *((p, False) for p in PATHS),
         ("functions/math.py", True),
@@ -207,7 +209,7 @@ async def test_a_file_the_pass_failed_writes_its_bases_and_its_subclasses_follow
 
     second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)
 
-    again = [p for p, sequential in resolved if sequential]
+    again = [p for p, before in resolved if before]
     assert again == [
         "functions/math.py",
         "functions/stub.pyi",
@@ -228,10 +230,11 @@ async def test_a_file_that_fails_when_resolved_again_is_counted_with_the_pass(
     when every file it resolved again failed."""
     store = _indexed("Transform")
     run = _run(store)
-    resolve = _resolver(store, run, [])
+    resolved: list[tuple[str, bool]] = []
+    resolve = _resolver(store, run, resolved)
 
     async def edge_batch(paths: list[str]) -> str:
-        if not sequential_reads_active():
+        if not any(p == path for p, _ in resolved for path in paths):
             return await resolve(paths)
         for _path in paths:  # the second resolution: every file fails
             run.edges["errors"] += 1
@@ -255,7 +258,7 @@ async def test_the_second_resolution_stops_after_its_rounds_while_another_writer
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each round asks again from its own stamp; while another writer keeps adding
-    `inherits` rows below the pass's classes, the rounds stop at `_REBIND_ROUNDS`."""
+    `inherits` rows below the pass's classes, the rounds stop at `REBIND_ROUNDS`."""
     store = _indexed()
     rounds: list[list[str]] = []
 
@@ -268,7 +271,7 @@ async def test_the_second_resolution_stops_after_its_rounds_while_another_writer
 
     run = _run(store)
     run.edge_batch = edge_batch
-    monkeypatch.setattr(code_backfill, "_REBIND_ROUNDS", 2)
+    monkeypatch.setattr(edge_pass, "REBIND_ROUNDS", 2)
 
     await code_backfill._rebind_subclasses(run, None, set(PATHS), 0, size=10)
 

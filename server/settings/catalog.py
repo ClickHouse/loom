@@ -1732,8 +1732,8 @@ class CodeSettings(BaseModel):
     # Active self-service entries per org (branches count); past it the add
     # refuses with a message.
     code_self_service_max_repos: int = 20
-    # Files indexed per pass while a new entry's initial index builds; the
-    # cursor persists in code_index_state (400 ≈ 1 min at the live rate).
+    # Files indexed, or their edges resolved, per pass while a new entry's initial
+    # index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate).
     code_bootstrap_files_per_pass: int = 400
     # Seconds between re-reads of loom.code_repos; under the Postgres authority each
     # re-read reads only the orgs whose repository entries changed.
@@ -2524,7 +2524,7 @@ class CodeSettings(BaseModel):
     # A drain stages at least one path from a cursor even when the queue size is zero.
     code_ingest_dependents_pending_max: int = 5000
     # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
-    # of the pass time; also what a first index slice's drains share.
+    # of the pass time.
     code_ingest_dependents_drain_per_pass: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Bind unresolved calls at 0.6 when a name the commit adds has one live
     # definition in the repository. With dependent repair on, Java callers

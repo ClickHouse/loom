@@ -1399,6 +1399,175 @@ async def test_edges_only_writes_nothing_when_the_parse_degrades(monkeypatch) ->
 
 
 @pytest.mark.asyncio
+async def test_edges_only_keeps_the_live_edges_when_the_extraction_fails(monkeypatch) -> None:
+    """An extraction that fails returns no edges: applied, it would retire every edge the
+    last ingest derived for content that did not change."""
+    from server.code.app.index import ingest_edges
+
+    async def _boom(*_a, **_k):
+        raise RuntimeError("name table read timed out")
+
+    monkeypatch.setattr(ingest_edges, "_edge_names", _boom)
+    from server.code.domain.extract.treesitter import parse_cpp
+
+    ids = {s.name: s.id for s in parse_cpp("src/a.cpp", _SRC).symbols}
+    live = {
+        "tier": "treesitter",
+        "edge_kind": "calls",
+        "from_symbol_id": ids["g"],
+        "to_symbol_id": ids["f"],
+        "path": "src/a.cpp",
+        "line": 2,
+        "from_qualified_name": "g",
+        "to_qualified_name": "f",
+        "confidence": 1.0,
+        "indexed_commit": "a" * 40,
+        "created_at": None,
+    }
+    repo = _IngestRepo(existing_edges=[live], table={"h": [("idH", "DB::h", "function")]})
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "n",
+        path="src/a.cpp",
+        source=_SRC,
+        commit_sha=SHA,
+        embedding_model="m",
+        embedder=None,
+        edges_only=True,
+    )
+    assert stats.error.startswith("edges") and stats.edges_tombstoned == 0
+    assert repo.inserts == []  # no tombstone for the live edge
+
+
+@pytest.mark.asyncio
+async def test_edges_only_keeps_a_live_inherited_call_when_the_hierarchy_read_fails() -> None:
+    """Without the `inherits` rows `self.f()` binds nothing: applied, that derivation would
+    retire the inherited call the last ingest bound."""
+    src = b"from m.a import A\n\n\nclass B(A):\n    def g(self):\n        return self.f()\n"
+
+    class _PyRepo(_GuardsRepo):
+        async def live_path_set(self, *_):
+            return {"m/a.py", "m/b.py"}
+
+        async def live_text_for_path(self, *_):
+            return "class A:\n    def f(self):\n        return 1\n"
+
+        async def edges_for_symbols(self, *_a, **_k):
+            raise TimeoutError("inherits read timed out")
+
+    ids = {s.name: s.id for s in ingest_parse.parse_file("m/b.py", src).symbols}
+    live = {
+        "tier": "treesitter",
+        "edge_kind": "calls",
+        "from_symbol_id": ids["g"],
+        "to_symbol_id": "idF",
+        "path": "m/b.py",
+        "line": 6,
+        "from_qualified_name": "m.b::B::g",
+        "to_qualified_name": "m.a::A::f",
+        "confidence": 0.9,
+        "indexed_commit": "a" * 40,
+        "created_at": None,
+    }
+    table = {"A": [("idA", "m.a::A", "class")], "f": [("idF", "m.a::A::f", "method")]}
+    repo = _PyRepo(existing_edges=[live], table=table)
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "n",
+        path="m/b.py",
+        source=src,
+        commit_sha=SHA,
+        embedding_model="m",
+        embedder=None,
+        edges_only=True,
+    )
+    assert stats.error == "edges: TimeoutError" and stats.edges_tombstoned == 0
+    assert [r for t, rows in repo.inserts if t == "code_edges" for r in rows] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fails", ["lookup", "parse-could-not-run", "parse-past-its-limits", "budget-spent"]
+)
+async def test_an_edge_pass_keeps_every_header_bound_edge_when_its_header_fails(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """Without its header a C++ source binds fewer constructor calls: applied, that
+    derivation would retire the calls the last pass bound through the header. A parse past
+    its limits is not tried again, by this file or the next one that includes the header."""
+    pytest.importorskip("tree_sitter_cpp")
+    from server.code.app.index import ingest_headers
+    from server.code.app.index.edge_pass import _Resolver
+    from server.code.domain.extract.bounded_parse import ParseTimeout
+    from server.code.domain.extract.edges_treesitter import HeaderDecls
+    from tests.unit.test_code_ctor_edges_header import _HEADER, _SOURCE, _chunks_rows
+
+    path, header = "src/Processors/Holder.cpp", "src/Processors/Holder.hpp"
+    unrelated = "src/Processors/Holder.h"  # read first
+    present = {header, unrelated} if fails == "budget-spent" else {header}
+
+    class _HeaderRepo(_GuardsRepo):
+        parsed: dict[str, Any] = {}
+        timed_out = False
+
+        async def live_paths_present(self, _o, _n, paths):
+            if self.timed_out:
+                raise TimeoutError("live path read timed out")
+            return present & set(paths)
+
+        async def chunks_of_path(self, _o, _n, p, *, limit=400):
+            return _chunks_rows(p, _HEADER if p == header else b"struct Unrelated {};\n")
+
+    async def one(repo: _HeaderRepo) -> _Resolver:
+        cfg = SimpleNamespace(org="o", namespace="n", label="code")
+        resolver = _Resolver(cfg, repo, SHA, embedding_model="m", denylist=None, stop_after=None)
+        await resolver._one(repo, path, _SOURCE)
+        return resolver
+
+    ingest_headers.forget_headers()
+    healthy = _HeaderRepo()
+    await one(healthy)
+    saved = [r for t, rows in healthy.inserts if t == "code_edges" for r in rows]
+    assert any(e["to_qualified_name"] == "DB::Widget::Widget" and e["line"] == 13 for e in saved)
+
+    repo = _HeaderRepo(existing_edges=saved)
+    repo.timed_out = fails == "lookup"
+    parses: list[str] = []
+    if fails == "budget-spent":
+        add_header = ingest_headers._add_header
+
+        def slow(hd: Any, p: str, text: str) -> float:
+            parses.append(p)
+            add_header(hd, p, text)
+            return settings.code_parse_timeout_s
+
+        monkeypatch.setattr(ingest_headers, "_add_header", slow)
+    elif fails != "lookup":
+
+        def stopped(_self: Any, p: str, _source: bytes) -> None:
+            parses.append(p)
+            raise ParseTimeout("stopped", ran=fails == "parse-past-its-limits")
+
+        monkeypatch.setattr(HeaderDecls, "add_source", stopped)
+    ingest_headers.forget_headers()
+    past_limits = fails in ("parse-past-its-limits", "budget-spent")
+    for _ in range(2):
+        resolver = await one(repo)
+        assert resolver.failed == ([] if past_limits else [path])
+        assert [r for t, rows in repo.inserts if t == "code_edges" for r in rows] == []
+    expected = {
+        "lookup": [],
+        "parse-could-not-run": [header] * 2,
+        "parse-past-its-limits": [header],
+        "budget-spent": [unrelated] * 2,
+    }
+    assert parses == expected[fails]
+    ingest_headers.forget_headers()
+
+
+@pytest.mark.asyncio
 async def test_the_guard_walk_of_a_re_extraction_leaves_the_loop_running() -> None:
     """The guard derivation walks the whole parse, so it is a large file's CPU share of
     the re-extraction. The walk runs in a worker thread: it holds for a task on the
@@ -3037,103 +3206,6 @@ def test_a_failing_path_yields_to_the_next_lookup(monkeypatch: pytest.MonkeyPatc
     assert _drain(repo, 3) == ["src/boom.cpp"]
     paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
     assert paths == ["src/boom.cpp"] and not detail["scans"]
-
-
-@pytest.mark.asyncio
-async def test_bootstrap_drains_both_lookups_before_the_next_slice(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import bootstrap, denylist, gitrepo
-    from server.code.domain.extract.treesitter import file_symbol_id
-    from server.embedding import embedder
-
-    # Just enough space for one slice's import and type-reader lookups.
-    monkeypatch.setattr(d, "_SCAN_BYTES", 9000)
-    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
-    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 0)
-    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
-    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 2)
-    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 1)
-    monkeypatch.setattr(settings, "code_ingest_round_files", 0)
-    modules = ["p0.py", "p1.py", "p2.py"]
-    repo = _Repo()
-    read = repo.get_states
-
-    async def lagging_read(org, ns, keys):
-        if d.DEPENDENTS_SCANS_KEY in keys and not sequential_reads_active():
-            return dict.fromkeys(keys, "0")
-        return await read(org, ns, keys)
-
-    monkeypatch.setattr(repo, "get_states", lagging_read)
-    for i, key in enumerate(map(file_symbol_id, modules)):
-        repo.edges_to[key] = [
-            _edge(f"import{i}.py", key, 1, "includes"),
-            _edge(f"read{i}.py", key, 1, "uses_type"),
-        ]
-    rules = Denylist()
-    seen, show_file, ingest_file = _fakes()
-    monkeypatch.setattr(gitrepo, "show_file", show_file)
-    monkeypatch.setattr(gitrepo, "ls_tree", AsyncMock(return_value=modules))
-    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
-    monkeypatch.setattr(denylist, "load_denylist", AsyncMock(return_value=rules))
-    monkeypatch.setattr(bootstrap, "bootstrap_embedder", lambda: None)
-    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
-    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
-    for i in range(3):
-        assert "git_head" not in repo.state
-        progress = await bootstrap.index_slice(cfg, repo, SHA, max_files=1)
-        assert progress["done"] == i + 1
-    assert repo.state["git_head"]["value"] == SHA
-    assert [p for p, _ in seen] == [
-        "p0.py",
-        "import0.py",
-        "read0.py",
-        "p1.py",
-        "import1.py",
-        "read1.py",
-        "p2.py",
-    ]
-    assert all(opts["denylist"] is rules for _, opts in seen)
-    _, detail = await d.read_pending(repo, "o", "n")
-    assert len(detail["scans"]) == 2
-
-
-@pytest.mark.asyncio
-async def test_a_first_index_slice_whose_lookups_do_not_fit_starts_a_lap_and_lands(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The slice lands at once, and the next slice drains the lap's pages before its own
-    files."""
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import bootstrap, denylist, gitrepo
-    from server.code.domain.extract.treesitter import file_symbol_id
-    from server.embedding import embedder
-
-    monkeypatch.setattr(d, "_SCAN_BYTES", 200)  # no room for the slice's first lookup
-    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
-    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 0)
-    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
-    monkeypatch.setattr(settings, "code_ingest_round_files", 0)
-    key = file_symbol_id("p0.py")
-    repo = _Repo(edges_to={key: [_edge("import0.py", key, 1, "includes")]})
-    seen, show_file, ingest_file = _fakes()
-    monkeypatch.setattr(gitrepo, "show_file", show_file)
-    monkeypatch.setattr(gitrepo, "ls_tree", AsyncMock(return_value=["p0.py", "p1.py"]))
-    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
-    monkeypatch.setattr(denylist, "load_denylist", AsyncMock(return_value=Denylist()))
-    monkeypatch.setattr(bootstrap, "bootstrap_embedder", lambda: None)
-    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
-    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
-    assert (await bootstrap.index_slice(cfg, repo, SHA, max_files=1))["done"] == 1
-    _, detail = await d.read_pending(repo, "o", "n")
-    assert detail["scans"] == [] and detail["rederive"].head == SHA
-    repo.live = ["import0.py", "p0.py"]
-    assert (await bootstrap.index_slice(cfg, repo, SHA, max_files=1))["done"] == 2
-    assert [p for p, _ in seen] == ["p0.py", "import0.py", "p0.py", "p1.py"]
-    assert (await d.read_pending(repo, "o", "n"))[1]["rederive"] is None
 
 
 def test_one_oversized_commit_starts_a_lap_that_reads_every_live_path(monkeypatch) -> None:

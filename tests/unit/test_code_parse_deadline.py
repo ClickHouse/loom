@@ -197,11 +197,12 @@ def test_every_tree_sitter_parse_goes_through_the_deadline() -> None:
     assert unbounded == []
 
 
-def test_a_header_whose_parse_stops_is_read_as_not_indexed(
+def test_a_header_whose_parse_stops_is_left_out_and_not_parsed_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.code.app.index import ingest_headers as ih
     from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.domain.extract.bounded_parse import ParseTimeout
     from server.code.domain.extract.treesitter import parse_cpp
 
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.2)
@@ -222,9 +223,14 @@ def test_a_header_whose_parse_stops_is_read_as_not_indexed(
     monkeypatch.setattr(ih, "_present_includes", none)
     pf = parse_cpp("src/a.cpp", b"void f() { g(); }\n")
     stats = FileIngestStats(path="src/a.cpp")
-    asyncio.run(ih.header_context(Repo(), "acme", "code", pf, "src/a.cpp", stats))
-    key = ("acme", "code", "src/a.h")
-    assert key in ih._header_cache and ih._header_cache.get(key) is None
+    try:
+        assert (
+            asyncio.run(ih.header_context(Repo(), "acme", "code", pf, "src/a.cpp", stats)) is None
+        )
+        kept = ih._header_cache.get(("acme", "code", "src/a.h"))
+        assert isinstance(kept, ParseTimeout)
+    finally:
+        ih._header_cache.clear()
 
 
 @pytest.mark.usefixtures("fresh_child")
@@ -328,8 +334,8 @@ def test_the_headers_of_one_source_stop_at_one_deadline(
         read.append(path)
         return "int f();\n", True
 
-    def costly(hd: Any, path: str, text: str) -> tuple[float, bool]:
-        return 0.15, False  # each header takes most of a deadline
+    def costly(hd: Any, path: str, text: str) -> float:
+        return 0.15  # each header takes most of a deadline
 
     async def none(*a: Any) -> list[str]:
         return []

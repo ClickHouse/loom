@@ -1869,8 +1869,9 @@ settings:
   # message. [restart]
   # code_self_service_max_repos: 20
 
-  # Files indexed per pass while a new entry's initial index builds; the cursor persists
-  # in code_index_state (400 ≈ 1 min at the live rate). [restart]
+  # Files indexed, or their edges resolved, per pass while a new entry's initial index
+  # builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate).
+  # [restart]
   # code_bootstrap_files_per_pass: 400
 
   # Seconds between re-reads of loom.code_repos; under the Postgres authority each
@@ -2830,7 +2831,7 @@ settings:
   # code_ingest_dependents_pending_max: 5000
 
   # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
-  # of the pass time; also what a first index slice's drains share. [live]
+  # of the pass time. [live]
   # code_ingest_dependents_drain_per_pass: 2000
 
   # Bind unresolved calls at 0.6 when a name the commit adds has one live definition in

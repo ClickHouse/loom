@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from server.code.app.index.ingest_stats import FileIngestStats
-from server.code.domain.extract.bounded_parse import ParseTimeout
+from server.code.domain.extract.bounded_parse import ParseTimeout, ran_here
 from server.code.domain.extract.edges_treesitter import HeaderDecls, remainder_ctor_sites
 from server.code.domain.extract.lane_units import ancestor_dirs
 from server.code.domain.extract.treesitter import _INCLUDE_RE, ParsedFile
@@ -34,10 +34,10 @@ logger = logging.getLogger("loom.code_index.ingest")
 HEADER_EXTS = (".h", ".hpp", ".hh", ".hxx")
 _SOURCE_EXTS = (".cpp", ".cc", ".cxx")
 _HEADER_CAP = 12  # headers read per source file, sibling included
-# (org, ns, path) -> the header's text, None when the index holds none (or parsing it ran
-# out of time); kept until a write to the path forgets it, or the server caches' erasure
-# bound passes.
-_header_cache: TtlCache[tuple[str, str, str], str | None] = TtlCache(
+# (org, ns, path) -> the header's text, None when the index holds none, a `ParseTimeout`
+# when its parse ran past its limits; kept until a write to the path forgets it, or the
+# server caches' erasure bound passes.
+_header_cache: TtlCache[tuple[str, str, str], str | ParseTimeout | None] = TtlCache(
     ENTRY_LIFE_MAX_S, name="code.header_texts", maxsize=4096
 )
 
@@ -105,9 +105,15 @@ def header_text_of_chunks(rows: list[dict[str, Any]]) -> str:
     return "\n".join(kept)
 
 
-async def _header_text(repo: Any, org: str, ns: str, path: str) -> tuple[str | None, bool]:
+def _past_limits(path: str) -> ParseTimeout:
+    return ParseTimeout(f"the parse of the header {path} ran past its limits")
+
+
+async def _header_text(
+    repo: Any, org: str, ns: str, path: str
+) -> tuple[str | ParseTimeout | None, bool]:
     """(text, read from the database?) — None when the index holds no live
-    chunk of the path."""
+    chunk of the path, a `ParseTimeout` when an earlier parse of it ran past its limits."""
     key = (org, ns, path)
     hit = _header_cache.get(key, MISS)
     if hit is not MISS:
@@ -176,7 +182,9 @@ async def header_context(
 ) -> HeaderDecls | None:
     """The declarations of the headers this source file reaches, for the
     sites the file alone could not bind; None when there are none, when the
-    path is not a C++ source, or when no reachable header is indexed."""
+    path is not a C++ source, or when no reachable header is indexed. A header that cannot
+    be parsed, or that the parses before it left no time for, is left out, and raises for
+    an edges-only file: without it the edges bound through it would be retired."""
     if pf.lang != "cpp" or pf.tree is None or not path.endswith(_SOURCE_EXTS):
         return None
     if not _needs_header(pf, None):
@@ -196,31 +204,39 @@ async def header_context(
     # so they spend up to about three deadlines (the last header starts just under one
     # and its parse runs twice)
     spent = 0.0
-    while read < _HEADER_CAP and spent < settings.code_parse_timeout_s:
+    while read < _HEADER_CAP:
         if not queue:
             if includes_done:
                 break
             includes_done = True
             # the sibling's includes first: the class's field and base types
             # live there; the source's own includes name what its bodies use
-            more: list[str] = []
-            for hp in sorted(sibling_set):
-                more.extend(sibling_includes.get(hp, ()))
-            more.extend(pf.includes)
-            for hp in await _present_includes(repo, org, ns, path, more):
-                if hp not in hd.paths and hp not in sibling_set:
-                    queue.append(hp)
+            more = [i for hp in sorted(sibling_set) for i in sibling_includes.get(hp, ())]
+            found = await _present_includes(repo, org, ns, path, [*more, *pf.includes])
+            queue = [hp for hp in found if hp not in hd.paths and hp not in sibling_set]
             continue
         hp = queue.pop(0)
+        if spent >= settings.code_parse_timeout_s:
+            if stats.edges_only:
+                raise ParseTimeout(f"the headers before {hp} spent the parse limit")
+            break
         text, from_db = await _header_text(repo, org, ns, hp)
         read += 1
         stats.headers_read += int(from_db)
         if text is None:
             continue
-        cost, timed_out = await asyncio.to_thread(_add_header, hd, hp, text)
-        spent += cost
-        if timed_out:
-            _header_cache.put((org, ns, hp), None)  # read as not indexed, not parsed again
+        if isinstance(text, ParseTimeout):
+            if stats.edges_only:
+                raise _past_limits(hp)
+            continue
+        try:
+            spent += await asyncio.to_thread(_add_header, hd, hp, text)
+        except ParseTimeout as e:
+            spent += settings.code_parse_timeout_s
+            if ran_here(e):  # one that could not run is parsed again: it may answer later
+                _header_cache.put((org, ns, hp), _past_limits(hp))
+            if stats.edges_only:
+                raise
             continue
         if hp in sibling_set:
             sibling_includes[hp] = tuple(_INCLUDE_RE.findall(text))
@@ -230,14 +246,10 @@ async def header_context(
     return hd if hd.paths else None
 
 
-def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, bool]:
-    """`hd.add_source` of one header: (an estimate of the CPU seconds it took, whether
-    its parse ran past its limits; such a parse counts as a whole deadline). Its parse
+def _add_header(hd: HeaderDecls, path: str, text: str) -> float:
+    """`hd.add_source` of one header: an estimate of the CPU seconds it took. Its parse
     runs twice, in `bounded_parse`'s child and then here, and this thread's clock sees
     one of them, so the estimate counts that clock twice."""
     start = time.thread_time()
-    try:
-        hd.add_source(path, text.encode("utf-8", "replace"))
-    except ParseTimeout:
-        return settings.code_parse_timeout_s, True
-    return 2 * (time.thread_time() - start), False
+    hd.add_source(path, text.encode("utf-8", "replace"))
+    return 2 * (time.thread_time() - start)

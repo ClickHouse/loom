@@ -29416,6 +29416,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needed. `tests/unit/test_label_one_document.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1133. **A first index an N-1 ingest worker finishes** (`backfill_edges_owed:index` and
+      `backfill_head:index` in `loom.code_index_state`, no migration): once every file is
+      indexed, N resolves their edges again in slices before it writes `git_head`. N-1 knows
+      neither the pass nor the pinned commit: it takes the cursor at the end as done and
+      writes `git_head` at the branch tip. Such an entry keeps the edges every N-1 first
+      index has, and N does not run the pass after the watermark. Its files stay as at the
+      pinned commit until content reconciliation re-ingests the ones that changed since, and
+      the pinned-commit row stays until N's `loom code backfill` clears it. The owed row
+      stays, so a full `loom code backfill` of either build runs the pass. An N-1
+      `loom code backfill` reads N's position as an owed pass and runs it whole. One that
+      declines it with `--no-edges-second-pass` clears the row, also where N recorded
+      `workers` with a position. An N-1 `loom code backfill` ignores the pinned commit: it
+      resumes N's cursor on the tip's files, so files before the cursor that changed or were
+      added since the pin keep their pinned content or stay out until content reconciliation
+      re-ingests them. A cursor N-1 left with no pin counted a tree no row names: N's worker
+      and N's `loom code backfill` start that first index over at the tip rather than resume
+      it. Beside a watermark N's full `loom code backfill` never resumes a cursor; N-1
+      resumes the cursor a stopped N run left on whatever tree it runs at, as it resumes any
+      later backfill's cursor, so a stopped N run is best rerun from N. N refuses a repair
+      or a twin-label run at another commit than a part-done first index; N-1 runs it, and N
+      then publishes the pinned commit with those files as at the other one. While both
+      serve, run them from N. The pin row's
+      `detail` holds the path prefixes N listed at the pinned commit, which N-1 never reads;
+      N starts the first index over when they differ from the entry's. While both builds
+      serve, an N-1 slice beside N's pin still advances the cursor on the tip's files: under
+      ClickHouse alone it takes no refresh lease (rule 1042). An N-1 code.refresh or
+      `loom code backfill` whose lease store does not answer does the same. N never writes
+      the pin or the cursor without the lease. Content reconciliation re-ingests the files
+      these N-1 runs leave out of the pinned tree after the watermark. An N-1 slice still
+      queues and drains dependent lookups; N's slices drain none, so lookups an N-1 slice
+      left wait for the drain leg after the watermark, which re-extracts files the edge pass
+      already resolved.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

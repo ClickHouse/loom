@@ -392,6 +392,22 @@ def test_a_heritage_failure_keeps_the_call_edges(
     assert len(warned) == 1
 
 
+def test_an_edges_only_heritage_failure_fails_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The edges-only pass keeps a failed file's live rows and tries it again
+    (`_reconcile_edges_and_misses`): no `inherits` row is retired by a failed walk."""
+
+    def boom(pf: ParsedFile) -> list[Any]:
+        raise RuntimeError("heritage walk broke")
+
+    monkeypatch.setattr(lang_java, "heritage_sites", boom)
+    pf = _pf("package com.acme.a;\nclass Base {}\nclass A extends Base {}\n")
+    stats = FileIngestStats(path=PATH, edges_only=True)
+    repo: Any = NameRepo(name_table(pf))
+    edges, _ = asyncio.run(ingest_edges._derive_edges(repo, "o", "n", pf, PATH, stats))
+    assert edges == []
+    assert stats.error.startswith("edges:") and not stats.skipped
+
+
 class _PathsRepo(NameRepo):
     """`NameRepo` with the live path read the heritage pass makes, counted."""
 
@@ -418,7 +434,9 @@ def test_the_heritage_pass_reads_candidates_only_for_bases_that_bind_across_file
 ) -> None:
     pf = _pf(f"package com.acme.a;\n{src}")
     repo: Any = _PathsRepo({})
-    edges = asyncio.run(ingest_edges._java_heritage_edges(repo, "o", "n", pf))
+    edges = asyncio.run(
+        ingest_edges._java_heritage_edges(repo, "o", "n", pf, FileIngestStats(path=PATH))
+    )
     assert edges == [] and repo.asked == asked and repo.path_reads == len(asked)
 
 

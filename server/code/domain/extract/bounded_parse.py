@@ -117,7 +117,7 @@ class LockGaveUp(ParseTimeout):
         super().__init__(message, ran=False)
 
 
-def _not_ran[E: BaseException](e: E) -> E:
+def not_ran[E: BaseException](e: E) -> E:
     """`e`, marked as a parse that could not run here (`ran` False, `ran_here`), its class
     kept: the text the ingest stores names the class alone."""
     e.ran = False  # type: ignore[attr-defined]
@@ -142,7 +142,7 @@ def _grammar(language: Any) -> str:
     own = {Path(p).resolve() for p in site.getsitepackages()}  # what the child sees under -I
     # an install loaded from elsewhere is the server's setup, not the source: not run
     if not any(Path(tree_sitter.__file__).resolve().is_relative_to(p) for p in own):
-        raise _not_ran(
+        raise not_ran(
             LookupError("tree_sitter is loaded from outside the interpreter's site-packages")
         )
     for grammar in _LOADERS:
@@ -153,7 +153,7 @@ def _grammar(language: Any) -> str:
         if loaded == language:
             module = sys.modules[grammar.partition(":")[0]]
             if not any(Path(str(module.__file__)).resolve().is_relative_to(p) for p in own):
-                raise _not_ran(
+                raise not_ran(
                     LookupError(f"{grammar} is loaded from outside the interpreter's site-packages")
                 )
             return grammar
@@ -164,7 +164,7 @@ def _check_in_child(grammar: str, source: bytes, budget: float, memory: int) -> 
     """Return when the child parsed `source` in full within the limits; raise otherwise."""
     global _idle
     if sys.platform == "win32":
-        raise _not_ran(OSError("bounded code parsing requires POSIX resource limits"))
+        raise not_ran(OSError("bounded code parsing requires POSIX resource limits"))
     child, _idle = _idle, None
     # A fresh child once for each: one that had ended before the request was written, one
     # the kernel killed (out of memory; a limit hit ends by another signal).
@@ -187,7 +187,7 @@ def _check_in_child(grammar: str, source: bytes, budget: float, memory: int) -> 
             )
         if outcome is _Outcome.GARBLED:
             # a protocol fault: every error inside the parse aborts the child (`parse_child`)
-            raise _not_ran(RuntimeError("the parse process answered out of protocol"))
+            raise not_ran(RuntimeError("the parse process answered out of protocol"))
         status = cast("int", child.returncode)
         if outcome is _Outcome.UNWRITTEN and not unwritten:
             unwritten = True
@@ -208,7 +208,7 @@ def _raise_for_status(status: int, budget: float, memory: int) -> NoReturn:
         # every error inside the parse aborts the child: a status is its start, its limits
         # or an import failing, not the source
         logger.error("bounded_parse: the parse process failed with status %d", status)
-        raise _not_ran(RuntimeError(f"the parse process failed with status {status}"))
+        raise not_ran(RuntimeError(f"the parse process failed with status {status}"))
     if status == -signal.SIGKILL:
         raise ParseTimeout(
             "the parse process was killed (SIGKILL) twice, likely out of memory", ran=False

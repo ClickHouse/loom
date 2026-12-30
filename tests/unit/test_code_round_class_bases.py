@@ -99,7 +99,9 @@ class _Repo:
 
 
 async def _bases(repo: Any, pf: Any) -> dict[str, list[str]]:
-    return await _py_class_bases(repo, ORG, NS, pf, gate_name_table(NAMES, "python"))
+    return await _py_class_bases(
+        repo, ORG, NS, pf, gate_name_table(NAMES, "python"), edges_only=False
+    )
 
 
 async def _round() -> tuple[_Repo, RoundReads]:

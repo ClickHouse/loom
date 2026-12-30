@@ -433,7 +433,7 @@ class RoundReads:
         # the paths whose rows `tombstone_file` may read
         retired = [p for p in paths if p not in self.parsed]
         if not edges_only:
-            retired += [p for p, (pf, _) in self.parsed.items() if pf is None]
+            retired += [p for p, (pf, *_) in self.parsed.items() if pf is None]
         await self._read_live_rows(paths, edges_only=edges_only, retired=retired)
         if embedding_model:
             await self._prefetch_chunk_rows(
@@ -472,7 +472,7 @@ class RoundReads:
         from server.code.domain.extract.name_scope import gate_name_table
 
         level: dict[str, list[str]] = {}
-        for path, (pf, _) in self.parsed.items():
+        for path, (pf, *_) in self.parsed.items():
             if pf is None or pf.lang != "python" or not pf.inherits:
                 continue
             own = file_names.get(path, set()) & self._names.keys()
@@ -555,7 +555,7 @@ class RoundReads:
         self._facets = await self._round_read("live_facets_for_paths", paths)
         contract_paths, fact_paths = list(retired), list(retired)
         if not edges_only:
-            parsed = [(p, pf) for p, (pf, _) in self.parsed.items() if pf is not None]
+            parsed = [(p, pf) for p, (pf, *_) in self.parsed.items() if pf is not None]
             contract_paths += [p for p, pf in parsed if is_contract_path(p, pf.lang)]
             fact_paths += [p for p, pf in parsed if pf.lang in FACT_LANGS]
         if contract_paths:

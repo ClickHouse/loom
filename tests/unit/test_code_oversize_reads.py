@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import denylist as dl
-from server.code.app.index import dependents, gitrepo, ingest, pass_commit, reconcile
+from server.code.app.index import dependents, edge_pass, gitrepo, ingest, pass_commit, reconcile
 from server.code.app.index.gitrepo import BlobTooLarge, show_file
 from server.code.app.index.ingest_stats import SKIPPED, FileIngestStats
 from server.code.app.index.pass_budget import CodeIngestResult
@@ -543,10 +543,8 @@ def test_a_memory_link_read_of_an_oversize_file_is_a_parse_failure(tmp_path, mon
 
 
 def test_the_backfill_edge_pass_reads_an_oversize_file_as_absent(tmp_path, monkeypatch) -> None:
-    from server.cli import code_backfill
-
     git_dir, sha = _commit(tmp_path, {"big.json": _BIG, "a.py": b"x = 1\n"})
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)
-    source = code_backfill._edge_source(git_dir, sha, asyncio.Semaphore(1))
+    source = edge_pass.edge_source(git_dir, sha, asyncio.Semaphore(1), failed=[], label="e")
     assert asyncio.run(source("big.json")) == ("big.json", None)  # nothing recorded again
     assert asyncio.run(source("a.py")) == ("a.py", b"x = 1\n")

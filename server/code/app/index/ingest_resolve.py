@@ -462,12 +462,32 @@ def _manifest_view(text: str) -> Manifest | None:
 _GIT_TEXT_SOURCE: ContextVar[tuple[str, str] | None] = ContextVar("git_text_source", default=None)
 
 
+# Set while an edges-only file resolves: a failed mirror read raises, so the file fails and
+# keeps its live edges, where a full ingest binds what it can without the text.
+_STRICT_READS: ContextVar[bool] = ContextVar("strict_git_reads", default=False)
+
+
+@contextmanager
+def strict_reads(strict: bool) -> Iterator[None]:
+    """With `strict`, a failed mirror read inside the block raises; tasks started inside
+    inherit it."""
+    token = _STRICT_READS.set(strict)
+    try:
+        yield
+    finally:
+        _STRICT_READS.reset(token)
+
+
 def _source_key(org: str, ns: str) -> tuple[str, ...]:
-    """Keep indexed text and each pinned Git revision in separate cache entries."""
-    return (org, ns, *(_GIT_TEXT_SOURCE.get() or ()))
+    """Keep indexed text and each pinned Git revision in separate cache entries, and apart
+    what a strict read answers: a lenient one may hold the text a failed read fell back to."""
+    strict = ("strict",) if _STRICT_READS.get() else ()
+    return (org, ns, *(_GIT_TEXT_SOURCE.get() or ()), *strict)
 
 
 async def _git_blob_paths(paths: set[str]) -> set[str]:
+    """The `paths` the mirror holds at the pass's commit. A failed read reads as none, and
+    raises under `strict_reads`."""
     source = _GIT_TEXT_SOURCE.get()
     if source is None or not paths:
         return set()
@@ -475,7 +495,9 @@ async def _git_blob_paths(paths: set[str]) -> set[str]:
 
     try:
         return await gitrepo.blob_paths_at(*source, paths)
-    except gitrepo.GitError:
+    except gitrepo.GitError:  # fewer edges on a full ingest; fails an edges-only file
+        if _STRICT_READS.get():
+            raise
         return set()
 
 
@@ -519,7 +541,8 @@ def _over_cap(key: tuple[str, str, str, int], org: str, ns: str, why: object) ->
 
 
 async def _git_text(org: str, ns: str, path: str, max_bytes: int) -> str | None:
-    """The exact sibling source at the indexing pass's commit, when available."""
+    """The exact sibling source at the indexing pass's commit, when available. A failed
+    read reads as absent, and raises under `strict_reads`."""
     src = _GIT_TEXT_SOURCE.get()
     if src is None:
         return None
@@ -532,7 +555,9 @@ async def _git_text(org: str, ns: str, path: str, max_bytes: int) -> str | None:
         blob = await gitrepo.show_file(src[0], src[1], path, max_bytes=max_bytes)
     except gitrepo.BlobTooLarge as e:
         return _over_cap(at_commit, org, ns, e)
-    except Exception:  # noqa: BLE001 — some sibling readers can use indexed chunks
+    except Exception:  # some readers use indexed chunks; an edges-only pass fails the file
+        if _STRICT_READS.get():
+            raise
         return None
     if not blob and blob is not None:
         _EMPTY_VERDICTS.put(at_commit, True)

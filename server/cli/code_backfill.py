@@ -13,8 +13,8 @@ import os
 import pathlib
 import sys
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.cli import code_backfill_workers
@@ -31,9 +31,17 @@ from server.cli.code_run import (
     _repo_cfg,
     code_command,
 )
+from server.code.app.index.edge_pass import (
+    EDGES_OWED_KEY,
+    FIRST_INDEX,
+    edge_source,
+    owed_reason,
+    restart_edge_pass,
+)
 from server.code.store.index.repair_evidence import capture_repair
 from server.core import leases
 from server.core.background import gather_or_cancel
+from server.core.ch import sequential_reads
 from server.llm import customer
 
 if TYPE_CHECKING:
@@ -46,26 +54,6 @@ def _count_record(counters: dict[str, int], recorded: FileIngestStats | Literal[
     """Count an oversize file's record as `_Run.one` counts an ingested file."""
     key = "errors" if recorded is False else "excluded" if recorded.excluded else "files"
     counters[key] = counters.get(key, 0) + 1
-
-
-def _edge_source(
-    git_dir: str, head: str, sem: asyncio.Semaphore
-) -> Callable[[str], Awaitable[tuple[str, bytes | None]]]:
-    """The edges-only pass's reader: a file over `code_ingest_max_file_bytes` reads as
-    absent, its row left as the index phase (this run's or an earlier one's) wrote it."""
-    from server.code.app.index import gitrepo
-    from server.code.app.index.gitrepo import BlobTooLarge
-    from server.settings import settings
-
-    async def _source(path: str) -> tuple[str, bytes | None]:
-        cap = int(settings.code_ingest_max_file_bytes)
-        async with sem:
-            try:
-                return path, await gitrepo.show_file(git_dir, head, path, max_bytes=cap)
-            except BlobTooLarge:
-                return path, None
-
-    return _source
 
 
 def _batch_files(files: int, workers: int) -> int:
@@ -159,6 +147,8 @@ class _Run:
     sem: asyncio.Semaphore
     counters: dict[str, int] = field(default_factory=index_counters)
     edges: dict[str, int] = field(default_factory=edge_counters)
+    # The edge batch's files that failed: `edge_batch` tries them once more.
+    edge_failed: list[str] = field(default_factory=list)
 
     @classmethod
     async def open(
@@ -293,20 +283,46 @@ class _Run:
                     parsed=reads.parsed.get(path),
                 )
             except Exception as e:  # noqa: BLE001 — per-file, keep going
-                self.edges["errors"] += 1
+                self.edge_failed.append(path)
                 print(f"  ! second pass {path}: {type(e).__name__}: {e}", file=sys.stderr)
+                return
+            # An extraction that failed is returned, not raised. A parse that ran and
+            # failed, including one that ran past its limit, is skipped: the index phase
+            # kept the file, and its live edges stay. Only a parse that could not run is
+            # counted.
+            if stats.error and not stats.skipped:
+                self.edge_failed.append(path)
+                print(f"  ! second pass {path}: {stats.error}", file=sys.stderr)
                 return
             self.edges["files"] += 1
             self.edges["edges"] += stats.edges_new
 
     async def edge_batch(self, paths: list[str]) -> str:
-        """One batch of the edge pass: "" once written, else why it stops the run."""
+        """One batch of the edge pass: "" once written, else why it stops the run. The
+        files that failed, a source read among them, are tried once more; those that fail
+        again are the batch's errors."""
+        self.edge_failed = []
+        await self._edge_rounds(paths)
+        if (again := self.edge_failed) and not write_failed(self.edges):
+            self.edge_failed = []
+            await self._edge_rounds(again)
+        self.edges["errors"] += len(self.edge_failed)
+        self.edge_failed = []
+        return write_failed(self.edges)
+
+    async def _edge_rounds(self, paths: list[str]) -> None:
         await _backfill_batch_rounds(
             self.repo,
             self.org,
             self.ns,
             paths,
-            source=_edge_source(self.cfg.git_dir, self.head, self.sem),
+            source=edge_source(
+                self.cfg.git_dir,
+                self.head,
+                self.sem,
+                failed=self.edge_failed,
+                label=self.cfg.label,
+            ),
             one=self.edge_one,
             denylist=self.denylist,
             git_dir=self.cfg.git_dir,
@@ -315,7 +331,6 @@ class _Run:
             embedding_model=self.model_name,
             edges_only=True,
         )
-        return write_failed(self.edges)
 
 
 async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
@@ -434,7 +449,7 @@ async def _index_phase(
     """Run the batches, moving the cursor past each one once every earlier one is
     written; why one stopped the run (the org's switch held it, or a write of it
     failed), "" once all are written. A batch written beside that one is counted and
-    the cursor stays, so the next run resumes there."""
+    the cursor stays, so the next run before the watermark resumes there."""
     held = ""
     repair = _is_repair(run.args)
     async with contextlib.aclosing(_index_batches(run, batches, workers)) as done:
@@ -530,13 +545,15 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
                 file=sys.stderr,
             )
             return 2
+    repair = _is_repair(args)
+    suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
     if not await _held_refresh_lease(stack, org, ns, "loom code backfill"):
         return 1
-
-    head = await _backfill_head(git_dir, cfg, args)
+    head = await _run_head(repo, cfg, args, org, ns, live=not (repair or suffix))
+    if not head:
+        return 1
     prefixes = cfg.path_prefixes
-    repair = _is_repair(args)
     paths, tree = await _backfill_paths(cfg, args, head)
     print(
         f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
@@ -554,12 +571,15 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         label = served_model_label(settings.embedding_model)
         print(f"chunks stored as dim=0 stubs for model {label}; run --phase embed after")
 
-    suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     cursor_key = f"backfill_cursor:index{suffix}"
-    owed_key = f"backfill_edges_owed:index{suffix}"
+    owed_key = f"{EDGES_OWED_KEY}{suffix}"
     mode = "repair" if repair else "twin" if suffix else "backfill"
-    done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
-    recorded = "" if repair else await repo.get_state(org, ns, owed_key)
+    if paths:
+        await restart_edge_pass(repo, org, ns)
+    with sequential_reads():  # as the worker reads them: never a replica's older copy
+        done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
+        on_record = "" if repair else await repo.get_state(org, ns, owed_key)
+    recorded = owed_reason(on_record)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
     # A chunk with a live row under the run's label is not embedded again.
     indexed = not suffix and await repo.get_state(org, ns, "git_head")
@@ -579,9 +599,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     batches = _cursor_batches(paths, start_idx, size=size)
     side_by_side = args.workers > 1 and code_backfill_workers.side_by_side(batches)
     owed = _edge_pass(args, done_upto, recorded, side_by_side=side_by_side)
-    if not repair and owed != recorded:
-        # Before the first batch: a run interrupted from here on leaves the pass owed.
-        await repo.set_state(org, ns, owed_key, owed)
+    if not repair and (record := _owed_record(args, owed, on_record, done_upto)) is not None:
+        # Before the first batch: files indexed next can define what a resolved one uses.
+        await repo.set_state(org, ns, owed_key, record)
     started = time.monotonic()
     counters = index_counters()
     second: dict[str, int] | None = None
@@ -602,7 +622,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if getattr(args, "contract_facets", False) and not held:
         await _retire_orphan_contracts(run, counters)
     if owed and not held:
-        if recorded:
+        if recorded == FIRST_INDEX:
+            print("edge second pass owed by the ingest worker's first index of this namespace")
+        elif recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
         elif owed == "first-backfill":
             print("first full backfill of this namespace: edge second pass implied")
@@ -624,12 +646,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await _close_index(repo, counters, org, ns, model_name, started, head, mode)
         _say_unwritten(head, lost)
         return 1
-    if second is not None and not repair:
-        # The pass ran to its end and every write landed. A file that failed in it is
-        # counted and named, and does not keep the pass owed, whatever raised (its own
-        # content, or a read that timed out) and whatever the exit code: a file that
-        # always fails would otherwise keep the pass owed by every later run. A full
-        # rerun owes the pass again; only `--no-edges-second-pass` then skips it.
+    if second is not None and not repair and not args.limit:
+        # Every write landed (a sample's pass, its own files only, keeps the pass owed). A
+        # failed file is counted, not kept owed: one that always fails would keep it so.
         await repo.set_state(org, ns, owed_key, "")
     if getattr(args, "dialect_folder_pass", False):
         folder = await _dialect_folder_pass(repo, org, ns, head)
@@ -641,32 +660,17 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # would stop the worker's first build, and never settles the stage from its coverage.
     sample = bool(args.limit)
     first_watermark = not await repo.get_state(org, ns, "git_head")
-    if not repair and not suffix and not (sample and first_watermark):
-        from server.code.app.index import history_bound
-        from server.code.app.index.bootstrap import (
-            enter_embedding,
-            record_backfill_stamps,
-            settle_embedding_stage,
-        )
-
-        # A full run publishes the stage before the watermark: that is the evidence a
-        # `queued` entry's watermark is not a sample's, and a run that ends in between
-        # leaves `embedding`, which the worker finishes for a registry entry and a rerun
-        # of the full backfill settles for a configured one.
-        embedding = not sample and await enter_embedding(
-            repo, org, ns, configured=cfg.source == "config"
-        )
-        await repo.set_state(org, ns, "git_head", head, detail="backfill")
-        await record_backfill_stamps(repo, org, ns)
-        if embedding:
-            await settle_embedding_stage(repo, org, ns)
-        # Where the commit sits in the merged-PR ledger, so a backfill of an older
-        # commit is not ranked or linked by changes merged after it.
-        await history_bound.publish(cfg, repo)
+    publish = not repair and not suffix and not (sample and first_watermark)
+    if publish:
+        await _publish_watermark(repo, cfg, org, ns, head, sample=sample)
     await _close_index(repo, counters, org, ns, model_name, started, head, mode)
     if not repair:
-        # Cleared once the phase has published: an interrupted run resumes at the end.
+        # Cleared once the phase has published.
         await repo.set_state(org, ns, cursor_key, "")
+    if publish:
+        from server.code.app.index.bootstrap import HEAD_KEY
+
+        await repo.set_state(org, ns, HEAD_KEY, "")
     if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])
@@ -677,6 +681,33 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # The parse pool was sized without reserving memory for the local model.
         await worker_stack.aclose()
     return await _finish_embeddings(run, head, counters, paths=len(paths), defer=defer)
+
+
+async def _publish_watermark(
+    repo: Any, cfg: Any, org: str, ns: str, head: str, *, sample: bool
+) -> None:
+    """Write `git_head` and what a finished index publishes with it."""
+    from server.code.app.index import history_bound
+    from server.code.app.index.bootstrap import (
+        enter_embedding,
+        record_backfill_stamps,
+        settle_embedding_stage,
+    )
+
+    # A full run publishes the stage before the watermark: that is the evidence a
+    # `queued` entry's watermark is not a sample's, and a run that ends in between
+    # leaves `embedding`, which the worker finishes for a registry entry and a rerun
+    # of the full backfill settles for a configured one.
+    embedding = not sample and await enter_embedding(
+        repo, org, ns, configured=cfg.source == "config"
+    )
+    await repo.set_state(org, ns, "git_head", head, detail="backfill")
+    await record_backfill_stamps(repo, org, ns)
+    if embedding:
+        await settle_embedding_stage(repo, org, ns)
+    # Where the commit sits in the merged-PR ledger, so a backfill of an older
+    # commit is not ranked or linked by changes merged after it.
+    await history_bound.publish(cfg, repo)
 
 
 async def _finish_embeddings(
@@ -941,9 +972,12 @@ async def _backfill_paths(
         print(f"repair mode: {len(paths)} files that can state a contract fact at the tip")
     else:
         paths, tree = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
+    # A sample is cut from the ordered list, so its cursor counts the files a full run
+    # and the worker take first.
+    paths = headers_first(paths)
     if args.limit:
         paths, tree = paths[: args.limit], None
-    return headers_first(paths), tree
+    return paths, tree
 
 
 def _edge_pass(
@@ -963,6 +997,18 @@ def _edge_pass(
         recorded=recorded,
         side_by_side=side_by_side,
     )
+
+
+def _owed_record(args: argparse.Namespace, owed: str, on_record: str, done_upto: str) -> str | None:
+    """What the run records as the reason it owes the edge pass over `on_record`, None to
+    leave the record. A sample (`--limit`) never clears the whole tree's pass: the
+    worker's cursor can stand at the end of the tree, so a full run after it indexes
+    nothing and only the owed pass resolves the files the sample left out. A sample that
+    declines its own pass and starts the cursor records the whole tree's pass, which a
+    full run resuming that cursor owes."""
+    if args.limit and not owed:
+        return None if on_record or done_upto else "first-backfill"
+    return None if owed == on_record else owed
 
 
 def edge_pass_owed(
@@ -1044,11 +1090,6 @@ async def _second_edge_pass(
     return counters
 
 
-# not a setting: rounds of the second resolution; a file the pass failed can write its
-# bases in one, whose subclasses the next takes, and another writer can add more
-_REBIND_ROUNDS = 3
-
-
 async def _rebind_subclasses(
     run: _Run,
     workers: code_backfill_workers.Workers | None,
@@ -1068,21 +1109,23 @@ async def _rebind_subclasses(
     those. Its reads are sequential: the pass's rows came from other connections. A file
     outside the pass stays as the revision that indexed it left it. Counted apart from the
     pass, where each file counts once."""
+    from server.code.app.index import edge_pass
     from server.code.store.index import version_now
 
     counters = edge_counters()
-    python = covered & set(await run.repo.live_paths_for_lang(run.org, run.ns, "python"))
+    with sequential_reads():
+        python = covered & set(await run.repo.live_paths_for_lang(run.org, run.ns, "python"))
     if not python:
         return counters
-    for _ in range(_REBIND_ROUNDS):
+    for _ in range(edge_pass.REBIND_ROUNDS):
         stamp = version_now()
-        paths = await _below_rewritten_classes(run, python, since)
+        paths = await edge_pass.below_rewritten_classes(run.repo, run.org, run.ns, python, since)
         if not paths:
             break
         since = stamp
         print(f"second edge pass: {len(paths)} files below a class whose bases it wrote")
         batches = _cursor_batches(paths, size=size)
-        if await _edge_round(run, workers, batches, counters, sequential=True):
+        if await _edge_round(run, workers, batches, counters, rebind=True):
             break
     if counters["files"] or counters["errors"]:
         print(
@@ -1098,71 +1141,26 @@ async def _edge_round(
     batches: list[tuple[int, list[str]]],
     counters: dict[str, int],
     *,
-    sequential: bool = False,
+    rebind: bool = False,
 ) -> str:
-    """Edges-only batches into `counters`, across `workers` when the run has them, their
-    reads sequential if asked: "" once written, else why the run stops."""
-    from server.core.ch import sequential_reads
+    """Edges-only batches into `counters`, across `workers` when the run has them, those
+    of the second resolution with `rebind`: "" once written, else why the run stops. Their
+    reads are sequential: the index phase's rows came from other connections, and a
+    replica that has yet to receive the last of them binds nothing."""
 
     if workers is not None:
-        for part in await workers.edge_batches(batches, sequential=sequential):
+        for part in await workers.edge_batches(batches, rebind=rebind):
             add_counters(counters, part)
         return write_failed(counters)
     kept, run.edges = run.edges, counters
     try:
-        with sequential_reads() if sequential else contextlib.nullcontext():
+        with sequential_reads():
             for _b, chunk in batches:
                 if await run.edge_batch(chunk):
                     break
     finally:
         run.edges = kept
     return write_failed(counters)
-
-
-async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> list[str]:
-    """The `python` files holding a class up to `PY_BASES_DEPTH` levels below a class of
-    a `python` file whose `inherits` rows were written from `since` on: the levels a
-    file's hierarchy read climbs; the walk passes through classes of other files. A row
-    to a base declared in the subclass's own file does not add that file: the file takes
-    that base's bases from its parse, not from the base's rows. The walk still passes
-    through the subclass. Read sequentially, right after other connections' inserts: a
-    replica that lags them would miss a class."""
-    from server.code.app.index.ingest_edges import PY_BASES_DEPTH
-    from server.code.store.index.edges import EDGE_READ_IDS_MAX as cap
-    from server.code.store.index.edges import INHERITS_WRITTEN_PAGE
-    from server.core.ch import sequential_reads
-
-    repo, org, ns = run.repo, run.org, run.ns
-    paths: set[str] = set()
-    with sequential_reads():
-        after = ""
-        file_of: dict[str, str] = {}  # each walked class's declaring file
-        while page := await repo.inherits_written_since(org, ns, since, after=after):
-            file_of |= {cls: path for cls, path in page if path in python}
-            if len(page) < INHERITS_WRITTEN_PAGE:
-                break
-            after = page[-1][0]
-        ids = list(file_of)
-        for _ in range(PY_BASES_DEPTH):
-            below = []
-            for i in range(0, len(ids), cap):
-                rows = await repo.edges_for_symbols(
-                    org,
-                    ns,
-                    ids[i : i + cap],
-                    direction="callers",
-                    edge_kinds=["inherits"],
-                    limit=100_000,
-                )
-                for r in rows:
-                    frm, path = str(r["from_symbol_id"]), str(r["path"])
-                    if file_of[str(r["to_symbol_id"])] != path:
-                        paths.add(path)
-                    if frm not in file_of:
-                        file_of[frm] = path
-                        below.append(frm)
-            ids = below
-    return sorted(paths & python)
 
 
 async def _dialect_folder_pass(repo: Any, org: str, ns: str, head: str) -> dict[str, int]:
@@ -1258,7 +1256,6 @@ async def _republish_counts(repo: Any, org: str, ns: str) -> None:
     replica that serves the read. The counts row is written last and only once the
     coverage row is: while it trails the chunk table, the next embed phase
     republishes both."""
-    from server.core.ch import sequential_reads
 
     with sequential_reads():
         try:
@@ -1343,11 +1340,11 @@ async def _backfill_batch_rounds(
 
     The rows a round's failed writes left out are added to `counters` as the round
     ends, however it ends, and the batch ends with that round: the run stops there
-    and the next one resumes at this batch. A write is sent when a later read or write
-    of the round needs the buffer written, so its failure raises in that file's
-    ingest, where it is one file's error or a stage's logged failure; the rows it
-    dropped belong to any file of the round. The write as a round ends is sent here,
-    in no file's ingest: its failure is printed."""
+    and the next one before the watermark resumes at this batch. A write is sent when
+    a later read or write of the round needs the buffer written, so its failure raises
+    in that file's ingest, where it is one file's error or a stage's logged failure;
+    the rows it dropped belong to any file of the round. The write as a round ends is
+    sent here, in no file's ingest: its failure is printed."""
     from server.code.app.index.pass_budget import git_text_source
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
@@ -1384,6 +1381,82 @@ async def _backfill_batch_rounds(
                 count_unwritten(counters, reads.unwritten)
             if reads.unwritten:
                 return
+
+
+async def _first_index_commit(
+    repo: Any, cfg: Any, org: str, ns: str, head: str, args: argparse.Namespace
+) -> str:
+    """The commit a live run indexes, pinned with the path prefixes it lists there
+    (`bootstrap.pin_selection`) so that its cursor names the files it counted. Beside a
+    watermark a run never resumes: it drops the cursor, and a stopped run starts over at
+    its commit. Before the watermark, a cursor beside another pin resumes at that commit
+    while the branch contains it, and the index starts over at the tip after a force-push
+    (`bootstrap.first_index_head`). A cursor beside a pin of other prefixes, beside no pin
+    (an N-1 build's), or beside another pin on a commit the run was given counted other
+    files, so it is dropped and the run starts over at `head`. A pin with no cursor beside
+    it counts no file. A run git cannot answer for about the pin's place on the branch
+    prints why and returns "": it indexes nothing."""
+    from server.code.app.index.bootstrap import (
+        CURSOR_KEY,
+        HEAD_KEY,
+        first_index_head,
+        pin_selection,
+        pinned_commit,
+    )
+
+    selection = pin_selection(cfg)
+    with sequential_reads():
+        indexed = await repo.get_state(org, ns, "git_head")
+        pin = (await repo.state_entries([(org, ns)], HEAD_KEY)).get((org, ns)) or {}
+        cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    pinned = pinned_commit(pin, cfg)
+    if cursor and (indexed or pinned != head):
+        if pinned and not indexed and not getattr(args, "commit", ""):
+            # the run's own namespace, which a fallback entry's config does not name
+            addressed = replace(cfg, org=org, namespace=ns)
+            try:
+                return await first_index_head(addressed, repo, head)
+            except RuntimeError as e:  # git could not answer; the worker's pass asks again
+                print(f"backfill refused: {e}", file=sys.stderr)
+                return ""
+        await repo.set_state(org, ns, CURSOR_KEY, "")
+    if pinned != head:
+        await repo.set_state(org, ns, HEAD_KEY, head, detail=selection)
+    return head
+
+
+async def _other_first_index(repo: Any, org: str, ns: str, head: str) -> str:
+    """The commit a first index stands part done at when it is not `head`, else "",
+    whatever path prefixes its cursor counted: with them restored, the index resumes. A
+    cursor that names no commit is not resumed, so the index that follows reads every
+    file again."""
+    from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY
+
+    with sequential_reads():
+        indexed = await repo.get_state(org, ns, "git_head")
+        cursor = await repo.get_state(org, ns, CURSOR_KEY)
+        pin = (await repo.state_entries([(org, ns)], HEAD_KEY)).get((org, ns)) or {}
+    pinned = str(pin.get("value") or "")
+    return pinned if cursor and not indexed and pinned != head else ""
+
+
+async def _run_head(
+    repo: Any, cfg: Any, args: argparse.Namespace, org: str, ns: str, *, live: bool
+) -> str:
+    """The commit the run indexes; a run that builds the `live` index, not a repair or a
+    twin label, pins it and resumes only the cursor of that pin; "" refuses the run."""
+    head = await _backfill_head(cfg.git_dir, cfg, args)
+    if not live:
+        if pinned := await _other_first_index(repo, org, ns, head):
+            print(
+                f"backfill refused: the first index of {ns} is part done at {pinned[:12]}, and "
+                f"files of {head[:12]} would mix two commits in it. Run this once the first index "
+                f"ends, or pass --commit {pinned} while the branch still contains it",
+                file=sys.stderr,
+            )
+            return ""
+        return head
+    return await _first_index_commit(repo, cfg, org, ns, head, args)
 
 
 async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> str:

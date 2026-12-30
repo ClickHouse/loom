@@ -32,9 +32,11 @@ from server.code.app.index.ingest_resolve import (
     _package_json_text,
     _py_roots_for,
     _resolve_lane_includes,
+    strict_reads,
 )
 from server.code.app.index.ingest_stats import FileIngestStats, error_text
 from server.code.domain.extract import py_member_reads
+from server.code.domain.extract.bounded_parse import ParseTimeout, ran_here
 from server.code.domain.extract.edges_treesitter import (
     Edge,
     HeaderDecls,
@@ -95,6 +97,8 @@ async def _py_lane_context(
     pf: ParsedFile,
     lane_context: dict[str, Any] | None,
     name_table: dict[str, list[tuple[str, str, str]]] | None = None,
+    *,
+    edges_only: bool = False,
 ) -> dict[str, Any] | None:
     """For a Python file, the namespace's present paths as `py_present` — they tell a
     Python definition from another script language's under the shared name scheme, and a
@@ -117,7 +121,7 @@ async def _py_lane_context(
     inits = [p for p in pf.includes if p.endswith(".py")][:_MAX_PY_INIT_TEXTS]
     modules = {p: await _cached_sibling(repo, org, ns, p) for p in inits}
     roots = await _py_roots_for(repo, org, ns, pf, live)
-    bases = await _py_class_bases(repo, org, ns, pf, name_table or {})
+    bases = await _py_class_bases(repo, org, ns, pf, name_table or {}, edges_only=edges_only)
     return {
         **(lane_context or {}),
         "present": live,
@@ -166,13 +170,17 @@ async def _py_class_bases(
     ns: str,
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],
+    *,
+    edges_only: bool,
 ) -> dict[str, list[str]]:
     """{class qualified name: [base qualified names]} for the classes this file's
     heritage clauses name and their bases, from the `inherits` rows — so
     `self.process()` in a compiler subclass reaches `Compiled.process` two files up, and
     `super().__init__()` a mixin's. One keyed edge read per level, `PY_BASES_DEPTH`
     levels, only for files with clauses; a round answers them from its own reads
-    (`RoundReads.prefetch`)."""
+    (`RoundReads.prefetch`). A failed read stops the walk, except on an edges-only pass,
+    which fails the file instead: a partial hierarchy would retire the live calls it no
+    longer binds."""
     if not pf.inherits:
         return {}
     ids = py_base_ids(pf, name_table)
@@ -192,7 +200,9 @@ async def _py_class_bases(
                 edge_kinds=["inherits"],
                 limit=PY_BASES_ROWS,
             )
-        except Exception as e:  # noqa: BLE001 — a missing hierarchy costs recall, not the file
+        except Exception as e:  # costs recall on a full ingest; fails an edges-only file
+            if edges_only:
+                raise
             logger.debug("code ingest: inherits read failed for %s: %s", pf.path, e)
             break
         for r in rows:
@@ -294,24 +304,33 @@ async def _derive_edges(
     stats: FileIngestStats,
 ) -> tuple[list[Any], list[Any]]:
     """This parse's edges and declined sites against the current name table, the class's
-    header consulted first (a header read that fails binds what the file alone binds). A
-    failing extraction is an index error on the file, never a lost chunk or symbol."""
-    header: HeaderDecls | None = None
+    header consulted first (one a full ingest fails to read leaves what the file alone
+    binds). A failing extraction is an index error on the file, never a lost chunk or symbol.
+    An edges-only file is `skipped` when the parse of another file it needs (a C++ header,
+    an imported Java class, a Go sibling, a Rust module) ran past its limits: the same
+    sources fail the same way again."""
     if path.endswith(HEADER_EXTS):
         # this header's chunks were just rewritten above (or are about to be
         # read again): the text a source file cached from them is stale
         forget_header(org, ns, path)
-    try:
-        header = await header_context(repo, org, ns, pf, path, stats)
-    except Exception as hdr_exc:  # noqa: BLE001 — degrade to the one-file result
-        logger.debug("code ingest: header lookup failed for %s: %s", path, hdr_exc)
 
     async def _run() -> tuple[list[Edge], list[Any]]:
+        header: HeaderDecls | None = None
+        try:
+            header = await header_context(repo, org, ns, pf, path, stats)
+        except Exception as hdr_exc:  # binds the one-file result; fails an edges-only file
+            if stats.edges_only:
+                raise
+            logger.debug("code ingest: header lookup failed for %s: %s", path, hdr_exc)
         await _resolve_lane_includes(repo, org, ns, pf)
         names = await _edge_names(repo, org, ns, pf, header)
         name_table, chains = names.calls, names.chains
-        lane_context = await _go_lane_context(repo, org, ns, pf, name_table)
-        lane_context = await _py_lane_context(repo, org, ns, pf, lane_context, name_table)
+        lane_context = await _go_lane_context(
+            repo, org, ns, pf, name_table, edges_only=stats.edges_only
+        )
+        lane_context = await _py_lane_context(
+            repo, org, ns, pf, lane_context, name_table, edges_only=stats.edges_only
+        )
         callee_returns = await _ts_callee_returns(
             repo,
             org,
@@ -345,17 +364,20 @@ async def _derive_edges(
             from server.code.domain.extract.lang_typescript_imports import drop_external_misses
 
             misses = drop_external_misses(pf, misses, set(pf.includes))
-        edges = await _language_pass_edges(repo, org, ns, pf, edges, names)
+        edges = await _language_pass_edges(repo, org, ns, pf, edges, names, stats)
         # A reference such as <Label/> can share a key with Label() on this line.
         if len(edges) > parser_count:
             edges = await off_loop(dedupe_edges, edges)
         return edges, misses
 
     try:
-        return await _with_deep_recursion(_run)
+        with strict_reads(stats.edges_only):
+            return await _with_deep_recursion(_run)
     except Exception as edge_exc:  # noqa: BLE001 — chunks + symbols are already durable
         logger.warning("code ingest: edge extraction failed for %s: %s", path, edge_exc)
         stats.error = "; ".join(x for x in (stats.error, error_text("edges", edge_exc)) if x)
+        if stats.edges_only:
+            stats.skipped = isinstance(edge_exc, ParseTimeout) and ran_here(edge_exc)
         return [], []
 
 
@@ -366,6 +388,7 @@ async def _language_pass_edges(
     pf: ParsedFile,
     edges: list[Edge],
     names: _EdgeNames,
+    stats: FileIngestStats,
 ) -> list[Edge]:
     """Apply the file's language passes to the parser edges."""
     if (lane := await _sql_lane_for(repo, pf)) is not None:
@@ -381,11 +404,13 @@ async def _language_pass_edges(
     if pf.lang in LANE_UNIT_LANGS:
         edges.extend(await _lane_site_edges(repo, org, ns, pf))
     if pf.lang == "java":
-        edges = await _java_edges(repo, org, ns, pf, edges, names.calls)
+        edges = await _java_edges(repo, org, ns, pf, edges, names.calls, stats)
     if pf.lang == "rust" and pf.includes and names.calls:
         try:
             edges = await _rust_edges(repo, org, ns, pf, edges, names.calls)
-        except Exception as exc:  # noqa: BLE001 — optional sibling reads must preserve parser edges
+        except Exception as exc:  # spares the edges on a full ingest; fails an edges-only file
+            if stats.edges_only:
+                raise
             logger.warning("code ingest: Rust module calls failed for %s: %s", pf.path, exc)
     if pf.lang == "go" and edges:
         from server.code.domain.extract.lang_go import go_type_uses
@@ -788,6 +813,7 @@ async def _go_rows(
     pf: ParsedFile,
     table: dict[str, list[tuple[str, str, str]]],
     wanted: list[tuple[str, str]],
+    edges_only: bool,
 ) -> tuple[list[dict[str, Any]], dict[tuple[int, str], str], list[Edge]]:
     """Check additional Go method paths in one bounded batch, preserving earlier reads."""
     from server.code.domain.extract.go_range_fields import (
@@ -813,7 +839,9 @@ async def _go_rows(
                 if len(wanted) + len(combined) <= 500:
                     lookup = candidate
                     extra = combined
-        except Exception as exc:  # noqa: BLE001 — optional range analysis cannot drop ordinary edges
+        except Exception as exc:  # spares the edges on a full ingest; fails an edges-only file
+            if edges_only:
+                raise
             logger.warning("code ingest: Go range analysis failed for %s: %s", pf.path, exc)
     keys = wanted[:500] + extra
     if extra:
@@ -835,7 +863,9 @@ async def _go_rows(
                         range_elements, row, lookup.sites, text, table, targets, pf
                     )
                     sites.update(found)
-        except Exception as exc:  # noqa: BLE001 — sibling failure must preserve the caller's edges
+        except Exception as exc:  # spares the edges on a full ingest; fails an edges-only file
+            if edges_only:
+                raise
             logger.warning("code ingest: Go range declarations failed for %s: %s", pf.path, exc)
     if extra:
         original = set(wanted[:500])
@@ -849,6 +879,8 @@ async def _go_lane_context(
     ns: str,
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],
+    *,
+    edges_only: bool = False,
 ) -> dict[str, Any] | None:
     """Which repository directory each import alias of a Go file names (through the module index),
     and one keyed read of the rows the file's derivation may consult (`candidate_method_keys`).
@@ -882,7 +914,7 @@ async def _go_lane_context(
             "go",
         )
     wanted = candidate_method_keys(pf, name_table)
-    rows, sites, reads = await _go_rows(repo, org, ns, pf, name_table, wanted)
+    rows, sites, reads = await _go_rows(repo, org, ns, pf, name_table, wanted, edges_only)
     if reads:
         lane_context["go_range_reads"] = reads
     if wanted:
@@ -1174,6 +1206,7 @@ async def _java_edges(
     pf: ParsedFile,
     edges: list[Edge],
     table: dict[str, list[tuple[str, str, str]]],
+    stats: FileIngestStats,
 ) -> list[Edge]:
     """Check at most three imported classes (192 KiB total) per caller."""
     from server.code.domain.extract.lang_java import bind_static_calls, static_sites
@@ -1184,18 +1217,24 @@ async def _java_edges(
             if sites:
                 methods = {owner: await _java_methods(org, ns, owner) for owner in list(sites)[:3]}
                 edges = await off_loop(bind_static_calls, edges, sites, methods, table)
-    except Exception as exc:  # noqa: BLE001 — a sibling parse must not drop the caller's edges
+    except Exception as exc:  # spares the edges on a full ingest; fails an edges-only file
+        if stats.edges_only:
+            raise
         logger.warning("code ingest: Java static calls failed for %s: %s", pf.path, exc)
-    edges.extend(await _java_heritage_edges(repo, org, ns, pf))
+    edges.extend(await _java_heritage_edges(repo, org, ns, pf, stats))
     return edges
 
 
-async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
+async def _java_heritage_edges(
+    repo: CodeRepo, org: str, ns: str, pf: ParsedFile, stats: FileIngestStats
+) -> list[Any]:
     """A Java type's `extends` / `implements` names as `inherits` edges: same file 1.0,
     0.6 for the one candidate declared in a file the name can come from (F1), nothing for a
     library or `java.lang` name or an ambiguous one. `pf.inherits` stays empty: the stamped
     walker would bind it again. Fails open: the file's stamped call edges are bound in the
-    same `_run`, which a failure here would drop with it."""
+    same `_run`, which a failure here would drop with it. An edges-only pass fails the
+    file instead: its content did not change, so its live rows, `inherits` among them,
+    stay until the pass tries it again."""
     from server.code.domain.extract.lang_java import heritage_edges, heritage_sites
 
     try:
@@ -1212,7 +1251,9 @@ async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile
         # a fake without the live set: fewer edges, never a wrong one
         present = live if live is not None else set(pf.includes)
         return heritage_edges(pf, heritage, table, present)
-    except Exception as e:  # noqa: BLE001 — a heritage edge is never worth the file's call edges
+    except Exception as e:  # spares the call edges on a full ingest; fails an edges-only file
+        if stats.edges_only:
+            raise
         logger.warning("code ingest: Java heritage failed for %s: %s", pf.path, e)
         return []
 

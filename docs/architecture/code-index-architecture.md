@@ -535,7 +535,10 @@ grammar or a tree-sitter parse past `code_parse_timeout_s` or `code_parse_memory
 (`bounded_parse`, one parse at a time), degrades to a chunk-only file with
 `code_files.index_error` set; `code.index_errors` reports it; a TLA+ spec instead falls
 back to its regex reader. A parse past its limits anywhere else takes its caller's
-fallback and records no error.
+fallback and records no error, except that an edges-only file is skipped, so its live
+edges stay, when the parse of a C++ header, an imported Java class, a Go sibling or a
+Rust module it needs ran past the limits, or when the C++ headers before one it needs
+spent them.
 Tree-sitter modules import lazily, so a server with the code workers off boots without the
 `code` extras.
 
@@ -797,9 +800,8 @@ is tried at most once for each lookup remaining in a pass, not once per path of 
 A restart can repeat a page. The drain reads the page outside the queue's claim and stores
 it only if the queue is still empty and the same lookup is still first. The drain puts
 failed paths behind outstanding lookups so a broken file cannot block other callers. Files
-the deadline left unstarted stay at the front of the path queue. Before the first index
-publishes `git_head`, each slice can drain two pages under a shared
-`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` budget.
+the deadline left unstarted stay at the front of the path queue. A first index stages no
+lookup: its edge pass resolves every file again before it publishes `git_head`.
 
 The cursor record has a 2 MiB limit including room for paths and retries. A step whose
 lookups all fit saves them beside the record's. One whose lookups do not all fit starts a
@@ -961,6 +963,33 @@ The merge makes one read of the edges and one of the definitions of the changed 
 each tier, one of their declined calls and one by the ids of the removed definitions, all in
 the load of the overlay: a hop adds none. If one fails, the parsed edges answer alone,
 `degraded` lists `code_index: overlay_index_rows_unread`, and the overlay is not cached.
+
+A first index has no finished name table to resolve against, so it runs no dependents step.
+Once every file is indexed, and before the `git_head` watermark, it resolves the edges of
+every file again (`code/app/index/edge_pass.py`). `loom code backfill` does so in one run
+and the ingest worker in slices, whose position is in `code_index_state`
+(`backfill_edges_owed:index`). Both read the name table sequentially in the pass: its last
+rows came from other connections, and a replica that has yet to receive them would bind
+nothing. Every slice of the worker's first index, of the files and of their edges, reads one
+commit (`backfill_head:index`), which becomes the watermark; the commit walk then takes what
+the branch gained meanwhile. The ingest pass, a code.refresh and `loom code backfill` each
+hold the entry's refresh lease while they write the index, so no other builder re-pins the
+commit while a slice pairs its cursor with that commit's tree. Each slice first reads the
+watermark sequentially and runs nothing once it is written, so a plan read from a replica
+behind the last slice does not start the index again. The pin's `detail` holds the path
+prefixes listed at that commit, so the cursor names the files it counted. Every full `loom
+code backfill` pins its commit there too and, before the watermark, resumes a cursor only at
+its pin. Beside a watermark it never resumes: a stopped run starts over at its commit, since
+the commit walk can re-ingest files before the cursor at a newer commit. A commit a
+force-push dropped is replaced by the new tip, and the first index starts over from its
+first file, as it does from a cursor no pin of the entry's prefixes names. Rows of files
+only the dropped tree had stay live through that index's edge pass, which can bind to their
+symbols, until content reconciliation retires them and resolves their dependents again. The
+Python files below a class whose bases the pass rewrote are found again in every slice, by
+the version of the rows it wrote. Slices can run on workers whose clocks differ, so a slice
+writes no row below the version the position records. A slice past its budget starts no
+search; one whose search used the budget up still resolves one round of them, so the pass
+ends.
 
 ### The edited files of a checkout
 
