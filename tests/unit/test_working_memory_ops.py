@@ -521,10 +521,11 @@ async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) ->
 async def test_an_addition_over_the_default_limit_to_a_missing_block_is_refused_and_sends_nothing(
     monkeypatch, option: str
 ) -> None:
-    """Fails when an addition to a missing block, one character over the default
-    `char_limit`, is stored, or is refused with a `detail` other than the size refusal's:
-    a missing block has nothing to archive, so the message names no `on_overflow` option,
-    whatever the one sent. Fails too when one of exactly the default limit is refused."""
+    """Fails when an addition one character over the default `char_limit`, sent to a
+    missing block, is stored, or is refused with a `detail` other than the size
+    refusal's: a missing block has nothing to archive, so the message names no
+    `on_overflow` option, whatever the one sent. Fails too when one of exactly the
+    default limit is refused."""
     limit = DEFAULT_CHAR_LIMIT
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
