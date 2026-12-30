@@ -3413,6 +3413,12 @@ and content. `server/memory/domain/review_state.py` holds every fold, with no I/
   `memory.get_by_id`) also serves the review actions the caller may take, from the same
   `allowed_actions`, with the sentence of each refusal; a read that could not decide them
   offers none.
+- **Editing a decision.** The editor requests `include_review_text` on `memory.get_by_id`.
+  The same read that checks the actions supplies the active record of the row's writer.
+  It returns `review_text` only when the caller may correct that decision and its
+  statement and source still match the row the caller can read. A private decision
+  stays in the mirror. The response names the collection. The text is absent when the
+  value is withheld. The editor checks the ID, namespace, key and hash before opening.
 - **Attestations no record explains.** A build without records, or `namespace.restore`,
   can leave an attestation with no record behind it. Every read folds it as an `upgrade`
   record of its actor (`adopted`), whose id is a UUIDv5 of the decision, the content, the

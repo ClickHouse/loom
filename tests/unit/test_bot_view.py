@@ -36,17 +36,17 @@ def _auth(role: Role) -> AuthInfo:
     )
 
 
-def test_a_platform_admin_reads_every_registered_role_a_hidden_one_included() -> None:
-    assert bot_view.roles_in_view(_auth(Role.PLATFORM_ADMIN), ROLES, VIEW) == ROLES
+def test_the_platform_view_reads_every_registered_role_a_hidden_one_included() -> None:
+    assert bot_view.roles_in_view(ROLES, VIEW, platform=True) == ROLES
 
 
-def test_an_org_admin_reads_only_the_roles_its_view_reaches() -> None:
-    assert bot_view.roles_in_view(_auth(Role.ORG_ADMIN), ROLES, VIEW) == [("triage", "writer")]
+def test_any_other_reads_only_the_roles_its_view_reaches() -> None:
+    assert bot_view.roles_in_view(ROLES, VIEW, platform=False) == [("triage", "writer")]
 
 
 def test_no_view_admits_every_namespace() -> None:
     assert all(bot_view.in_view(ns, None) for ns, _ in ROLES)
-    assert bot_view.roles_in_view(None, ROLES, None) == ROLES
+    assert bot_view.roles_in_view(ROLES, None, platform=False) == ROLES
 
 
 def test_a_view_admits_what_the_org_wide_view_admits() -> None:
@@ -61,8 +61,7 @@ def test_the_statements_take_the_view_in_one_form() -> None:
     assert hidden == ["archive", "vault"]
     assert "startsWith(namespace, {col_prefix:String})" in scope
     assert scope_params == {"col_prefix": COLLECTION_PREFIX, "col_readable": ["c:a", "c:b"]}
-    every = OrgWideView(hidden=frozenset(), readable=None)
-    assert bot_view.cut_of(every) == bot_view.cut_of(None) == ([], "", {})
+    assert bot_view.cut_of(None) == ([], "", {})
 
 
 async def test_the_view_is_the_org_wide_view_of_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:

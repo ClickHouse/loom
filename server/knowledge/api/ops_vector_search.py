@@ -37,9 +37,11 @@ vector_search_set = Operation(
     audit=True,
 )
 
-# An operator's read of the scopes past their method's threshold, on no namespace: the
-# transport authorizes an org admin of the org it names (a platform admin names none for
-# every org's). Its answer can name other orgs' scopes, so the replay cache keeps none of it.
+# An org admin's read of its org's scopes past their method's threshold, on no namespace:
+# the transport authorizes an org admin of the org it names, and the handler refuses a call
+# that names none. Every org's is a platform admin's read on /v1/admin/vector_search.report,
+# which the role refusal names. Its answer is the watch's list as it stands, cut to the
+# caller's reach now, so the replay cache keeps none of it.
 vector_search_report = Operation(
     name="knowledge.vector_search_report",
     maturity="experimental",
@@ -51,6 +53,10 @@ vector_search_report = Operation(
     skip_namespace_authz=True,
     replays=False,
     audit=False,
+    refused_instead=(
+        "An org admin reads the org's report with this operation; a platform admin reads "
+        "every org's, or one org's, on POST /v1/admin/vector_search.report."
+    ),
 )
 
 OPERATIONS: list[Operation] = [vector_search_status, vector_search_set, vector_search_report]

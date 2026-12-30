@@ -14,7 +14,7 @@ import pytest
 
 from server.insights.app import compliance as pack
 from server.insights.app import compliance_routes as routes
-from server.insights.domain.compliance import PackRole, Window
+from server.insights.domain.compliance import Window
 
 SINCE = datetime(2026, 1, 1, tzinfo=UTC)
 UNTIL = datetime(2026, 2, 1, tzinfo=UTC)
@@ -25,7 +25,6 @@ def plan_of(
     sections: Sequence[str],
     *,
     org: str = "acme",
-    role: PackRole = "org_admin",
     read_rows: bool = False,
     max_bytes: int = 1 << 30,
 ) -> pack.Plan:
@@ -34,7 +33,6 @@ def plan_of(
         Window(SINCE, UNTIL),
         tuple(sections),
         read_rows,
-        role,
         {s: 0 for s in sections},
         "ak-test0",
         max_bytes,

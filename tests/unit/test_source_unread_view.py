@@ -1,9 +1,8 @@
 """What `knowledge.source.list` and `knowledge.source.inspect` serve of a listing's unread
-record: namespace admins alone see it; a platform admin sees both parts, every other admin
-the shared part, byte-identical whether or not the listing noted private entries, and of a
-source whose every item is private only `private_only`, with no read; a platform admin's
-record of a source whose sync state lives in the mirror comes from the one mirror read the
-request made for all of them; a failed read answers null, noted."""
+record: namespace admins alone see it, the shared part, byte-identical whether or not the
+listing noted private entries, and of a source whose every item is private only
+`private_only`, with no read; no caller is shown the private part, and the mirror is never
+read for it; a failed read answers null, noted."""
 
 from __future__ import annotations
 
@@ -83,9 +82,8 @@ def _row(address: str, *, private: bool = False) -> dict[str, Any]:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The namespace's mirror and the sync states it keeps by source id, read as the
-    request reads them for a platform admin (`source_passes.mirror_side`); each read is
-    logged in `reads`, the mirror state read failing with `fail`. `rows` are the sampled
+    """The namespace's mirror and the sync states it keeps by source id; each read is
+    logged in `reads`, the sampled rows' read failing with `fail`. `rows` are the sampled
     rows each namespace holds."""
     state: dict[str, Any] = {
         "mirror": MIRROR,
@@ -101,8 +99,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def read_states(org: str, namespace: str, sources: dict[str, str]) -> Any:
         state["reads"].append(("states", namespace, sorted(sources)))
-        if state["fail"]:
-            raise RuntimeError("down")
         return {
             sid: {"state_value": "ok", "detail": json.dumps(d)}
             for sid, d in state["states"].items()
@@ -113,6 +109,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         org: str, namespaces: list[str], source_id: str, listing_id: str
     ) -> list[dict[str, Any]]:
         state["reads"].append(("rows", sorted(namespaces)))
+        if state["fail"]:
+            raise RuntimeError("down")
         return [r for ns in namespaces for r in state["rows"].get(ns, [])]
 
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
@@ -127,26 +125,14 @@ async def _answers(
     details: dict[str, dict[str, Any]],
     *,
     admin: bool = True,
-    platform_admin: bool = False,
     rows: bool = False,
 ) -> dict[str, Any]:
-    """`answers` as list and inspect call it: the mirror read once, for a platform admin."""
+    """`answers` as list and inspect call it."""
 
     async def administers(src: KnowledgeSource) -> bool:
         return admin
 
-    side = await source_passes.mirror_side(
-        "acme", "handbook", srcs, mirror_figures_shown=platform_admin
-    )
-    return await source_unread.answers(
-        srcs,
-        details,
-        admin=administers,
-        platform_admin=platform_admin,
-        side=side,
-        op=OP,
-        rows=rows,
-    )
+    return await source_unread.answers(srcs, details, admin=administers, op=OP, rows=rows)
 
 
 def _dump(found: dict[str, Any]) -> dict[str, Any]:
@@ -175,17 +161,17 @@ async def test_an_admin_sees_the_shared_part_byte_identical_with_and_without_pri
         "e-old",
         "https://docs.example.com/a",
     ]
-    # The mirror is never read for an admin who is not a platform admin.
+    # The mirror is never read.
     assert {r[0] for r in world["reads"]} == {"rows"}
     assert ("rows", [MIRROR, "handbook"]) not in world["reads"]
 
 
-async def test_an_admin_is_told_a_private_source_s_record_is_for_platform_admins_with_no_read(
+async def test_an_admin_is_told_a_private_source_s_record_is_shown_to_no_one_with_no_read(
     world: dict[str, Any],
 ) -> None:
-    """Fails when an admin below platform admin is answered an empty record, which reads as
-    every item read, for a source whose every item is private, or when that answer reads
-    or depends on the record: a mirrored source, and one that reads private channels."""
+    """Fails when an admin is answered an empty record, which reads as every item read, for
+    a source whose every item is private, or when that answer reads or depends on the
+    record: a mirrored source, and one that reads private channels."""
     srcs = [DRIVE, PAGES, CHAT]
     details = {"pages": _private_detail(), "chat": _private_detail()}
     world["states"] = {DRIVE.source_id: _private_detail()}
@@ -199,47 +185,16 @@ async def test_an_admin_is_told_a_private_source_s_record_is_for_platform_admins
         assert (out["listing_id"], out["at"], out["counts"], out["items"]) == ("", "", {}, [])
 
 
-async def test_a_platform_admin_sees_both_parts_merged(world: dict[str, Any]) -> None:
-    found = await _answers([WIKI], {"wiki": _detail(PRIVATE)}, platform_admin=True, rows=True)
-    out = found["wiki"]
-    assert out.counts == {"excluded": 3, "acl_stale": 4}
-    assert out.truncated is True and out.private_only is False
-    assert [i.entry_id for i in out.items if i.entry_id] == ["e-mirror", "e-old"]
-    # A source whose listing is not the mirror's keeps no row there.
-    assert [i.address for i in out.items if i.address] == ["https://docs.example.com/a"]
-    assert ("rows", ["handbook"]) in world["reads"]
-
-
-async def test_a_platform_admin_reads_mirrored_records_and_rows_from_one_mirror_read(
-    world: dict[str, Any],
-) -> None:
-    world["states"] = {DRIVE.source_id: _private_detail(), DECKS.source_id: _private_detail()}
-    world["rows"][MIRROR] = [_row("https://docs.example.com/private", private=True)]
-    # The namespace rows of mirrored sources hold codes and times, no summary.
-    found = await _answers([WIKI, DRIVE, DECKS], {"wiki": _detail()}, platform_admin=True)
-    assert [r for r in world["reads"] if r[0] == "states"] == [
-        ("states", MIRROR, sorted([DRIVE.source_id, DECKS.source_id]))
-    ]
-    assert found["drive"] is not None and found["drive"].listing_id == "pass-1"
-    assert found["drive"].counts == {"excluded": 1, "acl_stale": 4}
-    assert found["wiki"] is not None and found["decks"] is not None
-    found = await _answers([DRIVE], {}, platform_admin=True, rows=True)
-    assert {i.address for i in found["drive"].items if i.address} == {
-        "https://docs.example.com/a",
-        "https://docs.example.com/private",
-    }
-    assert ("rows", [MIRROR, "handbook"]) in world["reads"]
-
-
-async def test_a_failed_mirror_read_answers_null_noted_and_leaves_other_sources(
+async def test_a_failed_read_answers_null_noted_and_leaves_other_sources(
     world: dict[str, Any],
 ) -> None:
     world["fail"] = True
+    details = {"wiki": _detail(), "pages": _private_detail()}
     with degradations.scoped():
-        found = await _answers([WIKI, DRIVE], {"wiki": _detail()}, platform_admin=True)
+        found = await _answers([WIKI, PAGES], details, rows=True)
         noted = degradations.current()
-    assert found["drive"] is None
-    assert found["wiki"] is not None
+    assert found["wiki"] is None
+    assert found["pages"] is not None and found["pages"].private_only is True
     assert any("unread_failed" in n for n in noted)
 
 

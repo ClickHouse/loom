@@ -5196,13 +5196,13 @@ row a second time, in `hold_release._judged_again`, at sequential consistency, e
 Postgres statement under the Postgres authority, and every ClickHouse statement the group's
 evaluator sends, at the consistency the evaluator asks for), whose answers give each record
 its verdict of remove, cancel or keep, the
-directory read of a person's spellings, the revocation snapshot and the keyed and outright
-revocation reads, the grant load, the namespace rules that decide a shared write
-(`review_gate._read_or_refuse`), the reads of the restricted or closed directory rows of
-one org and of several, the read of an org's namespace kinds and soft-deleted
-namespaces, which an op addressed by a memory id alone leaves out of the holders of the
-id (a Postgres statement under the Postgres authority), the provisioning decision of a
-cell that requires SCIM
+directory reads of a person's spellings and of the stored handles that are a name in
+another case, the revocation snapshot and the keyed and outright revocation reads, the
+grant load, the namespace rules that decide a shared write (`review_gate._read_or_refuse`),
+the reads of the restricted or closed directory rows of one org and of several, the read of
+an org's namespace kinds and soft-deleted namespaces, which an op addressed by a memory id
+alone leaves out of the holders of the id (a Postgres statement under the Postgres
+authority), the provisioning decision of a cell that requires SCIM
 provisioning (under the Postgres authority its reads of the tables that moved are Postgres
 statements), the SCIM deactivation check (a Postgres statement under the Postgres
 authority), the provisioning census of `loom cell attach` and `loom cell update` with

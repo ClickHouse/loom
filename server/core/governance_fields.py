@@ -578,7 +578,7 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default=2,
         since=_INHERITANCE_SINCE,
     ),
-    # Whether every member of the org reads the index (1): a platform admin's to set.
+    # Whether every member of the org reads the index (1): an org admin's to set.
     ("loom.code_repos", "org_readable"): FieldRule(
         "per_value",
         "namespace",
@@ -1425,7 +1425,7 @@ REDO: Final[Mapping[str, Redo]] = {
         "repository opened",
         "Repositories → Access",
         "a repository admin sets its access again (`code.repo.set_access`), or adds it again "
-        "(`code.repo.add`); a platform admin makes it org-readable again (`code.repo.update`)",
+        "(`code.repo.add`); an org admin makes it org-readable again (`code.repo.update`)",
     ),
     "code_repo_audience": Redo(
         "repository audience widened",

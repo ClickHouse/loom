@@ -4377,15 +4377,24 @@ a write these read ops make. A request that read finds on its version, which a l
 replica showed moved on, is listed with the head it read. When that read fails, the list
 leaves out every request the plain read showed moved on and says so in `degraded`
 (`publication_requests: moved_on_unconfirmed`); a close that fails is logged and left for a
-later list. The worklist leaves out a declined request whose row has no live head in its
-shadow, which no new request can settle. Under the Postgres authority a close updates only a
-request still open; in ClickHouse it stores a new version of each request it reads open just
-before. The person's drawer shows the request's state from one dry run of the row's own
-target, with beside it one naming no target, whose request it shows too when that names
-another target; a row kept in a personal collection, which has no target of its own, reads
-the second alone. The worklist lists `publication_requested` to its holders and
-`publication_declined` to its person; its cap is the cap of the read of every request naming
-the caller.
+later list. The worklist leaves out a declined request whose row's live head in its shadow
+is not kept for its person, or is gone, which no new request can settle:
+`memory.publish_request` answers such a row `found: false`. A share leaves such a head, and
+so does a disclosure's copy that replaced the kept row. Under the Postgres authority a close
+updates only a request still open; in ClickHouse it stores a new version of each request it
+reads open just before. The person's drawer shows the request's state from one dry run of
+the row's own target, with beside it one naming no target, whose request it shows too when
+that names another target; a row kept in a personal collection, which has no target of its
+own, reads the second alone. The worklist of a request's target lists it as
+`publication_requested` to its holders. The worklist of the namespace that keeps the row
+lists it, once declined, as `publication_declined` to its person, whichever target it names
+(`publish_requests.declined_waiting`). Asking again for the same row and target takes a
+declined request off that list: the read keeps the newest request of each row and target
+(`publication_requests.declined_for`), so a request to another target leaves it listed. The
+cap of `publication_requested` is the cap of the read of every request naming the caller.
+`publication_declined` reads at most 200 such requests of its person, those closed last
+across every namespace (`publish_requests.DECLINED_READ_MAX`), and is `capped` when it reads
+that many.
 
 ## When items leave
 

@@ -39,9 +39,8 @@ export const PUBLIC_OFF_HEADER = "Its grant readable outside the org serves noth
 /** What typing `public` answers when the dashboard could not read the org's switch. */
 export const PUBLIC_SWITCH_UNREAD = "Whether public grants are on for this org could not be read. Try again.";
 /** Why an org admin on a scoped or delegated token cannot turn the switch on: turning it on
- *  takes the org-wide view a public grant takes (`authz.org_wide_admin`). */
-export const PUBLIC_SWITCH_ON_REASON =
-  "Only an org admin signed in with their own account, or a platform admin, can turn public grants on.";
+ *  takes the org-wide view a public grant takes (`authz.org_reach`). */
+export const PUBLIC_SWITCH_ON_REASON = "Only an org admin signed in with their own account can turn public grants on.";
 /** The org switch on the Guardrails page (`org.set_public_grants`). */
 export const PUBLIC_SWITCH_LABEL = "Public grants";
 /** In both of the switch's confirmations: turning it either way decides again the removal entries
