@@ -553,6 +553,12 @@ def _folds_lists(input: RunListInput) -> bool:
     return input.memory_activity != "" or input.order_by in runs_store.UNSERVED_ORDERS
 
 
+def _judges_served_key(input: RunListInput) -> bool:
+    """Whether run.list `input` lists the runs served a memory key, which is judged as a
+    key a run's row stores before its receipts are read (`_runs_served`)."""
+    return bool(input.served_key) and input.served_kind == MEMORY
+
+
 def _judged_left() -> float:
     """Seconds left of run.list's judged latency budget (`budgets.judged_budget_ms`, which
     adds back the gates' waits the budget does not price), at least `_STORED_KEYS_MIN_S`."""
@@ -562,17 +568,19 @@ def _judged_left() -> float:
 
 async def _stored_keys_published(input: RunListInput, held: AsyncExitStack) -> bool:
     """Whether the one wait for Postgres of a run.list request that reads a run's stored
-    key lists, in its fold, its order or its fields, passed: under the Postgres authority,
-    until ClickHouse holds every revision committed in the namespace and its shadow
-    (`published_reads`, entered on `held`, which the request holds until its lists are
-    judged, so neither the fold's check nor the page's judgment waits again, and the reads
+    key lists, in its fold, its order or its fields, or judges a memory `served_key`
+    (`_judges_served_key`), passed: under the Postgres authority, until ClickHouse holds
+    every revision committed in the namespace and its shadow (`published_reads`, entered
+    on `held`, which the request holds until its lists are judged, so neither the fold's
+    check, the served key's judgment nor the page's judgment waits again, and the reads
     after it run sequentially where the wait says so). It runs as private work, within
     what is left of the op's judged budget (`_judged_left`), for every such request,
     whatever the caller's labels or the page's keys: the wait is capped short of that
     (`_STORED_KEYS_WAIT_RESERVE_S`, at least `_STORED_KEYS_WAIT_MIN_S`), and the deadline
     is the backstop, chiefly for the barrier's read. When it fails, with Postgres down or
     its pool busy too, or runs past that, `degraded` names `stored_keys_unread`: the fold
-    then reads every run's lists as empty and the page serves none of them."""
+    then reads every run's lists as empty, the served key lists no run and the page serves
+    none of the lists."""
     every = [input.namespace, shadow_of(input.namespace)]
     left = _judged_left()
     try:
@@ -593,9 +601,10 @@ async def _stored_keys_published(input: RunListInput, held: AsyncExitStack) -> b
 
 async def _page_served(input: RunListInput, keys: Collection[str], published: bool) -> set[str]:
     """Of `keys`, the distinct keys a page of run.list's rows store in the lists its fields
-    serve, those the caller is served (`_served_recalled`), judged after the request's
-    wait for Postgres (`_stored_keys_published`) within what is left of the op's judged
-    budget (`_judged_left`).
+    serve, or the memory key its `served_key` names (`_runs_served`), those the caller is
+    served (`_served_recalled`), judged after the request's wait for Postgres
+    (`_stored_keys_published`) within what is left of the op's judged budget
+    (`_judged_left`).
 
     It serves none, and `degraded` names `stored_keys_unread`, when that wait failed (not
     `published`, noted there), for a page of more than `STORED_KEYS_JUDGED_MAX` keys,
@@ -621,6 +630,29 @@ async def _page_served(input: RunListInput, keys: Collection[str], published: bo
     except (TimeoutError, KeyRowsPastCeiling) as e:
         degradations.partial("run.list", "stored_keys_unread", e)
         return set()
+
+
+async def _runs_served(input: RunListInput, published: bool) -> tuple[list[str], bool]:
+    """The ids of the runs whose receipts name run.list `input`'s served item, last served
+    first, and whether the list is cut (`runs_store.runs_served`).
+
+    A receipt names the key a run read under the namespace the read named, and the rows at
+    the key may be ones the caller does not read, labelled at the read or since, so the key
+    takes the rule of a key a run's row stores, in the judgment a page's stored keys take
+    (`_page_served`): a key the caller is not served, and one whose judgment cannot run
+    (`degraded` names `stored_keys_unread` there), lists no run and no cut, as a key no
+    run read does. Only a key served has its receipts read, as private work: whether that
+    read runs follows the judgment, which follows rows hidden from the caller, so it
+    counts in neither the request's statements nor its `Server-Timing`. A document's or a
+    skill's receipts are read as they are."""
+    ch = get_client()
+    key = input.served_key
+    if not _judges_served_key(input):
+        return await runs_store.runs_served(ch, input.org, input.namespace, input.served_kind, key)
+    if key not in await _page_served(input, {key}, published):
+        return [], False
+    with private_work(logs_after=True), op_named():
+        return await runs_store.runs_served(ch, input.org, input.namespace, MEMORY, key)
 
 
 async def _stored_keys_unserved(input: RunListInput, published: bool) -> bool:
@@ -2845,14 +2877,16 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     Postgres or the wait finds Postgres down or its pool busy, or for a page storing more
     than `STORED_KEYS_JUDGED_MAX` distinct keys, they answer empty and `degraded` names
     `stored_keys_unread`, never unjudged. While the wait fails, `memory_activity` and the
-    relied-on orders read every run's lists as empty, with the same note."""
+    relied-on orders read every run's lists as empty, with the same note. A memory
+    `served_key` takes the same judgment before its receipts are read: one you are not
+    served, or not judged in time, lists no run, as a key no run read."""
     # The stored lists the fields serve, as `resolve` below projects them: it adds no list.
     lists = _served_lists(frozenset(input.fields) if input.fields else None)
-    # One wait for Postgres serves the fold's check and the page's judgment alike, held
-    # until the lists are judged.
+    # One wait for Postgres serves the fold's check, the served key's judgment and the
+    # page's judgment alike, held until the lists are judged.
     async with AsyncExitStack() as held:
         published = True
-        if lists or _folds_lists(input):
+        if lists or _folds_lists(input) or _judges_served_key(input):
             published = await _stored_keys_published(input, held)
         # A caller served no key a run's row stores folds, orders and counts every run as
         # one whose lists are empty, as its rows answer them, so neither the page, its order
@@ -2867,9 +2901,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         coverage = None
         if input.served_key:
             # The runs the item's receipts name, then the list's own filters over them.
-            served_runs, cut = await runs_store.runs_served(
-                ch, input.org, input.namespace, input.served_kind, input.served_key
-            )
+            served_runs, cut = await _runs_served(input, published)
             where.append("run_id IN {served:Array(String)}")
             params["served"] = served_runs
             coverage = run_as_served.served_runs_coverage(input.namespace, cut=cut)

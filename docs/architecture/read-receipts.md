@@ -1442,6 +1442,22 @@ It reads one range of the primary key. A receipt's stamp is a whole second, so t
 runs served in one second are ordered by id, and a cut keeps the same runs on every
 read.
 
+A receipt of a memory key is filed under the namespace its read named, which a read by
+key, such as a history, names for a labelled row too, and the rows at the key may be
+labelled or removed since: a later caller may not read them. So a memory key is first
+judged as a key a run's row stores is ([labels](labels.md#reading-a-shadow)), in the
+judgment `run.list` makes of a page's stored keys, after the request's one wait for
+Postgres and within what is left of the op's judged budget. A key the caller is not served
+lists no run and no cut, as a key no run read does: none while the caller's labels may hide
+a row of the namespace, and otherwise a key only while a row, live or deleted, is stored at
+it and the caller reads every such row. When the wait fails, the judgment runs past its
+time or its key read passes its ceiling, the key lists no run and `degraded` names
+`stored_keys_unread`. The statement above runs only for a key served, as private work:
+whether it runs follows rows hidden from the caller, so it counts in neither
+`Server-Timing` nor the request's ledger row, and a key hidden from the caller leaves on the
+request what a key no run read leaves. A document's URI and a skill's name are read without
+that judgment.
+
 ### The op that reads an item's revisions
 
 `run.revision_runs` reads the served receipts of one item in a window and answers its

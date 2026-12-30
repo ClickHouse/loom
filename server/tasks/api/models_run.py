@@ -1624,7 +1624,8 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
     grade: Literal["", "ungraded", "graded", "pass", "fail"] = ""
     # Only the runs whose read receipts name this item: a memory key, a document's
     # source URI or a skill's name, by `served_kind`. "" is no filter. A run opened
-    # inside an MCP session is found through its session's run.
+    # inside an MCP session is found through its session's run. A memory key at which
+    # you do not read every row lists no run, as one no run read.
     served_key: str = Field(default="", max_length=2048)
     # What `served_key` names; default `memory`.
     served_kind: Literal["memory", "document", "skill"] = "memory"

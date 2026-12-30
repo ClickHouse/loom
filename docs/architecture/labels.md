@@ -2800,6 +2800,18 @@ empty while the check passes too. For a caller served stored keys, the fold, `to
 relied-on orders still count two kinds of key the lists leave out: a key whose rows are no
 longer stored, and a per-item decision's key whose live row a narrowing moved out of the
 namespace into the mirror, which the lists leave out by `live_only`.
+`run.list` with a memory `served_key` lists the runs whose receipts name the key only while
+the caller is served the key by the same rule, in the judgment a page's stored keys take,
+made before the receipts are read (`run._runs_served`): a receipt is filed under the
+namespace its read named, and the rows at the key may be labelled at the read or since. A
+key the caller is not served lists no run and no `cut`, so the runs, `total`, `coverage`
+and `degraded` are those of a key no run read. The judgment follows the request's one wait
+for Postgres, which a memory `served_key` takes whatever the fields, and runs within what is
+left of the judged budget; a failed wait, a judgment past its time or a key read past its
+ceiling lists no run and names `stored_keys_unread`. The receipt read runs only for a key
+served, as private work, so whether it runs and what it reads reach neither
+`Server-Timing`, the request's statement count nor its ledger row. A document's source URI
+and a skill's name are read without the judgment.
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes
 anything, so a count that fails writes nothing and its retry starts clean; a close the
