@@ -19,15 +19,16 @@ it in one close, list one a sequentially consistent read finds on its version, a
 worklist leaves out a declined request whose row has no live head kept for its person. It
 lists a declined request only where a request finds the row by its id: not beside a copy
 stored in the row's target under the row's id that is not older and that its person's label
-scope admits, nor for a kept head that scope leaves out, which is every one for a call served
-no per-item row and each that another actor wrote for a call served its own, nor in a
-soft-deleted namespace, in one read of the shadow's heads and one of the target's, and the
-read of the declined requests says when it stopped at its cap, whatever namespace those name.
-The list fails while the soft-deleted namespaces cannot be read. A request finds a row kept
-for its caller alone: none kept for another person or a writer identity, shared, of no label
-set, or stored under a target's own name. A check of a holder whose facts cannot be read
-admits no one and marks the reply the server's. A request ClickHouse stores carries every
-column of its table but the version a close leaves to the table."""
+scope admits, nor for a kept head that scope leaves out, which, of the heads whose label set
+carries items, is every one for a call served no per-item row and each that another actor
+wrote for a call served its own, nor in a soft-deleted namespace, in one read of the shadow's
+heads and one of the target's, and the read of the declined requests says when it stopped at
+its cap, whatever namespace those name. The list fails while the soft-deleted namespaces
+cannot be read. A request finds a row kept for its caller alone: none kept for another person
+or a writer identity, shared, of no label set, or stored under a target's own name. A check
+of a holder whose facts cannot be read admits no one and marks the reply the server's. A
+request ClickHouse stores carries every column of its table but the version a close leaves to
+the table."""
 
 from __future__ import annotations
 
@@ -981,16 +982,17 @@ async def test_a_declined_request_is_listed_only_where_a_request_finds_its_row(
     assert seen["scopes"] == [["t"]]
 
 
-# Fails when the worklist lists a declined request to a call that is served no per-item row,
-# or to a call that is served its own alone one whose kept head another actor wrote:
-# `label_scope.admits` itself judges each kept head here. A kept row's label set carries
-# items. Under the scope the loader builds for the call (`as_loaded`;
-# tests/unit/test_namespace_labels_items.py holds what it builds) no row is read under that
-# set for a call that serves no per-item row, the rows the call's writer wrote for a call
-# that serves its own (`LabelScope.own_only`), and every row for a call with the field
-# absent or true. Under a scope built for every row (`whole`) `admits` leaves the same
-# heads out by the rows the call serves. Fails too when the target's heads are read for a
-# kept head the call is not served.
+# Fails when the worklist lists, to a call that is served no per-item row, a declined
+# request whose kept head's label set carries items, or, to a call that is served its own
+# alone, one whose such head another actor wrote: `label_scope.admits` itself judges each
+# kept head here. A kept write stores its items in the row's label set. Under the scope
+# the loader builds for the call (`as_loaded`; tests/unit/test_namespace_labels_items.py
+# holds what it builds) no row is read under that set for a call that serves no per-item
+# row, the rows the call's writer wrote for a call that serves its own
+# (`LabelScope.own_only`), and every row for a call with the field absent or true. Under a
+# scope built for every row (`whole`) `admits` leaves the same heads out by the rows the
+# call serves. Fails too when the target's heads are read for a kept head the call is not
+# served.
 @pytest.mark.parametrize(
     ("sent", "serves", "listed"),
     [
