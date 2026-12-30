@@ -1768,6 +1768,18 @@ def _minuted(reads: Any, records: Any, sensitivity: str) -> dict[str, Any]:
     return row
 
 
+def test_a_decision_served_without_its_words_is_no_people_lead() -> None:
+    """A read that serves none of a `high` decision's people decides its guidance with
+    none. Fails when the trust fields such a read serves still say that no person
+    confirmed its owner or decision maker (`lead`), so its `use_guidance` names
+    `people_unconfirmed` of people the answer does not carry."""
+    t = TrustFields(origin="meeting", lead=True)
+    told = decision_trust.facts_of(t)
+    served = decision_trust.facts_of(decision_trust.without_words(t))
+    assert told is not None and told.people_unconfirmed
+    assert served is not None and not served.people_unconfirmed
+
+
 def _words(model: Any) -> tuple[Any, ...]:
     """The words of its decision `model` carries, in the order of `_WORDS`."""
     return (model.decision_maker, model.owner, model.due, [f.text for f in model.check_flags])

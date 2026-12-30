@@ -2072,12 +2072,14 @@ def without_words(t: TrustFields) -> TrustFields:
     """`t` for a read that leaves a `high` decision's value out and writes no audit row:
     no people, no check flag, the outcome quote without its text and the proposed
     revision without its words (`masked_revision`), as a review queue row serves a `high`
-    decision. With no people, the row such a read serves keeps its own class."""
+    decision. With no people, the row such a read serves keeps its own class, and its
+    `use_guidance` is decided with no people lead, as it is with no check flag."""
     return replace(
         t,
         people=None,
         people_addresses=None,
         people_class="",
+        lead=False,
         check_flags=[],
         quote=t.quote.model_copy(update={"text": ""}) if t.quote is not None else None,
         proposed_revision=masked_revision(t.proposed_revision),

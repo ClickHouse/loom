@@ -726,10 +726,10 @@ its people fields and its check flags too. `memory.list`, `conflicts.list`, `nam
 leave the people fields out of such a row, under a `fields` whitelist that names them too, and serve its `check_flags`
 empty, as the review queue does. `memory.related` and `memory.timeline` list no `high` row; a decision labelled `high`
 after they located it is served the same way. `memory.get_by_id` with `omit_high_value` answers the same way too, serves
-the decision's `quote` with an empty `text` and decides its `use_guidance` with no check flag. The row names its own
-class in `source_class`, since it carries no people of its record, and keeps its key, its id, its type, `sensitivity`,
-`origin` and `confirmation`. `memory.get`, `memory.get_by_id` without `omit_high_value` and `memory.evidence` serve the
-decision's value in a read that is audited, and its people and check flags with it.
+the decision's `quote` with an empty `text` and decides its `use_guidance` with no people and no check flag. The row
+names its own class in `source_class`, since it carries no people of its record, and keeps its key, its id, its type,
+`sensitivity`, `origin` and `confirmation`. `memory.get`, `memory.get_by_id` without `omit_high_value` and
+`memory.evidence` serve the decision's value in a read that is audited, and its people and check flags with it.
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's

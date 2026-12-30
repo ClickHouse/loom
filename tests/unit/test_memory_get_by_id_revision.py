@@ -50,6 +50,8 @@ WORDS: dict[str, Any] = {
         due_basis="stated",
     ),
     "people_class": "external",
+    # No person confirmed who decided or who owns it.
+    "lead": True,
     "check_flags": [
         CheckFlagOut(category="number", text="18", field="outcome", char_start=24, char_end=26)
     ],
@@ -139,7 +141,8 @@ async def test_a_read_without_the_value_serves_no_people_check_flag_or_quoted_wo
     """Fails when a read that leaves a high decision's value out, and so writes no audit
     row, serves its decision maker, owner or due date, a check flag, whose `text` is a word
     of the decision, the text of its quote, or the class of a record whose people it does
-    not carry; or when its `use_guidance` names check flags the answer does not carry."""
+    not carry; or when its `use_guidance` names people or check flags the answer does not
+    carry."""
     world.words = WORDS
     out = await _read(omit_high_value=True)
     assert out.found and out.value is None
@@ -147,7 +150,7 @@ async def test_a_read_without_the_value_serves_no_people_check_flag_or_quoted_wo
     assert (out.check_flags, out.source_class) == ([], "derived")
     assert out.quote == QUOTE.model_copy(update={"text": ""})
     assert out.origin == "email" and out.use_guidance is not None
-    assert "check_flags_open" not in out.use_guidance.reasons
+    assert not {"people_unconfirmed", "check_flags_open"} & set(out.use_guidance.reasons)
     assert world.audits == []
 
 
@@ -165,6 +168,8 @@ async def test_a_decision_that_is_not_high_is_served_whole_under_omit_high_value
     assert (out.decision_maker, out.owner, out.due) == ("Ana Ruiz", "Ben Lee", date(2026, 12, 1))
     assert [f.text for f in out.check_flags or []] == ["18"]
     assert (out.quote, out.source_class) == (QUOTE, "external")
+    assert out.use_guidance is not None
+    assert {"people_unconfirmed", "check_flags_open"} <= set(out.use_guidance.reasons)
     assert world.audits == []
 
 
@@ -179,5 +184,6 @@ async def test_the_audited_read_serves_the_people_the_check_flags_and_the_quote(
     assert (out.decision_maker, out.owner, out.due) == ("Ana Ruiz", "Ben Lee", date(2026, 12, 1))
     assert [f.text for f in out.check_flags or []] == ["18"]
     assert (out.quote, out.source_class) == (QUOTE, "external")
-    assert out.use_guidance is not None and "check_flags_open" in out.use_guidance.reasons
+    assert out.use_guidance is not None
+    assert {"people_unconfirmed", "check_flags_open"} <= set(out.use_guidance.reasons)
     assert world.audits == ["memory.sensitive_read"]
