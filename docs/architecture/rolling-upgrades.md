@@ -27818,20 +27818,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       restore of ClickHouse before the reconcile, and answers from ClickHouse's row as
       `knowledge.get` does: N-1's citation check answers the head's revision, and N-1's
       proposal source answers such a head `readable` where N answers `unavailable` when
-      ClickHouse holds no row of the document. N notes the document an outline, a
-      citation check or a proposal's source serves on the run's record with its label
-      columns, as `knowledge.get` notes its own; N-1 notes none, and its reply that notes
-      no other row records every set the request's scope admits in each shadow it lets
-      in. N refuses a proposal or a correction item every reader of the namespace reads,
-      with 422 `citation_not_shared`, when it cites a live document of one user under the
-      namespace, or under the shadow when that is the head the writer is served; a
-      one-user head under the shadow the writer is not served answers as no document. N-1
-      looks under the namespace alone and stores a reference to a document under the
-      shadow. Both builds read rows each build writes, so a rollback needs no step.
+      ClickHouse holds no row of the document. N's draft check, and the quote check of a
+      correction plan whose reply noted a memory target, note each document row they
+      serve on the run's record with its label columns, so a reply that also reads a
+      memory, whose row memory.get notes, records the document's set; N-1's note none,
+      and its record of such a reply takes the noted memory rows alone. The other readers
+      note no row on either build, so their record takes every set their label scopes
+      admit. N refuses a proposal or a correction item every reader of the namespace
+      reads, with 422 `citation_not_shared`, when it cites a live document of one user
+      that the writer reads under the namespace, or one under the shadow that is the head
+      the writer is served; a one-user head the writer does not read or is not served
+      answers as no document. N-1 refuses any live document of one user under the
+      namespace and stores a reference to a document under the shadow. Both builds read
+      rows each build writes, so a rollback needs no step.
       `tests/unit/test_citation_check.py`, `tests/unit/test_citation_check_text.py`,
-      `tests/unit/test_knowledge_outline.py`, `tests/unit/test_proposal_sources.py` and
-      `tests/unit/test_proposal_citations_write.py` check N's side; the mixed-version gate
-      does not check this rule.
+      `tests/unit/test_knowledge_outline.py`, `tests/unit/test_proposal_sources.py`,
+      `tests/unit/test_correction_plan.py` and `tests/unit/test_proposal_citations_write.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -154,9 +154,15 @@ KEPT = 7  # the label set of alice's kept version of a document, under the shado
 LABELLED = 8  # the label set of a labelled document of alice's, under the shadow of `kb`
 
 
-def _head(namespace: str, user: str, *, version: int = 1, label: int = 0) -> dict[str, Any]:
+REMOVAL = "finance#0:default_label"  # a removal entry the writer of `_reads` may not hold
+
+
+def _head(
+    namespace: str, user: str, *, version: int = 1, label: int = 0, removed: bool = False
+) -> dict[str, Any]:
     """A live head as `documents.share_heads` reads it; `KEPT` gives it alice's kept entry,
-    as the version alice keeps of a shared document carries."""
+    as the version alice keeps of a shared document carries, and `removed` the removal
+    entry `REMOVAL`."""
     entries = {KEPT: ["user:alice#kept"], LABELLED: ["user:alice"]}.get(label, [])
     return {
         "source_uri": "handbook",
@@ -166,7 +172,7 @@ def _head(namespace: str, user: str, *, version: int = 1, label: int = 0) -> dic
         "user_id": user,
         "label_set_id": label,
         "input_namespaces": entries,
-        "reach_removed": [],
+        "reach_removed": [REMOVAL] if removed else [],
     }
 
 
@@ -196,15 +202,21 @@ def _shared_world(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[tuple[str, str]
     return heads, asked
 
 
-def _reads(monkeypatch: pytest.MonkeyPatch, *labels: int) -> None:
+def _reads(monkeypatch: pytest.MonkeyPatch, *labels: int, unheld: bool = False) -> None:
     """The writer's scope reads `labels` under the shadow of `kb`, `KEPT` as alice's kept
-    set; with none, it reads no shadow set, as the writer of `_shared_world` starts."""
+    set; with none, it reads no shadow set, as the writer of `_shared_world` starts. With
+    `unheld`, the writer does not hold the removal entry `REMOVAL` of `kb`."""
     from server.core import label_scope
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         kept = {"kb~derived": frozenset({KEPT})} if KEPT in labels else {}
         shadows = {"kb~derived": labels} if labels else {}
-        return label_scope.LabelScope(targets=targets, shadows=shadows, kept=kept)
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows=shadows,
+            kept=kept,
+            unheld={"kb": (REMOVAL,)} if unheld else {},
+        )
 
     monkeypatch.setattr(label_scope, "_loader", loader)
 
@@ -276,6 +288,24 @@ async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
     await proposal_citations.attach(own)
     [kept] = citation_pointer.parse(CITED, own._evidence, "kb")
     assert kept["namespace"] == "ops"
+
+
+async def test_a_one_user_document_the_writer_does_not_read_answers_as_no_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a one-user document under the namespace that a removal entry hides from
+    the writer refuses the proposal: the check answers it missing, and a refusal would
+    tell the writer it is there. Stored and counted as missed; a writer who holds the
+    entry is refused."""
+    heads, _ = _shared_world(monkeypatch)
+    heads[("kb", "handbook")] = _head("kb", "alice", removed=True)
+    _reads(monkeypatch, unheld=True)
+    hidden = _write(proposed=True)
+    assert await _refused(hidden) is None
+    [kept] = citation_pointer.parse(CITED, hidden._evidence, "kb")
+    assert (kept["key"], kept["missed"]) == ("handbook", 1)
+    _reads(monkeypatch)
+    assert await _refused(_write(proposed=True)) == 0
 
 
 async def test_a_kept_version_beside_the_shared_document_refuses_only_its_person(

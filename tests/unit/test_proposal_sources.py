@@ -440,6 +440,46 @@ async def test_unreadable_label_state_reads_no_shadow_document(
     assert [s.params["ns"] for s in ch.statements(_DOCUMENTS)] == ["n"]
 
 
+_PROPOSED = 9  # the label set of a labelled proposal, under the shadow of `n`
+
+
+async def test_a_proposals_reply_notes_no_row_so_its_record_takes_every_set_its_scope_admits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `memory.proposals` notes a row on the run's record, as a note of the
+    document a source names would: its proposals, read from the namespace's shadow too,
+    and their memory sources are noted by no read, and a reply that notes a row records
+    the sets of the noted rows alone (`run_reads`), so a write drawn from the page would
+    carry no labelled proposal's set. Noting none, its record takes every set its label
+    scopes admit, the labelled proposal's and the served document's."""
+    from server.auth import namespace_labels
+    from server.core import label_scope, request_work
+    from server.memory.app import run_reads
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        # As the request's loader answers: the scope's readable sets noted on the read.
+        shadows = [f"{t}~derived" for t in targets or ()]
+        found = label_scope.LabelScope(
+            targets=targets,
+            shadows=dict.fromkeys(shadows, (_LABELLED, _PROPOSED)),
+            loaded=dict.fromkeys(shadows, frozenset({_LABELLED, _PROPOSED})),
+        )
+        namespace_labels._note_taken(found)
+        return found
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    _installed(monkeypatch, _labelled_documents(held=True))
+    with request_work.collect_served() as served:
+        out = await _listed(monkeypatch, [_trace("document", 1)])
+    [proposal] = out.proposals
+    assert proposal.source is not None
+    assert (proposal.source.kind, proposal.source.state) == ("document", "readable")
+    assert served.namespaces == set() and served.label_sets == set()
+    assert served.admitted["n~derived"] == {_LABELLED, _PROPOSED}
+    assert not run_reads._served_none(OPERATIONS_BY_NAME["memory.proposals"], out)
+
+
 async def test_long_references_are_bound_in_slices(
     ch: RecordingCH, reach_reads: list[list[str]]
 ) -> None:
@@ -511,6 +551,13 @@ async def _advice(
 ) -> list[tuple[str, list[str]]]:
     """The advice and the reason codes `memory.proposals` answers for one pending row a
     trace, each at the pass threshold."""
+    out = await _listed(monkeypatch, traces)
+    return [(p.advice, [r.code for r in p.advice_reasons]) for p in out.proposals]
+
+
+async def _listed(monkeypatch: pytest.MonkeyPatch, traces: list[str]) -> Any:
+    """What `memory.proposals` answers for one pending row a trace, each at the pass
+    threshold."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(min_passes=2)
@@ -545,8 +592,7 @@ async def _advice(
     no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: listing)
     monkeypatch.setattr(proposals_ops, "request_scope", lambda: WHOLE_NAMESPACE)
-    out = await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))
-    return [(p.advice, [r.code for r in p.advice_reasons]) for p in out.proposals]
+    return await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))
 
 
 _LIVE, _ERASED, _THEIRS_ONLY = "t-live", "t-erased", "t-theirs"

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fastapi import HTTPException
 
+from server.core import request_work
 from server.core.background import gather_or_cancel
 from server.core.errors import LoomServerError, PreconditionFailedError, ValidationError
 from server.core.hashing import served_content_sha256
@@ -466,11 +467,17 @@ async def _references(
     hold with the passage around its quote, in the tokens' order), from one quote check
     of every citation of the plan under the caller's token. A citation the check could
     not compare refuses the plan with the check's reason; one whose words are not in
-    the cited revision is counted on its reference."""
+    the cited revision is counted on its reference. Once the reply has noted a row (a
+    memory target memory.get read), its run's record takes the noted rows' sets alone, so
+    the check notes each document row it serves too (`noted`); otherwise the record takes
+    every set the reply's label scopes admit."""
     every = [c for cited in plan.citations for c in cited]
     org, namespace = row["org"], row["namespace"]
+    noted = request_work.noted_rows()
     answers = (
-        (await citations_app.check_citations(org, namespace, every, passages=True)).citations
+        (
+            await citations_app.check_citations(org, namespace, every, passages=True, noted=noted)
+        ).citations
         if every
         else []
     )

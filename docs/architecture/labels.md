@@ -2212,8 +2212,9 @@ pair serves (`labels.split_key`), the documents `document_pair`, `served_documen
 `knowledge.synthesize` serves. So an op that acts on a row it read there and writes
 nothing files an audit row that carries the row's entry: `memory.unlock` of a row with no
 lock, `memory.unpin` of one with no pin, a repeated `memory.set_aside`, a `memory.verify`
-revoke with nothing to revoke, a `memory.change_request_decide` reject. A write's read that leaves no row out
-(`get_by_key_for_write`, `heads_by_ids_for_write`, `kind_heads_for_write`) notes nothing.
+revoke with nothing to revoke, a `memory.change_request_decide` reject. A write's read
+that leaves no row out (`get_by_key_for_write`, `heads_by_ids_for_write`,
+`kind_heads_for_write`) notes nothing.
 The ops that read a row with no label condition note it only when the request's label
 scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.restore`
 under ClickHouse, `memory.redact`, whose scrub writes no version row,
@@ -3648,13 +3649,18 @@ tombstoned one included.
   `source_claims.served_document_heads`, which reads every address at once and judges each
   head on the label columns it selects, as `served_document` does, with no read of a label
   set by its id. An outline holds the sections of the served document's chunks under the
-  name it is stored under, and a check compares the text stored there. Each notes the
-  document it serves on the run's record with its label columns, as `knowledge.get` does,
-  so a reply that notes another row too, such as a draft check's memory citation, still
-  records the document's set. A head the request is not served there answers as an
-  address that holds nothing and costs, as in `knowledge.get`, the statements such an
-  address costs under the ClickHouse authority, and under the Postgres authority the
-  confirm and purge reads sent for a head in its state.
+  name it is stored under, and a check compares the text stored there. These readers note
+  no row on the run's record, so a reply that notes none, as the outline, the structured
+  check and `memory.proposals` do, records every set its label scopes admit
+  (`run_reads`), its other rows' among them. A draft check, whose memory citations
+  memory.get notes, records the sets of the noted rows alone, so it notes each document
+  row it serves with its label columns: the head it resolves and the row it compares
+  (`citations.check_citations` with `noted`). So does the quote check of a correction
+  plan once its reply noted a row, a memory target memory.get read
+  (`request_work.noted_rows`). A head the request is not served there
+  answers as an address that holds nothing and costs, as in `knowledge.get`, the
+  statements such an address costs under the ClickHouse authority, and under the Postgres
+  authority the confirm and purge reads sent for a head in its state.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
@@ -3731,12 +3737,13 @@ function under `server/` that calls `pair_of` without either.
 - **Cite.** A proposal or a correction item for the whole namespace may cite a shared
   document a person keeps a version of. `citations.first_unshared` reads the live row
   under both names whatever the request's scope admits, and refuses with 422
-  `citation_not_shared` a document of one user under the namespace, or one under the
-  shadow that is the head the writer is served (the newer of the two the scope admits, a
-  tie to the namespace). A one-user head under the shadow the writer is not served, a
-  person's kept version beside the shared document or a labelled document alone, answers
-  as no document: a citation of the shared document is stored, and one of an address
-  that holds nothing else is counted as missed.
+  `citation_not_shared` a document of one user under the namespace that the scope
+  admits, or one under the shadow that is the head the writer is served (the newer of
+  the two the scope admits, a tie to the namespace). A one-user head the writer does not
+  read, under the namespace hidden by a removal or under the shadow by its label, and one
+  under the shadow it is not served, a person's kept version beside the shared document,
+  answer as no document: a citation of the shared document is stored, and one of an
+  address that holds nothing else is counted as missed.
 - **One row key.** A table's row key holds one version, so a kept version beside a shared
   one needs another row key. A `memory.set` settled kept over a version of another user is
   filed under its person's `user_id` and reads the key there. A keyed write whose row would

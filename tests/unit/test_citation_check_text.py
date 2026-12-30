@@ -719,15 +719,17 @@ async def test_a_labelled_document_stored_in_the_shadow_resolves(
     assert {s.params["ns"] for s in ch.statements(TEXT_SQL)} == {SHADOW}
 
 
+@pytest.mark.parametrize("readable", [LABELLED, OTHER], ids=["served", "hidden"])
 async def test_a_draft_that_reads_a_memory_records_the_shadow_documents_set(
-    docs: Documents, monkeypatch: pytest.MonkeyPatch
+    docs: Documents, monkeypatch: pytest.MonkeyPatch, readable: int
 ) -> None:
     """Fails when a draft that resolves a labelled document from the shadow and reads a
     memory leaves the document's set off the run's record: the memory read notes its row,
     so the record takes the sets of the noted rows alone (`run_reads`), and the document
-    must be noted with its own."""
+    must be noted with its own, the head resolved and the row a quote is compared on. A
+    document the scope hides is missing and records nothing."""
     _labelled(docs)
-    _shadow_scope(monkeypatch, LABELLED)
+    _shadow_scope(monkeypatch, readable)
     docs.install(monkeypatch)
     held = MemoryGetOutput(found=True, verdict="value", since="current", value=QUOTE)
     remembered = _memory([], {"k": held})
@@ -739,11 +741,14 @@ async def test_a_draft_that_reads_a_memory_records_the_shadow_documents_set(
 
     monkeypatch.setattr(checker, "_memory_get", get)
     with request_work.collect_served() as served:
-        assert await _check("[doc:doc, revision 2] [memory:k@v1]") == [
-            ("doc", "resolved", ""),
-            ("k", "resolved", ""),
-        ]
-    assert served.label_sets == {(SHADOW, LABELLED)}
+        answers = await _check(f'[doc:doc, revision 2] [doc:doc | "{QUOTE}"] [memory:k@v1]')
+    if readable == LABELLED:
+        assert answers == [("doc", "resolved", "")] * 2 + [("k", "resolved", "")]
+        assert served.label_sets == {(SHADOW, LABELLED)}
+    else:
+        assert answers == [("doc", "unresolved", "missing")] * 2 + [("k", "resolved", "")]
+        assert served.label_sets == set()
+    assert served.namespaces == {NS}
 
 
 async def test_a_shadow_document_the_scope_does_not_admit_is_missing_as_an_absent_one(

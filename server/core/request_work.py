@@ -727,6 +727,14 @@ def served_unknown() -> bool:
     return bag is not None and bag.served is not None and bag.served.unknown
 
 
+def noted_rows() -> bool:
+    """Whether the running content read has noted a row it serves (`note_served_row`), so
+    its run's record takes the sets of the noted rows alone (`run_reads`); False outside
+    `collect_served`."""
+    served = _served.get()
+    return served is not None and bool(served.namespaces)
+
+
 def served_namespaces() -> list[str]:
     """The namespaces this request's handler noted it served from (`collect_served`),
     sorted; none when it collected none, or outside a request."""

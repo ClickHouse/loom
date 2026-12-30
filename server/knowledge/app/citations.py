@@ -65,6 +65,7 @@ from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents as documents_repo
+from server.memory.app.read_receipts import note_served_rows
 from server.memory.domain.provenance import fenced_class
 from server.observability.budget_shape import note_budget_shape
 
@@ -187,6 +188,7 @@ async def check_citations(
     passages: bool = False,
     turns: bool = False,
     folded: bool = False,
+    noted: bool = False,
 ) -> KnowledgeCitationsCheckOutput:
     """One answer per citation, in order, for the current principal, each with its state.
 
@@ -198,7 +200,12 @@ async def check_citations(
     `found` answer of a meeting or chat carries, off the wire, the quote's place in the
     document's text, which places its `discussion` (`discussion_hits`). With `folded`, a
     quote is found when it stands in the text after case and markup are folded too
-    (`quotes.quote_held`), anywhere, with no token, passage or place."""
+    (`quotes.quote_held`), anywhere, with no token, passage or place. With `noted`, each
+    document row the check serves, the head it identifies and the row it compares, is
+    noted on the run's record with its label columns (`read_receipts.note_served_rows`):
+    for a reply that notes other rows, whose record takes the sets of the noted rows
+    alone. A reply that notes no row leaves it off, so its record takes every set its
+    label scopes admit (`run_reads`)."""
     for n, citation in enumerate(citations):
         # Refused here and not by the wire model, which is validated before the
         # namespace gate and would describe the op to a caller that gate refuses.
@@ -206,12 +213,12 @@ async def check_citations(
             raise ValidationError(f"citations[{n}]: send `quote` or `recheck`, exactly one of them")
     answers: dict[int, CitationAnswer] = {}
     by_namespace = _decided_by_input(org, namespace, citations, answers)
-    needed = await _identified(org, by_namespace, answers)
+    needed = await _identified(org, by_namespace, answers, noted=noted)
     chosen = _within_budget(needed, answers)
     text_bytes = sum(d.text_bytes for documents in chosen.values() for d in documents)
     if len(by_namespace) > 1 or text_bytes > MAX_DOCUMENT_BYTES:
         note_budget_shape(BULK_SHAPE)
-    await _compared(org, chosen, answers, passages, turns=turns, folded=folded)
+    await _compared(org, chosen, answers, passages, turns=turns, folded=folded, noted=noted)
 
     in_order = [answers[n] for n in range(len(citations))]
     verdict_counts = dict.fromkeys(VERDICTS, 0)
@@ -309,20 +316,21 @@ async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]
 def _for_one_user(
     own: Mapping[str, Any] | None, shadow: Mapping[str, Any] | None, scope: label_scope.LabelScope
 ) -> bool:
-    """Whether a citation of an address names one user's document: its live head under the
-    namespace was written for one user, or the head the writer is served, as
-    `source_claims.served_document_heads` serves it (the newest the request's label scope
-    admits, a tie to the namespace), is one user's head under the derived shadow. A
-    one-user head under the shadow the writer is not served, a person's kept version
-    beside the shared document or a labelled document alone, answers as no document: the
-    writer cites the shared document or an address that holds none, and a refusal would
-    tell them a document they do not read is there."""
-    if own is not None and own["user_id"] != "-":
-        return True
-    if shadow is None or shadow["user_id"] == "-":
-        return False
+    """Whether a citation of an address names one user's document the writer reads: its
+    live head under the namespace, when the request's label scope admits it, was written
+    for one user, or the head the writer is served, as
+    `source_claims.served_document_heads` serves it (the newest the scope admits, a tie
+    to the namespace), is one user's head under the derived shadow. A one-user head the
+    writer does not read, under the namespace hidden by its removals or under the shadow
+    by its label, and one under the shadow it is not served, a person's kept version
+    beside the shared document, answer as no document: the writer cites the shared
+    document or an address that holds none, and a refusal would tell them a document
+    they do not read is there."""
     admitted = [r for r in (own, shadow) if r is not None and label_scope.admits(r, scope)]
-    return max(admitted, key=lambda r: int(r["version"]), default=None) is shadow
+    if any(r is own and r["user_id"] != "-" for r in admitted):
+        return True
+    served = max(admitted, key=lambda r: int(r["version"]), default=None)
+    return served is not None and served is shadow and served["user_id"] != "-"
 
 
 def _unchecked(answers: dict[int, CitationAnswer], reason: str, indexes: Iterable[int]) -> None:
@@ -368,7 +376,11 @@ def _decided_by_input(
 
 
 async def _identified(
-    org: str, by_namespace: dict[str, list[_Pending]], answers: dict[int, CitationAnswer]
+    org: str,
+    by_namespace: dict[str, list[_Pending]],
+    answers: dict[int, CitationAnswer],
+    *,
+    noted: bool,
 ) -> dict[tuple[str, str], _Document]:
     """One identifier read of each name a readable namespace's documents are served under,
     no text (`served_revision_heads`). Returns the documents whose live row may be the
@@ -376,14 +388,14 @@ async def _identified(
     serve the caller has no head there, so it answers as missing before its revision or
     size is compared. The read sees the caller's own acknowledged write, as `knowledge.get`
     does: a replica that has not replicated it would answer for the revision the write
-    replaced."""
+    replaced. `noted` is `check_citations`'."""
     needed: dict[tuple[str, str], _Document] = {}
     for ns, pending in by_namespace.items():
         if not await reads_named_namespace(org, ns, op=OP, transport="citation"):
             _unchecked(answers, "unreadable", (p.index for p in pending))
             continue
         listed = keys_that_fit(p.ref.key for p in pending)
-        heads = await served_revision_heads(org, ns, listed)
+        heads = await served_revision_heads(org, ns, listed, noted=noted)
         for p in pending:
             head = heads.get(p.ref.key)
             if p.ref.key not in listed:
@@ -426,6 +438,7 @@ async def _compared(
     *,
     turns: bool = False,
     folded: bool = False,
+    noted: bool = False,
 ) -> None:
     """One text read per name the documents are stored under (`_stored_rows`), under the
     consistency of the identifier read, then the verdicts on the row that carried the
@@ -434,13 +447,13 @@ async def _compared(
     compared with, and passages cut from, the text without the passages the original hid
     (`hidden_text.served`): a quote inside one is not found. With `turns`, each found
     quote of a meeting or chat is placed in the document's text (`_cited_span`);
-    `folded` is `check_citations`'."""
+    `folded` and `noted` are `check_citations`'."""
     # served: hidden_text.served
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
         # Asked again: a source may pass the bound between the two reads.
         served = set(await copy_freshness.served(org, ns, [d.key for d in documents]))
-        rows = await _stored_rows(org, ns, [d for d in documents if d.key in served])
+        rows = await _stored_rows(org, ns, [d for d in documents if d.key in served], noted)
         for document in documents:
             row = rows.pop(document.key, None)
             if row is None:
@@ -491,12 +504,13 @@ async def _compared(
 
 
 async def _stored_rows(
-    org: str, namespace: str, documents: Sequence[_Document]
+    org: str, namespace: str, documents: Sequence[_Document], noted: bool = False
 ) -> dict[str, DocumentRow]:
     """address -> the live row of each of `documents`, read whole under the name its
     served head is stored under, one read of each name, the names read at once, and kept
     only when the request's label scope of `namespace` admits it: a write since the
-    identifier read may have stored a version the caller does not read."""
+    identifier read may have stored a version the caller does not read, or one of another
+    set it reads, which `noted` (`check_citations`') notes as the row compared."""
     # served: hidden_text.served — `_compared` serves only `hidden_reads.served` of the text
     by_name: dict[str, list[str]] = {}
     for document in documents:
@@ -508,7 +522,10 @@ async def _stored_rows(
         )
     )
     rows = [row for found in read for row in found]
-    return {row.source_uri: row for row in await label_scope.kept_rows(org, namespace, rows)}
+    kept = await label_scope.kept_rows(org, namespace, rows)
+    if noted:
+        note_served_rows(kept)
+    return {row.source_uri: row for row in kept}
 
 
 def _cited_span(
@@ -560,7 +577,7 @@ def keys_that_fit(keys: Iterable[str]) -> dict[str, None]:
 
 
 async def served_revision_heads(
-    org: str, namespace: str, addresses: Iterable[str]
+    org: str, namespace: str, addresses: Iterable[str], *, noted: bool = False
 ) -> dict[str, ServedHead]:
     """The live head of each of `addresses` a read of `namespace` serves, as `knowledge.get`
     serves the document there: under the namespace or its derived shadow, whichever holds
@@ -570,8 +587,11 @@ async def served_revision_heads(
     out is absent. A head the scope leaves out costs, as in `knowledge.get`, the statements
     an address that holds nothing costs under the ClickHouse authority, and under the
     Postgres authority the confirm and purge reads sent for a head in its state. The reads
-    see the caller's own acknowledged write."""
+    see the caller's own acknowledged write. With `noted`, each head served is noted on
+    the run's record with its label columns, as `check_citations` notes with it."""
     heads = await source_claims.served_document_heads(org, namespace, list(addresses))
+    if noted:
+        note_served_rows(heads.values())
     return {
         uri: ServedHead(str(head["namespace"]), int(head["revision"]), int(head[CONTENT_BYTES]))
         for uri, head in heads.items()

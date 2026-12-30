@@ -357,25 +357,63 @@ def test_a_labelled_document_stored_in_the_shadow_is_outlined(
     assert reads == [("document", "ns"), ("document", _SHADOW), ("chunks", "ns")]
 
 
-@pytest.mark.parametrize("readable", [_LABELLED, _OTHER], ids=["served", "hidden"])
-def test_a_served_shadow_document_leaves_its_set_on_the_runs_record(
-    monkeypatch: pytest.MonkeyPatch, readable: int
-) -> None:
-    """Fails when the outline serves a labelled document's sections from the shadow and the
-    run's record of its reads (`request_work.note_served_row`) does not take the
-    document's set, so a write drawn from the outline would carry none of its label. A
-    document the scope hides leaves nothing."""
-    from server.core import request_work
+_MARKED = 9  # the label set of a decision a mark of the labelled document rests on
 
-    _labelled_world(monkeypatch, readable, {_SHADOW: ("Labelled", 2, ["Scope"])})
+
+@pytest.mark.document_anchors
+def test_an_outline_notes_no_row_so_its_record_takes_every_set_its_scope_admits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the outline notes a row on the run's record: it also reads the marks of
+    the document, which it serves where the document has a parse record, under their own
+    label condition and noted by no read, and a reply that notes a row records the sets
+    of the noted rows alone (`run_reads`), so a write drawn from the outline would carry
+    neither the mark's set nor any other set the outline served unnoted. Noting none, its
+    record takes every set its label scopes admit, the document's and the mark's."""
+    from server.auth import namespace_labels
+    from server.core import label_scope, request_work
+    from server.knowledge.app import anchor_views, document_rules, marks_read
+    from server.knowledge.app.marks_read import DocumentMarks, PageMarks
+    from server.memory.app import run_reads
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from tests.unit.test_marks_read import _check, _mark, _read
+
+    _labelled_world(monkeypatch, _LABELLED, {_SHADOW: ("Labelled", 2, ["Scope"])})
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        # As the request's loader answers: the scope's readable sets noted on the read.
+        shadows = [f"{t}~derived" for t in targets or ()]
+        found = label_scope.LabelScope(
+            targets=targets,
+            shadows=dict.fromkeys(shadows, (_LABELLED, _MARKED)),
+            loaded=dict.fromkeys(shadows, frozenset({_LABELLED, _MARKED})),
+        )
+        namespace_labels._note_taken(found)
+        return found
+
+    marked: list[Any] = []
+
+    async def marks_for(org: str, keys: list[Any], **_: Any) -> PageMarks:
+        marked.extend(keys)
+        docs = {k: DocumentMarks(k, None, (_read(_mark()),), ()) for k in keys}
+        return PageMarks(org, docs, {"widgets": True}, {"r1": _check()}, {"r1": "widgets"})
+
+    async def read_verdicts(*_args: Any, **_kw: Any) -> dict[Any, Any]:
+        return {}
+
+    async def no_parse(*_args: Any, **_kw: Any) -> anchor_views.DocumentAnchors:
+        return anchor_views.DocumentAnchors()
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(anchor_views, "read", no_parse)
+    monkeypatch.setattr(marks_read, "marks_for", marks_for)
+    monkeypatch.setattr(document_rules, "read_verdicts", read_verdicts)
     with request_work.collect_served() as served:
         out = _outline()
-    if readable == _LABELLED:
-        assert out.found
-        assert served.label_sets == {(_SHADOW, _LABELLED)} and served.namespaces == {"ns"}
-    else:
-        assert not out.found
-        assert served.label_sets == set() and served.namespaces == set()
+    assert out.found and marked == [(_SHADOW, "kb://h")]
+    assert served.namespaces == set() and served.label_sets == set()
+    assert served.admitted[_SHADOW] == {_LABELLED, _MARKED}
+    assert not run_reads._served_none(OPERATIONS_BY_NAME["knowledge.outline"], out)
 
 
 def test_the_outline_holds_the_chunks_of_the_document_served_alone(

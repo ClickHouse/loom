@@ -838,17 +838,23 @@ SHADOW = naming.shadow_of(NS)
 LABELLED, OTHER = 7, 8  # the labelled document's label set, and another set of the shadow
 
 
-def _shadow_scope(monkeypatch: pytest.MonkeyPatch, readable: int) -> None:
-    """A loader whose scope of a namespace reads the set `readable` of its derived shadow,
-    having loaded both sets there, so no set is read by its id."""
+def _shadow_scope(monkeypatch: pytest.MonkeyPatch, *readable: int, noted: bool = False) -> None:
+    """A loader whose scope of a namespace reads the sets `readable` of its derived shadow,
+    having loaded both sets there, so no set is read by its id. With `noted`, it notes the
+    sets the scope lets in on the running read, as the request's loader does
+    (`namespace_labels._note_taken`)."""
+    from server.auth import namespace_labels
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         shadows = [naming.shadow_of(t) for t in targets or ()]
-        return label_scope.LabelScope(
+        found = label_scope.LabelScope(
             targets=targets,
-            shadows=dict.fromkeys(shadows, (readable,)),
+            shadows=dict.fromkeys(shadows, readable),
             loaded=dict.fromkeys(shadows, frozenset({LABELLED, OTHER})),
         )
+        if noted:
+            namespace_labels._note_taken(found)
+        return found
 
     monkeypatch.setattr(label_scope, "_loader", loader)
 
@@ -889,24 +895,47 @@ async def test_a_labelled_document_stored_in_the_shadow_is_checked_there(
     assert [(r["namespace"], r["label_set_id"]) for r in noted] == [(SHADOW, LABELLED)]
 
 
-@pytest.mark.parametrize("readable", [LABELLED, OTHER], ids=["served", "hidden"])
-async def test_a_served_shadow_document_leaves_its_set_on_the_runs_record(
-    docs: Documents, monkeypatch: pytest.MonkeyPatch, readable: int
+async def test_a_check_notes_no_row_so_its_record_takes_every_set_its_scope_admits(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the check serves a labelled document from the shadow and the run's record
-    of its reads (`request_work.note_served_row`) does not take the document's set, so a
-    write drawn from the answer would carry none of its label. A document the scope hides
-    leaves nothing."""
+    """Fails when the structured check notes a row on the run's record: its reply also
+    serves what no read notes (the turns of a meeting it cites), and a reply that notes a
+    row records the sets of the noted rows alone (`run_reads`). Noting none, its record
+    takes every set its label scopes admit, the served document's among them."""
+    from server.memory.app import run_reads
+
     _labelled(docs)
-    _shadow_scope(monkeypatch, readable)
+    _shadow_scope(monkeypatch, LABELLED, noted=True)
     docs.install(monkeypatch)
     with request_work.collect_served() as served:
-        answers = await _check(_cite(version=2))
-    if readable == LABELLED:
-        assert answers == [FOUND]
-        assert served.label_sets == {(SHADOW, LABELLED)} and served.namespaces == {NS}
+        out = await app.handle_knowledge_citations_check(_input(_cite(version=2)))
+    assert [c.verdict for c in out.citations] == ["found"]
+    assert served.namespaces == set() and served.label_sets == set()
+    assert served.admitted == {SHADOW: {LABELLED}}
+    assert not run_reads._served_none(OPERATIONS_BY_NAME["knowledge.citations.check"], out)
+
+
+@pytest.mark.parametrize("readable", [(LABELLED, OTHER), (OTHER,)], ids=["served", "hidden"])
+async def test_a_noted_check_notes_the_head_and_the_row_it_compares(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch, readable: tuple[int, ...]
+) -> None:
+    """With `noted`, for a reply that notes other rows, the check notes each document row
+    it serves with its label columns: the head it identifies and the row it compares,
+    which a write between the two reads can have stored under another set the caller
+    reads. Fails when the compared row's set is left off. A document the scope hides is
+    served and noted by neither read."""
+    _labelled(docs)
+    docs.put_text("doc", TEXT, namespace=SHADOW, revision=2, label_set_id=OTHER)
+    _shadow_scope(monkeypatch, *readable)
+    docs.install(monkeypatch)
+    cited = [Citation.model_validate(_cite(version=2))]
+    with request_work.collect_served() as served:
+        out = await app.check_citations(ORG, NS, cited, noted=True)
+    if LABELLED in readable:
+        assert [c.verdict for c in out.citations] == ["found"]
+        assert served.label_sets == {(SHADOW, LABELLED), (SHADOW, OTHER)}
     else:
-        assert answers == [_unchecked("missing")]
+        assert [c.reason for c in out.citations] == ["missing"]
         assert served.label_sets == set() and served.namespaces == set()
 
 

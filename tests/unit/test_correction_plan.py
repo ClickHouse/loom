@@ -1896,3 +1896,40 @@ def test_the_dry_run_of_a_revision_reads_the_row_s_steps_and_tags_as_the_revisio
     kept = _procedure_row(tags=["refunds"])
     write = plans._revision_write(correction, unnamed, kept)
     assert (write.tags, write.value["steps"]) == (["procedure", "refunds"], ["Ask", "Refund"])
+
+
+@pytest.mark.parametrize("noted", [True, False], ids=["memory_noted", "nothing_noted"])
+def test_the_plans_quote_check_notes_its_documents_once_the_reply_notes_a_row(
+    monkeypatch: pytest.MonkeyPatch, noted: bool
+) -> None:
+    """Fails when the quote check of a plan whose reply has noted a row (a memory target
+    memory.get read) leaves the documents it serves unnoted: the run's record of such a
+    reply takes the noted rows' sets alone, so a labelled document's passage would reach
+    it without its set. A reply that noted no row keeps the check unnoted, and its record
+    takes every set its label scopes admit."""
+    from server.core import request_work
+    from server.knowledge.api.models_citations import Citation, CitationAnswer
+
+    asked: list[bool] = []
+
+    async def check_citations(
+        org: str, namespace: str, every: Any, *, noted: bool = False, **_: Any
+    ) -> Any:
+        asked.append(noted)
+        return SimpleNamespace(
+            citations=[CitationAnswer(verdict="not_in_cited_revision") for _ in every]
+        )
+
+    monkeypatch.setattr(plans.citations_app, "check_citations", check_citations)
+    quote = "the sweep keeps every pinned row"
+    cited = [Citation.model_validate({"ref": {"key": "doc", "version": 1}, "quote": quote})]
+    plan: Any = SimpleNamespace(items=[{"item": "a"}], citations=[cited], namespaces=[["kb"]])
+
+    async def checked() -> None:
+        if noted:
+            request_work.note_served_row("kb", label_set_id=0, reach_removed=[])
+        await plans._references({"org": "o", "namespace": "kb"}, plan)
+
+    with request_work.collect_served():
+        asyncio.run(checked())
+    assert asked == [noted]
