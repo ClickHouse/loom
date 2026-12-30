@@ -1099,6 +1099,12 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     "server/memory/app/lock.py::_actor": (1, WHETHER),
     "server/memory/app/pipeline.py::_forget_actor": (1, WHETHER),
     "server/memory/app/provenance.py::writer_actor": (1, WHETHER),
+    "server/memory/app/query.py::_mirror_scope": (
+        1,
+        "the caller key a list's mirror cursor is bound to; its position is an offset in the "
+        "namespace's per-item decisions, and each page admits its rows for the token that "
+        "reads it (`decision_mirror.read_leg`)",
+    ),
     "server/memory/app/read_receipts.py::_principal_recorded": (
         1,
         "only whether the token's creator is its own subject",
@@ -1234,6 +1240,10 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         "(`_subject_in_standing` answers `auth.org`)",
     ),
     "server/knowledge/app/gaps.py::record_miss": (1, "a gap's asker"),
+    "server/knowledge/app/ingest.py::_mail_options": (
+        1,
+        "whose own threads an `own_mail` upload writes; a token that acts for no person is refused",
+    ),
     "server/knowledge/app/live_search.py::_refusal": (
         2,
         "only whether the token names a person; a live search serves the token's own org "
