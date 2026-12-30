@@ -41,6 +41,7 @@ from tests.unit.findings_world import (
     ORG,
     RETIRED,
     SCHEMA,
+    SCHEMA_NAMES,
     World,
     record,
 )
@@ -121,6 +122,27 @@ def test_a_relation_that_requires_an_attribute_is_refused_and_nothing_stored(
 
     assert refused.value.extra == {"reason": "attribute_missing", "field": "link.relation"}
     assert "it requires an attribute, which a finding does not carry" in refused.value.message
+    assert nothing_written(world)
+
+
+@pytest.mark.parametrize(("schema", "written"), SCHEMA_NAMES)
+def test_a_refused_relation_names_the_schema_as_one_quoted_name(
+    world: World, schema: str, written: str
+) -> None:
+    """Fails when the refusal of a record whose schema links by a relation the namespace
+    refuses writes the schema's name outside `quoted_name`: the record write's message
+    holds it whole between single quotes with a quote mark written as its escape, or says
+    the name is not shown."""
+    world.link_json = '{"address_field":"item","relation":"graded_cause","title_field":"summary"}'
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(records.handle_memory_record_write(record(key="k1", schema=schema)))
+
+    assert refused.value.extra == {"reason": "attribute_missing", "field": "link.relation"}
+    assert refused.value.message == (
+        f"Not stored: schema {written} links by relation graded_cause: it requires an "
+        "attribute, which a finding does not carry; a namespace admin registers the schema "
+        "again with another relation."
+    )
     assert nothing_written(world)
 
 
