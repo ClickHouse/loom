@@ -1352,8 +1352,8 @@ class ItemSets:
         monkeypatch.setattr(namespace_labels, "_with_shadows", self._with_shadows)
         monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
 
-    async def _removals(self, org: str) -> tuple[Any, ...]:
-        return ()
+    async def _removals(self, org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def _scope(self, auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets, org=org)
@@ -1827,8 +1827,8 @@ class _LabelWorld:
         async def facts(org: str, names: Any) -> dict[str, Any]:
             return {n: NamespaceLabelFacts() for n in names}
 
-        async def removals(org: str) -> tuple[Any, ...]:
-            return ()
+        async def removals(org: str) -> Any:
+            return namespace_labels._Removals(())
 
         async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
             return LabelScope(targets=targets, org=org)
@@ -2030,8 +2030,8 @@ async def test_the_counts_beside_a_fused_searchs_legs_build_each_label_scope_onc
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets, org=org)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     _nothing_withheld(monkeypatch)
     monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)
@@ -2082,8 +2082,8 @@ async def test_the_cut_counts_of_a_fused_search_whose_cut_label_state_is_unread_
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets, org=org)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     _nothing_withheld(monkeypatch)
     monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)

@@ -1419,9 +1419,13 @@ async def _left_behind(
         synced = _RESYNCED
     # Under the Postgres authority these kinds are counted in Postgres.
     moved = _PG_LEFT_BEHIND if heads else {}
+    # A labelled turn lives under the derived shadow. A namespace selection
+    # must report these turns too, even though another mirror cannot read them.
+    turns = f"({scope} OR ({_shadow_scope(only)}))" if only is not None and not heads else scope
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
-        f"WHERE {scope} AND {live.replace(_RESYNCED, synced)} "
+        f"WHERE {turns if kind == 'conversations' else scope} "
+        f"AND {live.replace(_RESYNCED, synced)} "
         "GROUP BY org, namespace"
         for kind, table, live in _left_behind_legs(scope, _shadow_scope(only), heads=heads)
         if kind not in moved
@@ -1434,6 +1438,10 @@ async def _left_behind(
     rows = await ch.query_all(
         legs, params={**p, "shadows": shadows, "retention": retention}, **joined
     )
+    for row in rows:
+        if row["kind"] == "conversations" and row["namespace"].endswith(SHADOW_SUFFIX):
+            row["kind"] = "conversations_with_items"
+            row["namespace"] = row["namespace"].removesuffix(SHADOW_SUFFIX)
     rows += await _skills(ch, scope, p)
     for kind, table in moved.items():
         counted = await _pg_counts(table, orgs, None if only is None else keys)
@@ -1599,15 +1607,15 @@ async def _export(
         users, actors, with_items = await _memories(w, ch, content, counts)
         await _documents(w, ch, content, counts)
         await _deletion_refusals(w, ch, content)
-        # No grant of a subject the source revoked lands, and an account it revoked lands with
-        # no password (`instance_import._grants`, `_land`).
-        keys = _revocation_keys(rows, grants, users, actors | writers)
-        _write(w, "revoked", await revocations(ch, keys))
         left = await _left_behind(ch, orgs, None if namespaces is None else content)
         if with_activity:
             from server.cli import instance_activity
 
-            await instance_activity.export_activity(w, ch, content, left)
+            await instance_activity.export_activity(w, ch, content, left, users, actors)
+        # No grant of a subject the source revoked lands, and an account it revoked lands with
+        # no password (`instance_import._grants`, `_land`).
+        keys = _revocation_keys(rows, grants, users, actors | writers)
+        _write(w, "revoked", await revocations(ch, keys))
         if with_items:
             left["rows"] = sorted(
                 [*left["rows"], *with_items], key=lambda r: (r["kind"], r["org"], r["namespace"])
