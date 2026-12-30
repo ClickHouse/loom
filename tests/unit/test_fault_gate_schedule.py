@@ -106,7 +106,7 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
 
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 97)],
+    [("postgres", 246), ("clickhouse", 221), ("lite", 58), ("content", 159)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -169,7 +169,7 @@ def test_the_content_timeline_runs_each_registered_case_between_preload_and_quie
     monkeypatch.setattr(cases, "CASES", cases.registry((case,)))
     content = schedule.timeline(7, "content")
     assert [p.name for p in content] == ["setup", "preload", "warm-up-killed", *after]
-    assert schedule.total_budget_min(content) == 79 + 6
+    assert schedule.total_budget_min(content) == 141 + 6
     assert "warm-up-killed" not in [p.name for p in schedule.timeline(7, "postgres")]
 
 
@@ -210,6 +210,8 @@ def test_clickhouse_only_runs_the_faults_its_mode_has_and_the_leakage_file_after
     assert "wait_caught_up" in {s.name for s in _phase("clickhouse", "F8").steps}
     f6 = [(s.name, dict(s.args)) for s in _phase("clickhouse", "F6").steps]
     assert f6[0] == ("delay_holder", {"store": "ch", "delay_s": 2.0 * schedule.LEASE_TTL_S})
+    # F5 killed the holder F6 stops: it ends once a running server holds the lease.
+    assert _phase("clickhouse", "F5").steps[-1].name == "wait_holder"
     assert ("check_stale_term_writes", {}) not in f6
     assert not [s for s in _phase("clickhouse", "F5").steps if s.after]
 
@@ -217,14 +219,19 @@ def test_clickhouse_only_runs_the_faults_its_mode_has_and_the_leakage_file_after
 def test_lite_kills_its_one_process_mid_write_and_restarts_it() -> None:
     names = [p.name for p in schedule.timeline(7, "lite")]
     assert names == ["setup", "preload", "F5", "quiesce", "oracle", "teardown"]
-    steps = [s.name for s in _phase("lite", "F5").steps]
-    assert steps.index("bulk_burst") < steps.index("kill_server")
+    phase = _phase("lite", "F5").steps
+    steps = [s.name for s in phase]
     assert steps.index("erase_during") < steps.index("kill_server")
+    # The kill ends the run's reads, so one is judged before anything can delay it.
+    assert steps[0] == "wait_judged"
     (kill,) = [s for s in _phase("lite", "F5").steps if s.name == "kill_server"]
     (restart,) = [s for s in _phase("lite", "F5").steps if s.name == "restart_killed"]
     assert kill.opens == restart.closes == "F5.lite"
-    # The kill waits for the erasures' saga rows, so it cuts a saga, not a request.
-    assert kill.after == "sagas_registered"
+    # A burst starts once the erasures have saga rows and ends at the kill, which then cuts
+    # a saga, not a request, and writes in flight.
+    before = phase[phase.index(kill) - 1]
+    assert (before.name, before.after) == ("bulk_burst", "sagas_registered")
+    assert before.at_s + before.args["spread_s"] == kill.at_s
 
 
 def test_each_profile_names_its_storage_and_no_other_modes_settings() -> None:
@@ -413,3 +420,43 @@ def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -
     # Org deletion, compaction and the leakage file are the local rung's.
     steps = {s.name for p in phases for s in p.steps}
     assert not {"leakage", "suspend_and_delete_d", "restart_bc_reclaim"} & steps
+
+
+@pytest.mark.parametrize("profile", [*schedule.PROFILES, "hosted"])
+def test_an_outage_that_ends_before_its_heal_says_where(profile: str) -> None:
+    """A write acknowledged in between is served by a deployment that works again."""
+    ends = {
+        "wait_resumed",
+        "stop_loom",
+        "pass_holder",
+        "ch_pass",
+        "start_replica",
+        "start_both_replicas",
+        "rebuild_standby",
+    }
+    open_fault, restored = "", ""
+    for phase, step in _steps(profile):
+        open_fault = step.opens or open_fault
+        if step.restores:
+            assert step.restores == open_fault != restored, f"{phase}: {step}"
+            restored = step.restores
+        elif step.name in ends and open_fault:
+            assert restored == open_fault, f"{phase}: {step.name} ends {open_fault}'s outage"
+        if step.closes:
+            open_fault = ""
+
+
+@pytest.mark.parametrize("profile", ["postgres", "clickhouse"])
+def test_each_kill_of_a_store_finds_writes_in_flight(profile: str) -> None:
+    """The writers send one a second, so without a burst just before it a kill cuts none."""
+    for phase in schedule.timeline(7, profile):
+        for before, step in itertools.pairwise(phase.steps):
+            if step.name in ("kill_primary", "kill_replica", "kill_both_replicas"):
+                assert before.name == "bulk_burst", step
+                assert before.at_s + before.args["spread_s"] == step.at_s, step
+    if profile == "postgres":
+        # The holder dies during a delivery pass, which a burst gives rows to deliver.
+        names = [s.name for s in _phase("postgres", "F5").steps]
+        assert names[names.index("kill_holder") - 1] == "bulk_burst"
+        # Server B alone reaches the replica F8a kills.
+        assert _phase("postgres", "F8").steps[0].args["server"] == "B"

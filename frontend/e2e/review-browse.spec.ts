@@ -960,7 +960,8 @@ for (const width of [1400, 375]) {
     const copy = button("Copy team review command");
     await expect(copy).toBeVisible();
     // The copy button can wrap below the command. It must stay in the same row container.
-    const command = page.locator("code").filter({ hasText: "loom curator run" });
+    const command = page.locator("code").filter({ hasText: "loom curator run", visible: true });
+    await expect(command).toHaveText(`loom curator run --org=dev --namespace=${NAMESPACE}`);
     const row = await command.locator("..").boundingBox();
     const box = await copy.boundingBox();
     expect(box!.y).toBeGreaterThanOrEqual(row!.y);

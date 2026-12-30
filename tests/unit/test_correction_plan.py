@@ -1817,16 +1817,17 @@ def test_a_report_resolves_only_over_a_procedure_row_a_procedure_write_goes_over
     async def get(_: Any) -> SimpleNamespace:
         return head
 
-    async def update(body: Any) -> None:
+    async def update(body: Any) -> dict[str, Any]:
         updates.append(
             (body.report_id, body.action, body.expected_version, body.resolution_revision)
         )
+        return {"resolution_revision": body.resolution_revision}
 
     async def emit(event_type: str, **_: Any) -> None:
         audited.append(event_type)
 
     monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
-    monkeypatch.setattr(reports_app, "handle_knowledge_reports_update", update)
+    monkeypatch.setattr(reports_app, "updated_report", update)
     monkeypatch.setattr(audit, "emit", emit)
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
     applied = rules.outcome("steps", rules.ITEM_APPLIED, version=7, memory_key="procedure_refund")
@@ -1840,6 +1841,40 @@ def test_a_report_resolves_only_over_a_procedure_row_a_procedure_write_goes_over
     assert line == {"report_id": "rep-1", "item": "", **(kept_open if reason else settled)}
     assert updates == ([] if reason else [("rep-1", "resolve", 2, "9")])
     assert audited == ([] if reason else ["knowledge.reports.update"])
+
+
+def test_a_failed_read_of_a_procedure_s_row_ends_the_report_phase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the report phase of an accept stores a line for a report on a
+    procedure whose row the store does not answer for: the read's error is a failure of
+    the store, not a refusal of a resolve, so it leaves the phase and the report record
+    is not called."""
+    from server.knowledge.app import corrections_apply
+    from server.knowledge.app import reports as reports_app
+
+    stored = _stored(_procedure("steps"))
+    stored["resolves"] = ["rep-1"]
+    updates: list[Any] = []
+
+    async def get(_: Any) -> SimpleNamespace:
+        raise ConnectionError("the store did not answer")
+
+    async def update(body: Any) -> dict[str, Any]:
+        updates.append(body)
+        return {"resolution_revision": body.resolution_revision}
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
+    monkeypatch.setattr(reports_app, "updated_report", update)
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    applied = rules.outcome("steps", rules.ITEM_APPLIED, version=7, memory_key="procedure_refund")
+    applied |= {"revision": 4, "digest": "0" * 16, "under_test": False}
+    report = {"report_id": "rep-1", "state": "open", "version": 2, "resolution_revision": ""}
+    report |= {"target_kind": "memory", "target_key": "procedure_refund"}
+    report |= {"agent": "cli", "user_id": "-", "session_id": "-"}
+    with pytest.raises(ConnectionError):
+        asyncio.run(corrections_apply._report_line(row, [stored], [applied], "rep-1", report))
+    assert updates == []
 
 
 def test_a_proposed_graph_this_build_refuses_is_no_row_s_graph() -> None:
