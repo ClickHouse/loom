@@ -292,6 +292,12 @@ export default function App() {
   const dockMounted = useDock((s) => s.mounted);
 
   const [signIn, setSignIn] = useState(0);
+  const latestSignIn = useRef(0);
+  // A pending anonymous whoami must not reload away a new in-memory session.
+  function onLogin() {
+    latestSignIn.current += 1;
+    setSignIn(latestSignIn.current);
+  }
   // Boot again after a password sign-in, including one this tab can hold only in memory.
   useEffect(() => {
     (async () => {
@@ -320,6 +326,7 @@ export default function App() {
           else if (token && !started) {
             // Asked about with its own header first; nothing is stored, nor any tab told, before.
             const answer = await whoamiWhenReady(token).catch(() => null);
+            if (signIn !== latestSignIn.current) return;
             // Refused, expired or unanswered: dropped without asking.
             if (!answer?.authenticated) {
               linkRefused = answer?.authenticated === false;
@@ -411,6 +418,7 @@ export default function App() {
         sent = storedToken();
         const w = linkAnswer ?? (await whoamiWhenReady());
         if (!storedToken() && hasToken()) await restoreSession();
+        if (signIn !== latestSignIn.current) return;
         // Another tab stored someone's token while whoami answered for this one: that
         // token decides, on a fresh boot.
         if (storedToken() && storedToken() !== sent) {
@@ -607,6 +615,7 @@ export default function App() {
           }
         }
       } catch (e) {
+        if (signIn !== latestSignIn.current) return;
         // Still unavailable after whoami's retries: the toast says so, and the token stays
         // for the next load. A sign-in link refused on the way says so and leaves no note,
         // so the next load does not start a sign-in by itself (the link may be the way in).
@@ -640,7 +649,7 @@ export default function App() {
     return (
       <>
         <Suspense fallback={null}>
-          <TokenGate onLogin={() => setSignIn((n) => n + 1)} reason={gateReason} ssoAsked={ssoAsked} />
+          <TokenGate onLogin={onLogin} reason={gateReason} ssoAsked={ssoAsked} />
         </Suspense>
         <ToastViewport />
         <Suspense fallback={null}>

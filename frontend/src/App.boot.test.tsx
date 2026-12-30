@@ -142,6 +142,34 @@ describe("boot order", () => {
     window.history.replaceState(null, "", "/");
   });
 
+  it("keeps a password session in memory when a late anonymous whoami answers", async () => {
+    localStorage.clear();
+    useStore.setState({ authed: false });
+    vi.stubGlobal("indexedDB", undefined);
+    const anonymous = deferred();
+    const token = jwt({ sub: "alice", org: ORG, namespaces: [NS], sid: "session" });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      if (path === "/v1/auth/login") return json({ token, refresh_token: "refresh" });
+      if (path === "/v1/whoami") {
+        if (!new Headers(init?.headers).has("Authorization")) return anonymous.promise;
+        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+      }
+      return json(GENERIC);
+    });
+    render(<App />);
+    const name = await screen.findByLabelText("Email or namespace", {}, { timeout: 8000 });
+    fireEvent.change(name, { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "a-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await until(() => useStore.getState().whoami?.subject === "alice");
+    anonymous.resolve(json({ authenticated: false }));
+    await settle();
+    expect(reloadPage).not.toHaveBeenCalled();
+    expect(useStore.getState().authed).toBe(true);
+    expect(storedToken()).toBe(token);
+  });
+
   it("starts list_mine beside whoami, preloads the URL's view, and reads the page before list_mine answers", async () => {
     const order: string[] = [];
     const whoamiGate = deferred();
