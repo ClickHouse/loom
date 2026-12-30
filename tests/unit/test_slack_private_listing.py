@@ -32,6 +32,7 @@ from server.knowledge.app import sources as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
 from server.observability import degradations, events
+from server.transport import arg_check
 from tests.unit.test_knowledge_source_slack import _stored, _update, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
@@ -43,6 +44,7 @@ from tests.unit.test_slack_private_options import (
     OTHER_SECRET,
     SECRET,
     _added,
+    _private_add,
     _waiting,
 )
 from tests.unit.test_slack_private_options import private as private
@@ -56,6 +58,8 @@ OLDEST_TS = "1765000000.000100"
 OVERLAP, CAPPED = "G0123THRE", "G0123FOUR"
 # Followed channels waiting for their notice: one an update confirms, one left waiting.
 CONFIRMED, WAITING = "G0123FIVE", "G0123SIXX"
+# A follow item as an add and an update store it.
+PLANS = {"type": "follow", "include": ["plans-*"], "exclude": ["plans-old-*"]}
 # Who reads a source's channels as its namespace's admin, before `seen` stands in for it.
 _CHANNEL_ADMIN = app._channel_admin
 
@@ -583,6 +587,63 @@ def test_only_an_admin_sees_the_names_of_the_channels_a_private_follow_skips_or_
     assert listed.include == inspected.include == ["secret-*"]
     for items in _items():
         assert items == [{"type": "channel", "id": SECRET}, {**follow, "exclude": []}]
+
+
+def test_the_audit_row_of_a_follow_item_change_names_the_item_by_its_type(
+    world: _World, seen: dict[str, Any]
+) -> None:
+    """The audit row of an update that sets or removes the follow item of a source of
+    private channels read by the whole namespace names that item by its type, built from
+    the handler's answer and from the transport's dump of it alike. The admin who sent the
+    update is answered the item with its patterns."""
+    _added(world, NAMESPACE)
+    body = _update(add_items=[PLANS])
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert out.added == [PLANS]
+    subject = app.source_update_audit_subject(body, out.model_dump())
+    assert (subject["added"], subject["removed"]) == ([{"type": "follow"}], [])
+    assert "plans-" not in json.dumps(subject)
+    assert app.source_update_audit_subject(body, arg_check.served(out)[1]) == subject
+    body = _update(remove_items=[{"type": "follow"}])
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert out.removed == [PLANS]
+    subject = app.source_update_audit_subject(body, out.model_dump())
+    assert (subject["added"], subject["removed"]) == ([], [{"type": "follow"}])
+    assert "plans-" not in json.dumps(subject)
+    assert app.source_update_audit_subject(body, arg_check.served(out)[1]) == subject
+
+
+@pytest.mark.parametrize("options", [NAMESPACE, MEMBERS], ids=["namespace", "members"])
+def test_the_audit_row_of_an_add_names_the_follow_item_of_a_source_of_private_channels_by_its_type(
+    world: _World, seen: dict[str, Any], options: dict[str, Any]
+) -> None:
+    """The audit row of the add of a source of private channels, of either access, names
+    its follow item by its type and holds as many items as the answer, which names the
+    item with its patterns to the admin who sent the add."""
+    body = _private_add(options, items=[{"type": "channel", "id": SECRET}, PLANS])
+    out = asyncio.run(app.handle_knowledge_source_add(body))
+    assert out.items[-1] == PLANS
+    subject = app.source_add_audit_subject(body, out.model_dump())
+    assert subject["items"][-1] == {"type": "follow"}
+    assert len(subject["items"]) == len(out.items)
+    assert "plans-" not in json.dumps(subject)
+    assert app.source_add_audit_subject(body, arg_check.served(out)[1]) == subject
+
+
+@pytest.mark.parametrize("options", [NAMESPACE, MEMBERS], ids=["namespace", "members"])
+def test_the_audit_row_of_a_dry_run_of_an_add_names_the_follow_item_by_its_type(
+    world: _World, seen: dict[str, Any], options: dict[str, Any]
+) -> None:
+    """A dry run of the add of a source of private channels, of either access, has an
+    audit row too, which names the follow item by its type."""
+    items = [{"type": "channel", "id": SECRET}, PLANS]
+    body = _private_add(options, items=items, dry_run=True)
+    out = asyncio.run(app.handle_knowledge_source_add(body))
+    assert out.items[-1] == PLANS
+    subject = app.source_add_audit_subject(body, out.model_dump())
+    assert subject["dry_run"] is True
+    assert subject["items"][-1] == {"type": "follow"}
+    assert "plans-" not in json.dumps(subject)
 
 
 def test_the_list_says_whether_private_channels_may_be_added(

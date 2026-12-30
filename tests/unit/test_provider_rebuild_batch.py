@@ -597,6 +597,7 @@ async def test_another_users_chunk_at_the_same_position_keeps_the_import_hold(
 async def test_a_pin_that_combined_file_users_keeps_the_import_hold(page_size, target, monkeypatch):
     from server.memory.api.models_evidence_transfer import EvidenceChunk, MemoryImportEvidenceInput
     from server.memory.app import evidence_transfer as transfer
+    from server.memory.domain.labels import LabelSet
 
     parts = [
         ("one", 0, "the staging account uses " + AWS_KEY_ID[:10]),
@@ -612,8 +613,10 @@ async def test_a_pin_that_combined_file_users_keeps_the_import_hold(page_size, t
     )
     held = await transfer._read_hold(items)
     assert held == [True, False, True]
+    unlabelled = LabelSet((), (), "bot", "agent")
     rows = [
-        transfer._chunk_row(request, item, "target", "model", datetime.now(UTC)) for item in items
+        transfer._chunk_row(request, item, "target", unlabelled, "model", datetime.now(UTC))
+        for item in items
     ]
     rows[1].update(embedding=DOCUMENT, embedding_dim=2)
     _stored_chunks(monkeypatch, rows)

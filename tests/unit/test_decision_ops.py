@@ -450,26 +450,34 @@ def test_a_per_item_decision_keeps_the_key_and_scope_it_was_given(env, monkeypat
         "C0456",
         "slack://T1/C2/1.000100#s",
     )
-    # A wire call keeps the namespace key, with no scope, until the mirror holds it.
+    # A wire call keeps the namespace key, with no scope.
     wide = asyncio.run(h.handle_decision_record(record_input()))
     assert calls["record"][1].fields["scope"].state == "absent"
-    moved = decision_key("Other", "Moved into the mirror?")
-    mirror_holds = {moved}
+    moved = item.key("Other", "Moved into the collection?")
+    collection_holds = {moved}
 
     async def recorded(org: str, k: str, scope: Any) -> tuple[str, Any]:
-        # As `recorded_key`: the disambiguated key while the mirror holds `k` or a
-        # decision stands under it.
+        # As `recorded_key` for a per-item decision: the disambiguated key while the
+        # collection holds `k`, as a widening leaves it, or a decision stands under it.
         free = decision_scope.disambiguated(k, scope)
         own = await h.active_record(org, scope.store, "decision", free, ch=ch)
-        return (free, own) if own is not None or k in mirror_holds else (k, None)
+        return (free, own) if own is not None or k in collection_holds else (k, None)
 
     monkeypatch.setattr(h, "recorded_key", recorded)
-    asked = record_input(category="Other", scenario="Moved into the mirror?")
-    out = asyncio.run(h.handle_decision_record(asked))
-    assert out.memory_key == decision_scope.disambiguated(moved, decision_scope.scope_of("n"))
+    asked = record_input(namespace=mirror, category="Other", scenario="Moved into the collection?")
+
+    def record(sent: Any) -> Any:
+        return asyncio.run(
+            h.handle_decision_record(
+                sent, key=moved, scope=item, origin_item="slack://T1/C2/1.000100#s"
+            )
+        )
+
+    out = record(asked)
+    assert out.memory_key == decision_scope.disambiguated(moved, item)
     assert wide.memory_key != out.memory_key and not out.superseded_prior
-    mirror_holds.clear()
-    again = asyncio.run(h.handle_decision_record(asked.model_copy(update={"outcome": "hotfix"})))
+    collection_holds.clear()
+    again = record(asked.model_copy(update={"outcome": "hotfix"}))
     assert again.memory_key == out.memory_key and again.superseded_prior
 
 
