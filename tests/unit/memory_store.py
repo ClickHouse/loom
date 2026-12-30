@@ -302,6 +302,22 @@ class MemoryStore:
                 return self._hydrate(r) if r["tombstoned_at"] is None else None
         return None
 
+    async def served_heads_by_ids(
+        self, org: str, namespace: str, memory_ids: Sequence[str], label: Any, **_: Any
+    ) -> dict[str, mr.MemoryRow]:
+        """`reads.served_heads_by_ids`: each id's live head under `namespace` or its derived
+        shadow that `label` admits, keyed by the id."""
+        names = {namespace, shadow_of(namespace)}
+        return {
+            str(r["memory_id"]): self._hydrate(r)
+            for r in self.final().values()
+            if str(r["memory_id"]) in memory_ids
+            and r["org"] == org
+            and r["namespace"] in names
+            and r["tombstoned_at"] is None
+            and label_scope.admits(r, label, table="loom.memory")
+        }
+
     async def namespaces_of_id(self, org: str, memory_id: str, **_: Any) -> list[str]:
         return sorted(
             {
@@ -435,6 +451,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     monkeypatch.setattr(mr, "live_heads_of_key", store.live_heads_of_key)
     monkeypatch.setattr(mr, "get_many_by_keys", store.get_many_by_keys)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
+    monkeypatch.setattr(mr, "served_heads_by_ids", store.served_heads_by_ids)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)
     monkeypatch.setattr(update_mod, "live_rows_for_key", store.live_rows_for_key)
 

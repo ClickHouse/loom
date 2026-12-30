@@ -60,7 +60,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     store = MemoryStore()
     wire_memory_store(monkeypatch, store)
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(store.get_by_id))
-    monkeypatch.setattr(dedup_store, "get_by_id", store.get_by_id)  # clear_duplicate_tag
+    # clear_duplicate_tag
+    monkeypatch.setattr(dedup_store, "heads_by_ids_for_write", heads_from(store.get_by_id))
     _seed(store, CANON, "writer-1", "Invoices are due in 30 days.")
     _seed(
         store,

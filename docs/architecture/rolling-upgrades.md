@@ -27968,6 +27968,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1096. **A `user_id` erasure deletes the cached responses of `memory.ask` and the
+      precedents that list a row it deletes under the row's own key, and those that list a
+      current-state observation of one of the user's keys** (no migration, no wire field,
+      no stored form; the statements of seven steps of `USER_STEPS`): both builds delete
+      from `loom.llm_response_cache` and `loom.memory_ask_precedents` with their own
+      statements over columns of the baseline schema (`window_keys`, `cited_keys`), by key
+      within the org. On N `shared.tombstone`, `memory_chunks.tombstone`,
+      `summaries.tombstone` and `records.tombstone` read the key a window lists each of
+      their rows under (`predicates.USER_HIT_KEYS`; a copy's own key) and delete the rows
+      of the two tables that list one, before their own rows and again after, and
+      `memory.retire` does so around the copies and chunks it deletes again;
+      `llm_response_cache.delete` and `ask_precedents.delete` bind, beside each key of the
+      user's memories and of the summaries built from them, `observation:<key>`
+      (`predicates.USER_LISTED_KEY_LIST`), and N's census counts the two tables by that
+      list. Rule 1080 says which keys a row lists on each build; a row either build stored
+      lists each hit under the hit's own key, which N's steps match. So those rows are
+      deleted by a step build N runs. One of the four row steps or an answer step that
+      either build recorded as completed is run again only when the saga's last census
+      counted a row of a table it owns in the user scope; a copy the census counted runs
+      `memory.retire` again, which owns `loom.shared` there. No operator step: a `user_id`
+      erasure requested once every replica runs N deletes by every key. A rollback
+      restores N-1's statements, and nothing is left behind.
+      `tests/unit/test_erasure_cache_key_axis.py`, `tests/unit/test_erasure_step_order.py`
+      and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

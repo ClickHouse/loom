@@ -165,7 +165,8 @@ def test_every_write_feeding_head_read_is_strong() -> None:
     def calls(fn: Any) -> list[str]:
         src = inspect.getsource(fn)
         return re.findall(
-            r"(?:get_(?:many_)?by_(?:keys?|id)(?:_for_write)?|key_pair|live_heads_of_key)"
+            r"(?:get_(?:many_)?by_(?:keys?|id)(?:_for_write)?|key_pair|live_heads_of_key"
+            r"|served_heads_by_ids)"
             r"\((?:[^()]|\([^()]*\))*\)",
             src,
             flags=re.S,
