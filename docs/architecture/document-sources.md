@@ -4038,9 +4038,9 @@ the public fallback. No reranking provider receives the provisional pools.
   - what a marked request read in a mirror is credited no recall, so the usage signals
     (`recall_count`, `last_recalled_at`, the usage totals) leave it out, while the other
     memory rows its searches served are credited as an unmarked search's are;
-  - a `memory.ask` whose knowledge read marks the request (its plan binds a mirrored
-    source, or could not be read) writes no `used_cited` credit and no `contradicted`
-    event, for its namespace's own rows too, and runs no deferred consistency judge;
+  - a `memory.ask` whose knowledge read marks the request (it runs a mirror leg, or its
+    plan could not be read) writes no `used_cited` credit and no `contradicted` event,
+    for its namespace's own rows too, and runs no deferred consistency judge;
   - a marked request's exposure rows name none of what it read in a mirror: they hold
     the other keys it served, and a request that served no other key files none. A
     `memory.list` page that folds per-item decisions in holds at most `limit` rows
@@ -4247,7 +4247,7 @@ potentially matching marked event in a rule's identity, operation and time scope
 that leaf unknown before success or argument filters run. This includes an unresolved
 argument reference and a negated condition. Breadth rules check marked participation
 because a marked read's exposure rows name none of what it read in a mirror, and a
-request that served no other key files none: a leaf keyed by `actor` under the same
+read that served no other key files none: a leaf keyed by `actor` under the same
 principal pin, and a leaf keyed by agent, user or session under the label the judged
 call's exposure rows carry and the label its ledger row is filed under. The compiler
 reads coarse participation and the ordinary aggregate in one statement. Protected

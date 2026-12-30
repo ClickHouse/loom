@@ -1,6 +1,6 @@
 """An answer's citations are the used signal.
 
-memory.ask credits the memories its synthesized answer cites with a `used`
+memory.ask credits the memories its synthesized answer cites with a `used_cited`
 usage event — only the keys the answer text marks, only on a synthesized,
 non-abstained answer, each in its own namespace — through the same
 key-to-id funnel the recall auto-touch uses.
@@ -228,7 +228,7 @@ async def test_an_ask_whose_knowledge_read_is_marked_writes_no_used_cited_or_con
     judged: list[str] = []
 
     async def judge() -> None:
-        judged.append("m1")
+        judged.append("ran")
 
     async def prepare(input: Any, question: str, **_: Any) -> Any:
         return source_context.PreparedKnowledge(None, plan)
@@ -248,4 +248,4 @@ async def test_an_ask_whose_knowledge_read_is_marked_writes_no_used_cited_or_con
     await ask_memory(agent="bot")
     await _drain()
     assert sorted(c["event_type"] for c in credit_spy) == written
-    assert judged == ([] if marked else ["m1"])
+    assert judged == ([] if marked else ["ran"])

@@ -487,7 +487,7 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
     call's validated input, whatever agent its handler hands the read it makes
     (`exposure_ledger.record_exposure`). It pins the marker to that label and the one
     the ledger row of the call is filed under (`ledger_identity`): a marked read's
-    exposure rows name none of what it read in a mirror, and a request that served no
+    exposure rows name none of what it read in a mirror, and a read that served no
     other key files none, so its ledger row may alone carry a label."""
     params: dict[str, Any] = {
         "p_org": ctx.org,

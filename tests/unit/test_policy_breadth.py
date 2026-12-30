@@ -523,7 +523,7 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
     """Fails when the marker of a breadth leaf keyed by agent, user or session is pinned
     to another set of labels than the one the exposure rows carry (`exposed_as`) and the
     one the call's ledger row is filed under (the context's own three): a marked read's
-    exposure rows name none of what it read in a mirror, and a request that served no
+    exposure rows name none of what it read in a mirror, and a read that served no
     other key files none, while the call's ledger row carries the label the call sent.
     Fails also when the exposure read is pinned to another label than the exposed one,
     when a context with no `exposed_as` reads the marked calls under more than its own
