@@ -225,6 +225,13 @@ class _Harness:
             self.get_by_key_calls.append((identity, key))
             return by_key.get(key)
 
+        async def _heads_of_key(identity: Any, key: str, **_: Any) -> list[MemoryRow]:
+            # The key's heads under the target and its shadow: the source alone, and none
+            # at the new key.
+            self.key_reads.append(key)
+            row = by_key.get(key)
+            return [row] if row is not None else []
+
         async def _set(inp: Any, **_: Any) -> MemorySetOutput:
             self.set_inputs.append(inp)
             return self.set_out
@@ -234,14 +241,10 @@ class _Harness:
             self.deleted_for = dest_id
             return object()
 
-        async def _no_heads(identity: Any, key: str, **_: Any) -> list[Any]:
-            self.new_key_reads.append(key)
-            return []
-
-        self.new_key_reads: list[str] = []
+        self.key_reads: list[str] = []
         self.by_key = by_key
         monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
-        monkeypatch.setattr(memory_repo, "live_heads_of_key", _no_heads)
+        monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads_of_key)
         monkeypatch.setattr(write_mod, "handle_memory_set", _set)
         monkeypatch.setattr(
             "server.memory.app.write.handle_memory_set", write_mod.handle_memory_set
@@ -700,7 +703,7 @@ def test_dry_run_writes_nothing_and_previews_the_destination(
     assert (out.memory_id, out.version, out.content_sha256) == ("", 0, "")
     assert out.memory_type == "episodic" and out.value_preview == "x" * 200
     assert h.set_inputs == [] and h.delete_inputs == [] and h.ch.inserts == []
-    assert h.new_key_reads == [_TO]
+    assert h.key_reads == [_TO]
 
     out = _move(_inp(dry_run=True))
     assert out.value_preview == json.dumps(_OLD_VALUE)[:200]

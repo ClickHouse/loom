@@ -157,16 +157,27 @@ redirected to a row only one person reads, every other reader would lose the fac
 both keys. A person entry alone changes neither: a bot reading for the person whose row
 it moves labels the row with their entry and leaves it under their user, which
 `memory.set` over the key stores in place of the row too. The old key's redirect names the
-new row, so where the new row's label is narrower than the row's, the redirect takes it
-and is stored where the new row is (`move._redirect_source`): the row's version under the
-target's other name is tombstoned in the same insert, as `memory.set` tombstones a key's
-version under the other name than the row it stores (`labels.SUPERSEDED_TRACE`, with no
-webhook). A reader of the row who does not read the new label then finds the old key
-missing, with `follow` or without, as after `memory.set` of the text over it, and is sent
-no id of the new row; its readers follow the redirect to it. Where the identity holds
-another version of the old key under that name, such as a person's kept version beside
-the shared row, that version stays as it is and the old key holds no redirect
-(`redirected: false`). A decision, requirement,
+row it points to as stored: the new row, or on a merge the row the write merged into. Where
+that row's label is narrower than the moved row's, the redirect takes its label columns
+and is stored where that row is (`move._redirect_source`), so it is never written under a
+label set no row was stored with. The moved row's version under the target is tombstoned
+in the same insert, as `memory.set` tombstones a key's version under the other name than
+the row it stores (`labels.SUPERSEDED_TRACE`, with no webhook), and the redirect is
+written over the identity's version of the old key in the shadow, a deleted one included.
+A reader of the moved row who does not read that label then finds the old key missing,
+with `follow` or without, as after `memory.set` of the text over it, and is sent no id;
+the row's readers follow the redirect. A row merged into with no label keeps the redirect
+under the moved row's label: every reader of the moved row reads it. Where the identity
+holds a kept version of the old key in the shadow, which `memory.set` never writes over,
+a move whose own label narrows the row is refused before its write, as `memory.set` of that
+label at the old key is: 422 `kept_beside_shared`, or `row_key_held` for a caller who does
+not read the kept version (`move._refuse_redirect_beside`). Where only the version of the
+new key the row is written over narrows it, the kept version stays, the moved row is
+deleted and the old key holds no redirect (`redirected: false`); a row locked
+`no_delete` is refused 423 `LOCKED` before the write when the new key holds such a
+version. The refusal and `redirected: false` each tell the caller that a version it may
+not read holds the old key, the one bit `row_key_held` tells after `memory.set`, which
+this design accepts. A decision, requirement,
 hypothesis or experiment of the namespace itself keeps its record only beside a row of
 that namespace, so a value whose label would store it in the shadow is refused as the
 decision and record ops refuse text drawn from restricted documents, 422
