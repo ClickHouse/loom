@@ -6513,7 +6513,10 @@ impl crate::blocking::Client {
         self.call("org.create", &request, options)
     }
     /// Call `org.get`.
-    pub fn org_get(&self, request: crate::OrgGetInput) -> Result<crate::Org, crate::Error> {
+    pub fn org_get(
+        &self,
+        request: crate::OrgGetInput,
+    ) -> Result<crate::OrgWithDeletion, crate::Error> {
         self.org_get_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
             .map_err(|failure| failure.error)
@@ -6523,7 +6526,7 @@ impl crate::blocking::Client {
         &self,
         request: crate::OrgGetInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgWithDeletion>, crate::CallFailure> {
         self.call("org.get", &request, options)
     }
     /// Call `org.list`.
@@ -6561,7 +6564,10 @@ impl crate::blocking::Client {
         self.call("org.update", &request, options)
     }
     /// Call `org.delete`.
-    pub fn org_delete(&self, request: crate::OrgDeleteInput) -> Result<crate::Org, crate::Error> {
+    pub fn org_delete(
+        &self,
+        request: crate::OrgDeleteInput,
+    ) -> Result<crate::OrgDeleted, crate::Error> {
         self.org_delete_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
             .map_err(|failure| failure.error)
@@ -6571,7 +6577,7 @@ impl crate::blocking::Client {
         &self,
         request: crate::OrgDeleteInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgDeleted>, crate::CallFailure> {
         self.call("org.delete", &request, options)
     }
     /// Call `org.admin.add`.

@@ -5984,12 +5984,13 @@ class KnowledgeSourceExcludeInput(BaseModel):
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
     name: str = Field(..., description="The source name.")
-    add: list[_Link] = Field(
+    # The audit row holds each address only as a keyed hash (`removal_audit.address_hmac`).
+    add: Annotated[list[_Link], LEDGER_HIDDEN] = Field(
         default_factory=list,
         max_length=MAX_ADDRESSES,
         description="Addresses (`source_uri`) of the source's copies to exclude; default none.",
     )
-    remove: list[_Link] = Field(
+    remove: Annotated[list[_Link], LEDGER_HIDDEN] = Field(
         default_factory=list,
         max_length=MAX_ADDRESSES,
         description="Addresses of excluded documents to let back in; default none.",
