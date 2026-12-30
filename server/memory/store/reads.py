@@ -714,6 +714,7 @@ async def live_heads(
     ch: _CHClient | None = None,
     own_actor: str = "",
     label: LabelScope | None = None,
+    seen: set[str] | None = None,
 ) -> list[IdHead]:
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
@@ -738,9 +739,10 @@ async def live_heads(
     takes every namespace's heads of the ids, a shadow's and those of a namespace the
     caller cannot reach too, and builds the label scope of each namespace found holding
     one, so its caller runs it apart from the request and passes the request's org-wide
-    scope, built before, as `label` (`id_namespace._apart_read`). A read of `namespaces` under a
-    scope that can leave a head out holds the request's store figures back
-    (`hold_figures_under`)."""
+    scope, built before, as `label` (`id_namespace._apart_read`), and `seen`, to which it
+    adds the target of each live head the org-wide statement read, judged or not, so the
+    caller can tell a head left out from no head. A read of `namespaces` under a scope that
+    can leave a head out holds the request's store figures back (`hold_figures_under`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
     wanted: set[str] = set()
@@ -759,6 +761,7 @@ async def live_heads(
         heads = await pg_memory.live_heads(org, sorted(wanted), label, own_actor=own_actor)
         if label.targets is not None:
             return heads
+        _note_seen(seen, heads)
         return await _org_wide(org, heads, label, strong=strong, ch=ch, own_actor=own_actor)
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
@@ -784,10 +787,17 @@ async def live_heads(
         for r in rows
     ]
     if label.targets is None:
+        _note_seen(seen, heads)
         return await _org_wide(org, heads, label, strong=strong, ch=ch, own_actor=own_actor)
     return [
         h for h in heads if label_scope.admits(h, label, own_actor=own_actor, table="loom.memory")
     ]
+
+
+def _note_seen(seen: set[str] | None, heads: Sequence[IdHead]) -> None:
+    """Add to `seen` the target of each live head of `heads` (`live_heads`)."""
+    if seen is not None:
+        seen.update(target_of(h.namespace) for h in heads if h.tombstoned_at is None)
 
 
 async def _org_wide(
@@ -840,6 +850,7 @@ async def namespaces_of_id(
     ch: _CHClient | None = None,
     own_actor: str = "",
     label: LabelScope | None = None,
+    seen: set[str] | None = None,
 ) -> list[str]:
     """The namespaces of `org` whose head of `memory_id` is live (a namespace restored
     from another's snapshot keeps its memory ids), a head in a derived shadow counted as
@@ -848,16 +859,22 @@ async def namespaces_of_id(
     consistency, as a point read's is: the id may have been handed out moments ago.
     `strong`: read with sequential consistency at once, for a write that acts on the
     answer. `own_actor`: a write's writer, whose own derived shadow heads count too.
-    `label`: the request's org-wide scope, as an org-wide `live_heads` takes it."""
+    `label` and `seen`: as an org-wide `live_heads` takes them."""
     if pg.enabled():
-        heads = await live_heads(org, [memory_id], strong=strong, own_actor=own_actor, label=label)
+        heads = await live_heads(
+            org, [memory_id], strong=strong, own_actor=own_actor, label=label, seen=seen
+        )
         return _live_namespaces(heads)
     live = _live_namespaces(
-        await live_heads(org, [memory_id], strong=strong, ch=ch, own_actor=own_actor, label=label)
+        await live_heads(
+            org, [memory_id], strong=strong, ch=ch, own_actor=own_actor, label=label, seen=seen
+        )
     )
     if not live and not strong and _reads_a_miss_again():
         live = _live_namespaces(
-            await live_heads(org, [memory_id], strong=True, ch=ch, own_actor=own_actor, label=label)
+            await live_heads(
+                org, [memory_id], strong=True, ch=ch, own_actor=own_actor, label=label, seen=seen
+            )
         )
     return live
 

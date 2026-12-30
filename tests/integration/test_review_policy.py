@@ -277,7 +277,7 @@ def test_a_service_accounts_new_shared_content_is_refused_and_nothing_is_stored(
         )
     )
     # A pin is a `memory.set`: over a fact it answers what the set answers.
-    pin = {"agent": AGENT, "memory_key": "facts/owned", "value": "pinned by a bot"}
+    pin = {"agent": AGENT, "memory_key": "facts/owned", "value": "pinned by a bot", "labels": []}
     _over_fact(space.post("memory.pin", pin, "bot"))
 
     space.landed()
@@ -299,14 +299,15 @@ def test_a_persons_write_and_a_private_scope_write_are_stored_as_before(space: _
     # A pin and a new expiry by the service account each write a version that serves the
     # same content.
     same = {"agent": AGENT, "memory_key": "facts/owned"}
-    pinned = space.post("memory.pin", {**same, "value": "revised by a person"}, "bot")
+    pin = {**same, "labels": []}
+    pinned = space.post("memory.pin", {**pin, "value": "revised by a person"}, "bot")
     assert pinned.status_code == 200, pinned.text
     wait_until(lambda: space.get("facts/owned")["pinned"] is True, description="the pin")
     touched = space.post("memory.touch", {**same, "ttl_seconds": 86400}, "bot")
     assert touched.status_code == 200, touched.text
     assert space.get("facts/owned")["value"] == "revised by a person"
     # A pin that brings another value is new content over a fact.
-    _over_fact(space.post("memory.pin", {**same, "value": "pinned by a bot"}, "bot"))
+    _over_fact(space.post("memory.pin", {**pin, "value": "pinned by a bot"}, "bot"))
 
 
 def test_a_rewrite_of_a_row_stored_with_date_inference_on_keeps_the_served_content(
@@ -1321,6 +1322,9 @@ def _entries(*pairs: tuple[str, str]) -> list[dict[str, Any]]:
 
 
 def _bulk(space: _Space, entries: list[dict[str, Any]], who: str, **more: Any) -> dict[str, Any]:
+    # The bot's examples are new text written outside Loom.
+    if who == "bot":
+        entries = [{"labels": [], **entry} for entry in entries]
     return space.call("memory.bulk_set", {"agent": AGENT, "entries": entries, **more}, who)
 
 
