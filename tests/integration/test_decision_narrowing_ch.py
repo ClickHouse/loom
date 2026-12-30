@@ -49,6 +49,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -852,18 +853,21 @@ async def test_a_new_decision_of_the_collection_keeps_its_key_beside_a_narrowed_
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.knowledge.app import mirrors
+    from server.memory.app import decision_gates
 
     w = await dm.narrowing_world(org)
     out = await dm.narrow(org)
     assert out.moved == [w.kept]
 
-    async def live_mirror(_org: str, namespace: str) -> str:
-        return dm.STORE if namespace == dm.COLLECTION else ""
+    async def every_mirror(_org: str, namespace: str) -> list[str]:
+        return [dm.STORE] if namespace == dm.COLLECTION else []
 
     # A decision of the whole collection with the narrowed one's category and scenario
     # derives the key the narrowed one had in the collection, which no mirror holds: it is
-    # stored under it, so the key a writer is answered says nothing of the mirror.
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    # stored under it, so the key a writer is answered says nothing of the mirror. The
+    # mirrors are asked for only once every replica reads a scoped key.
+    monkeypatch.setattr(mirrors, "every_mirror", every_mirror)
+    monkeypatch.setattr(decision_gates, "scope_ready", AsyncMock(return_value=True))
     again = await lineage.record_as_extractor(
         org, dm.COLLECTION, f"knowledge:{dm.COLLECTION}/{WIDE}#retries", "retries", "Retry."
     )

@@ -22,7 +22,7 @@ CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (373)
+-- Tables (374)
 -- ======================================================================
 
 -- loom.acl_versions

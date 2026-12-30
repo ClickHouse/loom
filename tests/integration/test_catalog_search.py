@@ -199,10 +199,11 @@ async def test_no_document_is_written_at_a_card_address(served: Any, mint_test_t
     entry = {"source_uri": uri, "content": "Refunds take five days."}
     for op, body in (
         ("knowledge.add", entry),
-        # A bot's upsert that declares no derivation is refused `derivation_required` before
-        # the address is checked; text from outside Loom declares `labels: []`.
+        # A bot's upsert or batch entry that declares no derivation is refused
+        # `derivation_required` before the address is checked, the entry in its outcome;
+        # text from outside Loom declares `labels: []`.
         ("knowledge.upsert", {**entry, "labels": []}),
-        ("knowledge.bulk_add", {"entries": [entry]}),
+        ("knowledge.bulk_add", {"entries": [{**entry, "labels": []}]}),
     ):
         r = await post(served, writer, op, {"org": org, "namespace": ns, **body})
         assert r.status_code == 422, (op, r.text[:300])

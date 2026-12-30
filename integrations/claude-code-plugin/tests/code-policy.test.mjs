@@ -23,6 +23,7 @@ import {
   judge,
   readCheckoutTally,
 } from "../lib/code-policy.mjs";
+import { realPath } from "../lib/loom-client.mjs";
 import { mcpTool } from "../lib/adapters/claude-code.mjs";
 import { judgeTracker } from "../lib/tracker-shunt.mjs";
 import { parseBashBulkSegments, ghIssueSearchInCommand } from "../lib/shell-command.mjs";
@@ -60,7 +61,7 @@ const SYMBOL = {
 const TRACKER = { "/v1/tracker.duplicate_check": { verdict: "none", epistemic: "calibrated", items: [] } };
 
 function checkout() {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-")));
+  const dir = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-")));
   const files = {
     "src/a.cpp": BIG,
     "src/small.cpp": "int x;\n",
