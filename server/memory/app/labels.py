@@ -2836,7 +2836,7 @@ async def record_carried(org: str, target: str, label: LabelSet, *, actor: str) 
     nowhere, since no per-item read of the write settled it
     (`loom.write.derived_from_mirror`)."""
     if label.attributed:
-        await _insert_items(org, label.item_set_id, label.items)
+        await record_items(org, label, counted=False)
     await _record_entries(org, target, label, actor=actor, with_set=True)
 
 
@@ -2990,7 +2990,7 @@ async def record_opaque_item_set(org: str, items: Collection[label_scope.ItemRef
     return set_id
 
 
-async def record_items(org: str, label: LabelSet) -> None:
+async def record_items(org: str, label: LabelSet, *, counted: bool = True) -> None:
     """Store the item set of `label`, which this write's per-item reads settled
     (`LabelSet.attributed`), under the id it names, before its label set and any row that
     carries it, and count the write's outcome by writer kind: when the write that stores
@@ -2998,9 +2998,11 @@ async def record_items(org: str, label: LabelSet) -> None:
     a write counts each attempt at its row: one whose commit sends it back to its checks
     (a moved verdict, a moved admission) counts again, and one its commit refuses has
     counted. Raises `DerivationPendingError` when the insert fails: nothing of the write is
-    stored, and the caller retries; ValidationError as `record_item_set` does."""
+    stored, and the caller retries; ValidationError as `record_item_set` does. Not
+    `counted`, as `_settled_label` takes it, for a label no per-item read of its write
+    settled (`record_carried`): the set is stored and nothing is counted."""
     await _insert_items(org, label.item_set_id, label.items)
-    if label.resolved is not None:
+    if counted and label.resolved is not None:
         metrics.count_write_derived_from_mirror(label.resolved.outcome, label.writer_kind)
 
 

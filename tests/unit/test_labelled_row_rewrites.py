@@ -30,7 +30,7 @@ from server.auth import context as auth_context
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.core import diagnostics, label_scope, naming, pg, request_work
-from server.core.errors import PerItemLabelOverLimitError, ValidationError
+from server.core.errors import LabelTooWideError, PerItemLabelOverLimitError, ValidationError
 from server.core.label_scope import ItemRef
 from server.core.per_item_scope import Rows
 from server.identity.app import readers
@@ -43,8 +43,9 @@ from server.memory.app import move as mv
 from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
 from server.memory.app.upstream import KeysRead
+from server.memory.domain.delete_marks import moved_from
 from server.memory.domain.labels import LabelSet
-from server.memory.domain.upstream import Version
+from server.memory.domain.upstream import Edge, Version
 from server.memory.store import operator_edges, pg_memory, upstream_reads
 from server.observability import metrics
 from server.operations.base import Role
@@ -62,6 +63,9 @@ HIDDEN = LabelSet(("r2#0",), (), "bot", "agent")
 REMOVED = LabelSet((), DECLASSIFIED, "bot", "agent")
 RUN = "run-7"
 RUN_ONLY = LabelSet((), (), "bot", "agent", derived_from_run=RUN)
+# A label of three namespaces, and one of a fourth.
+WIDE = LabelSet(("r1#0", "r2#0", "r3#0"), (), "bot", "agent")
+FOURTH = LabelSet(("r4#0",), (), "bot", "agent")
 # x's kept label, and the label of a bot's row withheld for its writer identity.
 KEPT = LabelSet(("r1#0", label_scope.kept_entry(X)), (), "person", "person")
 WITHHELD = LabelSet(("r1#0", label_scope.kept_entry("bot:sa:helper")), (), "bot", "agent")
@@ -85,6 +89,9 @@ SETS = {
     s.label_set_id: s
     for s in (
         LABELLED,
+        WIDE,
+        FOURTH,
+        KEPT,
         ITEMS,
         ITEMS_B,
         *(
@@ -518,44 +525,34 @@ async def test_a_kept_rows_move_past_the_kept_limit_is_refused_uncounted(
     assert recorded.counted == []
 
 
-@pytest.mark.parametrize("hidden_at_old", [False, True], ids=["alone", "hidden-row"])
-@pytest.mark.parametrize("label", [LABELLED, None], ids=["labelled", "unlabelled"])
-async def test_a_labelled_rows_move_carries_the_edges_its_target_holds(
-    store: MemoryStore,
-    monkeypatch: pytest.MonkeyPatch,
-    label: LabelSet | None,
-    hidden_at_old: bool,
-) -> None:
-    """Fails when the move of a labelled row reads the old key's edges under the shadow,
-    which holds none, so the new key rests on nothing; counts among the rows sharing the
-    edges one at the new key under a label set the caller does not read; or removes the
-    old key's edges while a row there the caller cannot read rests on them, a labelled or
-    an unlabelled row's move alike, or answers that they were kept for it."""
-    await _set("Deploys freeze on Friday.", key=OLD, label=label)
-    await _set("Freezes start at noon.", key=NEW, label=LABELLED, agent="b")
-    await _set("Freezes skip hotfixes.", key=NEW, label=HIDDEN, agent="c")
-    if hidden_at_old:
-        await _set("Freezes skip weekends.", key=OLD, label=HIDDEN, agent="d")
+# A `depends_on` edge out of the old key, as memory.link stores it.
+EDGE_OUT = {
+    "from_key": OLD,
+    "to_key": UP,
+    "relation": "depends_on",
+    "label": "",
+    "explanation": "",
+    "evidence": [],
+    "confidence": 1.0,
+    "weight": 1.0,
+    "author": "human:eli",
+    "run_id": "-",
+    "created_at": datetime(2031, 5, 1),
+    "tombstoned_at": None,
+    "declared_at": datetime(2031, 5, 1),
+}
+
+
+def _edge_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> list[dict[str, Any]]:
+    """The edge reads of a move with `EDGE_OUT` stored under the target: the old key's
+    edges, the rows of both keys as the request's label scope admits them, and the old
+    key's rows under the plain filter of both names, read as private work; the edge rows
+    the move writes, in order."""
     links: list[dict[str, Any]] = []
-    edge = {
-        "from_key": OLD,
-        "to_key": UP,
-        "relation": "depends_on",
-        "label": "",
-        "explanation": "",
-        "evidence": [],
-        "confidence": 1.0,
-        "weight": 1.0,
-        "author": "human:eli",
-        "run_id": "-",
-        "created_at": datetime(2031, 5, 1),
-        "tombstoned_at": None,
-        "declared_at": datetime(2031, 5, 1),
-    }
 
     async def edge_rows(org: str, namespace: str, key: str, **_: Any) -> list[dict[str, Any]]:
         # memory.link stores an edge under the namespace its request names, a target.
-        return [dict(edge)] if (namespace, key) == (NS, OLD) else []
+        return [dict(EDGE_OUT)] if (namespace, key) == (NS, OLD) else []
 
     async def read_keys(org: str, namespace: str, keys: list[str], **_: Any) -> KeysRead:
         # The statement keeps the rows the request's label scope of `namespace` admits.
@@ -577,6 +574,28 @@ async def test_a_labelled_rows_move_carries_the_edges_its_target_holds(
     monkeypatch.setattr(upstream, "read_keys", read_keys)
     monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
     monkeypatch.setattr(ops, "link_edge", link)
+    return links
+
+
+@pytest.mark.parametrize("hidden_at_old", [False, True], ids=["alone", "hidden-row"])
+@pytest.mark.parametrize("label", [LABELLED, None], ids=["labelled", "unlabelled"])
+async def test_a_labelled_rows_move_carries_the_edges_its_target_holds(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    label: LabelSet | None,
+    hidden_at_old: bool,
+) -> None:
+    """Fails when the move of a labelled row reads the old key's edges under the shadow,
+    which holds none, so the new key rests on nothing; counts among the rows sharing the
+    edges one at the new key under a label set the caller does not read; or removes the
+    old key's edges while a row there the caller cannot read rests on them, a labelled or
+    an unlabelled row's move alike, or answers that they were kept for it."""
+    await _set("Deploys freeze on Friday.", key=OLD, label=label)
+    await _set("Freezes start at noon.", key=NEW, label=LABELLED, agent="b")
+    await _set("Freezes skip hotfixes.", key=NEW, label=HIDDEN, agent="c")
+    if hidden_at_old:
+        await _set("Freezes skip weekends.", key=OLD, label=HIDDEN, agent="d")
+    links = _edge_reads(monkeypatch, store)
     out = await mv.handle_memory_move(_move())
     assert out.edges_carried == [CarriedEdge(from_key=NEW, to_key=UP, relation="depends_on")]
     assert (out.rows_sharing_edges, out.old_edges_kept) == (1, False)
@@ -590,6 +609,115 @@ async def test_a_labelled_rows_move_carries_the_edges_its_target_holds(
     ]
     assert (namespace, from_key) == (NS, OLD)
     assert removed is not None
+
+
+@pytest.mark.parametrize("reads_kept", [True, False], ids=["kept-read", "kept-hidden"])
+async def test_a_move_of_one_of_its_writers_two_rows_keeps_the_edges_the_other_rests_on(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, reads_kept: bool
+) -> None:
+    """Fails when the move of one of a writer identity's two live rows at the old key, x's
+    kept version and the shared one beside it, removes the old key's edges while the other
+    still rests on them: the two hold one identity and one memory id, so the history's
+    identities do not tell them apart. x, who reads both, moves the kept version and is
+    answered that the edges were kept; a caller who does not read the kept version moves
+    the shared one and is answered as for no other row."""
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    shared = await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id=X)
+    kept = await _set("Deploys freeze on Friday at noon.", key=OLD, label=KEPT, user_id=X)
+    rows = {ns: str(r["memory_id"]) for ns, r in _live(store, OLD).items()}
+    assert rows == {NS: shared, SHADOW: kept}
+    if not reads_kept:
+        sets = {SHADOW: tuple(i for i in SETS if i != KEPT.label_set_id)}
+
+        async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+            request_work.note_admitted(sets, {})
+            return label_scope.LabelScope(targets=targets, shadows=sets)
+
+        monkeypatch.setattr(label_scope, "_loader", loader)
+        monkeypatch.setattr(labels, "_reader", lambda: ("", Rows.ADMITTED))
+    moved, left = (SHADOW, NS) if reads_kept else (NS, SHADOW)
+    links = _edge_reads(monkeypatch, store)
+    out = await mv.handle_memory_move(_move(user_id=X))
+    assert out.old_edges_kept is reads_kept
+    ((namespace, from_key, removed),) = [
+        (r["namespace"], r["from_key"], r["tombstoned_at"]) for r in links
+    ]
+    assert (namespace, from_key, removed) == (NS, NEW, None)
+    statuses = {ns: r["status"] for ns, r in _live(store, OLD).items()}
+    assert statuses == {moved: "duplicate", left: "active"}
+
+
+@pytest.mark.parametrize("held_by", ["edge-into", "marked-version"])
+async def test_a_labelled_rows_move_keeps_the_chain_its_target_holds(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held_by: str
+) -> None:
+    """Fails when the move of a labelled row with no edge out of its key reads what rests
+    on the old key under the shadow alone: an edge into the old key is stored under the
+    target, and an earlier move's marker may sit on a version of the row under either name.
+    The destination would carry no lineage marker, and the chain through the old key would
+    break."""
+    source_id = await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    into = Edge(
+        from_key="deploy/child",
+        to_key=OLD,
+        relation="depends_on",
+        written_at=datetime(2031, 5, 1, tzinfo=UTC),
+        author="human:eli",
+    )
+
+    async def none_out(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def edges_into(org: str, namespace: str, keys: Any, **_: Any) -> list[Edge]:
+        # memory.link stores an edge under the namespace its request names, a target.
+        return [into] if held_by == "edge-into" and (namespace, list(keys)) == (NS, [OLD]) else []
+
+    async def ladder_versions(
+        org: str, namespace: str, keys: list[str], *, label: Any, **_: Any
+    ) -> tuple[dict[str, list[Version]], set[Any]]:
+        # The row's history under both names, an earlier move's marker on one version.
+        if (namespace, label) != (NS, label_scope.every_row(NS, SHADOW)):
+            return {k: [] for k in keys}, set()
+        mark = ("m-0", "deploy/older") if held_by == "marked-version" else None
+        versions = _versions(store, keys, lambda r: r["namespace"] in label.targets)
+        return {
+            k: [dataclasses.replace(v, moved_from=mark) for v in vs] for k, vs in versions.items()
+        }, set()
+
+    monkeypatch.setattr(operator_edges, "watched_edge_rows", none_out)
+    monkeypatch.setattr(operator_edges, "edges_into", edges_into)
+    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    out = await mv.handle_memory_move(_move())
+    dest = _live(store, NEW)[SHADOW]
+    assert str(dest["memory_id"]) == out.memory_id
+    assert moved_from(dest["source_trace"]) == (source_id, OLD)
+
+
+@pytest.mark.parametrize("held", [None, FOURTH], ids=["empty-key", "wider-union"])
+async def test_a_rename_keeps_its_rows_width_under_a_lower_limit(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held: LabelSet | None
+) -> None:
+    """Fails when a row stored while `write_label_max_namespaces` allowed its three
+    namespaces, moved to an empty key once the limit is two, is refused `label_too_wide`:
+    a rename adds no namespace. A move onto a version whose label adds a fourth still
+    widens the row past the limit and past both labels, and is refused with nothing
+    stored."""
+    if held is not None:
+        await _set("Freezes start at noon.", key=NEW, label=held)
+    await _set("Deploys freeze on Friday.", key=OLD, label=WIDE)
+    (source,) = _live(store, OLD).values()
+    monkeypatch.setattr(settings, "write_label_max_namespaces", 2)
+    if held is not None:
+        before = list(store.versions)
+        with pytest.raises(LabelTooWideError):
+            await mv.handle_memory_move(_move())
+        assert store.versions == before
+        return
+    await mv.handle_memory_move(_move())
+    dest = _live(store, NEW)
+    assert list(dest) == [SHADOW]
+    assert {c: dest[SHADOW][c] for c in LABEL_COLUMNS} == {c: source[c] for c in LABEL_COLUMNS}
+    assert _changed(source, dest[SHADOW]) == MOVE_CHANGES
 
 
 def _head(store: MemoryStore, memory_id: str) -> dict[str, Any]:

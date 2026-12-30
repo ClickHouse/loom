@@ -131,12 +131,19 @@ Over a version of the new key whose label carries items, the moved row keeps the
 of the row it renames, never the one the mover's own reads would settle: kept for that
 row's person when it was kept, labelled otherwise. A move whose row would then hold
 another kept entry, or none in place of one, is refused 422 and stores nothing
-(`labels.CARRIED_OUTCOME_TEXT`). The move removes an edge from the old key only when no
-other writer's live row there rests on it, a row its caller cannot read included, which it
-reads under both names with no label condition as private work (`move._old_key_held`); its
-answer (`old_edges_kept`, `rows_sharing_edges`) counts only the rows the caller reads, so
-it names nothing of a hidden one: it answers `old_edges_kept: false` when only such a row
-keeps the edges.
+(`labels.CARRIED_OUTCOME_TEXT`). A rename adds no namespace, so its label is held to its
+row's width, not to a lower `write_label_max_namespaces` set since the row was stored. The
+move removes an edge from the old key only when no other live row there rests on it:
+another writer's, the writer's own other version (its head under the target's other name,
+a kept version beside its shared one, `move._own_other_version`), or a row its caller
+cannot read, which it reads under both names with no label condition as private work
+(`move._old_key_held`). Its answer (`old_edges_kept`, `rows_sharing_edges`) counts only
+the rows the caller reads, so it names no hidden row: it answers `old_edges_kept: false`
+when only such a row keeps the edges. The edges kept stay readable at the old key beside
+its redirect (`memory.backlinks` lists its links out), so a caller that reads
+`old_edges_kept: false` beside a live link out of the old key learns that some row it
+cannot read rests there, though not which. That residual is accepted: removing the link
+would take from that row what it rests on, which its writer did not ask.
 
 Under the Postgres authority every read of a record head judges it by its writer's memory
 row at the key (`pg_records._served`), and a record write's new record and field rows take

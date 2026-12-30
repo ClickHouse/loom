@@ -89,6 +89,7 @@ from server.memory.domain.record_kinds import (
     state_writer,
 )
 from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.upstream import WATCHED, counted
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import operator_edges, protection_gate, upstream_reads
@@ -251,12 +252,13 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     """The edges' part of the move, read before the destination is written: the counted
     edges out of the old key and an experiment's live evidence edges, with them the edges
     the new key stores and the rows of both keys. With no other live row left at the old
-    key, one the caller cannot read included (`_old_key_held`), the edges it carries are
-    removed from it. With no counted edge out of it, the destination is marked only to
-    keep a chain the rule follows (`_keeps_chain`). The answer lists the counted edges
-    alone. The edges and the rows are read under the source's target, which holds a key's
-    edges whichever name its rows are stored under: the rows the answer counts by the
-    request's label scope, which admits the shadow rows the caller reads."""
+    key, the writer's own other version (`_own_other_version`) and one the caller cannot
+    read included (`_old_key_held`), the edges it carries are removed from it. With no
+    counted edge out of it, the destination is marked only to keep a chain the rule
+    follows (`_keeps_chain`). The answer lists the counted edges alone. The edges and the
+    rows are read under the source's target, which holds a key's edges whichever name its
+    rows are stored under: the rows the answer counts by the request's label scope, which
+    admits the shadow rows the caller reads."""
     org, from_key = source.org, source.memory_key
     namespace = naming.target_of(source.namespace)
     relations = WATCHED | EVIDENCE_RELATIONS if source.memory_type == "experiment" else WATCHED
@@ -280,10 +282,13 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     copies, carried, refreshed = _copies([*out, *evidence], stored, to_key)
     now = datetime.now(UTC)
     writer = (source.agent, source.user_id, source.session_id)
-    # An edge belongs to the key pair, so every writer's row at the old key keeps it, one
-    # the caller cannot read too; the answer names only the rows the caller may read.
-    kept = any(i[:3] != writer for i in upstream.live_identities(read, from_key, now))
-    held = kept or await _old_key_held(source, namespace, now, ch)
+    # An edge belongs to the key pair, so every other row at the old key keeps it, the
+    # writer's own other version and one the caller cannot read too; the answer names only
+    # the rows the caller may read.
+    others = any(i[:3] != writer for i in upstream.live_identities(read, from_key, now))
+    own = None if others else await _own_other_version(source, ch)
+    kept = others or (own is not None and await label_scope.admits_row(org, namespace, own))
+    held = kept or own is not None or await _old_key_held(source, namespace, now, ch)
     scope = request_scope()
     sharing = sum(
         1
@@ -311,8 +316,10 @@ async def _old_key_held(source: MemoryRow, namespace: str, now: datetime, ch: An
     """Whether another writer's live row at the old key, under either name of `namespace`
     (the source's target), rests on its edges whatever its labels: a row the caller cannot
     read keeps them too, so the move removes no edge a row it does not address rests on.
-    Read with no label condition, as private work: nothing of it reaches the request's
-    answer, ledger or logs."""
+    Read with no label condition, as private work: no row of it reaches the request's
+    answer, ledger or logs. The edges it keeps stay readable at the old key
+    (`memory.backlinks`), so beside `old_edges_kept: false` they tell the caller that a
+    row it cannot read rests there, the residual docs/architecture/labels.md names."""
     org, key = source.org, source.memory_key
     every = label_scope.every_row(*naming.key_names(namespace))
     with private_work():
@@ -327,6 +334,35 @@ async def _old_key_held(source: MemoryRow, namespace: str, now: datetime, ch: An
     read = upstream.KeysRead(versions, cut, heads)
     writer = (source.agent, source.user_id, source.session_id)
     return any(i[:3] != writer for i in upstream.live_identities(read, key, now))
+
+
+async def _own_other_version(source: MemoryRow, ch: Any) -> MemoryRow | None:
+    """The writer's own other version at the old key, not deleted: its head under the other
+    name of the source's target (a kept version beside its shared one), which rests on the
+    old key's edges too. It holds the source's identity and can hold its memory id, so
+    neither the identities nor the memory ids of the history tell it apart. Read whatever
+    the request's label scope admits, as private work; None for none."""
+    identity = memory_repo.Identity(
+        org=source.org,
+        namespace=source.namespace,
+        agent=source.agent,
+        user_id=source.user_id,
+        session_id=source.session_id,
+    )
+    with private_work():
+        heads = await memory_repo.live_heads_of_key(
+            identity, source.memory_key, scope=WHOLE_NAMESPACE, strong=True, ch=ch
+        )
+    return next(
+        (
+            h
+            for h in heads
+            if h.namespace != source.namespace
+            and h.tombstoned_at is None
+            and str(h.status or "") in SERVED_STATUSES
+        ),
+        None,
+    )
 
 
 async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
