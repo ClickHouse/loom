@@ -391,6 +391,7 @@ def source_lines(chunks: list[Row]) -> Excerpts:
     return found
 
 
+_SOURCE_LINE_LIMIT = 150
 _CALL = re.compile(r"([\w$]+)\s*(?:<[^()<>]*>)?\(")
 _SKIP = re.compile(r"^(?://|/\*|\*|import |type |interface )")
 _TEST = re.compile(r"^(?:it|test|describe)\s*\(")
@@ -403,7 +404,7 @@ def test_calls(tests: list[Row], excerpts: Excerpts) -> Counter[str]:
             {
                 name
                 for line in list(excerpts.get(test["path"], {}).values())[:120]
-                if not _SKIP.match(line.strip())
+                if len(line) <= _SOURCE_LINE_LIMIT and not _SKIP.match(line.strip())
                 for name in _CALL.findall(line)
                 if name
                 not in {
@@ -472,7 +473,7 @@ def _modules(
         names = {
             name
             for line in excerpts.get(path, {}).values()
-            if not _SKIP.match(line.strip())
+            if len(line) <= _SOURCE_LINE_LIMIT and not _SKIP.match(line.strip())
             for name in _CALL.findall(line)
         }
         score[path] += min(8, sum(usage[name] for name in names))
@@ -517,7 +518,7 @@ def _local_bindings(source: dict[int, str], members: list[Row]) -> list[str]:
     bindings = []
     for n, raw in source.items():
         line = raw.strip()
-        if len(line) > 150 or not ("=>" in line or line.endswith("(")):
+        if len(line) > _SOURCE_LINE_LIMIT or not ("=>" in line or line.endswith("(")):
             continue
         if (match := _LOCAL.match(line)) and any(
             row["start_line"] < n < row["end_line"] for row in members
@@ -543,14 +544,17 @@ def _snippets(
     ]
     # Nested callbacks may have no individual symbol in the index.
     local_calls = Counter(
-        name for raw in source.values() if len(raw) <= 150 for name in _CALL.findall(raw)
+        name
+        for raw in source.values()
+        if len(raw) <= _SOURCE_LINE_LIMIT
+        for name in _CALL.findall(raw)
     )
     for n, raw in source.items():
         line = raw.strip()
         if (
             not line
             or line == "export {"
-            or len(line) > 150
+            or len(line) > _SOURCE_LINE_LIMIT
             or not line.isprintable()
             or _SKIP.match(line)
         ):
@@ -607,7 +611,7 @@ def _select_snippets(
             following = source.get(n + 1, "").strip()
             if (
                 following
-                and len(following) <= 150
+                and len(following) <= _SOURCE_LINE_LIMIT
                 and following.isprintable()
                 and not _SKIP.match(following)
             ):
@@ -622,7 +626,12 @@ def _example(source: dict[int, str], usage: Counter[str]) -> list[str]:
     statements: list[str] = []
     for n, raw in sorted(source.items()):
         line = raw.strip()
-        if not line.isprintable() or not line or len(line) > 150 or _SKIP.match(line):
+        if (
+            not line.isprintable()
+            or not line
+            or len(line) > _SOURCE_LINE_LIMIT
+            or _SKIP.match(line)
+        ):
             continue
         if _TEST.match(line) and not line.startswith("describe"):
             if len(statements) >= 3:

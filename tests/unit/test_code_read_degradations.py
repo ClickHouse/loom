@@ -409,6 +409,9 @@ def test_a_search_without_its_embedder_says_so_and_is_not_memoized(
 
 
 class _NoEntries:
+    async def all_state(self, *_: Any) -> dict[str, Any]:
+        return {}
+
     async def live_paths_named(self, *_: Any, **__: Any) -> list[str]:
         return []
 

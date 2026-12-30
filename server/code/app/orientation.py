@@ -13,6 +13,11 @@ from server.observability import degradations
 from server.settings import settings
 
 
+def _parser_rows(rows: list[tour.Row]) -> list[tour.Row]:
+    """The compiler indexes a branch tip independently of the parser's published head."""
+    return [row for row in rows if row["tier"] == "treesitter"]
+
+
 async def _roots(repo: CodeRepo, org: str, ns: str, declared: tuple[str, ...]) -> list[str]:
     files, _ = await repo.list_files(org, ns, glob_re=tour.ENTRY_FILES, limit=60)
     readers = []
@@ -27,7 +32,7 @@ async def _roots(repo: CodeRepo, org: str, ns: str, declared: tuple[str, ...]) -
             limit=2400,
             min_confidence=1.0,
         )
-    return tour.roots(declared, files, readers, repository=repository_name(org, ns))
+    return tour.roots(declared, files, _parser_rows(readers), repository=repository_name(org, ns))
 
 
 async def _walk(
@@ -47,6 +52,7 @@ async def _walk(
             limit=500,
             min_confidence=0.8,
         )
+        rows = _parser_rows(rows)
         imports.extend(rows)
         wanted = [r["to_qualified_name"] for r in rows if tour.source(r["to_qualified_name"])]
         files = await repo.file_rows_for_paths(org, ns, wanted)
@@ -71,7 +77,13 @@ async def _examples(
         limit=1500,
         min_confidence=1.0,
     )
-    present = await repo.live_paths_present(org, ns, list(dict.fromkeys(r["path"] for r in tests)))
+    tests = _parser_rows(tests)
+    candidates_by_path = list(dict.fromkeys(r["path"] for r in tests))
+    present: set[str] = set()
+    for offset in range(0, len(candidates_by_path), 500):
+        present.update(
+            await repo.live_paths_present(org, ns, candidates_by_path[offset : offset + 500])
+        )
     candidates, _ = await repo.list_files(org, ns, glob_re=tour.TEST_FILES, limit=1000)
     return tour.examples([r for r in tests if r["path"] in present], candidates, paths, outlines)
 
@@ -131,13 +143,14 @@ async def _call_sites(
             per_match=16,
             limit=2048 - len(sites),
         )
+        batch = _parser_rows(batch)
         sites.extend(batch)
         missing = list(
             dict.fromkeys(s["to_symbol_id"] for s in batch if s["to_symbol_id"] not in targets)
         )[:500]
         if not missing:
             break
-        spans = await repo.symbol_spans_by_ids(org, ns, missing)
+        spans = await repo.symbol_spans_by_ids(org, ns, missing, source_only=True)
         targets.update((s["symbol_id"], s) for s in spans if tour.source(s["path"]))
         # Span reads are unordered. Keep the edge ranking for the next read.
         frontier = [
@@ -148,9 +161,33 @@ async def _call_sites(
     return sites
 
 
+async def _publishing(repo: CodeRepo, org: str, ns: str) -> bool:
+    from server.code.app.index.bootstrap import CURSOR_KEY
+    from server.code.app.index.pass_stream import SLICE_KEY
+    from server.code.app.stable_head import indexed_state
+
+    state = await indexed_state(repo, org, ns)
+    if (state.get(CURSOR_KEY) or {}).get("value"):
+        return True
+    marker = str((state.get(SLICE_KEY) or {}).get("value") or "")
+    base, dots, _ = marker.partition("..")
+    return bool(dots) and base == (state.get("git_head") or {}).get("value")
+
+
 async def reading_list(
     repo: CodeRepo, org: str, ns: str, model: str, token_budget: int
 ) -> list[str]:
+    # The head check around the map catches completed advances. A paused
+    # writer can expose some new files while the head still names the base.
+    if not await _publishing(repo, org, ns):
+        lines = await _read_tour(repo, org, ns, model, token_budget)
+        if not await _publishing(repo, org, ns):
+            return lines
+    degradations.partial("code_index", "tour_index_updating")
+    return []
+
+
+async def _read_tour(repo: CodeRepo, org: str, ns: str, model: str, token_budget: int) -> list[str]:
     declared = tuple(await declared_entries(repo, org, ns, model))
     entries = await _roots(repo, org, ns, declared)
     if not entries:
@@ -163,6 +200,7 @@ async def reading_list(
         kinds=("function", "class", "method"),
         max_rows=2500,
     )
+    outlines = {path: _parser_rows(rows) for path, rows in outlines.items()}
     tests = await _examples(repo, org, ns, paths, outlines)
     excerpts = await _source(repo, org, ns, model, paths + [t["path"] for t in tests[:6]])
     usage = tour.test_calls(tests, excerpts)

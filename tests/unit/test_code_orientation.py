@@ -20,6 +20,9 @@ class _Project(_Repo):
         self.other = "packages/core/src/sink.ts"
         self.test = "packages/core/tests/channel.spec.ts"
 
+    async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        return {"git_head": {"value": self.head}}
+
     async def list_files(self, org: str, ns: str, **kw: Any) -> tuple[list[dict[str, Any]], int]:
         self.reads += 1
         return [{"path": self.entry}], 1
@@ -61,6 +64,7 @@ class _Project(_Repo):
             return [
                 {
                     "path": self.impl,
+                    "tier": "treesitter",
                     "line": 22,
                     "from_symbol_id": "send",
                     "to_symbol_id": "write",
@@ -69,7 +73,7 @@ class _Project(_Repo):
                 }
             ]
         if kw["direction"] == "callers":
-            return [{"path": self.test, "to_qualified_name": self.impl}]
+            return [{"path": self.test, "to_qualified_name": self.impl, "tier": "treesitter"}]
         links = [
             (self.entry, self.impl),
             (self.impl, self.other),
@@ -77,7 +81,7 @@ class _Project(_Repo):
             (self.other, self.impl),
         ]
         return [
-            {"path": p, "to_qualified_name": target, "confidence": 1.0}
+            {"path": p, "to_qualified_name": target, "confidence": 1.0, "tier": "treesitter"}
             for p, target in links
             if file_symbol_id(p) in ids
         ]
@@ -739,11 +743,15 @@ async def test_tour_follows_external_implementations_once_in_edge_order() -> Non
             assert kw["min_confidence"] == 0.8
             assert kw["limit"] == (2048 if len(self.reads) == 1 else 2044)
             names = ["writer", "stub", "test", "queue"] if ids == ["entry"] else ["sink"]
-            return [dict(from_symbol_id=ids[0], to_symbol_id=n) for n in names]
+            return [
+                dict(from_symbol_id=ids[0], to_symbol_id="future", tier="scip"),
+                *(dict(from_symbol_id=ids[0], to_symbol_id=n, tier="treesitter") for n in names),
+            ]
 
         async def symbol_spans_by_ids(
-            self, org: str, ns: str, ids: list[str]
+            self, org: str, ns: str, ids: list[str], *, source_only: bool
         ) -> list[dict[str, Any]]:
+            assert source_only and "future" not in ids
             assert (org, ns) == ("o", "code-test")
             return [
                 dict(
@@ -793,3 +801,61 @@ def test_full_tour_leads_with_the_public_chain_without_repeating_it() -> None:
     lead = lines[lines.index("### Main paths") + 1]
     assert "save:1-6" in lead and "2→insert" in lead and "2→record" in lead
     assert sum("save:1-6" in line for line in lines) == 1
+
+
+@pytest.mark.usefixtures("_graph_only")
+@pytest.mark.parametrize("starts", [1, 2])
+async def test_unpublished_files_do_not_enter_the_map_cache(starts: int) -> None:
+    from server.code.app.context import _MAP_CACHE, _render_map
+    from server.observability import degradations
+
+    class Publishing(_Project):
+        checks = 0
+        paused = True
+
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            self.checks += 1
+            state = await super().all_state(org, ns)
+            if self.paused and self.checks >= starts:
+                state["commit_slice"] = {"value": self.head + "..next:1"}
+            return state
+
+    repo = Publishing()
+    _MAP_CACHE.clear()
+    try:
+        with degradations.scoped():
+            busy = await _render_map(repo, "o", "code-chan", "", 0)  # type: ignore[arg-type]
+            assert repo.impl not in busy.text
+            assert any("tour_index_updating" in note for note in degradations.current())
+        repo.paused = False
+        ready = await _render_map(repo, "o", "code-chan", "", 0)  # type: ignore[arg-type]
+        assert repo.impl in ready.text
+    finally:
+        _MAP_CACHE.clear()
+
+
+def test_call_scans_skip_oversize_lines() -> None:
+    from server.code.domain import orientation
+
+    path = "test/lib.spec.ts"
+    excerpt = {path: {1: "testFoo()", 2: "x" * 200 + "()", 3: "testBar()"}}
+    assert orientation.test_calls([{"path": path}], excerpt) == {"testFoo": 1, "testBar": 1}
+
+
+async def test_examples_check_all_candidates_within_the_store_limit() -> None:
+    from server.code.app.orientation import _examples
+
+    class Imports(_Project):
+        async def edges_for_symbols(self, *args: Any, **kw: Any) -> list[dict[str, Any]]:
+            return [
+                {"path": path, "tier": "treesitter", "to_qualified_name": self.impl}
+                for path in [*(f"tests/{n}.spec.ts" for n in range(500)), self.test]
+            ]
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            assert len(paths) <= 500
+            return {self.test}.intersection(paths)
+
+    repo = Imports()
+    found = await _examples(repo, "o", "code-chan", [repo.impl], {})  # type: ignore[arg-type]
+    assert [item["path"] for item in found] == [repo.test]
