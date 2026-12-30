@@ -2964,6 +2964,11 @@ class BackendUnavailableError(LoomServerError):
     org's namespace label settings could not be read, or hold more rows than one read takes
     (docs/architecture/labels.md): nothing was decided, so resend the call.
 
+    A write filed under a person's login handle (docs/architecture/labels.md) and a
+    person's own mail upload answer it when the directory's read of that handle ended at
+    its bound with no handle that is the person's name: nothing was stored, since the
+    handle may be stored past the bound.
+
     A content call answers it with `reason: "run_label_unavailable"`, a `cause` and a 5 s
     wait when the run's record of the namespaces the reply serves from cannot be stored
     (`RunLabelUnavailableError`): before the handler runs, for a bot that can write while
