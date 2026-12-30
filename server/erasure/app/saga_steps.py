@@ -856,6 +856,10 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
+# How many purges in a row may find no mutation to wait for and still leave a key: a purge
+# sends its mutations in two rounds, the entity rows' and then the history's, and each can
+# end before the wait after it reads it.
+_PURGE_ROUNDS: Final = 2
 # The identity of a shared proven-query record: agent, user and session `-`.
 _PROVEN_IDENTITY: Final = ("-", "-", "-")
 
@@ -875,9 +879,10 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
     with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
     writer's that keeps failing, or other writers' that never leave the tables idle, end
-    the saga abandoned for a person to see. With none of them left, the step purges once
-    more, then fails counting the records left, as a Loom error, whose text the ledger
-    keeps, and the saga runs it again, which finds the key by its history."""
+    the saga abandoned for a person to see. With none of them left, the step purges
+    `_PURGE_ROUNDS` times more, counted again from each purge that confirmed a key, then
+    fails counting the records left, as a Loom error, whose text the ledger keeps, and the
+    saga runs it again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
@@ -885,7 +890,7 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     saga, _ = current_saga()
     tag = step_tag()
     deadline = time.monotonic() + settings.erasure_mutation_wait_s
-    left, idle = every, False
+    left, idle = every, 0
     while True:
         done = await decision_purge.purge_keys(
             org,
@@ -901,15 +906,17 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
         left = sorted(set(left) - set(done))
         if not left:
             return len(every)
+        if done:
+            idle = 0
         unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
         if time.monotonic() >= deadline:
             raise MutationsAhead(f"{unconfirmed} within the step's wait for mutations")
         if await _mutations_waited(tag, deadline):
-            idle = False
-        elif idle:
+            idle = 0
+        elif idle >= _PURGE_ROUNDS:
             raise BackendUnavailableError(unconfirmed)
         else:
-            idle = True
+            idle += 1
 
 
 async def _mutations_waited(tag: str, deadline: float) -> bool:

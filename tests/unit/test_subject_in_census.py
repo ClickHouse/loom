@@ -1279,6 +1279,11 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         "the approver whose connected account a golden check reads in the source's org, "
         "spelled there by `in_org`",
     ),
+    "server/memory/app/copy_rules.py::_project_rule_id": (
+        1,
+        "whose own rule sends a session's project lessons; an operator's `platform:` "
+        "spelling owns no rule",
+    ),
     "server/memory/app/labels.py::_person_writer": (
         1,
         "the writer whose personal collection a write's label may leave out",
@@ -1304,6 +1309,10 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
     "server/memory/app/run_reads.py::claims_of": (
         1,
         "only whether a person stands behind the token, for the writer rule",
+    ),
+    "server/transport/mcp_primer.py::_initialize_instructions": (
+        1,
+        "only whether a person stands behind the token, in the token's own org",
     ),
 }
 

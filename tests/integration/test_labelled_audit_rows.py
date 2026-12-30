@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import auth_on_sync, unique_org
 
 SHADOW = "~derived"
@@ -117,6 +117,8 @@ class _World:
             body = {"namespace": self.c, "agent": "x", "block_key": block, "content": VALUE}
             note = self.ok(x, "working_memory.set", body, run)
             assert note["input_namespaces"] == [self.r1], note
+        # Another web process reads the new label set once it adopts the change.
+        acl_change_adopted()
         return stored
 
 
