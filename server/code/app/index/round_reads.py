@@ -293,10 +293,8 @@ class RoundReads:
 
     def check_landed(self) -> None:
         """Raise the error of a flush that dropped rows of the round. An owner calls it
-        once the round's last flush is done, before it counts the round as written: a step
-        that swallows its own failures (a disclosure table's rows, one file's error)
-        swallows a flush it started too, and that flush dropped rows of any file of the
-        round, such as a path's contract tombstones while its file-row tombstone landed."""
+        once the round's last flush is done: a step that swallows its own failures also
+        swallows a flush it started, which can hold rows of any file of the round."""
         if self._dropped is not None:
             raise self._dropped
 
