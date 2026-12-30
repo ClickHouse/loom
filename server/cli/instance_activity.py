@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli.instance_bundle import (
     ACTIVITY_VERSION,
-    MIRRORED_VERSION,
+    MIRRORED_VERSIONS,
     BundleError,
     BundleWriter,
     TransferRefused,
@@ -257,9 +257,9 @@ async def transfer(run: _Run, *, dry: bool) -> None:
     selected = {(d.source_org, d.source): d for d in run.plan.namespaces if d.action != "skip"}
     checked: set[tuple[str, str]] = set()
     sections = ["turns", "todos"]
-    if run.bundle.manifest.get("version") in (ACTIVITY_VERSION, MIRRORED_VERSION):
+    if run.bundle.manifest.get("version") in (ACTIVITY_VERSION, *MIRRORED_VERSIONS):
         sections.append("review_tasks")
-    if run.bundle.manifest.get("version") == MIRRORED_VERSION:
+    if run.bundle.manifest.get("version") in MIRRORED_VERSIONS:
         from server.auth import machines
         from server.core import label_scope
 

@@ -244,7 +244,7 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
         # an older build's bundle, whose refusals name no org
-        ({"version": 3}, "^the bundle is version 3; this build reads 4, 5, 6, 7 and 8$"),
+        ({"version": 3}, "^the bundle is version 3; this build reads 4, 5, 6, 7, 8 and 9$"),
         ({"version": 3, "source": None}, "^the bundle is version 3;"),
         ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
