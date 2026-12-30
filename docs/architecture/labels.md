@@ -992,14 +992,15 @@ report sent again labels nothing twice reads a row's labels under its name, and 
 version's under its target's name too, where a build that recorded every label under the
 namespace's name put them. The curator's harm, use and served-day reads (`curator.harmed`,
 `curator.usage_labelled`, `curator.served_days`) count a credit or a served day for the live
-row the request reads under the name it was recorded under (`curator._read_rows`), and
-`curator.used_since` and `curator.served_days_of` read a pin's labels and a candidate's days
-under the name `curator.pinned_rows` or `curator.unpinned_ids` returned for it, each with no
-version an open publication request lets in and with the request's own rows of a set it
-reads on those alone: a kept version's credit or served day, or a hidden row's, neither
-lists an id, counts toward the read's bound nor decides whether the namespace labels usage.
-A kept version's harm reports count for its own person, who reads it, summed with the
-shared row's on the id.
+row the request reads under the name it was recorded under: the harm and served-day reads
+through `curator._read_rows`, and the probe through its own read of `loom.memory` with
+`FINAL` (`curator._USAGE_LABELLED_SQL`). `curator.used_since` and `curator.served_days_of`
+read a pin's labels and a candidate's days under the name `curator.pinned_rows` or
+`curator.unpinned_ids` returned for it, each with no version an open publication request
+lets in and with the request's own rows of a set it reads on those alone: a kept version's
+credit or served day, or a hidden row's, neither lists an id, counts toward the read's bound
+nor decides whether the namespace labels usage. A kept version's harm reports count for its
+own person, who reads it, summed with the shared row's on the id.
 A retraction reads the namespace's labels under both names and cancels each under the name
 it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target

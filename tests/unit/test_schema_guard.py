@@ -237,13 +237,15 @@ async def test_an_additive_leg_continues_and_the_ledger_names_the_table(
     bag = rw.begin()
 
     class _Q:
-        org, namespace = "o", "n"
+        org, namespace, label = "o", "n", None
         reinforcement_weight, reinforcement_half_life_days = 0.5, 30.0
 
     rows = [{"memory_key": "k1", "rank_score": 0.9, "reinforcement_count": 0}]
     folded = await ms._fold_reinforcement_into_rows(c, _Q(), rows)
     assert folded == 0 and rows[0]["rank_score"] == 0.9
-    assert fake.calls == []
+    # No statement on the pending table reaches ClickHouse. The holds read beside the fold
+    # reads a table the service has, and the fold's refusal cuts it.
+    assert [sql for _kind, sql in fake.calls if "memory_reinforcement" in sql] == []
     assert request_work_columns(bag)["schema_skipped"] == "memory_reinforcement"
 
 

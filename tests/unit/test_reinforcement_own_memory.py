@@ -110,9 +110,8 @@ def test_a_fold_row_that_names_no_memory_counts_for_no_row() -> None:
 
 
 def test_a_row_whose_hold_was_not_read_proves_no_fold() -> None:
-    """A holds read that failed, timed out or found no row names no memory: the row keeps
-    its write-time base rather than rank by whichever memory the fold wrote last, when
-    that row names one."""
+    """A holds read that found no row names no memory: the row keeps its write-time base
+    rather than rank by whichever memory the fold wrote last, when that row names one."""
     row = _row("k", "-")
     folded = {("a", "-", "k"): R.Folded(50, NOW, SEEN)}
     assert _counts([row], folded, {}) == [1]

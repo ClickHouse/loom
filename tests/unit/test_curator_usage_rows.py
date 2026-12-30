@@ -1,5 +1,6 @@
 """The curator's usage reads count a credit for a live row the request reads, by the name
-the credit was recorded under (`curator._read_rows`), on clickhouse-local.
+the credit was recorded under (`curator._read_rows`, and the usage label probe's own read
+of `loom.memory` with `FINAL`, `curator._USAGE_LABELLED_SQL`), on clickhouse-local.
 
 A person's kept version keeps the shared row's memory id in the namespace's derived shadow,
 beside the shared row in the namespace, and its credits are recorded under the shadow. A
