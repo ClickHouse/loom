@@ -587,8 +587,8 @@ async def _stored_keys_published(
     (`_STORED_KEYS_WAIT_RESERVE_S`), and the deadline is the backstop, chiefly for the
     barrier's read. When it fails, with Postgres down or its pool busy too, or runs past
     that, `degraded` names `stored_keys_unread`: run.list's fold then reads every run's
-    lists as empty and its page serves none of them, and run.reliance lists no memory item
-    and no reported key."""
+    lists as empty and its page serves none of them, and run.reliance lists no memory item,
+    document, skill or reported key."""
     every = [name for namespace in namespaces for name in (namespace, shadow_of(namespace))]
     left = _judged_left(op)
     cap = left - _STORED_KEYS_WAIT_RESERVE_S
@@ -762,26 +762,23 @@ async def _served_hits(org: str, namespace: str, hits: Collection[TraceHit]) -> 
 async def _documents_read(org: str, namespace: str, uris: Collection[str]) -> set[str]:
     """Of `uris`, the documents of `namespace` a read of one serves the caller: each with a
     head, a deleted one included, that the request's label scope admits under the
-    namespace or a derived shadow it reads (`source_claims.served_heads`), the head
-    `knowledge.get` and a read of its passages at a past time take. A document whose newest
-    row the label condition leaves out answers as missing, and so does one no row holds
-    now: nothing tells whether the rows removed were labelled. Private work: which reads
-    run, and what they read, follow the addresses named and the rows hidden."""
-    if not uris:
-        return set()
-    with private_work(logs_after=True), op_named():
+    namespace or a derived shadow it reads (`source_claims.served_heads`), the head a
+    read of its passages at a past time takes. A document whose newest row the label
+    condition leaves out answers as missing, and so does one no row holds now: nothing
+    tells whether the rows removed were labelled. No head is noted (`audit_label.unnoted`):
+    a receipt names a document and the answer serves none of its rows, so the request's
+    ledger row keeps its arguments, as for a memory item or a skill. Private work: which
+    reads run, and what they read, follow the addresses named and the rows hidden."""
+    with private_work(logs_after=True), op_named(), audit_label.unnoted():
         heads = await source_claims.served_heads(org, namespace, sorted(uris), own_write=False)
     return set(heads)
 
 
 async def _skills_read(org: str, namespace: str, names: Collection[str]) -> set[str]:
-    """Of `names`, the skills of `namespace` a read of one finds for the caller: each with
-    an act stored, none of which the request's label scope hides (`skills.stored_names`).
-    Private work, as `_documents_read`."""
+    """Of `names`, the skills of `namespace` a read of one finds for the caller, by the
+    rule of `skill.get` (`skills.stored_names`). Private work, as `_documents_read`."""
     from server.identity.app import skills  # it imports this module
 
-    if not names:
-        return set()
     with private_work(logs_after=True), op_named():
         return await skills.stored_names(org, namespace, names)
 

@@ -74,7 +74,7 @@ from server.auth.directory import repositories_read_once
 from server.auth.fanout import namespaces_to_search
 from server.code.domain.index.remote import stored_reference
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import PastTimeUnsupportedError
 from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR, SHIPPED_ROOT
 from server.core.read_envelope import fanout_coverage
@@ -1090,14 +1090,31 @@ class SkillAsServed(NamedTuple):
 
 
 async def stored_names(org: str, namespace: str, names: Collection[str]) -> set[str]:
-    """Of `names`, the namespace's skills a read of one finds: each with an act stored,
-    none of which the request's label scope hides (`repo.acts_of`), so a skill a label
-    hides from the caller answers as one never saved, as `skill.get` answers it. One
-    statement for them all, read sequentially as a read of a skill is."""
+    """Of `names`, the namespace's skills a read of one finds for the caller, by the rule
+    of `skill.get` and of a read of a skill's revisions (`revisions_as_served`): each with
+    an act stored, none of which the request's label scope hides (`repo.acts_of`), and for
+    a caller below writer a revision served now; none while an erasure that may be
+    removing the namespace's rows is unfinished (`past_reads.fenced`). A skill that is
+    hidden, never saved, or withdrawn from a reader below writer answers alike.
+
+    One statement reads the acts of every skill named, sequentially as a read of a skill
+    is, and one the erasure ledger after it, from the oldest act read. The ledger is read
+    whatever the acts held, so whether it runs follows `names` alone, never which skills
+    the scope hides."""
     if not names:
         return set()
+    readable, writable, _ = await reach(org, [namespace])
+    if not readable:
+        return set()
     with sequential_reads():
-        return set(await repo.acts_of(org, namespace, sorted(names)))
+        acts = await repo.acts_of(org, namespace, sorted(names))
+    writer = bool(writable)
+    found = {name for name, rows in acts.items() if writer or fold(rows).served}
+    at = [as_aware_utc(row["at"]) for rows in acts.values() for row in rows]
+    # After the rows were read: an erasure registered meanwhile is seen.
+    if await past_reads.fenced(org, namespace, min(at, default=utc_now())):
+        return set()
+    return found
 
 
 async def revisions_as_served(

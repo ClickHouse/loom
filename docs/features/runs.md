@@ -1772,20 +1772,25 @@ answers without the session's reads while a rolling upgrade lasts
   ([labels](../architecture/labels.md)). A key left out answers as if the run was never
   served it and never reported it, takes no place in the 500 items, and a request whose
   every receipt is of such a key answers `found: false`.
-- **A document or a skill your labels hide.** A document is listed only while a read of it
-  would serve you its newest row, under the namespace or a derived shadow you read, a
-  deleted one included, as `knowledge.get` does; one whose newest row your labels leave out,
-  and one no row holds now, are not. A skill is listed only while one of its acts is stored
-  and your labels hide none of them, as `skill.get` reads it. Such an item answers as if the
-  run was never served it, as a hidden memory key does. A catch-up position names the scope
-  its reader asked for and no stored row, and is listed as recorded.
+- **A document or a skill a read of it would not find for you.** A document is listed only
+  while you read its newest row, under the namespace or a derived shadow you read, a deleted
+  one included; one whose newest row your labels leave out, and one no row holds now, are
+  not. A deleted document stays listed, though `knowledge.get` serves no deleted head: the
+  run read it. A copy of a source whose connection nobody verified within the bound stays
+  listed too, though reads withhold it until its worker's next clean turn: its address
+  tells of no row your labels hide. A skill is listed by the rule of `skill.get`: while one
+  of its acts is stored, your labels hide none of them and, below writer, a revision is
+  served now; no skill of a namespace is listed while an erasure that may be removing its
+  rows is unfinished. Such an item answers as if the run was never served it, as a hidden
+  memory key does. A catch-up position names the scope its reader asked for and no stored
+  row, and is listed as recorded.
 - **Every memory item, document, skill and reported key, when they could not be judged.**
   Under the Postgres memory authority the call first waits for ClickHouse once. When that
   wait fails, the judgment does not end within the op's latency budget or reads more rows
   than its keys' ceiling, or the receipts hold more than 5,000 items or name, with the
-  report, more than 5,000 keys, none of them is listed, and
-  `degraded` and the coverage's gaps name `stored_keys_unread`, so the coverage is not
-  complete; catch-up positions are still listed.
+  report, more than 5,000 keys, none of them is listed, and `degraded` and the coverage's
+  gaps name `stored_keys_unread`, so the coverage is not complete; catch-up positions are
+  still listed.
 - **An item of a namespace the call did not name.** A receipt is filed under the
   namespace that holds the item, and the call reads the run's namespace and the ones it
   names. A report keeps only keys of the run's namespace.

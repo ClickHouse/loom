@@ -475,16 +475,101 @@ def test_run_reliance_lists_no_document_or_skill_the_callers_labels_hide(
         CODE_CATCH_UP,
     ]
     assert out["coverage"]["complete"] is True
-    # One read of each kind a call, and none of a kind the receipts name no item of.
-    assert sorted(made) == sorted(["acts_of", "head_reach"] * (2 if beside else 1))
+    # One read of each kind a call, the skills' with the erasure ledger after it, and none
+    # of a kind the receipts name no item of.
+    assert sorted(made) == sorted(["acts_of", "fenced", "head_reach"] * (2 if beside else 1))
 
 
-def test_a_request_whose_receipts_are_all_of_hidden_documents_answers_as_one_that_holds_none(
+def test_run_reliance_notes_no_document_it_judges(ledger, monkeypatch) -> None:
+    """Fails when the judgment of a run's documents notes a labelled head the caller reads
+    (`audit_label.note`), which marks the request as one that touched a labelled row, so
+    its ledger row keeps no argument: a receipt names a document and the answer serves
+    none of its rows, so the document is listed and noted for nothing, as a memory item
+    or a skill is."""
+    from server.core import request_work
+
+    fake, _, h = ledger
+    _items_stored(monkeypatch, {"docs://held"})
+    noted: list[bool] = []
+    monkeypatch.setattr(request_work, "note_labelled_row", lambda: noted.append(True))
+    _stored(fake, _report_row([], [], [], []), [_item("docs://held", 3, kind=DOCUMENT)])
+    out, *_ = _answered(h, _NoLogs(), run_id="r1")
+    assert _listed(out) == [("n", "docs://held", "returned")]
+    assert noted == []
+
+
+# A document whose head is deleted, a document and a skill no row holds now, and a skill
+# archived after its publish.
+DELETED_DOC = _item("docs://deleted", 7, kind=DOCUMENT)
+GONE = [_item("docs://gone", 6, kind=DOCUMENT), _item("gone-skill", 5, kind=SKILL)]
+WITHDRAWN = _item("old-skill", 8, kind=SKILL)
+
+
+def test_run_reliance_lists_a_deleted_document_and_no_item_no_row_holds(
     ledger, monkeypatch, caplog
 ) -> None:
-    """Fails when run.reliance by request id finds a request whose only receipts are of a
-    document and a skill hidden from the caller, or answers it otherwise than a request
-    that holds no receipt, in `found`, the statements and the logs."""
+    """Fails when run.reliance leaves out a document whose head is deleted, which a read of
+    its passages at a past time still serves, or lists a document or a skill no row holds
+    now, whose rows may have been labelled; or when the run that read those answers,
+    counts statements, logs or notes otherwise than the run had it never read them."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _items_stored(monkeypatch, deleted={"docs://deleted"}, absent={"docs://gone", "gone-skill"})
+    _counted_reads(fake)
+    answers = []
+    for items in ([DELETED_DOC, *GONE, SKILL_ITEM, CATCH_UP], [DELETED_DOC, SKILL_ITEM, CATCH_UP]):
+        _stored(fake, _report_row([], [], [], []), items)
+        answers.append(_answered(h, caplog, run_id="r1"))
+    assert answers[0] == answers[1]
+    assert _listed(answers[0][0]) == [
+        ("n", "docs://deleted", "returned"),
+        ("n", "deploy", "returned"),
+        ("n", "dir:src", "returned"),
+    ]
+
+
+@pytest.mark.parametrize("case", ["below-writer", "fenced"])
+def test_run_reliance_lists_no_skill_skill_get_answers_nothing_for(
+    ledger, monkeypatch, caplog, case
+) -> None:
+    """Fails when run.reliance lists a skill `skill.get` answers nothing for: to a caller
+    below writer, a skill archived after its publish, which serves nothing now; to any
+    caller, every skill of a namespace an unfinished erasure may be removing rows of
+    (`past_reads.fenced`); or when the run that read those answers, counts statements,
+    logs or notes otherwise than the run had it never read them. A writer is listed the
+    archived skill, as `skill.get` answers it one."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    fenced = case == "fenced"
+    _items_stored(monkeypatch, withdrawn={"old-skill"}, fenced=fenced, writer=fenced)
+    _counted_reads(fake)
+    never = [DOC, CATCH_UP] if fenced else [SKILL_ITEM, DOC, CATCH_UP]
+    answers = []
+    for items in ([WITHDRAWN, SKILL_ITEM, DOC, CATCH_UP], never):
+        _stored(fake, _report_row([], [], [], []), items)
+        answers.append(_answered(h, caplog, run_id="r1"))
+    assert answers[0] == answers[1]
+    skill = [] if fenced else [("n", "deploy", "returned")]
+    assert _listed(answers[0][0]) == [
+        *skill,
+        ("n", "docs://guide", "returned"),
+        ("n", "dir:src", "returned"),
+    ]
+    if not fenced:
+        _items_stored(monkeypatch, withdrawn={"old-skill"})
+        _stored(fake, _report_row([], [], [], []), [WITHDRAWN, CATCH_UP])
+        out, *_ = _answered(h, caplog, run_id="r1")
+        assert _listed(out) == [("n", "old-skill", "returned"), ("n", "dir:src", "returned")]
+
+
+@pytest.mark.parametrize("keys", [[], ["docs://secret"]], ids=["every", "keys"])
+def test_a_request_whose_receipts_are_all_of_hidden_documents_answers_as_one_that_holds_none(
+    ledger, monkeypatch, caplog, keys
+) -> None:
+    """Fails when run.reliance by request id finds a request whose only receipts, under the
+    keys named and without them, are of a document and a skill hidden from the caller, or
+    answers it otherwise than a request that holds no receipt, in `found`, the statements
+    and the logs."""
     fake, _, h = ledger
     caplog.set_level(logging.DEBUG)
     _removal_unheld(monkeypatch)
@@ -495,12 +580,17 @@ def test_a_request_whose_receipts_are_all_of_hidden_documents_answers_as_one_tha
         return runs_store.request_label(request_id, admin=[namespace], own_subjects=[]), False
 
     monkeypatch.setattr(h, "_request_label", label)
+    # With `keys`, the read under them and then, to tell whether the request holds a
+    # receipt, the read of every one.
+    named = [i for i in SECRET_ITEMS if i["item_key"] in keys]
     answers = []
-    for read in (SECRET_ITEMS, []):
-        fake.all.append(read)
-        answers.append(_answered(h, caplog, request_id="q1"))
+    for reads in (([named, SECRET_ITEMS] if keys else [SECRET_ITEMS]), [[]] * (1 + bool(keys))):
+        fake.all += reads
+        answers.append(_answered(h, caplog, request_id="q1", keys=keys))
     assert answers[0] == answers[1]
     assert answers[0][0]["found"] is False
+    reads = [params.get("keys", []) for params in _receipt_reads(fake)]
+    assert reads == ([keys, []] if keys else [[]]) * 2
 
 
 # The gap the coverage of an answer whose memory items, documents and skills are unread
@@ -639,11 +729,10 @@ def test_a_namespace_answered_unread_cancels_the_judgment_of_another_in_flight(
 ) -> None:
     """Fails when run.reliance of a run read in two namespaces fails, lists a memory item
     of either or a document, or leaves the other namespace's judgment running past the
-    answer, when one
-    namespace's judgment passes its keys' ceiling, or runs past what is left of the op's
-    budget, while the other's is in flight: the namespaces are judged side by side under
-    one deadline, so the first to answer unread cancels the rest, and the answer names
-    `stored_keys_unread` and its coverage gap."""
+    answer, when one namespace's judgment passes its keys' ceiling, or runs past what is
+    left of the op's budget, while the other's is in flight: the namespaces are judged
+    side by side under one deadline, so the first to answer unread cancels the rest, and
+    the answer names `stored_keys_unread` and its coverage gap."""
     from server.memory import store as memory_repo
     from server.memory.domain.search_types import KeyRowsPastCeiling
 
