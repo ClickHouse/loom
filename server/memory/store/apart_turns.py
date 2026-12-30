@@ -239,10 +239,10 @@ async def restore_turn_links(
     that take a link's newest tombstone would serve nothing above it, and the deep pass
     takes the newest version (`_LIVE_LINKS_OF`), so each link is written live a second above
     its tombstone, which a merge keeps, then exactly those tombstones are deleted, a
-    lightweight delete the request does not wait for, on the governance journal's
-    `rollback.links_back` replace path: a link another write retired since stays retired.
-    One read of the tombstones, with sequential consistency and the decision settings, a
-    waited insert and the delete, a slice of the tombstones at a time."""
+    lightweight delete the request does not wait for: a link another write retired since
+    stays retired. One read of the tombstones, with sequential consistency and the
+    decision settings, a waited insert and the delete, a slice of the tombstones at a
+    time."""
     tombs = [
         (
             str(r["memory_key"]),

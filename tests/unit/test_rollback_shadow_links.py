@@ -15,6 +15,7 @@ write itself is recorded."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -424,14 +425,17 @@ async def test_a_batch_whose_write_lands_nothing_gets_its_links_back(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     written: list[dict[str, Any]],
+    census_guard: Callable[[Any], None],
     refusal: Exception,
     answered: type[Exception],
 ) -> None:
     """The write refuses the batch before any row could land: under Postgres its commit,
     for a head moved since, a source deleted since or one row of the batch erased since;
     on ClickHouse its admission, for a required suite that holds a row or cannot be read.
-    The head stays, and so do its links. A removal's batch alike."""
+    The head stays, and so do its links. A removal's batch alike. The tombstones' delete
+    runs inside its journal path (`rollback.links_back`), or the strict guard refuses it."""
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    census_guard(ch)
     monkeypatch.setattr(store, "insert_versions_over_heads", AsyncMock(side_effect=refusal))
     with pytest.raises(answered):
         await _apply(SHADOW, ch, _move(3, 1))
