@@ -12,7 +12,7 @@ import json
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -20,7 +20,9 @@ from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.core import naming
 from server.erasure.store import exports, writes_left
+from server.insights.app import audit as audit_app
 from server.insights.store import admin as admin_store
+from server.insights.store import audit as audit_store
 from server.insights.store import cost as cost_store
 from server.knowledge.store import speaker_matches, vector_index
 from server.memory.app import owner_report
@@ -72,17 +74,47 @@ DAY = date(2026, 6, 10)
 WINDOW = (date(2026, 6, 1), date(2026, 6, 30))
 
 
-def test_each_table_an_org_wide_read_skips_reserved_names_in_indexes_the_term() -> None:
+# The tables whose `FINAL` read of an org-wide scope sends `naming.FINAL_SKIPS_RESERVED`,
+# without exact mode: the turn ledger's (`cost.agent_summary_rows`) and the decision records'
+# (`records.namespaces_holding`).
+FINAL_INEXACT_TABLES = ("agent_turn_usage", "memory_records")
+
+
+def _sort_key(table: str) -> set[str]:
+    """The columns of `table`'s sort key."""
+    (key,) = re.findall(r"^ORDER BY \((.+)\)$", ddl(table), re.M)
+    return {column.strip() for column in key.split(",")}
+
+
+def _skip_index_columns(table: str) -> dict[str, set[str]]:
+    """The columns each skip index of `table` reads, by the index's name: the column names
+    its expression holds outside string literals."""
+    text = ddl(table)
+    columns = set(re.findall(r"^    `(\w+)` ", text, re.M))
+    return {
+        name: columns & set(re.findall(r"\w+", re.sub(r"'(?:[^'\\]|\\.)*'", "", expression)))
+        for name, expression in re.findall(r"^    INDEX (\w+) (.+) TYPE ", text, re.M)
+    }
+
+
+def test_each_table_read_org_wide_indexes_the_reserved_name_term() -> None:
     """Fails when a ledger table or another table an org-wide read leaves the reserved
     namespaces out of loses its index, or the index's expression drifts from the term
     `not_reserved_sql` negates: ClickHouse matches an index to a condition by its
-    expression, so a different text is an index no read uses."""
+    expression, so a different text is an index no read uses. Fails too when a table read
+    under `FINAL` without exact mode gains a skip index on a column outside its sort key,
+    which could skip the granule of a key's newest version and keep an older one."""
     for table in (*LEDGER_TABLES, *ORG_READ_TABLES):
         indexes = re.findall(
             r"INDEX reserved_namespace_minmax (.+) TYPE (\w+) GRANULARITY (\d+)", ddl(table)
         )
         assert indexes == [(naming.reserved_name_sql(), "minmax", "1")], table
     assert naming.not_reserved_sql() == f"NOT {naming.reserved_name_sql()}"
+    for table in FINAL_INEXACT_TABLES:
+        indexed = _skip_index_columns(table)
+        assert indexed and all(indexed.values()), (table, indexed)
+        outside = {name: cols - _sort_key(table) for name, cols in indexed.items()}
+        assert {name: cols for name, cols in outside.items() if cols} == {}, table
 
 
 def _rows(table: str, namespace: str, n: int) -> str:
@@ -211,8 +243,12 @@ def test_an_org_admins_ledger_reads_read_only_the_reserved_rows_at_a_shown_names
         assert read <= 2 * edges * GRANULE * tables, ch.read
 
 
-# The granules of each reserved namespace in each table an org-wide read reads below.
-ORG_READ_GRANULES = 6
+# The reserved namespaces each table an org-wide read reads below holds: `RESERVED`, and a
+# shadow and a second code store between the shown namespaces, so a read by key, which reads
+# about a granule of each, reads more of them than of the shown ones.
+ORG_READ_RESERVED = (*RESERVED, "acl-team~derived", "crs-fedcba9876543210fedcba98")
+# The granules of each of those in each table.
+ORG_READ_GRANULES = 4
 # The user whose rows the reads look for, the writer the erasure's count names, and the
 # owner tag the decision count reads: every row below is theirs.
 USER, WRITER, OWNER_TAG = "u1", "alice", "decision:owner:p1"
@@ -230,7 +266,7 @@ def _granule(table: str) -> int:
 def _held(table: str) -> int:
     """The rows `OrgReadsCH` holds in `table`: the exposures and the service accounts hold
     no reserved namespace's."""
-    reserved = len(RESERVED) * ORG_READ_GRANULES * _granule(table)
+    reserved = len(ORG_READ_RESERVED) * ORG_READ_GRANULES * _granule(table)
     return sum(SHOWN.values()) + (reserved if table in ORG_READ_TABLES else 0)
 
 
@@ -310,34 +346,43 @@ def _org_rows(table: str, namespace: str, n: int) -> str:
 
 class OrgReadsCH(KeptCH):
     """`ORG_READ_TABLES`, each holding `SHOWN` and `ORG_READ_GRANULES` granules of each of
-    `RESERVED`, merged into one part, with the exposures of the shown memory rows and no
-    service account, read as a KeptCH that keeps the rows ClickHouse read for each
-    statement under a profile that turns `use_skip_indexes_if_final` off, so a `FINAL`
-    read skips a granule by an index only when it sends the setting, that narrows no
-    join's read by the keys of its other side, as a join past
-    `join_runtime_filter_exact_values_limit` keys does not, and that reads on one thread:
-    a `FINAL` read in the sort key's order on several splits its ranges into layers and
-    reads the granules at a layer's edge once for each layer, so its rows read grow with
-    the machine's cores."""
+    `ORG_READ_RESERVED`, merged into one part, with the exposures of the shown memory rows
+    and no service account: a KeptCH that keeps the rows ClickHouse read for each statement
+    under `PROFILE` and the settings the statement sends, and for a `FINAL` statement also
+    the rows it reads with `use_skip_indexes_if_final` off whatever it sends."""
+
+    PROFILE: ClassVar[dict[str, int]] = {
+        # A `FINAL` read skips a granule by an index only when it sends the setting.
+        "use_skip_indexes_if_final": 0,
+        # No join's read narrows by the keys of its other side, as past
+        # `join_runtime_filter_exact_values_limit` keys none does.
+        "enable_join_runtime_filters_index_analysis": 0,
+        # A `FINAL` read in sort-key order on several threads reads the granules at the edge
+        # of each layer it splits its ranges into once per layer, as many as the cores.
+        "max_threads": 1,
+    }
 
     def __init__(self, path: Path) -> None:
         setup = [ddl(t) for t in (*ORG_READ_TABLES, "memory_exposures", "service_accounts")]
         for table in ORG_READ_TABLES:
             setup += [_org_rows(table, ns, n) for ns, n in SHOWN.items()]
-            setup += [_org_rows(table, ns, ORG_READ_GRANULES * _granule(table)) for ns in RESERVED]
+            setup += [
+                _org_rows(table, ns, ORG_READ_GRANULES * _granule(table))
+                for ns in ORG_READ_RESERVED
+            ]
             setup.append(f"OPTIMIZE TABLE loom.{table} FINAL")
         setup += [_org_rows("memory_exposures", ns, n) for ns, n in SHOWN.items()]
         super().__init__(path, *setup)
         self.read: list[int] = []
+        # What each `FINAL` statement reads with the skip off; None for any other statement.
+        self.unskipped: list[int | None] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        profile = {
-            "use_skip_indexes_if_final": 0,
-            "enable_join_runtime_filters_index_analysis": 0,
-            "max_threads": 1,
-        }
-        kw["settings"] = {**profile, **(kw.get("settings") or {})}
+        kw["settings"] = {**self.PROFILE, **(kw.get("settings") or {})}
         self.read.append(self.rows_read(sql, params, settings=kw["settings"]))
+        off = {**kw["settings"], "use_skip_indexes_if_final": 0}
+        final = re.search(r"\bFINAL\b", sql) is not None
+        self.unskipped.append(self.rows_read(sql, params, settings=off) if final else None)
         return await super().query_all(sql, params, **kw)
 
 
@@ -398,6 +443,11 @@ async def _org_reads(ch: OrgReadsCH) -> list[tuple[str, set[str], tuple[tuple[st
     reads.append(("decision namespaces", set(found), (("memory_records",),)))
     found = await records.namespaces_holding(ORG, "5", limit=100, ch=ch)
     reads.append(("namespaces holding a decision", set(found), (("memory_records",),)))
+    where, params = await audit_app.org_wide_scope(ORG) or ("", {})
+    listed = await audit_store.list_page(
+        ORG, scope_where=where, scope_params=params, limit=1000, ch=ch
+    )
+    reads.append(("audit list", {r.namespace for r in listed}, (("audit_log",),)))
     # The operator's summary reads every org: one row for the org's one event type.
     summary = await admin_store.audit_summary(3600, ch=ch)
     reads.append(("audit summary", {str(int(r["cnt"])) for r in summary}, (("audit_log",),)))
@@ -408,16 +458,18 @@ async def _org_reads(ch: OrgReadsCH) -> list[tuple[str, set[str], tuple[tuple[st
 def test_org_wide_reads_read_only_the_reserved_rows_at_a_shown_namespaces_edge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an org-wide read of a table whose reserved namespaces hold rows reads a
-    mirror's, a code store's or a derived shadow's rows past the granules at the edges of
-    a shown namespace's key range, a `FINAL` read that does not send
-    `use_skip_indexes_if_final` included, or when the read drops a shown namespace, one
-    whose name only starts as a reserved one does included."""
+    """Fails when an org-wide read of a table whose reserved namespaces hold rows reads more
+    rows than the granules at the edges of a shown namespace's key range hold, summed over
+    the tables a statement reads, when a `FINAL` statement reads no fewer rows than it does
+    with `use_skip_indexes_if_final` off (it does not send the setting), or when the read
+    drops a shown namespace, one whose name only starts as a reserved one does included."""
 
-    async def nothing_hidden(org: str) -> list[str]:
+    async def nothing(org: str) -> list[str]:
         return []
 
-    monkeypatch.setattr(auth_context, "org_wide_read_hidden", nothing_hidden)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: ADMIN)
+    monkeypatch.setattr(auth_context, "org_wide_read_hidden", nothing)
+    monkeypatch.setattr(auth_context, "readable_collections", nothing)
     ch = OrgReadsCH(tmp_path)
     reads = asyncio.run(_org_reads(ch))
     shown = {name: set(SHOWN) for name, _, _ in reads}
@@ -439,24 +491,49 @@ def test_org_wide_reads_read_only_the_reserved_rows_at_a_shown_namespaces_edge(
         if read > bound
     }
     assert over == {}
+    # A bound summed over a statement's tables can hold one table's full read inside
+    # another's larger granules, and a read by key reads about a granule of each
+    # namespace: each `FINAL` statement must read fewer rows as sent than with the skip off.
+    unskipped = {
+        statement: (read, off)
+        for (statement, _), read, off in zip(bounds, ch.read, ch.unskipped, strict=True)
+        if off is not None
+    }
+    assert set(unskipped) == {
+        "owner report, statement 1",
+        "owner report, statement 2",
+        "owner report, statement 3",
+        "erasure export's memory, statement 1",
+        "erasure's writes left, statement 1",
+        "decision owners' counts, statement 1",
+        "namespaces holding a decision, statement 1",
+    }
+    assert {statement: rows for statement, rows in unskipped.items() if rows[0] >= rows[1]} == {}
 
 
 class VersionsCH(KeptCH):
     """`loom.memory` holding one key of `SHOWN`'s first namespace in two parts: an active
-    version of `OWNER_TAG`'s decision, then a superseded version without the tag. Read
-    under a profile that turns
+    version of `OWNER_TAG`'s decision, then a superseded version without the tag; a read
+    of the key and its usage totals. Read under a profile that turns
     `use_skip_indexes_if_final_exact_mode` off, as ClickHouse's default did before it
     turned it on, so a read has exact mode only when it sends it."""
 
     def __init__(self, path: Path) -> None:
+        ns, memory_id = next(iter(SHOWN)), "toUUID('00000000-0000-0000-0000-000000000001')"
         versions = [(1, "active", OWNER_TAG), (2, "superseded", "")]
         rows = [
             "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
             " memory_id, memory_type, value, version, status, tags, actor) SELECT"
-            f" '{ORG}', '{next(iter(SHOWN))}', 'a', '{USER}', '-', 'k',"
-            f" toUUID('00000000-0000-0000-0000-000000000001'), 'decision', '', {version},"
-            f" '{status}', arrayFilter(t -> t != '', ['{tag}']), 'human:{WRITER}'"
+            f" '{ORG}', '{ns}', 'a', '{USER}', '-', 'k', {memory_id}, 'decision', '',"
+            f" {version}, '{status}', arrayFilter(t -> t != '', ['{tag}']), 'human:{WRITER}'"
             for version, status, tag in versions
+        ]
+        rows += [
+            "INSERT INTO loom.memory_exposures (org, namespace, actor, agent, operation,"
+            f" returned_keys) VALUES ('{ORG}', '{ns}', 'human:bob', 'a', 'memory.search', ['k'])",
+            "INSERT INTO loom.memory_usage_totals (memory_id, org, namespace, evidence_count,"
+            f" recall_count, used_count, harm_count) SELECT {memory_id}, '{ORG}', '{ns}', 0, 1,"
+            " 1, 0",
         ]
         tables = ("memory", "memory_exposures", "memory_usage_totals")
         super().__init__(path, *(ddl(t) for t in tables), *rows)
@@ -473,7 +550,7 @@ def test_a_memory_read_that_skips_reserved_names_under_final_reads_each_keys_new
     """Fails when a `FINAL` read of `loom.memory` that sends `use_skip_indexes_if_final`
     does not also send its exact mode: the table's skip indexes on `status` and `tags`
     skip the part of a key's newest version, which is no longer active and no longer holds
-    the owner's tag, and the read counts the older one."""
+    the owner's tag, and the read counts the older one, its reads and its usage."""
 
     async def nothing_hidden(org: str) -> list[str]:
         return []
@@ -485,6 +562,6 @@ def test_a_memory_read_that_skips_reserved_names_under_final_reads_each_keys_new
         scope = await auth_context.every_namespace_scope(ORG, labelled=True)
         owners = await owner_report.owner_report(org=ORG, user_id=USER, scope=scope, ch=ch)
         owned = await decision_owners.count_by_owner(ORG, None, {OWNER_TAG: 1}, ch=ch)
-        return {"owner report": owners["rows"], "decision owners": owned}
+        return {**owners, "decision owners": owned}
 
-    assert asyncio.run(reads()) == {"owner report": [], "decision owners": []}
+    assert asyncio.run(reads()) == {"rows": [], "reads": [], "usage": [], "decision owners": []}

@@ -124,8 +124,8 @@ async def owner_report(
     (rows_q, reads_q, usage_q), _ = build_queries(
         org=org, user_id=user_id, scope=scope, since_hours=since_hours, limit=limit
     )
-    # Each reads `loom.memory` under FINAL, and an org-wide scope's leaves out the reserved
-    # names, whose granules the table's index skips.
+    # Each reads `loom.memory` under FINAL; an org-wide scope skips the reserved names'
+    # granules by the table's index.
     rows = [dict(r) for r in await ch.query_all(*rows_q, settings=FINAL_SKIPS_RESERVED_EXACT)]
     reads = [dict(r) for r in await ch.query_all(*reads_q, settings=FINAL_SKIPS_RESERVED_EXACT)]
     usage = [dict(r) for r in await ch.query_all(*usage_q, settings=FINAL_SKIPS_RESERVED_EXACT)]

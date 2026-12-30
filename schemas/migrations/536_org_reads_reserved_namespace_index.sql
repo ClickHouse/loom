@@ -2,12 +2,14 @@
 -- reserved namespaces out by the same term (`naming.not_reserved_sql`) and whose mirrors,
 -- code stores, derived shadows or org layer hold rows: the speaker preview's discussion
 -- namespaces (documents, discussion_turns), the vector index's namespace counts (chunks), a
--- user's erasure export (memory, chunks, conversations, audit_log), the owner report
--- (memory, memory_usage_totals), the decision reads by key and by org (memory_records) and
--- the operator's audit summary (audit_log). The sort key cannot narrow to that term, so
--- each of those reads skips the granules that hold only reserved namespaces' rows through
--- this index, and the rows it reads do not grow with theirs. The expression is the term's
--- text, as ClickHouse matches an index to a condition by its expression.
+-- user's erasure export (memory, chunks, conversations, audit_log), the erasure's count of
+-- the memories a writer left, the decision owners' counts and the analytics export's
+-- namespaces (memory), the owner report (memory, memory_usage_totals), the decision reads
+-- by key and by org (memory_records), and the operator's audit summary and an org-wide
+-- audit.list (audit_log). The sort key cannot narrow to that term, so each of those reads
+-- skips the granules that hold only reserved namespaces' rows through this index, and the
+-- rows it reads do not grow with theirs. The expression is the term's text, as ClickHouse
+-- matches an index to a condition by its expression.
 --
 -- Metadata only: inserts and merges write the index into every new part. On loom.chunks it
 -- is not among the text indexes `exclude_materialize_skip_indexes_on_merge` names, so a

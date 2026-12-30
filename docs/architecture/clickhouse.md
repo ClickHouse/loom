@@ -475,25 +475,32 @@ The other org-wide reads of tables whose reserved namespaces hold rows skip them
 the same index (migration 536): the speaker preview's namespace list (`documents`,
 `discussion_turns`), the vector index's namespace counts (`chunks`), a user's erasure
 export (`chunks`, `conversations`, `memory`, `audit_log`), the erasure's count of the
-memories a writer left and the decision owners' counts (`memory`), `memory.owner_report`
-(`memory`, `memory_usage_totals`), the decision namespaces and the namespaces holding a
-decision (`memory_records`), and the operator's audit summary and an org-wide
-`audit.query` (`audit_log`). The `memory` reads run under `FINAL` and send
-`naming.FINAL_SKIPS_RESERVED_EXACT`, which adds `use_skip_indexes_if_final_exact_mode = 1`:
-the table's skip indexes on `status`, `tags` and other columns outside the sort key would
-otherwise skip, under `FINAL`, the granule of a key's newest version and keep an older one,
-so the owner report would count a superseded decision as active. Exact mode also reads the
-granule past each end of a kept range. The `memory_records` read sends `naming.FINAL_SKIPS_RESERVED`, as the turn
-ledger's does, since its other index is on a sort-key column. On `chunks` the index is not
+memories a writer left, the decision owners' counts and the analytics export's namespaces
+(`memory`), `memory.owner_report` (`memory`, `memory_usage_totals`), the decision
+namespaces and the namespaces holding a decision (`memory_records`), and the operator's
+audit summary and an org-wide `audit.list` (`audit_log`). The `memory` reads run under
+`FINAL` and send `naming.FINAL_SKIPS_RESERVED_EXACT`, which adds
+`use_skip_indexes_if_final_exact_mode = 1`: the table's skip indexes on `status`, `tags`
+and other columns outside the sort key would otherwise skip, under `FINAL`, the granule of
+a key's newest version and keep an older one, so the owner report would count a superseded
+decision as active. Exact mode also reads every granule, in any part, whose key range
+meets a kept granule's, so on a table of many unmerged parts the read keeps reading
+reserved rows near the shown namespaces until merges join the parts. The `memory_records`
+read sends `naming.FINAL_SKIPS_RESERVED`, as the turn ledger's does, since its other skip
+index is on a sort-key column, and `tests/unit/test_reserved_namespace_index.py` checks
+that both tables keep their skip indexes on sort-key columns. On `chunks` the index is not
 among the text indexes `exclude_materialize_skip_indexes_on_merge` names, so merges build
 it whatever `knowledge_text_index_merges` says. Parts written before migration 536 read as
 before until a merge rewrites them, and the same `MATERIALIZE INDEX` step on each of these
-tables builds the index at once. The tables left out hold no reserved namespace's rows for
-their org-wide reads: the request's namespace names their rows (`events`,
-`code_search_outcome`, `memory_exposures`, `conversation_threads`, and `read_receipts`,
-whose `CHECK` refuses a reserved name), a reserved namespace holds a few state rows there
-(`knowledge_sources`, `code_index_state`, `knowledge_source_stats`), or the read lists its
-namespaces, which the sort key narrows to (`code_pr_history`).
+tables builds the index at once. The org-wide reads of the other tables gain nothing from
+the index. The rows of `events`, `code_search_outcome`, `memory_exposures`,
+`conversation_threads` and `learnings_queue` take the namespace of the request that wrote
+them, never a reserved one, and the `CHECK` of `read_receipts` refuses a reserved name. A
+reserved namespace holds a few state rows in `knowledge_sources`, `code_index_state` and
+`knowledge_source_stats`. The read of `code_pr_history` lists its namespaces, which the
+sort key narrows to, and the read of `memory_versions` finds its rows by `memory_id`
+through that column's bloom index. The oldest open job of `knowledge_ingestions`, a
+worker's gauge over every org, scans every open job, which the index would not change.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
