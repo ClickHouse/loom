@@ -1742,8 +1742,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   checked, and a `search.query` hit names the quote's read in the namespace, through its
   per-item check; and it names no `memory.get` call, which reads no mirror. The mirror's
   search runs merged into the read, so it writes no trace or exposure row of its own,
-  which would name the decisions it ranked that the caller may not read; the decisions
-  served are credited no recall and recorded in no exposure row (see Counts below). The
+  which would name the decisions it ranked that the caller may not read. A timeout
+  while checking a candidate's owner or reviewers could also identify a match. The
+  ranking keeps its warnings private and keeps a partial answer out of Loom's
+  caches. When the vector search fails, both reads report `item_decisions_dropped`
+  with the reason `vector_leg_empty`. The warning stays the same if a separate
+  lookup finds a decision, including one that the reader cannot open. Checks on
+  admitted records still report failures.
+  The decisions served are credited no recall and recorded
+  in no exposure row (see Counts below). The
   `search.query` fold runs beside the home search and reads the addressed namespace's
   mirror alone, on a first page. It takes the mirror's decisions whatever that search's
   own verdict, which weighs refused decisions too, and admitted decisions answer a
