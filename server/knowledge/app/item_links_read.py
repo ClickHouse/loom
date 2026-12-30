@@ -1210,9 +1210,21 @@ def _unnoted() -> Iterator[None]:
     What the checks and label scopes of a record or decision it serves would note is noted
     already: each namespace one resolves in is one of the links read's scope, whose plan
     and label scope were taken over it before any row was read (`_scope_of`), and the
-    mirror a per-item decision is stored in has no shadow a label scope reads. It binds no
-    memo: inside a links read's pages its reads take and fill the copies those keep apart
-    (`uncounted`)."""
+    mirror a per-item decision is stored in has no shadow a label scope reads. What still
+    reaches the request, as from `audit_pages.decided`: a check it could not verify marks
+    the answer the server's, a count that failed marks the per-item entry, and a read that
+    failed names its `degraded` entry and logs a line.
+
+    It binds no memo, so its reads take and fill the memos of the read around it: inside a
+    links read's pages, the copies those keep apart (`uncounted`); from `resolve` as link
+    audits (`link_audits._readable`) and the chain's starts (`decision_history._read_starts`)
+    call it, the request's own. A label scope built inside is kept in that memo without the
+    checks its build made, and a later read that takes it replays only what
+    `namespace_labels._note_taken` notes. Nothing is lost: each namespace it is built over
+    is one of the links read's scope, over which `_scope_of` built a label scope, making
+    and noting the same gate checks, before any row was read. `audit_pages.decided` holds
+    the same notes apart, and more, for a step that decides which rows of a page it serves;
+    a note a read comes to leave on the request is held apart in both."""
     with (
         request_work.uncollected(),
         per_item_scope.deciding(),

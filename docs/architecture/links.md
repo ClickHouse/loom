@@ -1692,12 +1692,16 @@ the item asserting a link, and a chain that places or counts it, note that item 
 
 The reads that resolve the finding records and decisions at the ends and owners of a
 page's rows run before the owner check, so they also resolve the ends of rows it then
-drops. They leave nothing on the request (`_unnoted`): no row or item served, no shadow
-their label scopes let in, no per-item row those scopes leave out, no platform grant that
-admitted a check and no check a repeat of the call must pass. Each namespace a record or
-a decision resolves in is one of the links read's scope, whose plan and label scope noted
-those when the scope was taken, before any row was read, and the mirror a per-item
-decision is stored in has no shadow a label scope reads. So the run's record of the
+drops. What they note for an answer stays off the request (`_unnoted`): no row or item
+served, no shadow their label scopes let in, no per-item row those scopes leave out, no
+platform grant that admitted a check and no check a repeat of the call must pass. Each
+namespace a record or a decision resolves in is one of the links read's scope, whose plan
+and label scope noted those when the scope was taken, before any row was read, and the
+mirror a per-item decision is stored in has no shadow a label scope reads. What still
+reaches the request, as from a step an audit page decides its rows in
+(`audit_pages.decided`): a check they could not verify marks the answer the server's, a
+count that failed marks the per-item entry, and a read that failed names its `degraded`
+entry and logs a line. So, unless a read or check of theirs fails, the run's record of the
 reads, the stored answer of an idempotent call, the `include_per_item` count and the
 `namespace.platform_access` audit rows are the same whether or not a row the reader may
 not read names a decision.
