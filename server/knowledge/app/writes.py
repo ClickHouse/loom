@@ -24,8 +24,9 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from server.auth.machines import is_machine_subject
 from server.core import audit_label, governance_journal, ifc, label_scope, naming, org_quota, pg
 from server.core.background import bounded_gather
-from server.core.ch import own_write_reads
+from server.core.ch import op_named, own_write_reads
 from server.core.datetimes import naive_utc_now_ms
+from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -905,11 +906,12 @@ async def _prior_counts(
     if not isinstance(p, PreparedText) or p.text is None:
         return "", 0
     duplicate_of_uri = await _duplicate_of(input) if duplicate_hints else ""
-    if p.prior is not None and _seen(p.prior, scope) is None:
-        return duplicate_of_uri, 0
+    # Read whatever the address holds, so a hidden document there sends no other statement.
     superseded = await knowledge_repo.count_active_for_doc(
         input.org, input.namespace, input.source_uri
     )
+    if p.prior is not None and _seen(p.prior, scope) is None:
+        return duplicate_of_uri, 0
     return duplicate_of_uri, superseded
 
 
@@ -1874,9 +1876,12 @@ async def _head_after_removing_unserved(
     org: str, ns: str, uri: str, head: DocumentRow
 ) -> DocumentRow | None:
     """Removes `head`, another label's live document at `uri`, unannounced with its effects
-    and chunks; returns the address re-read as an own write: the tombstone, or what stays."""
+    and chunks; returns the address re-read as an own write: the tombstone, or what stays.
+    The removal and the read run as private work, under the op's name (`ch.op_named`): a
+    write at an address that holds nothing sends neither, so the request's counted
+    statements, spans and metrics leave them out."""
     # not served: the row a write's version and revision go above; the write serves no text
-    with own_write_reads():
+    with private_work(logs_after=True), op_named(), own_write_reads():
         try:
             await _remove_unserved(org, head)
         except STORE_REFUSALS as e:  # it stays, and the row lands above it
@@ -1932,7 +1937,11 @@ async def commit_text(
     Right before the store, what the deleted document then at the address left there ends
     (`document_effects.end_left_behind`); a store that did not land, and whose head did not
     move, takes its derived_from edges back (`EndedLineage.take_back`), as a failed end
-    does, so a restore of that document observes them again."""
+    does, so a restore of that document observes them again. Once the row is in, that
+    document's held rows of the values the new text drops go (`_after_stored`), and the
+    write anchors as over no parse record (`WriteContext.unserved_record`). The removal,
+    the end and that retirement run as private work, so the write's counted work is that
+    of a write at an address that holds nothing."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -2043,7 +2052,7 @@ async def commit_text(
     except (PublicationPending, documents_repo.OlderNotRetired):  # the row is in
         metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
         await discussion_writes.record_turn_map(doc_row, turn_map)
-        await screening.after_stored(org, ns, {uri: (p.screened, head)})
+        await _after_stored(p, head, seen)
         raise
     except BaseException as e:  # re-raised: a row that did not land gives the edges back
         if not published_anyway(e):
@@ -2052,10 +2061,13 @@ async def commit_text(
         raise
     metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
     await discussion_writes.record_turn_map(doc_row, turn_map)
-    await screening.after_stored(org, ns, {uri: (p.screened, head)})
+    await _after_stored(p, head, seen)
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
-    anchors = await document_effects.after_publish(_stored_context(p, doc_row, seen))
+    unserved = seen is None and head is not None
+    anchors = await document_effects.after_publish(
+        _stored_context(p, doc_row, seen, unserved_record=unserved)
+    )
     return CommitResult(
         revision=plan.revision,
         version=int(doc_row["version"]),
@@ -2066,10 +2078,16 @@ async def commit_text(
 
 
 def _stored_context(
-    p: PreparedText, doc_row: DocumentInsertRow, head: DocumentRow | None
+    p: PreparedText,
+    doc_row: DocumentInsertRow,
+    head: DocumentRow | None,
+    *,
+    unserved_record: bool = False,
 ) -> WriteContext:
     """The effects' view of a stored text write: a draft's publish is the person's act,
-    anchored at the draft's commits and closing only the parts its dry run closed."""
+    anchored at the draft's commits and closing only the parts its dry run closed.
+    `unserved_record`: the write was decided over none above a document its writer is not
+    served, whose parse record its anchoring reads as none."""
     pub = p.publish
     keys = p.text.keys_digest if p.text is not None else None
     if pub is None:
@@ -2080,6 +2098,7 @@ def _stored_context(
             prior=head,
             links=p.links,
             keys_digest=keys,
+            unserved_record=unserved_record,
         )
     return WriteContext.stored(
         doc_row,
@@ -2092,7 +2111,22 @@ def _stored_context(
         anchor_at=pub.anchor_at,
         draft_clears=pub.draft_clears,
         keys_digest=keys,
+        unserved_record=unserved_record,
     )
+
+
+async def _after_stored(
+    p: PreparedText, head: DocumentRow | None, seen: DocumentRow | None
+) -> None:
+    """What follows a text write's row once it is in, on the values its screen held
+    (`screening.after_stored`), over `seen`, the head the write decided over. A deleted
+    `head` the write was not served has its held rows of the values the new text drops
+    retired as private work (`screening.retire_unserved`); a live one, which a hold
+    kept, keeps them."""
+    org, ns, uri = p.body.org, p.body.namespace, p.body.source_uri
+    await screening.after_stored(org, ns, {uri: (p.screened, seen)})
+    if seen is None and head is not None and not _live_id(head):
+        await screening.retire_unserved(org, ns, p.screened, head)
 
 
 async def publish_links(head: DocumentRow, links: LinkPlan, pub: DraftPublish) -> AnchorOutcome:

@@ -304,6 +304,7 @@ class _Setting:
     targets: Mapping[str, AnchorTarget]
     rules: AnchorRules
     readable: dict[str, AnchorTarget]
+    floor: int = 0  # the version the record a parse writes goes past (`WaveReads.floor`)
 
     @classmethod
     async def read(
@@ -326,6 +327,7 @@ class _Setting:
             targets,
             rules_of(inputs.rules, targets),
             readable,
+            wave.floor(org, ns, row.source_uri),
         )
 
 
@@ -513,6 +515,8 @@ class WaveReads:
         links_open: bool = False,
     ) -> None:
         self._records = records  # (org, namespace, source_uri) -> its record
+        # (org, namespace, source_uri) -> the version of the record set aside, 0 for none
+        self._floors: dict[tuple[str, str, str], int] = {}
         self._marks = marks  # (org, namespace, source_uri) -> its open marks
         # the decision links gate, read once for the wave: its parses and link plan agree
         self.links_open = links_open
@@ -560,7 +564,23 @@ class WaveReads:
         )
 
     def record(self, org: str, namespace: str, source_uri: str) -> ParseRow | None:
-        return self._records.get((org, namespace, source_uri))
+        key = (org, namespace, source_uri)
+        return None if key in self._floors else self._records.get(key)
+
+    def set_aside(self, documents: Iterable[tuple[str, str, str]]) -> None:
+        """Read the record of each of `documents`, an (org, namespace, source_uri), as
+        none from here on: a write decided over no document at an address whose record is
+        a document's its writer is not served (`WriteContext.unserved_record`). Its plan
+        then reads no anchor row and carries no section key because of that record, and
+        its link plan reads no edge for it (`older_record`); the record it writes still
+        goes past the one set aside (`floor`). The read that found it was the same."""
+        for key in documents:
+            rec = self._records.get(key)
+            self._floors[key] = rec["version"] if rec is not None else 0
+
+    def floor(self, org: str, namespace: str, source_uri: str) -> int:
+        """The version of the record set aside at the address (`set_aside`), else 0."""
+        return self._floors.get((org, namespace, source_uri), 0)
 
     def open_marks(self, org: str, namespace: str, source_uri: str) -> list[Mark]:
         return self._marks.get((org, namespace, source_uri), [])
@@ -979,6 +999,7 @@ async def _plan_parsed(
             auto_anchors=_auto_found(inp, anchored.heads),
             text=text,
             links_open=links_open,
+            floor=setting.floor,
         ),
         outcome=AnchorOutcome(anchored.answered, list(fm.skipped), cleared, still),
         anchor_commit=inp.anchor_commit,
@@ -1826,6 +1847,7 @@ def record_of(
     auto_anchors: bool,
     text: TextFacts,
     links_open: bool = False,
+    floor: int = 0,
 ) -> ParseRow:
     """The parse record of `row`, with its links and sizes from `text`; `auto_anchors`:
     whether its automatic anchors are found (`_auto_found`). A parse adds `decisions`
@@ -1834,7 +1856,8 @@ def record_of(
     frontmatter not read keeps the previous record's pairs and `decisions` warnings,
     which no parse resolved again. A re-parse of the live record's title and text (its
     `content_sha256`) keeps the revision it was first parsed at; after a delete the text
-    is parsed anew."""
+    is parsed anew. Its version goes past `rec`'s and `floor`, a record set aside
+    (`WaveReads.set_aside`)."""
     fm = parsed.frontmatter
     pairs = _decision_addresses(fm, rec, row.namespace, links_open=links_open)
     same_text = document_parses.is_current(
@@ -1873,7 +1896,7 @@ def record_of(
         explicit_anchors=len(parsed.explicit),
         parsed_at=at,
         tombstoned_at=None,
-        version=version_after(rec["version"] if rec is not None else 0, at),
+        version=version_after(max(rec["version"] if rec is not None else 0, floor), at),
     )
 
 

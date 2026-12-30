@@ -3930,20 +3930,29 @@ tombstoned one included.
   reusable chunks, which a write under the other name does not inherit. A head there the
   caller is not served is written over as none: the write settles, is judged, inherits
   and answers as over no document, and under the claim the head is removed unserved
-  before the row is stored. Just before the store, what the deleted document then at the
-  address left there, the removed head or one deleted before, ends, so the row takes
-  none of its edges or marks (`document_effects.end_left_behind`): its `derived_from`
-  edges, which a delete leaves live for a restore, and what a delete whose effects did
-  not land or are still to publish leaves (anchors, parse record, open marks, `replaces`
-  and `rests_on` edges). The end's own statements run as private work, so the request's
-  counted work, spans and metrics leave them out, and a failure of the end refuses the
-  write. A write that then stores nothing, its end failed or its store not landed with
-  its head unmoved, writes those `derived_from` edges back live, as private work too
-  (`EndedLineage.take_back`), so a restore of that document observes them again; a store
-  that may have landed, or that a moved head refused, leaves them ended. The unserved
-  head's revision still numbers the write's, as the side tables of a document are keyed
-  by revision, and a legal hold on its source tags still refuses
-  a write that changes them. `knowledge.outline`, `knowledge.citations.check` and a
+  before the row is stored, as private work with the read of the address after it
+  (`writes._head_after_removing_unserved`). Just before the store, what the deleted
+  document then at the address left there, the removed head or one deleted before, ends,
+  so the row takes none of its edges or marks (`document_effects.end_left_behind`): its
+  `derived_from` edges, which a delete leaves live for a restore, and what a delete
+  whose effects did not land or are still to publish leaves (anchors, parse record, open
+  marks, `replaces` and `rests_on` edges). The end's own statements run as private work,
+  so the request's counted work, spans and metrics leave them out, and a failure of the
+  end refuses the write. A write that then stores nothing, its end failed or its store
+  not landed with its head unmoved, writes those `derived_from` edges back live, as
+  private work too (`EndedLineage.take_back`), so a restore of that document observes
+  them again; a store that may have landed, or that a moved head refused, leaves them
+  ended. Once the row is in, that document's held rows of the values the new text
+  holds no placeholder of are retired as private work (`screening.retire_unserved`), as
+  a write over a served document retires them in its counted work; a write whose row
+  did not land retires none. The write's anchoring reads the address's parse record,
+  that document's, as none (`WaveReads.set_aside`): it carries none of its section keys,
+  and reads no anchor row or edge because of it, and the record it writes goes past
+  that one's version. The count of the chunks the write supersedes is read as at any
+  address and answered as none. So the statements the request counts are those of a
+  write at an address that holds nothing. The unserved head's revision still numbers
+  the write's, as the side tables of a document are keyed by revision, and a legal hold
+  on its source tags still refuses a write that changes them. `knowledge.outline`, `knowledge.citations.check` and a
   proposal's document source read the address as `knowledge.get` serves it: the outline
   through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each

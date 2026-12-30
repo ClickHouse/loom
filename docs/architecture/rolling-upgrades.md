@@ -28091,6 +28091,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_effects.py` and `tests/unit/test_label_one_document.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1099. **A write over a document its writer is not served sends the statements a write at
+      an empty address sends** (no migration, no setting, no wire field;
+      `writes._head_after_removing_unserved`, `screening.retire_unserved`,
+      `WaveReads.set_aside`). N removes that document, and re-reads the address after,
+      as private work; once its row is in, it retires that document's held rows of the
+      values the new text drops as private work; and it anchors as over no parse record,
+      so it carries none of that document's section keys and reads no anchor row or edge
+      because of its record. The record N writes goes past that record's version. N-1
+      runs all of it as the request's counted work, and its new document takes the
+      section keys of the hidden document's record, which later writes of the document
+      carry on. Both builds write the same rows, so a rollback needs no step.
+      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

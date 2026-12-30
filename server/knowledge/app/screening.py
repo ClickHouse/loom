@@ -23,6 +23,8 @@ from typing import Any, Final
 from server.auth.machines import ROLLOUT_INCOMPLETE
 from server.core import governance_journal, instances, sealed_keys
 from server.core.caller_regex import compile_caller_regex
+from server.core.ch import op_named
+from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
 from server.core.sealed_keys import SealedKey
@@ -538,6 +540,23 @@ async def retire_dropped(
     if kept:
         with governance_journal.not_journalled("knowledge.reingest"):
             await held_items.retire_absent(org, namespace, kept)
+
+
+async def retire_unserved(org: str, namespace: str, s: Screened | None, head: Any) -> None:
+    """Once a write's row is in over `head`, a deleted document at its address that its
+    writer is not served: `retire_dropped` of `head`, so its held rows of the values the
+    new text (`s`) holds no placeholder of go, as after a write over a served document.
+    As private work, under the op's name (`ch.op_named`): the request's counted
+    statements, spans and metrics show nothing of a document its caller cannot read.
+    Never raises, as `after_stored`."""
+    try:
+        with private_work(logs_after=True), op_named():
+            await retire_dropped(org, namespace, {head.source_uri: (s, head)})
+    except Exception as e:  # noqa: BLE001 — a published row's effects must run
+        log.warning(
+            "screen: the held rows of a document a write replaced stay until its purge: %s",
+            type(e).__name__,
+        )
 
 
 @dataclass(frozen=True)
