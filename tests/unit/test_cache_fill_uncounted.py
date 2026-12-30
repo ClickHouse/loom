@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.auth import machines, scim
 from server.code.app import groups, index_status
@@ -82,6 +83,8 @@ OWN_ROWS = 30
 # The rows each namespace holds in a table a fill reads: state slots, sources, rules.
 UNIT_ROWS = 6
 REQUEST_ID = "req-1"
+# The policy generations a write captured, past what the process's checks covered.
+WRITE_POLICY = {(ORG, "*"): 1, ("", "*"): 1}
 
 
 class _Store:
@@ -414,8 +417,9 @@ async def _blacklist_check() -> None:
 
 
 async def _blacklist_write() -> None:
-    policy = {(ORG, "*"): 1, ("", "*"): 1}
-    found = await blacklist_guard.find_match(org=ORG, namespace="team-a", value="x", policy=policy)
+    found = await blacklist_guard.find_match(
+        org=ORG, namespace="team-a", value="x", policy=WRITE_POLICY
+    )
     assert found is None
 
 
@@ -442,6 +446,7 @@ def _cold(monkeypatch: pytest.MonkeyPatch) -> None:
         (blacklist_guard, "_changed", {}),
         (blacklist_guard, "_pool_generations", {}),
         (blacklist_guard, "_covered", {}),
+        (blacklist_guard, "_pending_hits", {}),
     ):
         monkeypatch.setattr(module, name, value)
 
@@ -626,12 +631,20 @@ class _PatternsUnread(_Store):
         raise TimeoutError("timeout")
 
 
-@pytest.mark.parametrize("setup", [_blacklist, _blacklist_postgres], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    ("setup", "policy"),
+    [(_blacklist, None), (_blacklist_postgres, None), (_blacklist_orgs, WRITE_POLICY)],
+    ids=["clickhouse", "postgres", "postgres_write"],
+)
 def test_a_blacklist_that_cannot_be_read_refuses_the_write_inside_a_request(
-    monkeypatch: pytest.MonkeyPatch, setup: Callable[[pytest.MonkeyPatch, _Store], None]
+    monkeypatch: pytest.MonkeyPatch,
+    setup: Callable[[pytest.MonkeyPatch, _Store], None],
+    policy: dict[tuple[str, str], int] | None,
 ) -> None:
     """A write's check whose patterns cannot be read raises inside an HTTP request too, so
-    the write refuses, and the next check reads them again. The failed fill counts
+    the write refuses. A whole load that fails leaves the cache to be loaded again; a
+    write's load of the orgs whose generation moved, at the policy it captured, leaves that
+    policy uncovered, so the next write reads the generations again. The failed fill counts
     nothing."""
     store = _PatternsUnread(["team-a", "team-b"])
     _stores(monkeypatch, store)
@@ -640,11 +653,71 @@ def test_a_blacklist_that_cannot_be_read_refuses_the_write_inside_a_request(
 
     async def check() -> None:
         with pytest.raises(TimeoutError):
-            await blacklist_guard.enforce_on_insert(org=ORG, namespace="team-a", value="x")
+            await blacklist_guard.enforce_on_insert(
+                org=ORG, namespace="team-a", value="x", policy=policy
+            )
 
     work, _timing, _notes = asyncio.run(_one_request(store, "memory.set", check))
-    dirty = blacklist_guard._dirty
+    dirty, covered = blacklist_guard._dirty, dict(blacklist_guard._covered)
     _cold(monkeypatch)
     assert store.reads == 2  # the watermark or the generations, then the patterns
-    assert dirty
+    assert covered == {}
+    assert dirty == (policy is None)
     assert work == OWN_WORK
+
+
+class _Hits(_Store):
+    """A store whose patterns refuse `forbidden` in team-a, and that counts a pattern's hit
+    write as a statement."""
+
+    def __init__(self, namespaces: list[str]) -> None:
+        super().__init__(namespaces)
+        self.hit_writes = 0
+
+    async def execute(self, sql: str, *_: Any, **__: Any) -> None:
+        assert sql.startswith("ALTER TABLE loom.blacklist UPDATE hit_count"), sql
+        self.hit_writes += 1
+        self.noted(0)
+
+
+def test_a_refusal_counts_the_same_whether_another_caller_was_refused_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process writes a pattern's hit count at most once an interval, from the refusal
+    that finds none written, with the refusals other callers made meanwhile. That write is
+    the refusing request's private work: team-a's refused write counts its own read alone
+    whether another caller's refusal of the same pattern came first or none did, so its
+    figures do not tell whether another caller was refused."""
+
+    def refused(earlier: bool) -> tuple[tuple[int, int, int, int], str, int]:
+        store = _Hits(["team-a"])
+        _stores(monkeypatch, store)
+        _cold(monkeypatch)
+        _blacklist(monkeypatch, store)
+
+        async def world() -> tuple[tuple[int, int, int, int], str, int]:
+            await _blacklist_check()  # a current whole load
+            if earlier:
+                await blacklist_guard.note_hit("p-team-a")  # another caller's refusal
+            store.hit_writes = 0
+
+            async def write() -> None:
+                with pytest.raises(HTTPException) as refusal:
+                    await blacklist_guard.enforce_on_insert(
+                        org=ORG, namespace="team-a", value="a forbidden word"
+                    )
+                assert refusal.value.status_code == 422
+
+            work, timing, _notes = await _one_request(store, "memory.set", write)
+            return work, timing, store.hit_writes
+
+        try:
+            return asyncio.run(world())
+        finally:
+            _cold(monkeypatch)
+
+    alone, after_another = refused(earlier=False), refused(earlier=True)
+    # The refusal alone in its interval writes the count; the later one adds to the next.
+    assert (alone[2], after_another[2]) == (1, 0)
+    assert alone[0] == after_another[0] == OWN_WORK
+    assert alone[1] == after_another[1]

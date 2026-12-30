@@ -4554,6 +4554,10 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   every 30 seconds, adds the refusals in between to the next write, and writes what is
   left at shutdown (`flush_hits`), so a client retrying a refused write does not queue a
   mutation per refusal. A write that fails is dropped: counting never fails the refusal.
+  Whether a refusal writes the count, and whose refusals the write carries, depends on what
+  the process refused for other callers, so the write is the refusing request's private
+  work ([query attribution](#query-attribution)): the refused request counts the same
+  whether another caller was refused first.
 - **A table moved to Postgres** is emptied once, by the first boot under the Postgres
   authority (`server/core/mode_steps.py`): once the step's copy of the rows still owed
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
@@ -4735,8 +4739,9 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address and the read that fills one of the process caches below, `ch.uncounted_in_request`),
-it sends no `query_id` of Loom's (ClickHouse assigns one), and it records no span. Its
+address, a refusal's write of its pattern's hit count (`blacklist_guard.note_hit`) and the
+read that fills one of the process caches below, `ch.uncounted_in_request`), it sends no
+`query_id` of Loom's (ClickHouse assigns one), and it records no span. Its
 statements are left out of the statement capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their
 `log_comment` carries no shape digest (`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no
 `seq@<site>` (`LOOM_CH_LOG_COMMENT_SEQ_SITE`). The request that finds one of these caches

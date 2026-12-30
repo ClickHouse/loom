@@ -254,15 +254,18 @@ async def _current_version() -> tuple[int, int]:
 
 async def _generations(orgs: Iterable[str] | None = None) -> dict[str, int]:
     """Under the Postgres authority, the `blacklist` generation of every stored org that has
-    one, or of each of `orgs` (0 when it has none), read on the pool."""
+    one, or of each of `orgs` (0 when it has none), read on the pool as the request's private
+    work (`ch.uncounted_in_request`): whether a check reads them depends on what the
+    process's other checks read and covered."""
     from server.core import pg_generations
 
-    if orgs is None:
-        read = await pg_generations.kind_rows(GENERATION_KIND)
-        return {_stored_org(org): generation for org, generation in read.items()}
-    wanted = list(orgs)
-    read = await pg_generations.kind_rows(GENERATION_KIND, [_generation_org(o) for o in wanted])
-    return {org: read.get(_generation_org(org), 0) for org in wanted}
+    with uncounted_in_request():
+        if orgs is None:
+            read = await pg_generations.kind_rows(GENERATION_KIND)
+            return {_stored_org(org): generation for org, generation in read.items()}
+        wanted = list(orgs)
+        read = await pg_generations.kind_rows(GENERATION_KIND, [_generation_org(o) for o in wanted])
+        return {org: read.get(_generation_org(org), 0) for org in wanted}
 
 
 async def _bump_version(updated_by: str = "", *, org: str = "*") -> None:
@@ -476,11 +479,10 @@ async def _load_orgs(due: Mapping[str, int]) -> None:
 
 async def _read_pool_generations() -> None:
     """Read every org's `blacklist` generation on the pool, for a process without a fresh
-    listener, as the request's private work."""
+    listener."""
     global _last_version_check, _pool_generations
     now = time.monotonic()
-    with uncounted_in_request():
-        read = await _generations()
+    read = await _generations()
     with _lock:
         _pool_generations = read
         _last_version_check = now
@@ -534,13 +536,8 @@ async def _ensure_loaded(org: str, policy: Mapping[tuple[str, str], int] | None 
     scopes = [s for s in ((org, "*"), ("", "*")) if s in policy]
     behind = any(policy[s] > _covered.get(s, -1) for s in scopes)
     changed = any(_changed_since_read(o) for o in orgs)
-    if behind or changed:
-        # Whether this read runs depends on what the process's other writes covered, so it
-        # is the request's private work, as the loads it starts are.
-        with uncounted_in_request():
-            generations = await _generations(orgs)
-        if due := _due(generations):
-            await _load_orgs(due)
+    if (behind or changed) and (due := _due(await _generations(orgs))):
+        await _load_orgs(due)
     for s in scopes:
         _covered[s] = max(_covered.get(s, -1), policy[s])
 
@@ -720,22 +717,26 @@ async def note_hit(pattern_id: str) -> None:
 
 
 async def _write_hits(pattern_id: str, n: int) -> None:
+    """Add `n` refusals to the pattern's count, as the request's private work
+    (`ch.uncounted_in_request`): whether a refusal writes the count, and how many other
+    refusals the write carries, depends on what the process refused for other callers."""
     if n <= 0:
         return
     try:
         ch = get_client()
-        await governance_journal.governed_write(
-            "loom.blacklist",
-            (),
-            lambda: ch.execute(
-                "ALTER TABLE loom.blacklist "
-                "UPDATE hit_count = hit_count + {n:UInt64}, last_hit_at = {at:DateTime} "
-                "WHERE pattern_id = {pid:UUID} SETTINGS mutations_sync=0",
-                # bound: a replicated table refuses now() in a mutation
-                params={"pid": pattern_id, "n": int(n), "at": naive_utc_now_seconds()},
-            ),
-            fields=("hit_count", "last_hit_at"),
-        )
+        with uncounted_in_request():
+            await governance_journal.governed_write(
+                "loom.blacklist",
+                (),
+                lambda: ch.execute(
+                    "ALTER TABLE loom.blacklist "
+                    "UPDATE hit_count = hit_count + {n:UInt64}, last_hit_at = {at:DateTime} "
+                    "WHERE pattern_id = {pid:UUID} SETTINGS mutations_sync=0",
+                    # bound: a replicated table refuses now() in a mutation
+                    params={"pid": pattern_id, "n": int(n), "at": naive_utc_now_seconds()},
+                ),
+                fields=("hit_count", "last_hit_at"),
+            )
     except Exception:  # noqa: BLE001 — hit counting must not block the refusal
         pass
 
