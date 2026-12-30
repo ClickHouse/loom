@@ -1097,7 +1097,8 @@ async def _unpublished(
     """Whether the authority holds one of `memory_ids`, which a read of ClickHouse by the
     failure's keys did not find, as a live head under one of those keys and, but for a row
     stored apart (None), of the capture's `owner`, its user and session: the retry links no
-    other, so it waits for none."""
+    other, so it waits for none. A row whose delivery is parked is waited for until an
+    operator retries it or the memory is deleted: ending sooner would lose its link."""
     if not memory_ids:
         return False
     from server.memory.store import heads_by_ids_for_write
@@ -1339,7 +1340,7 @@ async def _retry_expiry_mirror(failure: ProjectionFailureRow, *, ch: Any) -> str
         ):
             return "malformed_payload"
         recorded.append((cast(IdentityKey, tuple(key)), version, action))
-    # Read before the copy: a vector owed by none now is one the copy finds.
+    # Read before the copy: a vector sent between the two is copied onto by the next pass.
     keys = [key for key, _version, action in recorded if action != "tombstone"]
     owed = await pg_memory.keys_owed_document(keys) if pg.enabled() else set()
     await replay_mirror(recorded, ch=ch)
