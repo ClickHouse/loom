@@ -1355,11 +1355,20 @@ Two things are still left out for a document that is not yet published, whether
 with the other effects of its write, and, when it is written alone for its label, its audit
 row and the retirement of the document it replaces under the other name.
 
-An entry that fails with a 5xx answers its own error instead, since a retry with the same
-entries restates the committed ones. So does a `knowledge.bulk_add` that fails to apply the
-links of an `unchanged` entry: the batch's audit row and the labelled entries are written
-first, and a repeat applies the links. Until ClickHouse holds the committed rows, a repeat
-is refused with 409 `head_unpublished`.
+An entry written alone that fails with a 5xx answers its own error instead, since a retry
+runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
+leaves them `unchanged`, and `knowledge.bulk_add` leaves them `unchanged` with `replace` and
+otherwise stores them again as new revisions. A `knowledge.bulk_add` that fails to apply the
+links of an `unchanged` entry answers that error too: the batch's audit row and the labelled
+entries are written first, and a repeat applies the links. Until ClickHouse holds the
+committed rows, a repeat is refused with 409 `head_unpublished`.
+
+A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
+row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). So
+it answers no 5xx for an entry written alone. That entry, and the later ones of its key,
+which it did not try, are `write_refused` with the code of the 5xx, in the results or, beside
+a write not yet published, in `refused_entries`. The caller sends those again under another
+key.
 
 The refusal of these three ops lists in `refused_entries` the entries the call did not store
 and the delivery will not bring, empty for none: each entry's `index` in the request, its
@@ -1368,13 +1377,16 @@ word: the verdict it has in a 200 answer (`conflict` for a document whose `expec
 is not live), or for a write refused with another error that error's `reason` where the server
 chose it, else its code (`labels.refusal_word`). The caller sends those again on their own
 once it has dealt with the reason. The list holds no message, which can name what another
-writer stored, and no reason a person wrote (a lock's); it is absent when the call does not
-know what it stored.
+writer stored, and no reason a person wrote (a lock's). When the call does not know what it
+stored, the list is absent, or holds only the entries that failed with a 5xx.
 
 The answer can take long. Each write not yet published waits up to
 `LOOM_PG_PUBLISH_LEASE_SECONDS` (5) from its commit, and up to 200 entries are written alone,
-four keys at once: about 255 seconds with the batch when every write waits it out, or about
-1005 when all 200 are of one key, which are written one after another.
+four keys at once: about 255 seconds with the batch when every write waits it out. Entries of
+one key are written one after another, so a `memory.bulk_set` with many of one key can reach
+the call's write deadline, 600 seconds after its admission (`server/core/write_deadline.py`).
+No write starts after it: the next entry fails with 504 `REQUEST_DEADLINE`, the later ones of
+its key are not tried, and the call answers as for any 5xx, above.
 
 A repeat under the same idempotency key does not answer the refusal again. `memory.bulk_set`
 answers 200 `idempotent_replay: committed` with the rows it committed and no

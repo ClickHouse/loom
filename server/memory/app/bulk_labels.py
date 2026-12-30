@@ -19,7 +19,10 @@ the call's op. The entries of one key are written one after another in request o
 each one past them answers `labelled_entries_over_limit`, and so does every later entry
 of its key. A read that fails refuses the whole call before any write; a 5xx of an entry
 written alone fails the call once the batch and every other key's writes have ended, the
-later entries of its key unwritten, which a retry restates. A write that is committed but
+later entries of its key unwritten, which a retry restates. A repeat of a
+`memory.bulk_set` call under its idempotency key would not, once the call has committed a
+row: it answers what was committed. So such a call answers those entries `write_refused`
+in place of the 5xx (`_write_keys`). A write that is committed but
 not yet published (`PublicationPending`) stops no other: the call answers that refusal,
 which forbids a retry, only once every entry is settled and none failed. An extraction's
 entry written alone keeps the batch's scope and extracted marks; an extraction no per-item read
@@ -29,14 +32,16 @@ or one hidden from the writer.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 from pydantic import ValidationError as InvalidBody
 
-from server.core import naming
+from server.core import idempotency, naming
 from server.core.background import bounded_gather
+from server.core.error_summary import error_summary
 from server.core.errors import (
     ChecksRequiredError,
     LoomServerError,
@@ -70,6 +75,8 @@ from server.memory.domain.labels import LabelSet, Pair, RowLabel
 from server.memory.store.rows import identity_of, next_version
 from server.observability.event_args import validation_error_text
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 MEMORY_BULK_SET: Final = "memory.bulk_set"
 MEMORY_SET_FROM_MESSAGES: Final = "memory.set_from_messages"
@@ -238,7 +245,7 @@ async def write_labelled(
         )
         writes = {i: (body, _label(found[i])) for i, body in bodies.items()}
         if out is None:  # the others are written before its refusal is raised
-            await _write_keys(ctx, writes)
+            await _write_keys(ctx, writes, batch_refusal=unpublished)
         out = _known(out, unpublished)
         for i, r in zip(plain, out.written, strict=True):
             # A batch entry stored a row when it answers a version, but on a dry run.
@@ -247,7 +254,9 @@ async def write_labelled(
                 labels.count_stored(op, _label(found[i]))
             results[i] = r.model_copy(update=labels.row_fields(_label(found[i]), stored=stored))
         skipped = _call_options_skipped(input)
-        done, late = await _write_keys(ctx, writes)
+        done, late = await _write_keys(
+            ctx, writes, committed=not dry_run and any(r.version for r in out.written)
+        )
         listed = MemoryBulkSetOutput(written=[])  # the lists of the entries written alone
         for i in bodies:
             results[i] = _answer_alone(
@@ -398,6 +407,9 @@ type _Done = _BulkSetResult | MemorySetOutput | HTTPException | LoomServerError
 async def _write_keys(
     ctx: labels.WriteContext,
     labelled: Mapping[int, tuple[MemorySetInput, LabelSet]],
+    *,
+    committed: bool = False,
+    batch_refusal: PublicationPending | None = None,
 ) -> tuple[dict[int, _Done], PublicationPending | None]:
     """What each write alone of `labelled` (entry index -> its body and label) came to
     (`_write_alone`), and the refusal of one committed but not yet published: the entries of
@@ -405,22 +417,32 @@ async def _write_keys(
     and `labels.ALONE_AT_ONCE` keys at once. A 5xx fails the call once every other key's
     writes have ended; the later entries of its key are not written. A refusal of an
     unpublished write that does not know its result fails the call after every entry, unless
-    a 5xx does: a caller told not to repeat the call must have all of it written."""
+    a 5xx does: a caller told not to repeat the call must have all of it written.
+
+    Under an idempotency key that replays what the call committed (`idempotency.bound_key`),
+    a 5xx does not fail a call that committed a row, here or in its batch (`committed`, or
+    `batch_refusal`, that of a batch whose results are not known): the entry and the later
+    ones of its key come to that error, which the caller answers on each or, for a result
+    not known, the refusal names."""
     by_key: dict[str, list[int]] = {}
     for i, (body, _) in labelled.items():
         by_key.setdefault(body.memory_key, []).append(i)
 
     done: dict[int, _Done] = {}
-    unpublished: list[PublicationPending] = []
+    unpublished = [batch_refusal] if batch_refusal is not None else []
+    failed: dict[int, Exception] = {}
 
     async def one_key(indices: list[int]) -> None:
-        for i in indices:
+        for n, i in enumerate(indices):
             try:
                 done[i] = await _write_alone(ctx, *labelled[i])
             except PublicationPending as e:
                 unpublished.append(e)
                 if e.answer is not None:
                     done[i] = e.answer
+            except Exception as e:  # noqa: BLE001 — raised below, or answered on its entries
+                failed.update(dict.fromkeys(indices[n:], e))
+                return
 
     keys = list(by_key.values())
     ended = await bounded_gather(
@@ -429,10 +451,35 @@ async def _write_keys(
     for got in ended:
         if isinstance(got, BaseException):
             raise got
+    if failed:
+        refused = _BulkSetResult | HTTPException | LoomServerError
+        stored = any(not isinstance(d, refused) and _stored(d)[0] for d in done.values())
+        if idempotency.bound_key() is None or not (committed or unpublished or stored):
+            raise failed[min(failed)]
+        done.update({i: _failure(e) for i, e in failed.items()})
     for e in unpublished:
         if e.answer is None:
+            if failed:
+                e.naming((i, labelled[i][0].memory_key, _word(done[i])) for i in sorted(failed))
             raise e
     return done, next(iter(unpublished), None)
+
+
+def _failure(e: Exception) -> HTTPException | LoomServerError:
+    """The 5xx an entry answers for `e`: an error with no code of its own as the transports
+    answer it, its text, which can quote a statement, in the log alone."""
+    if isinstance(e, HTTPException | LoomServerError):
+        log.warning("a labelled entry's write failed: %s", error_summary(e))
+        return e
+    log.error("a labelled entry's write failed", exc_info=e)
+    return HTTPException(500, {"code": "INTERNAL_ERROR", "message": "internal error"})
+
+
+def _word(done: _Done) -> str:
+    """Why the write that came to the error `done` failed, in one word."""
+    assert isinstance(done, HTTPException | LoomServerError)
+    detail = labels.refused_detail(done)
+    return labels.refusal_word(str(detail["code"]), str(detail.get("reason", "")))
 
 
 async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: LabelSet) -> _Done:
@@ -441,7 +488,7 @@ async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: La
     (`labels.file_under_person`), and the write stores the label set and removal entries
     of the label its row stores right before the row. The result of an entry whose label
     that refuses, the write's answer, or the 4xx that refused the write, which offers no
-    request to a person, as the batch's own entries offer none. A 5xx fails the call."""
+    request to a person, as the batch's own entries offer none. A 5xx is raised."""
     from server.memory.app import write
 
     try:
@@ -549,10 +596,10 @@ def _answer_refusal(
     held: Sequence[ChecksHeld] = (),
 ) -> _BulkSetResult:
     """The result of a labelled entry its write alone refuses with `detail` (its message
-    saying why; `held`, a required suite's entries): a code the batch path answers per
-    entry (a pinned, protected or locked key, a pinned peer, the blacklist, a required
-    suite, a key that holds an accepted fact) as the batch answers and lists it, any other
-    as `WRITE_REFUSED` with the code in `next`."""
+    saying why; `held`, a required suite's entries), or whose write failed with that 5xx
+    (`_write_keys`): a code the batch path answers per entry (a pinned, protected or locked
+    key, a pinned peer, the blacklist, a required suite, a key that holds an accepted fact)
+    as the batch answers and lists it, any other as `WRITE_REFUSED` with the code in `next`."""
     code = str(detail.get("code", ""))
     verdict = _VERDICT_OF_CODE.get(code)
     message = str(detail.get("message", ""))

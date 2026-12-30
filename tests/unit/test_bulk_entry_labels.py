@@ -16,16 +16,20 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core import idempotency
 from server.core.errors import (
     PER_ITEM_OVER_KEPT_LIMIT_TEXT,
     BackendUnavailableError,
     ChecksRequiredError,
     DerivationRequiredError,
+    LoomServerError,
     PerItemLabelOverLimitError,
     QuotaExceededError,
+    RequestDeadlineError,
     ValidationError,
 )
 from server.core.label_scope import ItemRef
+from server.core.pg_lease import PublicationPending, answered
 from server.memory.api.models_bulk import (
     MemoryBulkSetInput,
     MemoryBulkSetOutput,
@@ -330,6 +334,112 @@ async def test_a_5xx_fails_the_call_once_the_other_keys_writes_have_ended(
         ("down", "first"),
         ("other", "kept"),
     ]
+
+
+class _KeyRow:
+    """A `memory.bulk_set` caller that resends on a 5xx under one idempotency key, and the
+    key's row under the Postgres authority: each commit marks it `committed`, a 200 is
+    stored, and a repeat gets the stored answer, else what was committed, else runs."""
+
+    def __init__(self, calls: Calls, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.committed: list[str] = []
+        self.stored: Any = None
+        self.pending: dict[str, Any] = {}  # memory key, or "batch" -> the answer is known
+        batch, alone = bulk_set.handle_memory_bulk_set, write.handle_memory_set
+
+        def commit(name: str, keys: list[str], answer: Any) -> Any:
+            if idempotency.bound_key() is not None:
+                self.committed += keys
+            if name not in self.pending:
+                return answer
+            return answered(answer if self.pending[name] else None, PublicationPending())
+
+        async def batch_commits(body: Any, **options: Any) -> Any:
+            out = await batch(body, **options)
+            return commit("batch", [e.memory_key for e in body.entries], out)
+
+        async def alone_commits(body: Any, **options: Any) -> Any:
+            return commit(body.memory_key, [body.memory_key], await alone(body, **options))
+
+        monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch_commits)
+        monkeypatch.setattr(write, "handle_memory_set", alone_commits)
+        monkeypatch.setattr(idempotency, "bound_key", lambda: ("acme", "k", 1))
+
+    async def send(self, body: MemoryBulkSetInput) -> dict[str, Any]:
+        if self.stored is not None:
+            return self.stored
+        if self.committed:
+            return {"written": self.committed, "idempotent_replay": "committed"}
+        self.stored = (await bulk_labels.handle_memory_bulk_set_op(body)).model_dump()
+        return self.stored
+
+    async def call(self, body: MemoryBulkSetInput) -> dict[str, Any]:
+        try:
+            return await self.send(body)
+        except PublicationPending as e:  # never sent again
+            return e.to_detail()
+        except (HTTPException, LoomServerError, RuntimeError):
+            return await self.send(body)
+
+
+@pytest.mark.parametrize("first", ["plain", "labelled"])
+async def test_a_keyed_call_that_committed_names_the_entries_a_5xx_left_out(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """Fails when a labelled entry that failed with a 5xx after another entry committed is
+    lost: the resend under the same key answers the committed rows alone, as done."""
+    calls.raises = {"down": BackendUnavailableError("down"), "bug": RuntimeError("SELECT x")}
+    key = _KeyRow(calls, monkeypatch)
+    body = _input(
+        {"memory_key": "first", "value": "0", **({} if first == "plain" else {"labels": ["r1"]})},
+        {"memory_key": "down", "value": "1", "labels": ["r1"]},
+        {"memory_key": "down", "value": "2", "labels": ["r1"]},
+        {"memory_key": "bug", "value": "3", "labels": ["r1"]},
+    )
+    out = await key.call(body)
+    assert out.get("idempotent_replay") is None
+    assert [(r["memory_key"], r["conflict_verdict"]) for r in out["written"]] == [
+        ("first", ""),
+        ("down", "write_refused"),
+        ("down", "write_refused"),
+        ("bug", "write_refused"),
+    ]
+    assert out["written"][0]["version"] and not any(r["version"] for r in out["written"][1:])
+    assert out["written"][1]["next"].startswith("BACKEND_UNAVAILABLE: ")
+    assert out["written"][3]["next"] == "INTERNAL_ERROR: internal error"
+    assert [b.value for b in calls.alone].count("2") == 0  # never written over a failed one
+    assert await key.send(body) == out  # the answer is the key's
+
+
+@pytest.mark.parametrize("pending", ["batch", "labelled"])
+@pytest.mark.parametrize("known", [True, False])
+async def test_a_keyed_call_not_yet_published_names_the_entries_a_5xx_left_out(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, pending: str, known: bool
+) -> None:
+    """Fails when such a call answers the 5xx, whose resend replays the commit, or leaves
+    the failed entry out of the refusal, also when it does not know what it stored."""
+    calls.raises = {"down": RequestDeadlineError("late")}
+    key = _KeyRow(calls, monkeypatch)
+    key.pending = {pending: known}
+    detail = await key.call(
+        _input(
+            {"memory_key": "plain", "value": "0"},
+            {"memory_key": "labelled", "value": "1", "labels": ["r1"]},
+            {"memory_key": "down", "value": "2", "labels": ["r1"]},
+        )
+    )
+    assert detail.get("code") == "PUBLICATION_PENDING"
+    assert detail["refused_entries"] == [{"index": 2, "key": "down", "reason": "REQUEST_DEADLINE"}]
+
+
+async def test_a_keyed_call_that_committed_nothing_answers_the_5xx(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call whose resend runs again answers a passing failure as refused."""
+    calls.raises = {"down": BackendUnavailableError("down")}
+    key = _KeyRow(calls, monkeypatch)
+    with pytest.raises(BackendUnavailableError):
+        await key.send(_input({"memory_key": "down", "value": "1", "labels": ["r1"]}))
 
 
 @pytest.mark.parametrize("op", ["memory.bulk_set", "memory.import"])

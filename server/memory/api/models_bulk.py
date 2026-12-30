@@ -604,8 +604,9 @@ REVIEW_REQUIRED = "review_required"
 # that writer dropped in review before: it is not proposed again.
 REJECTED_BEFORE = "rejected_before"
 # The verdict of an entry written alone for its label whose write refused it with a code
-# the batch answers for the whole call (a quota, a char limit, an invalid field): `next`
-# names the code and why.
+# the batch answers for the whole call (a quota, a char limit, an invalid field), or failed
+# with a 5xx a repeat under the call's idempotency key would not write
+# (`bulk_labels._write_keys`): `next` names the code and why.
 WRITE_REFUSED = "write_refused"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value
@@ -652,8 +653,10 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # says why), or `labelled_entries_over_limit` (an entry to be written alone for its
     # label past the first 200 of the call, and every later entry of its key; version 0,
     # written when sent again in another call), or `write_refused` (an entry written alone
-    # for its label whose write refused it with another code; version 0, `next` names the
-    # code and why). Empty when the entry was not checked (non-searchable, past the cap).
+    # for its label whose write refused it with another code, or, in a call with an
+    # idempotency key that committed another entry, failed with a 5xx: that one is written
+    # when sent again under another key; version 0, `next` names the code and why). Empty
+    # when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # The op to reach for, as memory.set's `next`. For an entry a later one of this call

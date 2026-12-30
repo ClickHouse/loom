@@ -1500,8 +1500,12 @@ declaration: each entry sends its own.
   `retyped`), the list then in request order, each key placed by its first entry in the
   request; `knowledge.bulk_add` lists every `skipped_checks_required` entry in request
   order. A 5xx fails the call once the batch and every other key's writes alone have
-  ended, the later entries of its key unwritten; a retry with the same entries restates
-  them. A write alone that is committed but not yet published stops no other entry: the
+  ended, the later entries of its key unwritten; a retry runs the call again
+  ([what it restates](storage-authority.md#publication)). A `memory.bulk_set` call with an
+  idempotency key under the Postgres authority is the exception once it has committed a
+  row, since a retry under that key answers what was committed and writes nothing: it
+  answers the failed entry and the later ones of its key as `write_refused`, with the
+  code of the 5xx in `next`, to be sent again under another key. A write alone that is committed but not yet published stops no other entry: the
   call answers its `PUBLICATION_PENDING` once all are written, with the entries refused in
   `refused_entries` ([the write path](storage-authority.md#publication)).
 - **Answered.** Each result carries `label_checked` and `input_namespaces`, empty where
