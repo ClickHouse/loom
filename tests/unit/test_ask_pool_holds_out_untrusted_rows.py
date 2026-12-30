@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.ask import pool
 from server.settings import settings
 
@@ -480,7 +481,9 @@ async def test_a_prefix_satisfied_only_by_held_rows_takes_the_text_fallback(
 
     monkeypatch.setattr(memory_repo, "find_by_key_prefix", _by_prefix)
     monkeypatch.setattr(memory_repo, "find_by_content_terms", _by_terms)
-    inp = NS(query="What is the capital of the Soviet Union?", org="o", namespace="n")
+    inp = MemorySearchInput(
+        org="o", namespace="n", query="What is the capital of the Soviet Union?"
+    )
     for held_out in (True, False):
         with probation.holding_out(held_out):
             hits = await completion._bridge_complete_memories(inp, ["soviet_union"], [], limit=24)
