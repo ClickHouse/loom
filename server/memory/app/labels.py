@@ -1779,26 +1779,34 @@ async def kept_user(ctx: WriteContext | None, label: LabelSet | None, user_id: s
     return None if handle.lower() == user_id.lower() else handle
 
 
+def over_other_side(pair: Pair[Any], head: Any, *, kept: bool) -> bool:
+    """Whether a keyed write's row, a kept one when `kept`, would land on the live `head`
+    of `pair` under its name and identity, one row key, and rewrite a version it does not
+    revise: a kept row over the shared version, and any row over a kept version other
+    than the request's own (`pair.kept`), or over its own one when the row is not kept
+    and the request is served, or compared against, the shared version (`pair.served`).
+    A request's own kept version takes its kept revision and the labelled one of a
+    request served it. A deleted `head` is none: a memory row's deletion is its
+    `tombstoned_at`, a document's its `superseded_at`."""
+    if head is None or any(
+        rules.column(head, deleted) is not None for deleted in ("tombstoned_at", "superseded_at")
+    ):
+        return False
+    if pair.kept_version(head):
+        return not (head is pair.kept and (kept or head is pair.served))
+    return kept
+
+
 def refuse_over_other_side(
     pair: Pair[Any], head: Any, label: LabelSet | None, *, document: bool = False
 ) -> None:
-    """Refuse a keyed write whose row would land on the live `head` under its name and
-    identity, one row key, when that would rewrite a version it does not revise: a kept
-    row over the shared version, and any row over a kept version other than the request's
-    own (`pair.kept`), or over its own one when its row is not kept and the request is
-    served, or compared against, the shared version (`pair.served`). A request's own kept
-    version takes its kept revision and the labelled one of a request served it. Nothing
-    is stored, and each version stays as it was. The refusal is 422 `kept_beside_shared`,
-    or `row_key_held` when the request does not read `head` (`Pair.admitted`): that one
-    confirms a version it does not read holds the row key, and names nothing else of it.
-    `document` words it for a document's address."""
-    if head is None or rules.column(head, "tombstoned_at") is not None:
-        return
-    kept = is_kept(label)
-    if pair.kept_version(head):
-        if head is pair.kept and (kept or head is pair.served):
-            return
-    elif not kept:
+    """Refuse a keyed write of `label` whose row would rewrite the live `head`, a version
+    it does not revise (`over_other_side`). Nothing is stored, and each version stays as
+    it was. The refusal is 422 `kept_beside_shared`, or `row_key_held` when the request
+    does not read `head` (`Pair.admitted`): that one confirms a version it does not read
+    holds the row key, and names nothing else of it. `document` words it for a
+    document's address."""
+    if not over_other_side(pair, head, kept=is_kept(label)):
         return
     if not pair.admitted((head,)):
         text = DOCUMENT_ROW_KEY_HELD_TEXT if document else ROW_KEY_HELD_TEXT

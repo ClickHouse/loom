@@ -61,11 +61,12 @@ audit_mirror_purges = Operation(
     input_model=AuditMirrorPurgesInput,
     output_model=AuditListOutput,
     handler=handle_audit_mirror_purges,
-    # The platform role puts this read above the automatic reply budget of audit.list.
-    reply_shape=DEFAULT_SHAPE,
     idempotent=True,
     required_role=Role.PLATFORM_ADMIN,
     skip_namespace_authz=True,
+    # Fitted as audit.list is: a role above viewer has no default shape, and the call takes
+    # `reply_chars`.
+    reply_shape=DEFAULT_SHAPE,
     audit=False,  # querying audit shouldn't itself flood the audit log
 )
 

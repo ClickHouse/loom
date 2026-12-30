@@ -462,10 +462,11 @@ Then it writes from each build and reads from the other, and checks:
   without an error, which prints whether it served the copy, and stays ready
   after N set an override of the withhold setting;
 - a chat source whose private channels' copies their members read answers
-  `knowledge.source.list` and `inspect` to a platform admin and to the namespace's admin on
-  N-1 within what N answers the same caller, channel by channel and field by field, while
-  N shows that admin the channel by name, and neither build shows a viewer the channel or
-  its id (skipped where N-1 reads no private channel);
+  `knowledge.source.list` and `inspect` to the namespace's admin on N-1 within what N
+  answers the same caller, channel by channel and field by field, while N shows that admin
+  the channel by name. Neither build shows a viewer the channel or its id. Both builds
+  refuse both reads to a platform admin without a namespace role (skipped where N-1
+  reads no private channel);
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
 - a revoke dry run sent to each build is refused with a 422 `UNKNOWN_ARGUMENT` or

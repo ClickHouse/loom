@@ -52,7 +52,7 @@ WHOLE_ONLY = {
 }
 # The ops past the read-only floor that take `reply_chars`, each with why.
 WRITES_WITH_THE_FIELD = {
-    "audit.mirror_purges": "a platform admin reads audit rows with the same paging as audit.list",
+    "audit.mirror_purges": "a platform admin's read, fitted as audit.list",
     "erasure.speaker_preview": "its preview is refused rather than served past the budget",
     "org.export_ontology": "an org admin's read, fitted over MCP as namespace.export_ontology",
     "org.list_ontology": "an org admin's read, fitted over MCP as namespace.list_ontology",
