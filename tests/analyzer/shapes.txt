@@ -471,6 +471,7 @@
 0db5a9571c84	SELECT uniqExact(memory_key) AS n FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND ( tombstoned_at IS NULL AND (expires_at IS NULL OR expires_at > now()) AND (valid
 0db5d6632543	WITH n AS ( SELECT memory_key, doc_namespace, source_uri FROM loom.decision_sources WHERE org = {org:String} AND namespace = {ns:String} AND agent = ? AND user_id = ? AND session_id = ? AND state = ?
 0db9931937d8	SELECT count() AS n FROM loom.memory WHERE org = {org:String} AND has(tags, ?) AND hasAny(tags, {src:Array(String)}) AND hasAny(arrayMap(t -> (namespace, t), tags), {pairs:Array(Tuple(String, String))
+0dba7ae2ca11	SELECT toString(memory_id) AS id, memory_key, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND tombstoned_at I
 0dbb312f9e99	SELECT concat(?, c.session_id, ?, toString(c.chunk_index)) AS memory_key, c.namespace AS namespace, c.parent_memory_key AS parent_memory_key, c.label_set_id AS label_set_id, c.reach_removed AS reach_r
 0dbf1b2f497a	INSERT INTO loom.discussion_turns SELECT * REPLACE ({link:String} AS recording_link, {version:UInt64} AS version) FROM (SELECT * FROM loom.discussion_turns FINAL WHERE org = {org:String} AND namespace
 0dbf5027c53a	SELECT namespace, source_uri, chunk_idx, doc_version, JSONExtractUInt(chunk_metadata, ?) AS revision, content, context, tags, chunk_metadata, ingested_at, agent, session_id, toString(source_class) AS
@@ -2206,7 +2207,6 @@
 411df6628639	SELECT count() AS n, uniqExact(toString(scope), agent, user_id, session_id, memory_key, version, toString(leg)) AS keys, countIf((toString(scope), agent, user_id, session_id, memory_key, version) NOT
 4126d7452338	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 4128e7428377	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
-412cf35f3b8f	SELECT toString(memory_id) AS id, memory_key FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND tombstoned_at IS NULL AND status IN {status
 413db18d706a	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 41414f671f83	INSERT INTO loom.conversation_embeddings SELECT * REPLACE (false AS is_saved, NULL AS saved_at, {when:DateTime} AS tombstoned_at) FROM ( SELECT * FROM loom.conversation_embeddings FINAL WHERE org = {o
 414b9778c9a6	SELECT namespace, toString(sha256) AS sha, count() AS n FROM loom.blob_uploads WHERE org = {org:String} AND user_id = {uid:String} AND ((namespace, toString(sha256)) IN {f_b0:Array(Tuple(String, Strin
@@ -3458,6 +3458,7 @@
 662681688eca	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 6628b509bf22	SELECT source_uri, revision, superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {namespace:String} AND source_uri IN {uris:Array(String)} AND sourc
 662b9a4650b6	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
+6630d7531403	SELECT toString(memory_id) AS id, memory_key, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(S
 6631b2015777	SELECT namespace, run_id, toString(status) AS status, substringUTF8(goal, ?, ?) AS goal_head, started_at, completed_at, environment, JSONExtractString(metadata, ?) AS cwd FROM loom.agent_runs FINAL PR
 6631f5200bdd	SELECT duplicate_of AS canonical_id, count() AS dup_count, max((pinned OR (tombstoned_at IS NULL AND (expires_at IS NULL OR expires_at > now()) AND ((pinned = ? AND pinned_by != ?) OR (verified_via !=
 6632031d5ec2	SELECT report_id, kind, state, target_key, target_sha256, reporter, updated_at FROM loom.knowledge_reports FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND target_kind = ? AND agent
@@ -3497,7 +3498,6 @@
 6733df47dda8	SELECT namespace, toString(review_policy) AS review_policy, toString(memory_protection) AS memory_protection, toString(writer_proposals) AS writer_proposals FROM loom.namespaces FINAL WHERE org = {org
 67419c4d31c5	SELECT count() AS n FROM loom.memory_embeddings FINAL ARRAY JOIN arrayFilter(l -> l = ? OR (memory_key_embedding_dim = embedding_dim AND length(memory_key_embedding) = embedding_dim), [?, ?]) AS leg_n
 67463461b808	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
-675673f92a59	SELECT toString(memory_id) AS id, memory_key FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))) AND tombstoned_at
 6756c6bc548b	SELECT toString(memory_id) AS mid, duplicate_of FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND status = ? AND duplicate_of != ? AND tombstoned_at IS NULL AND dupl
 6757d90819d0	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
 6759e0436675	SELECT m.org, m.namespace, m.agent, m.user_id, m.session_id, m.memory_key, m.memory_type, m.value AS content_excerpt, m.run_id, m.entities, m.tags, m.files, m.concepts, m.valid_at, m.valid_to, m.expir
@@ -4062,6 +4062,7 @@
 77cfe5f86abc	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
 77dea62add4f	SELECT count() AS n FROM loom.tracker_hnsw_staging WHERE org = {org:String} AND namespace = {ns:String}
 77e6d39a09a8	SELECT org, namespace, agent, user_id, session_id, ? AS actor, concat(?, session_id) AS memory_key, version, ? AS value_json, toJSONString(arrayJoin(arrayConcat([summary_text], key_facts))) AS value,
+77ea29102f7f	SELECT toString(memory_id) AS id, memory_key, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND tombstoned_at I
 77ebcfb18adf	SELECT count() AS n FROM loom.agent_runs WHERE org = {org:String} AND (user_id = {uid:String} OR (has({spellings:Array(String)}, kept_person) AND toStartOfSecond(ifNull(completed_at, started_at)) <= {
 77fb9def9d32	SELECT chunk_id, path, scope, kind, start_line, end_line, content, symbol_ids, context_description, toFloat64({idf0:Float32}) * hasAnyTokens(lexemes, [{tok0:String}]) + toFloat64({idf1:Float32}) * has
 780b5e49b0d8	SELECT DISTINCT namespace, toString(sha256) AS sha FROM loom.blob_uploads WHERE org = {org:String} AND user_id = {uid:String} AND namespace IN {held_ns:Array(String)}
@@ -4498,6 +4499,7 @@
 84f196dc0d3e	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 84faf35952d8	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occ
 8509d7f84556	SELECT namespace, source_uri, chunk_idx, doc_version, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks WHERE org = {org:String} AND ((namespace = {ls_s0:String} AND label_set
+850e646070a3	SELECT toString(memory_id) AS id, memory_key, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND status IN {statu
 85109fcd623d	DELETE FROM loom.shared_versions WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} SETTINGS lightweight_deletes_sync = ?
 851e679fd6b5	SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory AS m WHERE m.memory_type IN (?, ?, ?, ?) AND NOT endsWith(m.namespace, {shadow_suffix:String}) AND m.org = {slice_org:Str
 8523f8fd5540	SELECT repo_key, client_id, week_start, uniqExact(session_id) AS sessions_n FROM ( SELECT transform(namespace, {ns:Array(String)}, {repos:Array(String)}, ?) AS repo_key, client AS client_id, toMonday(
@@ -4896,6 +4898,7 @@
 8fe10a81f740	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 8fe6f6303a5e	SELECT toString(memory_id) AS mid, version, substring(value_preview, ?, ?) AS preview, grounding, evidence FROM loom.memory WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND (memory_i
 8feb23760f16	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+8ff4fdff2d2f	SELECT toString(memory_id) AS id, memory_key, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND status IN {statu
 8ff72edc6da8	SELECT namespace, held, count() AS n FROM (SELECT namespace, source_uri, arraySort(groupUniqArray(stag)) AS held FROM loom.documents FINAL ARRAY JOIN arrayFilter(x -> startsWith(x, ?), tags) AS stag W
 8ffabe868d85	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND status != ? AND user_id = {uid:String} AND session_id = {sid:String}
 8ffdf2a7f5d9	SELECT DISTINCT toString(memory_id) AS id FROM loom.entity_triple_rows WHERE org = {org:String} AND user_id = {uid:String} AND memory_id NOT IN (SELECT memory_id FROM loom.memory FINAL WHERE org = {or
@@ -5349,7 +5352,6 @@
 9daeeb2ab9a4	SELECT org, namespace, memory_key, status, tombstoned_at FROM loom.memory FINAL WHERE tombstoned_at IS NOT NULL AND status != ?
 9dafb689b559	SELECT DISTINCT cityHash64(namespace, source_uri) AS h FROM loom.documents FINAL WHERE org = {org:String} AND user_id = {uid:String}
 9db06a9a8095	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone
-9dd1b2637395	SELECT toString(memory_id) AS id, memory_key FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND status IN {statuses:Array(String)} AND memor
 9dd2884a3c7f	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
 9dd95fa36754	SELECT subject, relation, object, memory_key FROM loom.entity_triple_memories WHERE org = {org:String} AND namespace = {ns:String} ORDER BY subject, relation, object, memory_key LIMIT {limit:UInt32} S
 9dddded11010	SELECT count() AS n FROM loom.document_drafts WHERE (org = {org:String} AND namespace = {ns:String}) AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)})
@@ -5514,7 +5516,6 @@ a2b94fce2e01	SELECT DISTINCT org, id FROM loom.erasure_requests WHERE (org, id) 
 a2c18ba15199	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELE
 a2c1b67377a0	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 a2c23ed38951	SELECT count() AS n FROM loom.memory_copy_rules WHERE org = {org:String} AND (namespace IN {ns:Array(String)} OR from_namespace IN {ns:Array(String)})
-a2c74d2abb51	SELECT toString(memory_id) AS id, memory_key FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND status IN {statuses:Array(String)} AND has(t
 a2dd5b4353e8	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 a2e086bfc0e6	SELECT org, namespace, agent, user_id, thread_id, msg_id, role, content, reasoning, metadata, tokens, run_id, ts, is_saved, saved_at, tombstoned_at, length(content) + length(reasoning) + length(metada
 a2e2af9313cb	SELECT toUnixTimestamp(minOrNull(applied_at)) AS at FROM loom._migrations WHERE startsWith(filename, ?)
@@ -7745,6 +7746,7 @@ e437129a1eed	SELECT path, lang, index_error, indexed_commit, created_at FROM loo
 e438a6ab3dc4	WITH ( SELECT groupArray((src, dst, relation, direction, pair_co_occur, provenance, valid_from, valid_to, open_rows, ended_rows, rn, more)) FROM ( SELECT src, dst, relation, direction, pair_co_occur,
 e43d00ebac55	WITH if(notEmpty(unspaced_words), unspaced_words, arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc))) AS words SELECT namespace, source_uri, chunk_idx, doc_version, JSONExtractUInt(
 e43ed9fc1a42	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+e44083cabb6c	SELECT toString(memory_id) AS id, memory_key, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(S
 e441aefe97cb	SELECT entity_a, entity_b, memory_key FROM loom.entity_edge_memories WHERE org = {org:String} AND namespace = {ns:String} AND (entity_a > {after_0:String} OR (entity_a = {after_0:String} AND (entity_b
 e448751b3dec	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 e4492990581d	SELECT _partition_id AS partition_id, count() AS n FROM loom.chunk_vectors_staging WHERE org = {org:String} AND namespace = {ns:String} GROUP BY _partition_id ORDER BY _partition_id
@@ -8021,7 +8023,6 @@ eba5406f3dca	SELECT chunk_id, path, scope, kind, start_line, end_line, content, 
 eba7ce7ea4e4	DELETE FROM loom.code_hook_events WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync =
 eba7dd6e1225	SELECT count() AS n FROM loom.run_intents WHERE org = {org:String} AND (user_id = {uid:String} OR actor IN {label_actors:Array(String)})
 eba94c0c6d25	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
-ebb4dfea328c	SELECT toString(memory_id) AS id, memory_key FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))) AND tombstoned_at
 ebb94779df7c	SELECT count() AS n FROM loom.code_pr_decision_reads FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state = ? AND read_at >= {since:DateTime64(?)}
 ebc736457f3d	SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory WHERE memory_id IN {ids:Array(UUID)} AND org = {org:String} AND namespace = {ns:String} SETTINGS select_sequential_consistency =
 ebcedff5f877	SELECT ? AS kept FROM loom.read_receipts WHERE org = {org:String} AND namespace = {ns:String} AND ts <= {start:DateTime} LIMIT ?
@@ -8087,7 +8088,6 @@ ed99bac421c0	SELECT namespace, source_uri, chunk_idx, doc_version, JSONExtractUI
 eda99b5522fc	SELECT ts, org, namespace, agent, user_id, session_id, operation, request_id, trace_id, latency_ms, input_tokens, output_tokens, embedding_tokens, upstream_cost_usd, bytes_written, success, error_code
 edaad7348f3c	SELECT count() AS waiting, countIf(updated_at < toDateTime({expiring_before:UInt32})) AS expiring FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS
 edb30cc056e2	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
-edc381f69f27	SELECT toString(memory_id) AS id, memory_key FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND tombstoned_at IS NULL AND status IN {status
 edc4889d4b08	SELECT ? AS item_kind, concat(issue_repo, ?, toString(issue_number)) AS item_ref, status, issue_state, fix_version, updated_at, toUInt32(?) AS open_blockers, toUInt32(?) AS critical_untested, toUInt32
 edcbb0de7f6b	SELECT pr_number, title, merged_at FROM loom.code_pr_history FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND merged_at >= {since:DateTime} AND (hasAny(files, {
 edcf6502380d	SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces, if(endsWith(namespace, {suffix:String}) AND actor = {own_actor:String}, actor, ?) AS row_actor, max(version) AS newest, max

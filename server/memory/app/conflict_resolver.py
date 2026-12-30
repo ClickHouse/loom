@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import logging
+from collections import Counter
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass, field
@@ -703,6 +704,9 @@ async def _current_pair(
     org: str, namespace: str, judged: _ComparedTarget, peer: Mapping[str, Any], counts: Counts
 ) -> tuple[Any, Any] | None:
     """Recheck the contents and protections under both key locks."""
+    if str(peer["memory_id"]) == str(judged.row.memory_id):
+        counts.skipped_changed += 1
+        return None
     # memory.set takes no key lock, so a set can still land on the winner after this
     # re-read: the supersede (`apply_refines` with the judged hash) reads the winner again
     # and retires nothing once it holds another value.
@@ -976,6 +980,14 @@ async def _reviewable_peers(
         raise PeerBehind()
     # Even an empty selection belongs to the scope that produced it. A
     # metadata edit can widen that scope without changing the write hash.
+    # The verdict and the write name each side by ID. A restore can leave
+    # several keys with one ID, even the ID of the row being judged.
+    counts = Counter(str(p["memory_id"]) for p in cluster.peers)
+    peers = [
+        p
+        for p in peers
+        if str(p["memory_id"]) != str(row.memory_id) and counts[str(p["memory_id"])] == 1
+    ]
     return await _still_unprotected(org, row, peers)
 
 

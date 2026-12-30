@@ -131,8 +131,8 @@ class _Listed:
     # A pin candidate's readers and their sessions; None when they were not counted.
     readers: int | None = None
     sessions: int | None = None
-    # A report names its writer and key. A restore can reuse the id elsewhere.
-    reported_at: KeyInNamespace | None = None
+    # A restored copy with the same ID cannot answer for a different writer or key.
+    at_key: KeyInNamespace | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -603,7 +603,7 @@ async def _reported(org: str, ns: str, limit: int) -> tuple[list[_Listed], Curat
             codes.PROBLEM_REPORTED,
             t.reports,
             t.newest_report_id,
-            reported_at=identity,
+            at_key=identity,
         )
         for identity, t in at.items()
         if identity in ids
@@ -656,7 +656,12 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
         by_key, key=lambda r: (-fails[str(r["memory_key"])], str(r["memory_key"]), str(r["id"]))
     )
     listed += [
-        _Listed(str(r["id"]), codes.GRADED_FAILS, count=fails[str(r["memory_key"])])
+        _Listed(
+            str(r["id"]),
+            codes.GRADED_FAILS,
+            count=fails[str(r["memory_key"])],
+            at_key=key_in_namespace(r),
+        )
         for r in by_fails
     ]
     return _Section(tuple(listed[:limit]), reports=reports)
@@ -700,7 +705,9 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
         )
         for a in links
     ]
-    listed += [_Listed(str(r["id"]), codes.SOURCE_CHANGED) for r in tagged]
+    listed += [
+        _Listed(str(r["id"]), codes.SOURCE_CHANGED, at_key=key_in_namespace(r)) for r in tagged
+    ]
     by_tag = {str(r["id"]) for r in tagged}
     listed += [_Listed(f.memory_id, f.code, ref=f.ref) for f in citing if f.memory_id not in by_tag]
     return _Section(tuple(listed[:limit]), citing_unavailable=citing_unavailable)
@@ -892,9 +899,7 @@ def _findings(
     items = []
     for f in section.listed:
         revision = revisions.get(f.memory_id)
-        if revision is None or (
-            f.reported_at is not None and key_in_namespace(revision) != f.reported_at
-        ):
+        if revision is None or (f.at_key is not None and key_in_namespace(revision) != f.at_key):
             continue
         items.append(
             CuratorFinding(
@@ -949,7 +954,7 @@ def _flagged_findings(
     reports = section.reports
     if reports is not None:
         # Count targets that disappeared or changed hands after the first read.
-        omitted = sum(f.reported_at is not None for f in section.listed) - sum(
+        omitted = sum(f.code == codes.PROBLEM_REPORTED for f in section.listed) - sum(
             item.code == codes.PROBLEM_REPORTED for item in findings.items
         )
         if omitted:

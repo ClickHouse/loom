@@ -405,6 +405,32 @@ async def test_publication_pending_counts_adopted(monkeypatch: pytest.MonkeyPatc
     assert state.adopted_links[0][:2] == (IDEA.memory_key, str(IDEA.memory_id))
 
 
+async def test_adoption_starts_from_the_copy_the_verifier_saw(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ID-only read would move the decision to an unrelated user's key."""
+    world = _World(monkeypatch, _answer(1, decides=[(0, 0)]), rows=[IDEA])
+    key = (IDEA.agent, IDEA.user_id, IDEA.session_id, IDEA.memory_key)
+    other = IDEA.model_copy(update={"user_id": "another", "memory_key": "other", "version": 102})
+
+    async def read(memory_id: str, **kw: Any) -> MemoryRow:
+        return IDEA if kw.get("at_key") == key and kw.get("namespace") == IDEA.namespace else other
+
+    monkeypatch.setattr("server.memory.store.get_by_id", read)
+    state = await world.capture(ACCEPT)
+    assert state.adopted == 1
+    assert world.revisions[0]["at_key"] == key
+    assert state.adopted_links[0][:2] == (IDEA.memory_key, str(IDEA.memory_id))
+
+
+async def test_no_adoption_when_two_neighbours_share_an_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    other = IDEA.model_copy(update={"memory_key": "other"})
+    world = _World(monkeypatch, _answer(1, decides=[(0, 0)]), rows=[IDEA, other])
+    state = await world.capture(ACCEPT)
+    assert world.revisions == [] and state.adopted == 0
+    assert world.written_keys() == [ACCEPT["key"]]
+
+
 async def test_head_gone_writes_fact(monkeypatch: pytest.MonkeyPatch) -> None:
     world = _World(monkeypatch, _answer(1, decides=[(0, 0)]))
     world.revise = MemoryUpdateByIdOutput(updated=False)
@@ -418,9 +444,11 @@ async def test_head_gone_writes_fact(monkeypatch: pytest.MonkeyPatch) -> None:
         IDEA.model_copy(update={"lock_mode": "read_only"}),  # locked
         IDEA.model_copy(update={"pinned": True}),  # decided since the verifier read it
         IDEA.model_copy(update={"actor": TEAMMATE}),  # another writer's, as read now
+        IDEA.model_copy(update={"session_id": "another"}),  # restored elsewhere
+        IDEA.model_copy(update={"version": IDEA.version + 1}),  # another version
         None,  # gone
     ],
-    ids=["locked", "decided", "teammate", "gone"],
+    ids=["locked", "decided", "teammate", "other_key", "later", "gone"],
 )
 async def test_locked_head_writes_fact(
     monkeypatch: pytest.MonkeyPatch, head: MemoryRow | None

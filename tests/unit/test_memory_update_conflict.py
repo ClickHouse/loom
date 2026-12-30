@@ -863,11 +863,11 @@ async def test_adoption_lands_beside_resolver_band_peer(wired, pipeline, monkeyp
     with the owed mark on its vector row, and every column but the revised ones is the
     head's (the write-path rule)."""
     from server.memory.app import pipeline as mp
-    from server.memory.app.pipeline_state import WorkflowState
+    from server.memory.app.pipeline_state import AdoptionTarget, WorkflowState
     from server.memory.domain import memory_stage
     from server.memory.domain.provenance import pipeline_actor
     from server.memory.store.conflict_resolver import OWED_MARK
-    from server.memory.store.rows import build_memory_version_row
+    from server.memory.store.rows import build_memory_version_row, key_in_namespace
     from server.settings import settings
     from tests.unit.test_conflict_stage import _row as _peer_row
     from tests.unit.test_conflict_stage import _RowsCH
@@ -924,8 +924,9 @@ async def test_adoption_lands_beside_resolver_band_peer(wired, pipeline, monkeyp
         "tags": ["decision"],
         "source_message_indices": [0],
     }
+    target = AdoptionTarget(_ID_A, head.namespace, key_in_namespace(head), head.version)
     with pipeline_actor("human:alice"):
-        assert await mp._adopt(state, [(fact, _ID_A)]) == []
+        assert await mp._adopt(state, [(fact, target)]) == []
     assert state.adopted == 1 and not calls.marked
     ((_, rows),) = ch.inserts
     assert calls.embedding_rows[0]["conflict_checked_at"] == OWED_MARK

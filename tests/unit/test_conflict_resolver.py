@@ -6620,6 +6620,29 @@ async def test_a_flag_against_a_row_no_longer_live_is_cleared_with_its_audit(
     assert row_env.stamped == ["office_city"]
 
 
+@pytest.mark.parametrize("same_as_target", [True, False])
+async def test_a_prompt_never_compares_two_keys_that_share_an_id(
+    row_env: NS, same_as_target: bool
+) -> None:
+    """Neither side of an ID-addressed verdict can stand for two keys."""
+    if same_as_target:
+        row_env.peers = [row_env.peers[0] | {"memory_id": "m1"}]
+    else:
+        row_env.peers.append(row_env.peers[0] | {"memory_key": "other"})
+    await _resolve()
+    assert row_env.llm_calls == 0
+    assert not row_env.acted
+
+
+async def test_an_ambiguous_peer_does_not_displace_a_distinct_peer(row_env: NS) -> None:
+    row_env.peers += [
+        _peer_row("m3", "s2", key, '"Same id"') | {"similarity": 0.9} for key in ("one", "two")
+    ]
+    await _resolve()
+    assert row_env.llm_calls == 1 and len(row_env.notes) == 1
+    assert [(row, peer) for _, row, peer in row_env.acted] == [("m1", "m2")]
+
+
 async def test_a_restored_copy_cannot_replace_the_queued_row_before_the_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

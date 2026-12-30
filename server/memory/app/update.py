@@ -331,6 +331,7 @@ async def handle_memory_update_by_id(
             existing,
             ch,
             op="memory.update_by_id",
+            own_actor=own,
             relabel=None if shared is None else shared.columns,
         )
     if not out.updated:
@@ -1118,6 +1119,7 @@ async def _update_live_row(
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
     same_head: bool = False,
+    own_actor: str = "",
     relabel: Mapping[str, Any] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
@@ -1155,6 +1157,7 @@ async def _update_live_row(
             fresh=True,
             strong=True,
             scope=WHOLE_NAMESPACE,
+            own_actor=own_actor,
         )
         if head is None or head.namespace != existing.namespace:
             return MemoryUpdateByIdOutput(updated=False)

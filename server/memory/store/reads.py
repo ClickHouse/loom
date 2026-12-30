@@ -4111,14 +4111,12 @@ def _revision_order(label: LabelScope) -> str:
     return f"ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1 BY agent, user_id, session_id, memory_key"
 
 
-def _one_revision_per_id(sql: str, *, by_copy: bool, per_name: bool) -> str:
-    """Select the newest candidate per id before the batch limit so restored copies
-    cannot displace another id. Under Postgres the authority checks each readable name."""
+def _one_revision_per_id(sql: str, *, by_copy: bool) -> str:
+    """Choose a served key per id before restored copies can fill the batch."""
     if by_copy:
         # The inner statement selected the served copy of each key. Its id can differ.
         sql = f"SELECT * FROM ({sql}) WHERE toUUID(id) IN {{ids:Array(UUID)}}"
-    columns = "namespace, id" if per_name else "id"
-    return f"{sql} ORDER BY version DESC LIMIT 1 BY {columns}"
+    return f"{sql} ORDER BY version DESC LIMIT 1 BY id"
 
 
 async def revision_scope(org: str, namespace: str) -> LabelScope:
@@ -4160,10 +4158,12 @@ async def live_revisions(
         return []
     ch = ch or _default_client()
     label = await revision_scope(org, namespace)
-    # Under Postgres the authority picks the winner after this read.
-    # Allow a candidate under each readable name until then.
+    ids_only = bool(memory_ids) and not identities
+    # The ID limit must follow the same per-key choice on both stores. Otherwise
+    # a copy that lost its key can crowd out the only served key for that ID.
+    pick_keys = ids_only or not pg.enabled()
     names = len(label_scope.read_names(label, table="loom.memory"))
-    copies = names if pg.enabled() else 1
+    copies = 1 if pick_keys else names
     params: dict[str, Any] = {"org": org, "cap": (len(memory_ids) + len(identities)) * copies}
     labels = ", " + ", ".join(_REVISION_LABELS) if noted and not pg.enabled() else ""
     in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
@@ -4173,7 +4173,7 @@ async def live_revisions(
     named: list[str] = []
     visible = f"org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL"
     visible += _revision_expiry(include_expired) + scope_and(scope, params)
-    by_copy = bool(memory_ids) and names > 1 and not pg.enabled()
+    by_copy = bool(memory_ids) and names > 1 and pick_keys
     if memory_ids:
         params["ids"] = list(memory_ids)
         by_id = "memory_id IN {ids:Array(UUID)}"
@@ -4200,11 +4200,10 @@ async def live_revisions(
                agent, user_id, session_id, memory_type, source_class, updated_at, status{labels}
         FROM loom.memory FINAL
         WHERE {visible} AND ({" OR ".join(named)})
-        {"" if pg.enabled() else _revision_order(label)}
+        {_revision_order(label) if pick_keys else ""}
         """
-    ids_only = bool(memory_ids) and not identities
     if ids_only:
-        sql = _one_revision_per_id(sql, by_copy=by_copy, per_name=copies > 1)
+        sql = _one_revision_per_id(sql, by_copy=by_copy)
     rows = await ch.query_all(sql + " LIMIT {cap:UInt32}", params=params)
     if by_copy:
         ids, keys = set(memory_ids), set(identities)
@@ -4220,9 +4219,6 @@ async def live_revisions(
             include_expired=include_expired,
         )
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
-        if ids_only and copies > 1:
-            # After the authority checked the names, keep the newest served key.
-            rows = list({r["id"]: r for r in reversed(rows)}.values())
     # 0 cites no hash; otherwise every row but a high one or one over the bound.
     for r in rows:
         r["hash_withheld"] = _hash_withheld(r, hash_max_bytes)

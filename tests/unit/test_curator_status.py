@@ -155,6 +155,9 @@ def _row(n: int, key: str, status: str = "active", sha: str | None = None) -> di
     return {
         "id": _id(n),
         "memory_key": key,
+        "agent": "writer",
+        "user_id": "-",
+        "session_id": "-",
         "sha": _sha(n) if sha is None else sha,
         "status": status,
     }
@@ -2648,6 +2651,25 @@ async def test_a_report_cannot_offer_a_write_to_a_restored_copy(
     assert flagged.reports.not_listed == 1
 
 
+@pytest.mark.parametrize("copy", [{"user_id": "another"}, {"memory_key": "another"}])
+async def test_the_tag_and_the_failed_run_belong_to_the_fact_they_named(
+    monkeypatch: pytest.MonkeyPatch, copy: dict[str, str]
+) -> None:
+    row = _row(1, "refund-window")
+    other = row | copy | {"status": "duplicate", "sha": _sha(2)}
+    _store(
+        monkeypatch,
+        rows=[row, other],
+        tagged=[row],
+        failed=[("refund-window", 1)],
+        open_reports=(0, 0, 0),
+    )
+    out = await _status(sections=["flagged", "stale"])
+    assert out.stale is not None and not out.stale.items
+    assert out.flagged is not None and not out.flagged.items
+    assert out.flagged.reports is not None and out.flagged.reports.not_listed == 0
+
+
 async def test_a_mirrored_copy_is_counted_and_not_listed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the address of a document the namespace does not hold is in the
     answer, when a mirrored copy gives a row, or when either is not counted."""
@@ -3573,7 +3595,7 @@ async def test_a_fact_that_is_no_longer_live_when_its_revision_is_read_is_left_o
 
     async def one_left(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
         # Row 1 was deleted, or rewritten on the memory authority, after the sections read it.
-        return {_id(2): {"memory_id": _id(2), "memory_key": "b", "content_sha256": _sha(2)}}
+        return {_id(2): _revision(live[1])}
 
     monkeypatch.setattr(curator_status, "revisions_for", one_left)
     out = await _status()
@@ -3851,8 +3873,9 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
     wanted = ["a", "b", "c", "d"]
     by_key = await store.rows_by_key(ORG, NS, wanted, statuses=accepted, limit=10, ch=ch)
     assert keys(by_key) == [(_id(1), "a"), (_id(2), "a")]
-    # A row is its id and key: the hash a finding cites is read with its live revision.
-    assert all(set(r) == {"id", "memory_key"} for r in by_key)
+    # A finding carries the identity that held its key until the hash is read.
+    row_fields = {"id", "memory_key", "agent", "user_id", "session_id"}
+    assert all(set(r) == row_fields for r in by_key)
     assert keys(await store.rows_by_key(ORG, NS, wanted, statuses=served, limit=10, ch=ch)) == [
         (_id(1), "a"),
         (_id(2), "a"),
@@ -3861,6 +3884,7 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
     assert len(await store.rows_by_key(ORG, NS, wanted, statuses=accepted, limit=1, ch=ch)) == 1
     assert await store.rows_by_key(ORG, NS, [], statuses=accepted, limit=10, ch=ch) == []
     tagged = await store.rows_tagged(ORG, NS, "source-changed", statuses=served, limit=10, ch=ch)
+    assert all(set(r) == row_fields for r in tagged)
     assert [(r["id"], r["memory_key"]) for r in tagged] == [(_id(3), "b"), (_id(1), "a")]
     newest = await store.rows_tagged(ORG, NS, "source-changed", statuses=served, limit=1, ch=ch)
     assert [r["memory_key"] for r in newest] == ["b"]

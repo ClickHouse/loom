@@ -154,7 +154,7 @@ _FAILED_KEYS_SQL = """
 """
 
 # `AS id`, not `AS memory_id`: a same-name alias shadows the column in every clause.
-_ROW = "toString(memory_id) AS id, memory_key"
+_ROW = "toString(memory_id) AS id, memory_key, agent, user_id, session_id"
 # The live rows the request's label scope admits, after FINAL (`label_scope.fill`). A
 # read by exact (memory_id, version) without FINAL names the namespace alone (`/*key*/`):
 # the versions passed the whole condition when a read of `_LIVE` listed them.
@@ -398,7 +398,7 @@ async def rows_by_key(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The namespace's live rows under `keys` whose status is one of `statuses`, every
-    identity holding one: each with its `id` and `memory_key`. A key is held once by each
+    identity holding one: each with its `id` and full key. A key is held once by each
     agent, user and session that wrote it, so the read stops at `limit` rows for each
     slice of `keys` it sends."""
     if not keys:
@@ -442,7 +442,7 @@ async def rows_by_identity(
         "lim": len(named),
     }
     sql = await label_scope.filled(
-        f"SELECT {_ROW}, agent, user_id, session_id {_LIVE} "
+        f"SELECT {_ROW} {_LIVE} "
         "AND (agent, user_id, session_id, memory_key) "
         "IN {identities:Array(Tuple(String, String, String, String))} LIMIT {lim:UInt32}",
         params,
@@ -464,7 +464,7 @@ async def rows_tagged(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live rows carrying `tag` whose status is one of
-    `statuses`, the last written first: each with its `id` and `memory_key`."""
+    `statuses`, the last written first: each with its `id` and full key."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "tag": tag, "lim": int(limit)}
     sql = await label_scope.filled(
         f"SELECT {_ROW} {_LIVE} AND has(tags, {{tag:String}}) "

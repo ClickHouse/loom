@@ -23,7 +23,7 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import PreconditionFailedError, caller_text, status_and_detail
 from server.core.hashing import hash_text
 from server.core.logging_config import request_id_var
-from server.core.naming import SENTINEL
+from server.core.naming import SENTINEL, target_of
 from server.core.principals import subject_in
 from server.core.shielded import shielded
 from server.embedding.documents import fit_inputs
@@ -43,7 +43,12 @@ from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app import capture_review, link_suggestions, private_echo, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
-from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
+from server.memory.app.pipeline_state import (
+    AdoptionTarget,
+    PipelineStep,
+    StepCallable,
+    WorkflowState,
+)
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
@@ -1204,15 +1209,29 @@ async def _writer_actors(state: WorkflowState) -> set[str]:
     return set(await reader_actors(state.org, writer_actor()))
 
 
-async def _undecided_ids(state: WorkflowState, near: list[list[Any]]) -> frozenset[str]:
-    """The ids of the shown stored rows that read undecided and that this capture's
-    writer wrote: one person never adopts another's idea. The writer's spellings are
-    read only when a shown row reads undecided."""
-    undecided = [r for rows in near for r in rows if memory_stage.row_stage(r) == "undecided"]
+async def _undecided_targets(
+    state: WorkflowState, near: list[list[Any]]
+) -> dict[str, AdoptionTarget]:
+    """Only the writer can adopt an idea. An ID must identify one shown version,
+    even when several facts had the same neighbour."""
+    from server.memory.store.rows import key_in_namespace
+
+    shown = [r for rows in near for r in rows]
+    undecided = [r for r in shown if memory_stage.row_stage(r) == "undecided"]
     if not undecided:
-        return frozenset()
+        return {}
     mine = await _writer_actors(state)
-    return frozenset(str(r.memory_id) for r in undecided if str(r.actor or "") in mine)
+    eligible = {str(r.memory_id) for r in undecided if str(r.actor or "") in mine}
+    targets: dict[str, AdoptionTarget] = {}
+    for row in shown:
+        mid = str(row.memory_id)
+        if mid not in eligible:
+            continue
+        target = AdoptionTarget(mid, row.namespace, key_in_namespace(row), row.version)
+        if targets.setdefault(mid, target) != target:
+            eligible.remove(mid)
+            del targets[mid]
+    return targets
 
 
 async def _step_verify_durable(
@@ -1251,6 +1270,7 @@ async def _step_verify_durable(
         if session
         else facts
     )
+    targets = await _undecided_targets(state, near) if session else {}
     result = await durability_verifier.verify(
         shown,
         clients,
@@ -1262,10 +1282,10 @@ async def _step_verify_durable(
             [(str(r.memory_id), str(r.value or "")[:STORED_VALUE_CHARS]) for r in rows]
             for rows in near
         ],
-        undecided_ids=await _undecided_ids(state, near) if session else frozenset(),
+        undecided_ids=frozenset(targets),
     )
     adopting, kept, dropped = _route_decides(state, result)
-    state.adopting = [(_clean(f), memory_id) for f, memory_id in adopting]
+    state.adopting = [(_clean(f), targets[mid]) for f, mid in adopting]
     await _reinforce_restated(state, [f["_stored"] for f in dropped if "_stored" in f])
     state.extracted_facts = [_clean(f) for f in kept] + held
     state.tokens_in = int(getattr(state, "tokens_in", 0) or 0) + result.tokens_in
@@ -1527,9 +1547,9 @@ async def _review_rule_holds(state: WorkflowState) -> bool:
 
 
 async def _adopt_one(
-    state: WorkflowState, fact: dict[str, Any], memory_id: str, mine: set[str]
+    state: WorkflowState, fact: dict[str, Any], target: AdoptionTarget, mine: set[str]
 ) -> str | None:
-    """Revise the stored undecided memory `memory_id` into `fact`, the user's decision:
+    """Revise the stored undecided memory `target` into `fact`, the user's decision:
     a new version of the same row, its value the decided statement, without
     `decision:proposed`, its roles joined with the adopter's
     (`memory_stage.adopted_tags`). The memory's key once adopted; None when it is not.
@@ -1544,6 +1564,9 @@ async def _adopt_one(
     from server.memory.store.rows import key_in_namespace
     from server.observability.otel import traced
 
+    if target_of(target.namespace) != state.namespace:
+        return None
+    memory_id = target.memory_id
     memory_key: str | None = None
     head: MemoryRow | None = None
     try:
@@ -1551,13 +1574,17 @@ async def _adopt_one(
             head = await memory_repo.get_by_id(
                 memory_id,
                 org=state.org,
-                namespace=state.namespace,
+                namespace=target.namespace,
+                at_key=target.key,
                 fresh=True,
                 strong=True,
                 scope=WHOLE_NAMESPACE,
             )
             if (
                 head is None
+                or head.namespace != target.namespace
+                or key_in_namespace(head) != target.key
+                or head.version != target.version
                 or memory_stage.row_stage(head) != "undecided"
                 or str(head.actor or "") not in mine
                 or _lock.refuses(head, "value")
@@ -1625,7 +1652,7 @@ async def _adoption_landed(state: WorkflowState, read: MemoryRow) -> bool:
 
 
 async def _adopt(
-    state: WorkflowState, pairs: list[tuple[dict[str, Any], str]]
+    state: WorkflowState, pairs: list[tuple[dict[str, Any], AdoptionTarget]]
 ) -> list[dict[str, Any]]:
     """Adopt each stored undecided memory a user's decision decided (`_adopt_one`).
     `pairs` holds one fact per row (`_route_decides` settled the others at the verifier
@@ -1647,13 +1674,13 @@ async def _adopt(
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []
-    for fact, memory_id in pairs:
-        memory_key = await _adopt_one(state, fact, memory_id, mine)
+    for fact, target in pairs:
+        memory_key = await _adopt_one(state, fact, target, mine)
         if memory_key is None:
             unadopted.append(fact)
             continue
         state.adopted += 1
-        state.adopted_links.append((memory_key, memory_id, fact))
+        state.adopted_links.append((memory_key, target.memory_id, fact))
     if state.adopted:
         log.info("set_from_messages: adopted %d undecided memory(s)", state.adopted)
     return unadopted

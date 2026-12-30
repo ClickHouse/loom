@@ -173,6 +173,48 @@ async def test_restored_ids_cite_the_newest_visible_key_without_crowding_out_ano
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("postgres", [True, False])
+async def test_a_losing_copy_does_not_hide_another_key_that_holds_the_id(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A newer version of the requested id lost its key to another id in the shadow."""
+    from server.core import label_scope, pg
+    from server.memory.store import pg_memory
+
+    db = KeptCH(tmp_path_factory.mktemp("lost-key"), ddl("memory"))
+    db.create(
+        _memory(A1, "n", "u1", "k1", version=1),
+        _memory(A1, "n", "u1", "k2", version=3),
+        _memory(A2, "n~derived", "u1", "k2", version=4, label=7),
+    )
+
+    async def labels(org: str, targets: list[str]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), shadows={"n~derived": (7,)})
+
+    async def heads(org: str, keys: list[RowKey], **kw: Any) -> dict[RowKey, Any]:
+        return {
+            k: {"namespace": "n~derived", "memory_id": A2, "version": 4}
+            if k == _K2
+            else {"namespace": "n", "memory_id": A1, "version": 1}
+            for k in keys
+        }
+
+    monkeypatch.setattr(label_scope, "scope", labels)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_memory, "served_key_heads", heads)
+    rows = await live_revisions(
+        "o",
+        "n",
+        scope=OWN_U1,
+        memory_ids=[A1],
+        identities=[],
+        hash_max_bytes=0,
+        ch=db,  # type: ignore[arg-type]
+    )
+    assert [(r["memory_key"], r["memory_id"], r["version"]) for r in rows] == [("k1", A1, 1)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_a_keyed_reread_stays_under_the_selected_name(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
