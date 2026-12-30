@@ -62,6 +62,7 @@ from server.memory.domain.labels import LabelSet
 from server.memory.domain.run_reads import RunReads
 from server.memory.domain.upstream import Edge, Version
 from server.memory.store import operator_edges, pg_memory, upstream_reads
+from server.memory.store import reads as memory_reads
 from server.observability import audit, metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
@@ -891,49 +892,70 @@ async def test_a_move_reads_no_shadow_its_request_reads_no_set_of(
     assert written == [(NS, NEW, True), *([] if hidden_at_old else [(NS, OLD, False)])]
 
 
-@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-async def test_a_moved_across_rows_deleted_target_version_keeps_no_edge(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, authority: str
-) -> None:
-    """Fails when the move of a row that a labelled revision moved to the shadow keeps the
-    old key's edges, and answers that they were kept, for the row's version under the
-    target that the revision deleted (`labels.SUPERSEDED_TRACE`) while a read of the
-    target still takes it for live: a replica whose history lacks the deletion, or under
-    the Postgres authority a head the history lacks yet. That version is the moved row's
-    own, not another row at the key, so the edges go with the row's last live version."""
+async def _revised_into_shadow(store: MemoryStore) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """A row a labelled revision moved to the shadow: its memory id, its deleted version
+    under the target (`labels.SUPERSEDED_TRACE`) and its live one under the shadow."""
     await _set("Deploys freeze on Friday.", key=OLD, label=None)
     source_id = await _set("Deploys freeze on Friday at noon.", key=OLD, label=LABELLED)
     heads = {r["namespace"]: r for r in store.final().values() if r["memory_key"] == OLD}
-    deleted = heads[NS]
-    assert str(deleted["memory_id"]) == str(heads[SHADOW]["memory_id"]) == source_id
+    deleted, moved = heads[NS], heads[SHADOW]
+    assert str(deleted["memory_id"]) == str(moved["memory_id"]) == source_id
     assert deleted["tombstoned_at"] is not None
     assert deleted["source_trace"] == labels.SUPERSEDED_TRACE
+    assert moved["tombstoned_at"] is None
+    return source_id, deleted, moved
+
+
+async def test_a_moved_across_rows_deleted_target_version_keeps_no_edge(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the move of a row that a labelled revision moved to the shadow keeps the
+    old key's edges, and answers that they were kept, for the row's version under the
+    target that the revision deleted while a read of the target still takes it for live,
+    from a replica whose history lacks the deletion. That version is the moved row's own,
+    not another row at the key, so the edges go with the row's last live version."""
+    _, deleted, _ = await _revised_into_shadow(store)
     links = _edge_reads(monkeypatch, store)
-    if authority == "clickhouse":
-        # The replica's history lacks the deletion: the version below it reads live.
-        history = _ladder(store, keep=lambda r: r is not deleted)
-    else:
-        # The history lacks the row's versions under the target: the authority's head
-        # there, the deletion, reads live until it is published.
-        history = _ladder(store, keep=lambda r: r["namespace"] != NS)
-        committed = [_head(store, source_id, NS), _head(store, source_id, SHADOW)]
-
-        async def pg_head_versions(
-            org: str, namespace: str, keys: list[str], *, label: Any, **_: Any
-        ) -> tuple[dict[Any, Any], set[Any]]:
-            names = label_scope.read_names(label)
-            return {
-                _key_id(h): (h["memory_id"], h["version"])
-                for h in committed
-                if h["namespace"] in names and h["memory_key"] in keys
-            }, set()
-
-        monkeypatch.setattr(upstream_reads, "pg_head_versions", pg_head_versions)
-    monkeypatch.setattr(upstream_reads, "ladder_versions", history)
+    monkeypatch.setattr(
+        upstream_reads, "ladder_versions", _ladder(store, keep=lambda r: r is not deleted)
+    )
     out = await mv.handle_memory_move(_move())
     assert out.old_edges_kept is False
     written = [(r["namespace"], r["from_key"], r["tombstoned_at"] is None) for r in links]
     assert written == [(NS, NEW, True), (NS, OLD, False)]
+
+
+async def test_under_postgres_a_moved_across_rows_deleted_target_version_keeps_no_edge(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, pg_heads: PgHeads
+) -> None:
+    """Fails when, under the Postgres authority, the move of a row that a labelled revision
+    moved to the shadow keeps the old key's edges, and answers that they were kept, for
+    the row's version under the target that the revision deleted: the authority's head
+    there, the deletion, reads live until the history holds it. The authority's own read
+    of the identity's heads under both names (`pg_memory.live_heads_of_key`) tells the
+    deletion apart, once a move."""
+    source_id, deleted, moved = await _revised_into_shadow(store)
+    _edge_reads(monkeypatch, store)
+    monkeypatch.setattr(
+        upstream_reads, "ladder_versions", _ladder(store, keep=lambda r: r["namespace"] != NS)
+    )
+    pg_heads.heads.extend([_head(store, source_id, NS), _head(store, source_id, SHADOW)])
+    pairs: list[tuple[Any, bool]] = []
+
+    async def live_heads_of_key(
+        key: Any, *, scope: Any, include_tombstoned: bool = False, own_actor: str = ""
+    ) -> list[dict[str, Any]]:
+        pairs.append((key, include_tombstoned))
+        return [{**r, "value_text": r["value"]} for r in (deleted, moved)]
+
+    monkeypatch.setattr(mr, "live_heads_of_key", memory_reads.live_heads_of_key)
+    monkeypatch.setattr(pg_memory, "live_heads_of_key", live_heads_of_key)
+    _postgres(monkeypatch)
+    source = store._hydrate(moved)
+    edges = await mv._edge_move(source, NEW, None)
+    assert edges.old_edges_kept is False
+    assert [(r["from_key"], r["tombstoned_at"] is None) for r in edges.removals] == [(OLD, False)]
+    assert pairs == [((ORG, NS, "a", "-", "-", OLD), True)]
 
 
 def _chain_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, into: list[Edge]) -> None:
@@ -1271,7 +1293,7 @@ async def test_under_postgres_each_names_head_of_one_identity_keeps_the_edges(
     history = _ladder(store, keep=lambda r: (r["user_id"], r["namespace"]) != lagging)
     monkeypatch.setattr(upstream_reads, "ladder_versions", history)
     _postgres(monkeypatch)
-    assert await mv._old_key_held(source, NS, datetime.now(UTC), None)
+    assert await mv._old_key_held(source, NS, datetime.now(UTC), mv._OwnRows(source, None))
 
 
 def _head(store: MemoryStore, memory_id: str, namespace: str = "") -> dict[str, Any]:
@@ -1374,7 +1396,7 @@ async def test_under_postgres_a_hidden_head_the_history_lacks_keeps_the_old_keys
 
     monkeypatch.setattr(upstream_reads, "ladder_versions", no_history)
     _postgres(monkeypatch)
-    held = await mv._old_key_held(source, NS, datetime.now(UTC), None)
+    held = await mv._old_key_held(source, NS, datetime.now(UTC), mv._OwnRows(source, None))
     assert held is hidden_at_old
     assert pg_heads.labels == [label_scope.every_row(NS), label_scope.every_row(SHADOW)]
 

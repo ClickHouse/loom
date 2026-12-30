@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.procedure_evidence import (
     cosine,
     failure_lcb,
@@ -224,6 +225,150 @@ def test_rows_without_a_key_vector_keep_their_situation_score(
     by = {m.memory_key: m for m in out.matches}
     assert by["p:a"].goal_similarity is None and by["p:a"].score == pytest.approx(0.5)
     assert by["p:b"].goal_similarity == pytest.approx(0.0) and by["p:b"].score == 0.0
+
+
+# A row of `loom.memory_embeddings` with a key vector: namespace, agent, key, version,
+# label set, removals, vector, `tombstoned_at` and, unless it names one, user '-'.
+_KeyRow = tuple[Any, ...]
+
+
+def _key_vector_rows(rows: list[_KeyRow]) -> list[str]:
+    """The statements that store `rows` as procedure rows with key vectors."""
+    from tests.unit.clickhouse_local import ddl_less_vector_codec
+
+    def insert(
+        ns: str,
+        agent: str,
+        key: str,
+        version: int,
+        sets: int,
+        removed: str,
+        vector: str,
+        tombstoned: str,
+        user: str = "-",
+    ) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, memory_key,"
+            " version, label_set_id, reach_removed, memory_type, scope, embedding_model,"
+            " embedding, embedding_dim, memory_key_embedding, memory_key_embedding_dim,"
+            f" tombstoned_at) VALUES ('o', '{ns}', '{agent}', '{user}', '{key}', {version},"
+            f" {sets}, {removed}, 'procedural', 'private', 'm', {vector}, 2, {vector}, 2,"
+            f" {tombstoned})"
+        )
+
+    return [ddl_less_vector_codec("memory_embeddings"), *(insert(*row) for row in rows)]
+
+
+async def _key_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[_KeyRow],
+    keys: list[str],
+    read_scope: ReadFilters = WHOLE_NAMESPACE,
+) -> dict[tuple[str, str], list[float]]:
+    """`_load_key_embeddings` of `keys` in `n` over `rows`, for a reader who holds label
+    set 7 of the namespace's shadow and not the removal `gone#0:r`, under `read_scope`."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+    from server.memory.app import procedure as proc
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    reader = LabelScope(
+        targets=("n",), unheld={"n": ("gone#0:r",)}, shadows={naming.shadow_of("n"): (7,)}
+    )
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        assert sorted(targets) == ["n"]
+        return reader
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(proc, "request_scope", lambda: read_scope)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: LocalCH(*_key_vector_rows(rows)))
+    return await proc._load_key_embeddings("o", {"n": keys})
+
+
+@pytest.mark.asyncio
+async def test_the_key_vectors_are_the_readers_rows_named_as_their_hits_name_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A procedure's key vector is read from a row the reader is served, and named under
+    the namespace its hit names: a row stored in the shadow under the target. `p:t` is in
+    the namespace, with a newer row of another writer there under a removal the reader
+    does not hold; `p:s` only in the shadow, under a set the reader holds; `p:h` only
+    there, under a set it does not hold. Fails when a shadow procedure's vector is named
+    under the shadow, where its hit finds none, or when a row the reader's labels hide
+    answers for its key."""
+    from server.core import naming
+
+    shadow = naming.shadow_of("n")
+    rows: list[_KeyRow] = [
+        ("n", "a", "p:t", 1, 0, "[]", "[1.0, 0.0]", "NULL"),
+        ("n", "b", "p:t", 2, 0, "['gone#0:r']", "[0.0, 1.0]", "NULL"),
+        (shadow, "a", "p:s", 1, 7, "[]", "[0.5, 0.5]", "NULL"),
+        (shadow, "a", "p:h", 1, 9, "[]", "[0.25, 0.75]", "NULL"),
+    ]
+    keys = await _key_vectors(monkeypatch, rows, ["p:t", "p:s", "p:h"])
+    assert keys == {("n", "p:t"): [1.0, 0.0], ("n", "p:s"): [0.5, 0.5]}
+
+
+@pytest.mark.asyncio
+async def test_a_writers_key_vector_is_its_current_version_or_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One writer's older version of a key is one the reader is served, and its newer
+    version is deleted (`p:d`) or under a removal the reader does not hold (`p:r`): the key
+    has no vector, since its current version is not served. Fails when the rows are read
+    without FINAL, where the older version answers for the key."""
+    rows: list[_KeyRow] = [
+        ("n", "a", "p:d", 1, 0, "[]", "[1.0, 0.0]", "NULL"),
+        ("n", "a", "p:d", 2, 0, "[]", "[0.0, 1.0]", "now()"),
+        ("n", "a", "p:r", 1, 0, "[]", "[1.0, 0.0]", "NULL"),
+        ("n", "a", "p:r", 2, 0, "['gone#0:r']", "[0.0, 1.0]", "NULL"),
+    ]
+    assert await _key_vectors(monkeypatch, rows, ["p:d", "p:r"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_key_in_the_namespace_and_its_shadow_takes_the_newer_rows_vector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key with a row the reader is served in the namespace and in its shadow, both named
+    by the target: its vector is the newer row's, in the shadow for `p:s`, in the namespace
+    for `p:n`. Fails when the older row overwrites the newer, or when one name always
+    wins."""
+    from server.core import naming
+
+    shadow = naming.shadow_of("n")
+    rows: list[_KeyRow] = [
+        ("n", "a", "p:s", 1, 0, "[]", "[1.0, 0.0]", "NULL"),
+        (shadow, "a", "p:s", 2, 7, "[]", "[0.0, 1.0]", "NULL"),
+        ("n", "a", "p:n", 2, 0, "[]", "[1.0, 0.0]", "NULL"),
+        (shadow, "a", "p:n", 1, 7, "[]", "[0.0, 1.0]", "NULL"),
+    ]
+    assert await _key_vectors(monkeypatch, rows, ["p:s", "p:n"]) == {
+        ("n", "p:s"): [0.0, 1.0],
+        ("n", "p:n"): [1.0, 0.0],
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_token_bound_to_one_user_reads_that_users_key_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a token bound to user `u1`, a key's vector is its newest row of `u1`, as the
+    search that found the candidates reads them: another user's newer row of `p:u` answers
+    for nothing, and `p:o`, which only another user holds, has no vector. Fails when the
+    read takes no read scope, where the other user's rows answer."""
+    rows: list[_KeyRow] = [
+        ("n", "a", "p:u", 1, 0, "[]", "[1.0, 0.0]", "NULL", "u1"),
+        ("n", "b", "p:u", 2, 0, "[]", "[0.0, 1.0]", "NULL", "u2"),
+        ("n", "b", "p:o", 1, 0, "[]", "[0.0, 1.0]", "NULL", "u2"),
+    ]
+    pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    assert await _key_vectors(monkeypatch, rows, ["p:u", "p:o"], pinned) == {
+        ("n", "p:u"): [1.0, 0.0]
+    }
 
 
 def test_context_pack_passes_the_query_as_goal_when_situation_differs(
