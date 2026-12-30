@@ -1805,8 +1805,12 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   since an admin of the namespace reads the row through `erasure.export`. The row holds
   `store_parts_withheld = "true"` instead, and `cost.summary` counts the CPU of the
   request's statements only for an org admin, with every call of its operation under its
-  request id (`usage_measures.compute_sql`), since the org's viewers read compute. So a
-  refused or orphaned decision leaves the answer exactly as a key nobody holds leaves it.
+  request id (`usage_measures.compute_sql`), since the org's viewers read compute. That
+  the org admin still reads it is accepted: they own the org's bill, so their compute
+  totals must add up to what the org spends, and a held call's CPU seconds tell them no
+  more than the response time of their own call, the residual a held request already
+  leaves. So a refused or orphaned decision leaves the answer exactly as a key nobody
+  holds leaves it.
   A request cut to an audience, a request of no per-item scope and a failed read admit
   none, and a list or timeline reads none of the mirror for the first two
   (`decision_mirror.read_leg` prepares the plan before it reads), so their answer is the

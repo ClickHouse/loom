@@ -709,6 +709,7 @@ def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
             request_work_stage_columns,
         )
 
+        args.update(mcp_request_columns(_request_work.owner_work()))
         _bag = _request_work.current()
         if _bag is not None and withheld:
             columns = request_work_columns(_bag) | request_work_stage_columns(_bag)
@@ -717,9 +718,6 @@ def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
             args.update(request_work_columns(_bag))
             if "out_stage_ms" not in args:
                 args.update(request_work_stage_columns(_bag))
-        # After the bag's columns: a failed read of the owner's leaves the note that the
-        # request held its store parts back on the row.
-        args.update(mcp_request_columns(_request_work.owner_work()))
         step = _request_work.running_step()
         if step is not None:
             args.pop("out_provider_wait_ms", None)

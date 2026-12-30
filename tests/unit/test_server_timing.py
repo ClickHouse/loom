@@ -28,6 +28,7 @@ from pydantic import BaseModel
 import server.auth.bearer as bearer_mod
 from server.auth.jwt import AuthInfo, TokenError
 from server.core import request_work
+from server.core.errors import LoomServerError
 from server.core.event_source import ARGS_WITHHELD, STORE_PARTS_WITHHELD
 from server.identity.domain import read_scope
 from server.operations.base import Role
@@ -499,4 +500,32 @@ def test_the_payload_free_row_of_a_held_request_has_no_store_figures(
     assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler"]
     (row,) = [r for r in rows if r.operation == held.name]
     assert row.args[ARGS_WITHHELD] == "true"
+    assert _figures(row) == _HELD
+
+
+@pytest.mark.parametrize(
+    "error",
+    [LoomServerError("held and refused"), RuntimeError("held and broken")],
+    ids=["loom-error", "unexpected-error"],
+)
+def test_a_held_request_that_fails_files_its_row_with_the_note(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A handler that holds its store parts back and then raises files a failed row that
+    keeps none of the store figures and says it held them back, so `cost.summary` leaves
+    its compute out for a caller who is no org admin. An error branch that builds its row
+    without the bag's columns fails this."""
+    rows: list[Any] = []
+    hold = _held(request_work.withhold_store_parts)
+
+    async def failing(inp: Any) -> _Out:
+        await hold(inp)
+        raise error
+
+    held = probe("test.timing_held_failing", _Plain, _Out, failing, writes=False)
+    wired = wire(monkeypatch, [held], rows)
+    answer = wired.post(held, IDENT)
+    assert answer.status_code >= 400, answer.text
+    (row,) = [r for r in rows if r.operation == held.name]
+    assert row.success is False
     assert _figures(row) == _HELD

@@ -242,7 +242,6 @@ async def _measures_and_names(
     scope_where: str,
     scope_params: dict[str, Any],
     scope: OrgScopeFilter | None,
-    include_marked: bool,
     groups: ExternalData | None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, str]]:
@@ -250,12 +249,13 @@ async def _measures_and_names(
     output's measure totals (the rows and totals as they are without `measures`), and
     the names of the sources the rows book to (`_source_names`). The reads run side by
     side: the measures over the summary's own scope (`scope_where`, the fragment `where`
-    holds), compute only for the tuples of `raw_rows`. Compute counts the calls that held
-    their store parts back for an org admin of the org alone, even where `include_marked`
-    folds marked calls into namespace-day totals for other callers: what their statements
-    read depends on rows their caller may not be admitted to, and a viewer could difference
-    such a total around one call. The first read that fails cancels the others and raises,
-    so no partial figure is answered."""
+    holds), compute only for the tuples of `raw_rows`. Compute counts marked calls and
+    calls that held their store parts back for an org admin of the org alone, the
+    namespace-day totals that fold marked spend in for other callers included: a marked
+    call's work goes to no other reader, and what a held call's statements read depends on
+    rows its caller may not be admitted to, so a viewer could difference such a total
+    around one call. The first read that fails cancels the others and raises, so no partial
+    figure is answered."""
     named = _source_names(input, dims, raw_rows, scope)
     if not input.measures:
         return raw_rows, {}, await named
@@ -273,8 +273,7 @@ async def _measures_and_names(
             params,
             dims=dims,
             of_rows=raw_rows,
-            include_marked=include_marked,
-            include_withheld=_org_admin(input.org),
+            include_marked=_org_admin(input.org),
             groups=groups,
             ch=ch,
         )
@@ -513,7 +512,6 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             scope_where=scope_where,
             scope_params=scope_params,
             scope=scope,
-            include_marked=include_marked,
             groups=groups,
             ch=ch,
         )

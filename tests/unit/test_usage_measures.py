@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -436,7 +436,6 @@ def _compute(
                 dims=dims,
                 of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
                 include_marked=False,
-                include_withheld=False,
                 groups=groups,
                 ch=client,  # type: ignore[arg-type]
             )
@@ -449,22 +448,34 @@ ONCE = 2.0 + 0.5 + 4.0 + 1.0
 
 
 def _withheld_compute(
-    hidden_us: int, *, include_marked: bool, include_withheld: bool, dims: list[str]
+    hidden_us: int, *, include_marked: bool, dims: list[str]
 ) -> tuple[dict[tuple[Any, ...], float], float]:
     """CPU seconds per `dims` row of team-a and the total, of an ordinary call (2 s), a
-    marked one (0.5 s), and two calls that held their store parts back, one of them marked
-    too, whose statements took `hidden_us` microseconds each: what they read depends on
-    rows their caller may not be admitted to. The held call req-h is team-b's, and a call
-    of team-a sent under its id (0.25 s) shares its tag, as one under the marked call's id
-    shares that call's."""
+    marked one (0.5 s), and three calls that held their store parts back, whose statements
+    took `hidden_us` microseconds each: what they read depends on rows their caller may
+    not be admitted to. req-m is marked too; req-h and req-t are team-b's, and req-t's row
+    is dated a day after the window while its statements fall inside it. A call of team-a
+    sent under req-h's id (0.25 s), under req-t's (0.125 s) or under the marked call's
+    shares that call's tag."""
     flag = {STORE_PARTS_WITHHELD: "true"}
-    ordinary = _events(
-        {"request_id": "req-a", "subject": ALICE, "agent": "agent-a"},
-        {"request_id": "req-h", "subject": BOB, "namespace": "team-b", "args": flag},
-        # The caller's own id, sent again: its statements carry the held call's tag.
-        {"request_id": "req-h", "subject": ALICE, "agent": "agent-a"},
-        {"request_id": "req-k", "subject": ALICE, "agent": "agent-a"},
-    )
+    ordinary = [
+        *_events(
+            {"request_id": "req-a", "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-h", "subject": BOB, "namespace": "team-b", "args": flag},
+            # The caller's own id, sent again: its statements carry the held call's tag.
+            {"request_id": "req-h", "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-k", "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-t", "subject": ALICE, "agent": "agent-a"},
+        ),
+        # Filed once the call answered, after midnight: a day after the window.
+        event_row(
+            ts=NOW + timedelta(days=1),
+            request_id="req-t",
+            subject=BOB,
+            namespace="team-b",
+            args=flag,
+        ),
+    ]
     marked = _events(
         {"request_id": "req-k", "subject": CAROL, "agent": "agent-a", "mirror_marked": True},
         {
@@ -481,6 +492,8 @@ def _withheld_compute(
         ("acme:" + ALICE, "memory.ask req-h", 250_000),
         ("acme:" + CAROL, "memory.ask req-k", 500_000),
         ("acme:" + CAROL, "memory.ask req-m", hidden_us),
+        ("acme:" + BOB, "memory.ask req-t", hidden_us),
+        ("acme:" + ALICE, "memory.ask req-t", 125_000),
     ]
     values = ", ".join(
         f"(today(), 'QueryFinish', '{q}', '{c}', "
@@ -517,7 +530,6 @@ def _withheld_compute(
                 dims=dims,
                 of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
                 include_marked=include_marked,
-                include_withheld=include_withheld,
                 groups=None,
                 ch=client,  # type: ignore[arg-type]
             )
@@ -530,27 +542,21 @@ def _withheld_compute(
 def test_compute_leaves_out_a_call_that_held_its_store_parts_back_except_for_an_org_admin(
     dims: list[str],
 ) -> None:
-    """A call that held its store parts back counts no compute for a caller who is no org
-    admin, marked or not, so the answer is the same however much its hidden work cost: for
-    a caller who reads no marked call, and for the namespace-day totals that fold marked
-    calls in. A call sent under its id in another namespace, which shares its statements'
-    tag, counts none either, nor does one sent under a marked call's id for a caller who
-    reads no marked call. An org admin counts every call. A read that judges each ledger
-    row alone, or the summary's namespace alone, fails the first."""
+    """Without marked reach, which only an org admin has, a call that held its store parts
+    back counts no compute, marked or not, so the answer is the same however much its
+    hidden work cost, and a marked call counts none either. A call sent under such a
+    call's id in another namespace, which shares its statements' tag, counts none, also
+    when the held call's row is dated a day after the window. An org admin counts every
+    call. A read that judges each ledger row alone, the summary's namespace alone or the
+    window's days alone fails the first."""
     for hidden_us in (1_000_000, 9_000_000):
-        plain = _withheld_compute(
-            hidden_us, include_marked=False, include_withheld=False, dims=dims
-        )
+        plain = _withheld_compute(hidden_us, include_marked=False, dims=dims)
         assert plain == ({("agent-a",): 2.0} if dims else {(): 2.0}, 2.0)
-        folded = _withheld_compute(
-            hidden_us, include_marked=True, include_withheld=False, dims=dims
-        )
-        assert folded == ({("agent-a",): 2.5} if dims else {(): 2.5}, 2.5)
     hidden = 9.0
-    admin = _withheld_compute(9_000_000, include_marked=True, include_withheld=True, dims=dims)
-    whole = 2.0 + (hidden + 0.25) + 0.5 + hidden
+    admin = _withheld_compute(9_000_000, include_marked=True, dims=dims)
+    whole = 2.0 + (hidden + 0.25) + 0.5 + hidden + (hidden + 0.125)
     assert admin == (
-        {("agent-a",): 2.75 + hidden, ("agent-b",): hidden} if dims else {(): whole},
+        {("agent-a",): 2.875 + 2 * hidden, ("agent-b",): hidden} if dims else {(): whole},
         whole,
     )
 
@@ -637,7 +643,6 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
             include_marked=False,
-            include_withheld=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )
@@ -773,7 +778,6 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
             dims=[],
             of_rows=[],
             include_marked=False,
-            include_withheld=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )
