@@ -54,13 +54,18 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    `knowledge.delete`, a `knowledge.bulk_delete` or the source side of a `knowledge.move`
    whose tombstone the document store refused before writing anything, because a legal
    hold was placed since the call's check or the holds could not be read, or under the
-   Postgres authority because the head moved or an erasure removed the document; a
-   `memory.delete` whose tombstone was refused over a head that moved since its read, and
-   one of versions its caller is not served or of a version that reads for nobody whose
-   every tombstone was refused so; a `memory.delete_version` whose tombstone was refused
-   and whose reconciliation of the key, inside the same removal, found it moved on or
-   erased; and under the Postgres authority a `memory.demote` that found no live head. The
-   tombstone a reconciliation writes carries the record, and the check after it. A record
+   Postgres authority because the head moved or an erasure removed the document; a memory
+   removal whose tombstone raised (`handlers._no_record_unless_sent`), since its record
+   goes with the tombstone: one refused over a head that moved since its read, a
+   protection placed since the call's check, a refused rule or a lease not taken, or
+   cancelled, removed nothing, and one that failed later holds its record already; a
+   `memory.delete_version` whose tombstone was refused and whose reconciliation of the key,
+   inside the same removal, found it moved on or erased, or failed, since a tombstone the
+   reconciliation sent carried the record; and under the Postgres authority a
+   `memory.demote` that found no live head. The tombstone a reconciliation writes carries
+   the record, and the check after it. A memory removal of several versions (the versions
+   a `memory.delete` caller is not served, or those under the other name) records each
+   version with its own tombstone, so no record names a version that stayed. A record
    written before the refusal stays: a `knowledge.bulk_delete` that retired chunks first
    keeps it. Postgres keeps a row per record id, so a record written twice is stored once.
    A failed write on the way out never hides the block's own error.

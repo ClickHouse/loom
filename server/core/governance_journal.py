@@ -1853,10 +1853,12 @@ async def record_pending() -> None:
     store or of the memory write fence, once their refusals passed: the records are
     written now, on their own, so no later commit, write or exit writes them again. A
     refused write raises GovernanceOutboxUnavailable and drops them too: nothing was
-    removed. No-op once this wrote them or the block dropped them (`removed_nothing`),
-    and in a removal that recorded before its block. A head commit that carried them
-    (`commit_pending`) may have rolled back, so they are written again after one: Postgres
-    keeps one row per record id."""
+    removed. No-op once this wrote them or the block dropped them (`removed_nothing`), in
+    a removal that recorded before its block, and outside a removal: a memory tombstone
+    that no removal records (a move, the decision cascade, a derived erasure, a version a
+    keyed write supersedes) passes through the write fence without a record. A head
+    commit that carried them (`commit_pending`) may have rolled back, so they are written
+    again after one: Postgres keeps one row per record id."""
     pending = _pending.get()
     if pending is not None and pending.changes:
         try:
@@ -1869,7 +1871,10 @@ def removed_nothing() -> None:
     """Inside a removal its store records (`at_store_write`) whose block removed nothing
     after all (its store refused the write before writing anything, or the key had moved
     on): the records no write carried yet are dropped, so none is written on the way out.
-    No-op once they were written, and in a removal that recorded before its block."""
+    After a head commit carried them (`commit_pending`) it still drops them, so a commit
+    that was refused and rolled back does not have them written again on the way out; one
+    that landed holds them already. No-op once `record_pending` wrote them, and in a
+    removal that recorded before its block."""
     pending = _pending.get()
     if pending is not None:
         pending.changes.clear()

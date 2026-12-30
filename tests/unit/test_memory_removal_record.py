@@ -7,7 +7,9 @@ always has its record before it (`handlers._write_tombstone_row`, the `before_wr
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -18,9 +20,11 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import governance_journal, pg
+from server.core.errors import GovernanceOutboxUnavailable
 from server.core.store import governance_outbox
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryDeleteVersionOutput
 from server.memory.app import handlers
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.store import delete_checks, refusals, review_gate, suite_gate, write_fence
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import Identity, IdentityKey, MemoryRow, identity_key
@@ -33,11 +37,11 @@ class _Wrote(Exception):
     """Raised by the tombstone's insert once it is logged: what follows is not under test."""
 
 
-def _head(value: str = "first", version: int = 10) -> MemoryRow:
+def _head(value: str = "first", version: int = 10, agent: str = "agent", n: int = 1) -> MemoryRow:
     return MemoryRow(
         org="acme",
         namespace="ns",
-        agent="agent",
+        agent=agent,
         user_id="-",
         session_id="-",
         memory_key="key",
@@ -46,7 +50,7 @@ def _head(value: str = "first", version: int = 10) -> MemoryRow:
         confidence=1.0,
         version=version,
         created_at=datetime(2026, 1, 1),
-        memory_id="00000000-0000-0000-0000-000000000001",
+        memory_id=f"00000000-0000-0000-0000-{n:012d}",
         pinned=False,
         expires_at=None,
     )
@@ -68,6 +72,11 @@ class _Store:
     heads: list[MemoryRow] = field(default_factory=lambda: [_head()])
     goes_on: bool = False
     checks: list[dict[str, Any]] = field(default_factory=list)
+    bodies: list[dict[str, Any]] = field(default_factory=list)
+    # Raised by the fence's rules, after its reads and before its head compare.
+    refusal: BaseException | None = None
+    # Raised by the outbox's insert.
+    outbox_down: bool = False
 
     def records(self) -> list[str]:
         return [kind for what, kind in self.sent if what == "record"]
@@ -87,7 +96,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     client = RecordingCH(strict=False).install(monkeypatch, "server.memory.app.handlers")
 
     async def outbox(rows: list[dict[str, Any]], **_: Any) -> None:
+        if s.outbox_down:
+            raise OSError("outbox down")
         s.sent.extend(("record", row["kind"]) for row in rows)
+        s.bodies.extend(json.loads(row["body"]) for row in rows)
 
     async def insert(table: str, rows: list[dict[str, Any]], *_: Any, **__: Any) -> None:
         for row in rows:
@@ -136,7 +148,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(write_fence, "_lease_client", lambda ch: ch)
     monkeypatch.setattr(write_fence.review_gate, "rules_for", rules_for)
     monkeypatch.setattr(suite_gate, "read", no_suite)
-    monkeypatch.setattr(write_fence, "admit", lambda *_, **__: None)
+
+    def admit(*_: Any, **__: Any) -> None:
+        if s.refusal is not None:
+            raise s.refusal
+
+    monkeypatch.setattr(write_fence, "admit", admit)
     monkeypatch.setattr(refusals, "check_clickhouse", nothing)
     monkeypatch.setattr(refusals, "record_clickhouse", refusal)
     monkeypatch.setattr(handlers.protection_gate, "refuse_early", nothing)
@@ -327,3 +344,156 @@ async def test_a_postgres_delete_whose_commit_is_refused_writes_no_record_on_the
     with pytest.raises(AdmissionContendedError):
         await _delete()
     assert written == ["in the commit"]
+
+
+# What the fence refuses besides a moved head, before the removal's record: a protection
+# placed since the removal's own check (423), and a cancel before its first send.
+FENCE_REFUSALS: dict[str, Callable[[], BaseException]] = {
+    "a protection placed since": lambda: MemoryProtectedError(
+        "key", "pin", "delete", memory_id=_head().memory_id, version=10
+    ),
+    "a cancel": asyncio.CancelledError,
+}
+
+
+@pytest.mark.parametrize("refusal", list(FENCE_REFUSALS))
+@pytest.mark.parametrize("path", list(PATHS))
+async def test_any_refusal_before_the_first_send_leaves_no_record(
+    store: _Store, path: str, refusal: str
+) -> None:
+    """Fails when a memory removal whose first tombstone the fence refused for another
+    reason than a moved head keeps a governance record: nothing of the tombstone was sent,
+    and the way out would write the record of a removal that did not happen."""
+    store.refusal = FENCE_REFUSALS[refusal]()
+    with contextlib.suppress(MemoryProtectedError, asyncio.CancelledError, *STOPPED):
+        await PATHS[path]()
+    assert store.sent == []
+
+
+async def test_a_failed_reconciliation_writes_no_record(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.delete_version, whose tombstone was refused and whose
+    reconciliation then failed before it wrote any tombstone, has its record written on the
+    way out: a tombstone the reconciliation sends records first, so the way out has nothing
+    to record."""
+    store.heads = [MOVED]
+
+    async def unread(*_: Any, **__: Any) -> list[MemoryRow]:
+        raise RuntimeError("the key's history is unread")
+
+    monkeypatch.setattr(memory_repo, "fetch_version_rows", unread)
+    with pytest.raises(handlers._DeleteDeferred):
+        await _delete_version()
+    assert store.sent == []
+
+
+async def test_a_refused_record_of_the_reconciliations_tombstone_answers_its_reason(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the record of the tombstone memory.delete_version's reconciliation writes
+    is refused and the call answers the deferred 503: nothing was recorded, written or
+    owed, so the answer is the record's own refusal, as for the first tombstone."""
+    store.heads = [MOVED, _head()]  # the first fence refuses, the next admits
+    store.outbox_down = True
+    _moved_on(monkeypatch)
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await _delete_version()
+    assert store.sent == []
+
+
+async def test_a_postgres_reconciliation_whose_commit_refuses_its_record_writes_none(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.delete_version under the Postgres authority, whose tombstone was
+    refused over a moved head and whose reconciliation's tombstone commit then could not
+    write the record, has the record written on its own on the way out: both commits rolled
+    back, so nothing was removed."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    assert pg.enabled()
+    written: list[str] = []
+    commits = iter([AdmissionContendedError("the memory changed while it was read"), None])
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        written.extend("in the commit" if conn is not None else "on its own" for _ in rows)
+        if len(written) > 1:
+            raise OSError("outbox down")
+
+    async def commit(*_: Any, **__: Any) -> int:
+        refused = next(commits)
+        await governance_journal.commit_pending(object())
+        if refused is not None:
+            raise refused
+        return 1
+
+    async def published(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", commit)
+    # The reconciliation's wait for ClickHouse to hold the key's commits.
+    monkeypatch.setattr(handlers, "_history_in_clickhouse", published)
+    _moved_on(monkeypatch)
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await _delete_version()
+    assert written == ["in the commit", "in the commit"]
+
+
+def _unannounced_followers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a tombstoned version and its key retire after it: not under test here."""
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return None
+
+    async def counted(*_: Any, **__: Any) -> tuple[int, int]:
+        return 0, 0
+
+    async def every_row(*_: Any, **__: Any) -> Callable[[Any], bool]:
+        return lambda _row: True
+
+    monkeypatch.setattr(handlers, "_retire_followers", nothing)
+    monkeypatch.setattr(handlers, "_retire_summaries", counted)
+    monkeypatch.setattr(handlers, "_admits", every_row)
+    monkeypatch.setattr(handlers.webhooks, "announce", nothing)
+
+
+# Two versions of the key under other identities and ids, as a delete removes together.
+FIRST, SECOND = _head(agent="a1", n=1), _head(agent="a2", n=2)
+
+
+async def _unserved_pair() -> Any:
+    return await handlers._delete_unserved([FIRST, SECOND], _identity())
+
+
+async def _served_with_other_name() -> Any:
+    return await handlers._tombstone_key(
+        FIRST, [SECOND], handlers._ALONE, only_its_chunks=False, kept=False, unserved_gone=False
+    )
+
+
+TOGETHER: dict[str, Callable[[], Awaitable[Any]]] = {
+    "memory.delete of versions not served": _unserved_pair,
+    "memory.delete with a version under the other name": _served_with_other_name,
+}
+
+
+@pytest.mark.parametrize("second_moved", [False, True], ids=["both_go", "the_second_moved"])
+@pytest.mark.parametrize("path", list(TOGETHER))
+async def test_a_removal_of_several_versions_records_only_those_it_removes(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, path: str, second_moved: bool
+) -> None:
+    """Fails when a delete that removes several versions names in its record one whose
+    tombstone the fence refused, or sends a version's tombstone before a record that names
+    its id: the version that stayed would be removed by a restore that replays the record,
+    and one removed with no record naming it would come back."""
+    store.goes_on = True
+    store.heads = [FIRST, SECOND.model_copy(update={"version": 12}) if second_moved else SECOND]
+    _unannounced_followers(monkeypatch)
+    await TOGETHER[path]()
+    sent = [what for what in store.kinds() if what != "refusal"]
+    if second_moved:
+        assert sent == ["record", "tombstone"]
+        assert [b["ids"] for b in store.bodies] == [[FIRST.memory_id]]
+    else:
+        assert sent == ["record", "tombstone", "record", "tombstone"]
+        assert [b["ids"] for b in store.bodies] == [[FIRST.memory_id], [SECOND.memory_id]]

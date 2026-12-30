@@ -3020,12 +3020,10 @@ same version is another remover's while the removal has none of its own in the k
 history: a delete whose tombstone was refused because a withdrawal's landed first
 answers `found=false` and writes no tombstone, so it never says the text is refused when
 no refusal was recorded, and a withdrawal that lost to a delete answers `found=false`
-too. Neither copies the other's tombstone under its own marker. Under the Postgres
-authority the removal that lost keeps no removal record: the one its tombstone's commit
-would have carried is dropped. Under the ClickHouse authority the record is written
-before the tombstone, so a deployment with a journal store keeps a
-`memory.delete_version` record of the call that removed nothing, with `withdrawn` for a
-withdrawal and without it for a delete
+too. Neither copies the other's tombstone under its own marker. Under either authority
+the removal that lost keeps no removal record: its record goes only with a tombstone the
+head compare admitted, in the tombstone's commit under Postgres and inside its write fence
+on ClickHouse, so the refused one never carried it
 ([governance journal](governance-journal.md#the-write-rule)).
 Should both tombstones be in, which the head compare of each tombstone's insert is
 there to exclude, each removal stands and retires what the version derived: the
@@ -3052,12 +3050,12 @@ the key lock is released on a best-effort basis; the worker that finishes the de
 writes none, and a retry is its own call with its own row.
 
 Under the Postgres authority the check is a job of kind `delete_version_check` in
-`loom.jobs`, which the tombstone's commit inserts in place of the record: the two commit
-together or not at all, so a failed commit deleted nothing and leaves nothing owed, and
-the 503 asks for a retry. The finished check deletes its ready jobs, a retry finds an open
-one, and the worker claims each job and runs it under the job's lease, which bounds its
-ClickHouse writes, so an erasure that fenced the job waits out that lease
-(`memory/store/pg_delete_checks.py`). A job is named by its identity, its key and the
+`loom.jobs`, which the tombstone's commit inserts in place of the check's row: the two
+commit together or not at all, so a failed commit deleted nothing and leaves nothing
+owed, and the 503 asks for a retry. The finished check deletes its ready jobs, a retry
+finds an open one, and the worker claims each job and runs it under the job's lease,
+which bounds its ClickHouse writes, so an erasure that fenced the job waits out that
+lease (`memory/store/pg_delete_checks.py`). A job is named by its identity, its key and the
 version it removed, and a withdrawal's by its choice too. So the removal that loses to
 the other choice closes its own check and leaves the ready job of the one that won, which
 runs that check when the winner's own call does not finish it, and a retry never finds
