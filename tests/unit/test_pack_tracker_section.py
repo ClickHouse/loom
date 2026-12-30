@@ -1410,8 +1410,9 @@ async def test_a_pack_writes_each_text_on_the_line_the_build_joins_it_on(
 async def test_a_pack_writes_a_text_outside_the_twelve_on_its_line(
     monkeypatch: pytest.MonkeyPatch, sep: str
 ) -> None:
-    """A separator inside the sha the build is handed is on the head's second line as the
-    twelve texts hold it: the escape applies where the build joins its elements."""
+    """A separator inside the sha the build is handed is on the head's second line as a
+    title, a name or a path holds it: the escape applies where the build joins its
+    elements."""
     handed, written = SEPS[sep], WRITTEN[sep]
     pack = await _built(monkeypatch, TEXTS, commit_sha="ccccc" + handed + "c" * 34)
     sections = _sections_of(TEXTS)
