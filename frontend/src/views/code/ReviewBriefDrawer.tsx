@@ -37,7 +37,7 @@ export type BriefTarget = { namespace: string } | { repo: string; repoId?: strin
  *  absent or unreadable. Never `default_branch`, which the server sends as '' on a host that keeps no
  *  mirror. */
 export async function trunkNamespaceOf(org: string, repo: string, repoId = ""): Promise<string | null> {
-  const rows = await sharedCodeRepos(org);
+  const rows = (await sharedCodeRepos(org)).filter((r) => r.org === org); // the list has every org the caller reads
   const name = repo.toLowerCase();
   const named = rows.filter((r) => r.repo.toLowerCase() === name);
   const own = repoId ? rows.filter((r) => r.documents?.repo_id === repoId) : [];

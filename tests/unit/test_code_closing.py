@@ -443,6 +443,17 @@ async def test_the_mark_is_written_again_when_the_remote_is_another_fork(world: 
     assert written == ["Fork/Widgets", "Other/Widgets"]
 
 
+async def test_a_remote_written_in_other_letters_keeps_the_mark(world: World) -> None:
+    """Fails when `Fork/Widgets` and `fork/widgets` are two forks, so that the second
+    spelling moves the mark past the fork's own history."""
+    for remote in ("Fork/Widgets", "fork/widgets"):
+        cfg = SimpleNamespace(**{**vars(CFG), "remote_repo": remote})
+        await closing.note_remote(cfg, world)
+        assert (
+            await world.get_state(CFG.org, CFG.namespace, closing.REMOTE_HISTORY) == "Fork/Widgets"
+        )
+
+
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
     world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}", tombstoned=True)}
     refetch = _rereads({1: AssertionError("a tombstoned change is not read again")})

@@ -105,6 +105,24 @@ describe("the review brief drawer", () => {
     }
   });
 
+  // Fails when another organization's index of the same repository is opened for the viewer's run.
+  it.each(["own first", "other first"])("opens the index of the viewer's organization, %s", async (order) => {
+    const documents = { repo_id: "aaa" } as CodeRepoSummary["documents"];
+    const own = repo({ namespace: "code-app", primary_namespace: "code-app", documents });
+    const other = repo({
+      org: "tools",
+      namespace: "code-mine",
+      primary_namespace: "code-mine",
+      repo: "tools/mine",
+      documents,
+    });
+    sharedCodeRepos.mockResolvedValue(order === "other first" ? [other, own] : [own, other]);
+    reviewBrief.mockResolvedValue(brief());
+    show({ repo: "acme/app", repoId: "aaa" }, 7);
+    await screen.findByText("billing.f2");
+    expect(reviewBrief.mock.calls[0][1]).toEqual({ namespace: "code-app" });
+  });
+
   // Fails when the run's short name hides the row of its id, or finds a namesake on another host.
   it.each([false, true])("opens the row of the run's id under a name with its host, namesake %s", async (namesake) => {
     const documents = { repo_id: "bbb" } as CodeRepoSummary["documents"];

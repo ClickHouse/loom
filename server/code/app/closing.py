@@ -102,7 +102,8 @@ async def note_remote(cfg: Any, repo: Any) -> None:
     starts. A "1" names no remote and stands."""
     if cfg.remote_repo == cfg.repo:
         return
-    if await repo.get_state(cfg.org, cfg.namespace, REMOTE_HISTORY) not in ("1", cfg.remote_repo):
+    held = await repo.get_state(cfg.org, cfg.namespace, REMOTE_HISTORY)
+    if held != "1" and held.lower() != cfg.remote_repo.lower():  # GitHub's names have no case
         await repo.set_state(cfg.org, cfg.namespace, REMOTE_HISTORY, cfg.remote_repo)
 
 

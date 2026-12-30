@@ -341,8 +341,7 @@ export function candidateLookupOutcome(repos, remotes, branch = "", delegated = 
   const refused = (remotes || [])
     .map(
       (c) =>
-        closed.find((r) => ownRepository(r, c.at)) ||
-        closed.find((r) => named(r, c) && !onAnotherHost(r.repo, c.at)),
+        closed.find((r) => ownRepository(r, c.at)) || closed.find((r) => named(r, c) && !onAnotherHost(r.repo, c.at)),
     )
     .find(Boolean);
   return refused ? { indexed: false, unreadable: refusedRow(refused, delegated) } : { indexed: false };
