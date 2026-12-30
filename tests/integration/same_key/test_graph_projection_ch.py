@@ -407,7 +407,9 @@ async def test_a_refine_of_a_row_a_stale_merge_rewrote_retires_nothing(
         value="Jupiter",
     )
     judged = {
-        1: ConflictResult(verdict="merge", peers=[], existing_memory_id=a.memory_id),
+        1: ConflictResult(
+            verdict="merge", peers=[], existing_memory_id=a.memory_id, existing_namespace=NS
+        ),
         2: ConflictResult(verdict="refines", peers=[jupiter], refined_peers=[jupiter]),
     }
 
