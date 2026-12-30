@@ -11,7 +11,7 @@ from loom import file_preview_evidence
 from loom.file_candidate_lines import _lines, _verified
 from loom.file_linked_preview import Assessment
 from loom.file_passages import Match
-from loom.file_selection import _file_match, _locations
+from loom.file_selection import LinkedPair, _file_match, _locations
 from loom.file_sources import _claimed, _digest
 from loom.pointers import _TEST_PATH
 
@@ -35,9 +35,12 @@ def suggest(
     request: Assessment,
     texts: Mapping[str, str],
     openings: dict[str, dict[str, Any]],
-) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    *,
+    pair_first: bool = False,
+) -> LinkedPair | tuple[tuple[str, tuple[int, ...]], ...]:
     query, sources, preview = request.query, request.sources, request.preview
-    parts = passages.questions(query)
+    intent = passages.inspection_intent(query)
+    parts = passages.questions(intent)
     if (
         not parts
         or len(preview) < 2
@@ -49,6 +52,12 @@ def suggest(
         return ()
     observation, first, second = parts
     docs = sources._passage_docs
+    overall = terms.ranked(docs, (query,), _digest, code_only=True)
+    if pair_first:
+        from loom import file_question_links
+
+        if pair := file_question_links.suggest(request, parts, overall, intent, texts, openings):
+            return pair
     a = _leader(request, first, second, observation)
     b = _leader(request, second, first, observation)
     if not a or not b or a.path == b.path:
@@ -63,7 +72,6 @@ def suggest(
         return ()
     if not terms.observed_names((by_path[a.path], by_path[b.path]), observation, _digest):
         return ()
-    overall = terms.ranked(docs, (query,), _digest, code_only=True)
     if len(overall) < 2 or {m.path for m in overall[:2]} != set(paths):
         return ()
     if len(overall) > 2 and overall[1].score <= overall[2].score:

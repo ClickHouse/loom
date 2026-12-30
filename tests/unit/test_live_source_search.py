@@ -1138,9 +1138,9 @@ def budget_clock(idle_clock, indexed, monkeypatch):
     budget and its provider waits are read on (`time.perf_counter`), and the instant the
     sections' deadline is made. Only a wait spends the budget then, and a wait the budget
     leaves out spends none of it, whatever the host's load."""
-    made = indexed.BudgetDeadline
+    real = indexed.BudgetDeadline
     monkeypatch.setattr(time, "perf_counter", idle_clock.monotonic)
-    monkeypatch.setattr(indexed, "BudgetDeadline", lambda: made(made=idle_clock.monotonic()))
+    monkeypatch.setattr(indexed, "BudgetDeadline", lambda: real(made=idle_clock.monotonic()))
     return idle_clock
 
 
@@ -1542,6 +1542,8 @@ async def test_a_hung_renewal_past_the_search_budget_is_dropped_alone(
         coverage="full",
     )
     async with _request(named.auth):
+        # The 600 ms budget is in force: a search with no budget answers the same below.
+        assert budgets.request_time_left_s("search.query") == pytest.approx(0.6)
         output = await indexed.handle_search(request)
     assert output.live is not None
     assert [hit.id for hit in output.live.results] == ["fine-0"]
@@ -1590,6 +1592,8 @@ async def test_a_leg_waiting_for_a_slot_past_the_search_budget_reads_budget(
     )
     try:
         async with _request(named.auth):
+            # The 600 ms budget is in force: a search with no budget answers the same below.
+            assert budgets.request_time_left_s("search.query") == pytest.approx(0.6)
             output = await indexed.handle_search(request)
     finally:
         other.cancel()

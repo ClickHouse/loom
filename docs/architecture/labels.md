@@ -796,22 +796,26 @@ though the other key's head is one it reads. With the label sets unread the scop
 no shadow row, so a pair stored there answers as missing. A kind's row tombstoned by id
 there, by this op or a blacklist sweep, retires its key's records under the target, as a
 delete does.
-`memory.dedup_collapse` takes the duplicates the caller may read, those of the derived
-shadow included, each stored row a pair of its own, and reads and restamps each one's
-search documents under the name that stores it. A kept version in the shadow shares the
-identity of the target's row, so only that name tells their documents apart. Labels decide
-who reads a document, and a key keeps a document per embedding model while a rewrite
-replaces only its own model's, so another model's document can be of an earlier version
-under a label set the caller does not read: the pass restamps only the documents that
-carry the label set and removals of the row it read. A relabel in place whose vector
-re-emit failed (`labels.relabel_in_place`) leaves the row's documents under the old label,
-so the pass leaves them active too;
-`loom reconcile-status --org <org> --namespace <name> --apply`, run on the name that
-stores the row, mirrors the row's status onto them. The mirror reads take every live
-document at the keys, those under a set the caller does not read included, so they run as
-private work (`diagnostics.private_work`, with `ch.op_named`): their rows and bytes count
-in no part of `Server-Timing`, and a pass reads the same whether or not such a document
-lies at a key.
+
+Labels decide who reads a row, so `memory.dedup_collapse` judges each duplicate by the
+stored row the caller reads. It takes the duplicates the caller may read, those of the
+derived shadow included, each stored row a pair of its own. A kept version in the shadow
+shares the identity of the target's row, so only the name that stores each tells their
+documents apart: the pass reads and restamps each duplicate's search documents under the
+name that stores it. A key keeps a document per embedding model and a rewrite replaces
+only its own model's, so another model's document can be of an earlier version under a
+label set the caller does not read: the pass restamps only the documents that carry the
+label set and removals of the row it read. A relabel in place whose vector re-emit failed
+(`labels.relabel_in_place`) leaves the row's documents under the old label, so the pass
+leaves them active too; `loom reconcile-status --org <org> --namespace <name> --apply`,
+run on the name that stores the row, mirrors the row's status onto them. The mirror reads
+take every live document at the keys, those under a set the caller does not read included,
+so they run as private work (`diagnostics.private_work`, with `ch.op_named`). The request
+counts none of their statements, rows, bytes or ClickHouse time, in `Server-Timing` or in
+its ledger row. They carry no request id, so `cost.summary` joins none of their compute to
+that row. Their `log_comment` names the op alone, so they still group under it in
+`system.query_log`. A pass answers and counts the same whether or not such a document lies
+at a key.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
@@ -1085,27 +1089,42 @@ The other labelled tables follow the same placement:
   condition admits: the summary row carries no label, so a hidden turn and a turn the
   shadow holds stay live and verbatim.
 - A record query takes the condition on each record after `FINAL`, and reads its field
-  rows by the names alone. A query at a past record bound applies it to the version at
-  the bound, so a hidden one is absent, and a record history to each version after
-  `FINAL`, which keeps the last row inserted of a version. About a
-  world time it applies to the record that applied, once it is chosen, so a hidden record
-  hides its key instead of bringing back the record it superseded. The decision reads
-  serve a record's writer's row beside it (`kind_records.writer_heads`) only when the
-  condition admits the row, so a record whose writer's row is hidden reads as headless,
-  as one whose row is gone. A record write reads that row whatever its label
-  (`held_writer_heads`). A finding's record read takes the condition over the namespaces'
-  own rows alone, never their shadows': a finding links only from the version its
-  namespace holds. The record write's own read of that version takes the plain filter
-  (`scoped_record_rows` with `for_write`), so a version hidden from its writer still moves
-  the finding's link and retracts the stale confirmations.
+  rows by the names alone. A query at a past record bound applies it to the version at the
+  bound, so a hidden one is absent, and a record history to each version after `FINAL`,
+  which keeps the last row inserted of a version. About a world time it applies to the
+  record that applied, once it is chosen, so a hidden record hides its key instead of
+  bringing back the record it superseded. A requirement, hypothesis or experiment record
+  is its writer's own, and a write supersedes only its writer's records of the key, so the
+  record that applied is chosen in each writer's line and judged there, and each line's is
+  served: a hidden one drops that writer's line alone, and a record judged hidden by its
+  writer's row after the read drops its own. Where the record history starts, which a
+  query at a past time reports, is the oldest version the condition admits, after `FINAL`
+  when it reads a label column. While the condition leaves out a removal, the versions of
+  each active record whose writer's row carries one are left out too, as the read drops
+  that record. The decision reads serve a record's writer's row beside it
+  (`kind_records.writer_heads`) only when the condition admits the row, so a record whose
+  writer's row is hidden reads as headless, as one whose row is gone. A record write reads
+  that row whatever its label (`held_writer_heads`). A finding's record read takes the
+  condition over the namespaces' own rows alone, never their shadows': a finding links
+  only from the version its namespace holds. The record write's own read of that version
+  takes the plain filter (`scoped_record_rows` with `for_write`), so a version hidden from
+  its writer still moves the finding's link and retracts the stale confirmations.
 - A Postgres record head is judged by its writer's memory row at the key, whose typed copy
   its record is, never by the label it stores, which its close publishes
   ([columns](#every-rewrite-carries-them)). So the head reads that serve
   (`pg_records.kind_heads`, `writer_records`, `heads_of_pairs`, `scoped_heads`, and
-  `heads_by_ids` for a record query) leave out a head whose writer's `memory_current`
-  head carries an entry the request does not hold, and a record history or a record query
-  at a past time serves nothing of a record whose head is left out that way
-  (`hidden_heads`). A write reads every head (`live_writer_head`).
+  `heads_by_ids` for a record query) leave out a head whose writer's `memory_current` head
+  carries an entry the request does not hold, and a record history or a record query at a
+  past time serves nothing of a record whose head is left out that way (`hidden_heads`). A
+  write reads every head (`live_writer_head`). Where a query at a past time says the
+  record history starts is read from ClickHouse under either authority
+  (`record_query.record_history_start`), which judges a record by ClickHouse's published
+  copy of its writer's row. So a scope that leaves out a removal first waits at the
+  namespace's delivery barrier until ClickHouse holds every memory row the namespace
+  committed, and answers 503 `PROJECTION_BEHIND` past the wait or while a delivery owing
+  one is parked, as a proposal list does (`pg_validation.admit_review_rows`): a writer's
+  row that took a removal is published before the start is read, so its record's versions
+  are not counted.
 - A ClickHouse record that is its key's active record is judged by its writer's memory row
   at the key beside its own label: a record query, at present and at a past time, and a
   record history serve nothing of one whose writer's newest `loom.memory` row there,
@@ -1688,16 +1707,25 @@ declaration: each entry sends its own.
   the batch answers per entry as the batch answers it, listed where the batch lists it
   (`skipped_pinned`, `rejected_pinned`, `skipped_protected`, `skipped_locked`,
   `skipped_blacklisted`, `skipped_checks_required`, `skipped_review_required`), any other
-  on `memory.bulk_set` as `write_refused` with the code in `next`, on `memory.import` as a
-  `refused` result with reason `write_refused` and the code in `message`, and on
-  `knowledge.bulk_add` as a `refused` outcome with its code and message. An entry body the
-  single write rejects answers the same way, naming the field. A stored entry is listed as
-  the batch lists its verdict (`proposed`, `merged`, `duplicates`, `conflicted`,
-  `retyped`), the list then in request order, each key placed by its first entry in the
-  request; `knowledge.bulk_add` lists every `skipped_checks_required` entry in request
-  order. A 5xx fails the call once the batch and every other key's writes alone have
-  ended, the later entries of its key unwritten; a retry with the same entries restates
-  them.
+  on `memory.bulk_set` as `write_refused` with the code in `next`, on `memory.import` as
+  a `refused` result with reason `write_refused` and the code in `message`, and on
+  `knowledge.bulk_add` as a `refused` outcome with its code and message. An entry body
+  the single write rejects answers the same way, naming the field. A stored entry is
+  listed as the batch lists its verdict (`proposed`, `merged`, `duplicates`,
+  `conflicted`, `retyped`), the list then in request order, each key placed by its first
+  entry in the request; `knowledge.bulk_add` lists every `skipped_checks_required` entry
+  in request order. A 5xx fails the call once the batch and every other key's writes
+  alone have ended, the later entries of its key unwritten; a retry runs the call again
+  ([what it restates](storage-authority.md#publication)). A `memory.bulk_set` call with
+  an idempotency key under the Postgres authority is the exception once it has committed
+  a row, since a retry under that key answers what was committed and writes nothing: it
+  answers an entry that failed before its commit, and the later ones of its key, as
+  `write_refused`, with the code of the 5xx in `next`, to be sent again under another
+  key, and one whose commit's answer was lost as `write_refused` too, with `next` saying
+  that it may be stored. A write alone that is committed but not yet published stops no
+  other entry: the call answers its `PUBLICATION_PENDING` once all are written, with the
+  entries refused in `refused_entries`
+  ([the write path](storage-authority.md#publication)).
 - **Answered.** Each result carries `label_checked` and `input_namespaces`, empty where
   the entry stored no row, and each op answers `labels_applied`, how many entries sent
   `labels` and had their label computed from them (an entry then refused for its write or
@@ -3990,17 +4018,22 @@ tombstoned one included.
   reads and supersedes the key's head under the namespace it names, in one transaction:
   no record write computes a label, so none is stored in a shadow.
 - **Delete.** `memory.delete` deletes the served version and then the version under the
-  other name (`source_trace` `deleted:label`), inside one governance removal whose
-  record names every version's id under the target; the key's run ledger and kind
-  records go once. With nothing served it deletes the hidden versions inside a removal
-  of their own, whose record names their ids, with no webhook and, on ClickHouse, no
-  audit row, and answers as for a missing key. When that removal's record cannot be
-  written it removes nothing, and when one of its writes fails what it did not remove
-  stays; either way it still answers as for a missing key, since an error would say the
-  key holds a version. The `agent="*"` fallback runs over served versions alone.
-  When the version under the other name cannot be tombstoned, the summaries are judged
-  all the same, and the delete fails only when that version is one the caller is served,
-  which reads serve next; one it is not served is logged and stays for the next delete.
+  other name (`source_trace` `deleted:label`), each in a governance removal under the
+  target whose record names that version's id and goes with its tombstone (one removal
+  when both names hold the same id); the key's run ledger and kind records go once. With
+  nothing served it deletes the hidden versions one by one, each in a removal of its own
+  whose record names its id, with no webhook and, on ClickHouse, no audit row, and
+  answers as for a missing key. When a version's record cannot be written, it and the
+  versions after it stay while those before it are gone, and when one of its writes
+  fails what it did not remove stays; either way it still answers as for a missing key,
+  since an error would say the key holds a version, and judges the summaries for the
+  versions that went. The `agent="*"` fallback runs over served versions alone.
+  When the version under the other name cannot be tombstoned, or its record cannot be
+  written, the summaries are judged all the same, and the delete fails only when that
+  version is one the caller is served, which reads serve next; one it is not served is
+  logged and stays for the next delete. A record that could not be written fails it
+  with a plain `BACKEND_UNAVAILABLE`, not `governance_outbox_unavailable`, since the
+  served version is gone.
   A version only a person may delete refuses an agent's delete when the agent is served it,
   and otherwise stays, in no removal's record.
   The summaries that cite the key, read under both names, are judged once, after every
