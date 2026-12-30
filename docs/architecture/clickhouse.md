@@ -4732,9 +4732,25 @@ one run as the analyst, gets the hash alone. A new background loop calls
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, a `cost.summary`
-measure's reads and a derived shadow's document heads read by address,
-`ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns one), and
-it records no span.
+measure's reads, a derived shadow's document heads read by address and the read that
+fills a process's cache of state past the caller's scope when the request finds it empty
+or expired, `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse
+assigns one), and it records no span. Those caches hold what every caller of the process
+reads, so what a request counts does not depend on other namespaces' rows or on whether
+another request read first:
+
+- the fleet's processes and replicas: the lowest schema version every rollout gate reads,
+  the egress and decision review gates, the replicas' starts a graph read checks
+  (`vector.replicas`), the relink worker's cursor and the code workers' passes;
+- an org's rows past the caller's namespaces: its vector index state, the shadows a search
+  reads through their copy, the serving state of its extractors (whose read carries
+  `knowledge.extractor_serving`), the key kinds its source profiles declare, the
+  namespaces of its entity kinds and person kinds, its namespace kinds (under the
+  Postgres authority every per-org registry snapshot, `registry_snapshots.OrgSnapshots`)
+  and its code repository groups;
+- every org's rows: the registries of tracker sources, tracker bindings and code
+  repositories.
+
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.
