@@ -3575,7 +3575,10 @@ async def requested(org: str) -> Requested:
     above 0, so a caller named in none issues no statement. The checks run side by side,
     `REQUEST_CHECKS_AT_ONCE` at a time, each as no per-item read (`label_scope.
     per_item_ceiling`), so a scope it builds holds no request. A read or a check that fails
-    admits none, and marks the reply the server's."""
+    admits none, and marks the reply the server's. It is not kept, so the request's next
+    caller reads again and marks the reply itself: a read that failed in private work,
+    whose mark the request does not hear (an id's holder lookup), leaves the reads after
+    it as they are without it."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -3594,7 +3597,7 @@ async def requested(org: str) -> Requested:
         log.warning("publication requests of %s unread: %s", log_value(org), error_summary(e))
         # A row hidden because its request could not be read is the server's answer.
         fail_closed.note_answered_unverified()
-        found, kept = [], ()
+        return NONE_REQUESTED
     rows: dict[str, list[label_scope.RequestedRow]] = {}
     for r in kept:
         rows.setdefault(r.namespace, []).append(r.row)

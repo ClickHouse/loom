@@ -5794,12 +5794,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 # originals' catalog and upload records, document sources, push setup, mirrors, pending
 # source retirements, record heads, jobs, learnings queue, thread heads, working-memory
 # blocks, conflict allowlist pairs, shared heads, context offload heads, grants, collection
-# tree rows, single sign-on links or SQL surface grants live in, which the in-use check
-# reads, each with the condition that makes its row hold the name ('' for every row). A
-# redaction's row is not among them: it would hold the namespace in use for the journal's
-# horizon after its last memory went. The journal is: a namespace whose memories all left
-# their heads holds its revisions there alone, and a read of it plans and locks every hourly
-# partition (storage-authority.md, "The journal and the vector stage").
+# tree rows, single sign-on links or SQL surface grants live in, and the keys a content
+# namespace's shard rows are sealed under, which the in-use check reads, each with the
+# condition that makes its row hold the name ('' for every row). A redaction's row is not
+# among them: it would hold the namespace in use for the journal's horizon after its last
+# memory went. The journal is: a namespace whose memories all left their heads holds its
+# revisions there alone, and a read of it plans and locks every hourly partition
+# (storage-authority.md, "The journal and the vector stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
@@ -5842,6 +5843,11 @@ PG_IN_USE_TABLES: dict[str, str] = {
     "loom.sso_links": " AND linked",
     # A SQL user granted the name would read a new owner's rows through the SQL surface.
     "loom.sql_access": " AND granted",
+    # Each document a content namespace holds on its shard is sealed under one of these
+    # keys, so a name whose documents live there alone is held. The namespace's erasure
+    # deletes them, leaving each address's keyless count row. Not the directory row: it
+    # outlives the name's content.
+    "loom.content_source_keys": " AND wrapped IS NOT NULL",
 }
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
@@ -5920,10 +5926,11 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     retirement, a record head, a job, a learning candidate or supporter, a task, a
     conversation thread head, a working-memory block, a conflict allowlist pair, a live
     repository entry, a live grant, a live tree row, a single sign-on link, a SQL surface
-    grant, a shared head or a context offload head of (org, namespace): one committed but
-    not yet delivered to ClickHouse is in no census table there, a block, a pair or an
-    offload head, never sent there, is in none, and a grant's, a tree row's, a link's or a
-    SQL surface grant's ClickHouse row is frozen (`PG_IN_USE_FROZEN`).
+    grant, a shared head, a context offload head or a content source key that still holds
+    its key of (org, namespace): one committed but not yet delivered to ClickHouse is in no
+    census table there, a block, a pair, an offload head or a key, never sent there, is in
+    none, and a grant's, a tree row's, a link's or a SQL surface grant's ClickHouse row is
+    frozen (`PG_IN_USE_FROZEN`).
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
     passed: the head reads empty before."""

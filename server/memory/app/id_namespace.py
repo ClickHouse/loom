@@ -73,7 +73,7 @@ async def namespace_for_id(
     request_work.note_lookup_by_id()
     holders = await _holders(org, memory_id, strong=strong, own_actor=own_actor)
     request_work.memo(_HOLDERS)[(org, memory_id)] = holders
-    reached = await _one_reached(org, holders, role)
+    reached = _one_reached(org, holders, await _holders_verdicts(org, holders, role))
     if reached is not None or not via_request or role is not Role.VIEWER:
         return reached
     return await _requested_holder(org, memory_id, holders)
@@ -156,7 +156,8 @@ async def one_reached_holder(
     """The one of `holders`, the namespaces that hold a memory id, that the caller reaches
     with `role`, soft-deleted ones left out (`without_soft_deleted`); None when it reaches
     none or several, or a holder's grant or the directory could not be read."""
-    return await _one_reached(org, await without_soft_deleted(org, holders), role)
+    live = await without_soft_deleted(org, holders)
+    return _one_reached(org, live, await _holders_verdicts(org, live, role))
 
 
 async def namespace_named(org: str, namespace: str, role: Role = Role.VIEWER) -> str | None:
@@ -164,16 +165,19 @@ async def namespace_named(org: str, namespace: str, role: Role = Role.VIEWER) ->
     caller reaches it with `role`; None when it does not or its grant could not be read,
     as `one_reached_holder` answers for one holder. The call names the namespace, so a
     soft-deleted one is reached, and no lookup by the id runs: the call's `mirrored` marks
-    stay as its caller's reads set them (`request_work.note_lookup_by_id`)."""
-    return await _one_reached(org, [namespace], role)
+    stay as its caller's reads set them (`request_work.note_lookup_by_id`). Its check counts
+    in the request, as the check of a call that names its namespace does."""
+    return _one_reached(org, [namespace], await _verdicts(org, [namespace], role))
 
 
-async def _one_reached(org: str, namespaces: Sequence[str], role: Role) -> str | None:
-    """The one of `namespaces` the caller reaches with `role` (`_only_reached`), noted for
-    the call's ledger row (`request_work.note_row_namespace`)."""
+def _one_reached(
+    org: str, namespaces: Sequence[str], verdicts: Mapping[str, bool | None]
+) -> str | None:
+    """The one of `namespaces` the `verdicts` reach (`_only_reached`), noted for the call's
+    ledger row (`request_work.note_row_namespace`)."""
     from server.core import request_work
 
-    reached = _only_reached(namespaces, await _verdicts(org, namespaces, role))
+    reached = _only_reached(namespaces, verdicts)
     if reached is not None:
         request_work.note_row_namespace(org, reached)
     return reached
@@ -181,25 +185,31 @@ async def _one_reached(org: str, namespaces: Sequence[str], role: Role) -> str |
 
 async def _verdicts(org: str, namespaces: Sequence[str], role: Role) -> dict[str, bool | None]:
     """Each of `namespaces` -> whether the caller reaches it with `role`, None when its
-    grant could not be read, which is noted as the server's failure.
+    grant could not be read, which is noted as the server's failure."""
+    from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
 
-    Which namespaces hold an id follows rows the caller may not read, a copy restored into
-    a namespace it cannot reach, and the check of such a namespace reads what the check of
-    a reached one does not (its grant rows). So inside a request the checks run uncounted
-    in it (`ch.uncounted_in_request`), and a check that answered as if refused because a
-    read it needed failed is noted for the request once they end, as it would be there
+    verdicts = {ns: await row_reach(org, ns, role) for ns in namespaces}
+    if None in verdicts.values():
+        note_answered_unverified()
+    return verdicts
+
+
+async def _holders_verdicts(org: str, holders: Sequence[str], role: Role) -> dict[str, bool | None]:
+    """`_verdicts` of `holders`, the namespaces found holding an id. Which namespaces hold
+    it follows rows the caller may not read, a copy restored into a namespace it cannot
+    reach, and the check of such a namespace reads what the check of a reached one does not
+    (its grant rows). So inside a request the checks run uncounted in it
+    (`ch.uncounted_in_request`), and a check that answered as if refused because a read it
+    needed failed is noted for the request once they end, as it would be there
     (`fail_closed.noting_unverified`). What a check notes of the caller's handler checks
     and of its platform grants stays the request's."""
-    from server.auth.authz import row_reach
     from server.auth.fail_closed import note_answered_unverified, noting_unverified
     from server.core.ch import uncounted_in_request
 
-    async def asked() -> dict[str, bool | None]:
-        return {ns: await row_reach(org, ns, role) for ns in namespaces}
-
     with uncounted_in_request():
-        verdicts, heard = await noting_unverified(asked())
-    if heard or None in verdicts.values():
+        verdicts, heard = await noting_unverified(_verdicts(org, holders, role))
+    if heard:
         note_answered_unverified()
     return verdicts
 
@@ -283,7 +293,7 @@ async def namespaces_for_ids(
     live = await _live_holders(org, sorted({ns for found in holders.values() for ns in found}))
     if live is None:
         return {}, True
-    verdicts = await _verdicts(org, live, role)
+    verdicts = await _holders_verdicts(org, live, role)
     held: dict[str, str] = {}
     for memory_id, found in holders.items():
         if (ns := _only_reached(sorted(found & verdicts.keys()), verdicts)) is not None:

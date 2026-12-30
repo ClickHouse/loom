@@ -1076,13 +1076,19 @@ namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolv
 addressed by id through, and `past_time.namespaces_of_id`, which a read by id at a past
 time looks in. Inside a request it runs uncounted (`ch.uncounted_in_request`), both
 statements under either authority, and so do the reach checks of the namespaces it finds
-(`id_namespace._verdicts`): the check of a namespace the caller holds no grant in reads its
-grant rows, which the check of one it reaches does not. So a `memory.get_by_id` under the
-plain filter keeps its figures, the same with and without either row. The org-wide scope
-the lookup reads under is built counted, before its statements, and follows the caller
-alone: a gate check its build could not verify marks the request answered unverified
+(`id_namespace._holders_verdicts`): the check of a namespace the caller holds no grant in
+reads its grant rows, which the check of one it reaches does not. A namespace an
+in-process caller of an op by id names comes from no such lookup, and its check counts
+(`id_namespace.namespace_named`). So a `memory.get_by_id` under the plain filter keeps its
+figures, the same with and without either row. The org-wide scope the lookup reads under
+is built counted, before its statements, and follows the caller alone: a gate check its
+build could not verify marks the request answered unverified
 (`fail_closed.note_answered_unverified`), as does a reach check that answered as refused
-because a read it needed failed (`fail_closed.noting_unverified`).
+because a read it needed failed (`fail_closed.noting_unverified`). A failure noted while
+the scopes of the holders are built inside the lookup does not mark the request. A read of
+the publication requests naming the caller that fails there is not kept
+(`namespace_labels.requested`), so the counted reads after the lookup read them again and
+mark the request themselves.
 
 A read of a key's or an id's heads whatever its caller reads holds the figures back in an
 org that may hold a labelled row (`request_work.withhold_store_parts_in`, which asks
