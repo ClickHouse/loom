@@ -140,14 +140,15 @@ class Restores:
     # one it restored into: a backup of the shard that started before then lacks rows the
     # run wrote, or holds rows it deleted.
     ended: Mapping[int, datetime] = field(default_factory=dict)
-    # The shard a finished whole shard's run restored each shard it replaced into: this
-    # cell's own run's where a run copied with an org restored the shard too.
+    # The shard each shard a finished whole shard's run replaced was restored into; when an
+    # org's move copied in another cell's run of the same shard, this cell's own run wins.
     replaced: Mapping[int, int] = field(default_factory=dict)
 
 
 async def restores(conn: Any = None) -> Restores:
-    """Every run's mark on the backups (`Restores`), read on `conn` when given: the cell an
-    org moves from, where only `ended` holds (`replaced` takes this cell's runs first)."""
+    """Every run's mark on the backups (`Restores`), read on `conn` when given. On another
+    cell's `conn` (the cell an org moves from) read only `ended`: `replaced` prefers runs
+    into shards this process's cell drew."""
     rows = await (conn or pg).fetch(
         "SELECT shard, target, step, ended_at FROM loom.content_restores"
     )
