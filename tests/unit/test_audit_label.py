@@ -291,7 +291,7 @@ async def test_a_served_chunk_read_notes_its_labelled_document(
     """`served_chunks`, the chunk read `knowledge.synthesize` serves, reads the label
     columns with each chunk and notes them: the call's audit row, which names the source
     URIs it was asked about, carries the document's label."""
-    from server.knowledge.app import document_reads, pg_serving
+    from server.knowledge.app import document_reads, pg_serving, source_claims
     from server.knowledge.store import chunks as chunks_store
 
     stored = {
@@ -317,6 +317,9 @@ async def test_a_served_chunk_read_notes_its_labelled_document(
     monkeypatch.setattr(chunks_store, "list_for_doc", listed)
     monkeypatch.setattr(pg_serving, "keep_served", kept)
     monkeypatch.setattr(document_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    # The labelled document is the one served at the address.
+    served = AsyncMock(return_value=SimpleNamespace(namespace=SHADOW))
+    monkeypatch.setattr(source_claims, "served_document", served)
     chunks, _ = await document_reads.served_chunks(ORG, TARGET, "notes/a.md")
     assert [c.source_uri for c in chunks] == ["notes/a.md"]
     asked = {"source_uris": ["notes/a.md"], "task": {"chars": 4}}
