@@ -591,7 +591,7 @@ async def _part_keys(memory_key: str, list_origin: str) -> tuple[str, str]:
     the narrowing keys mark changed (`decision_gates.narrowing_keys_ready`) left its copy:
     the decision's base key with the digest (`under_origin`) once every live server writes
     it, else `memory_key` whole with the digest after it (`after_key`), as an older build
-    writes it (rolling-upgrade rule 1092). The two are one key for a key with no suffix."""
+    writes it (rolling-upgrade rule 1093). The two are one key for a key with no suffix."""
     forms = (under_origin(memory_key, list_origin), after_key(memory_key, list_origin))
     return forms if await decision_gates.narrowing_keys_ready() else forms[::-1]
 
@@ -900,7 +900,7 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> tuple[str, l
     copied part, while another decision holds the key (`_key_free`). The decision's own key
     until every live server moves a decision under its part's list origin key
     (`decision_gates.narrowing_keys_ready`), as an older build moves it (rolling-upgrade
-    rule 1092). A move an earlier run began goes on where it wrote, whatever the mark: at
+    rule 1093). A move an earlier run began goes on where it wrote, whatever the mark: at
     the decision's own key, as one begun before the mark, at the key under the list origin
     while no other decision holds it, or beside that key."""
     own = read.memory_key

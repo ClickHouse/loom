@@ -18,7 +18,7 @@ async def may_be_disambiguated(org: str, scope: Scope) -> bool:
     which `recorded_key` and `revised_keys` then read in the scope's own store: a per-item
     one recorded while the collection held its key, and one of the whole collection that
     an earlier build recorded there while a mirror the collection has had, written
-    `deleted` or not, held its key (rolling-upgrade rule 1092). No, with no read, while a
+    `deleted` or not, held its key (rolling-upgrade rule 1093). No, with no read, while a
     live server reads no scoped key; one read of the registry of the collection's mirrors
     for a decision of the whole collection, which reads none of a mirror's decisions, so a
     writer the mirror's lists refuse learns nothing of them from the key it is answered."""
