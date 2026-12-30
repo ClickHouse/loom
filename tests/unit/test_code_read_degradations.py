@@ -4,15 +4,17 @@ and leaves provider health alone: the store's failure is no provider's."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations, provider_health
 
 
 @pytest.fixture(autouse=True)
-def _clean():
+def _clean() -> Iterator[None]:
     degradations.begin()
     provider_health.reset()
     yield
@@ -46,8 +48,8 @@ async def test_a_failed_or_slow_enrichment_is_noted_and_a_budget_cut_is_not(
     """A read cut by the fixed `code_enrich_timeout_s` means the store answered slowly,
     and a failed read is a fallback; a cut by the `seconds` a caller passes is what is
     left of its budget, often nothing: the budget working."""
-    from server.code.app import enrich
     from server.code.app.enrich import bounded
+    from server.settings import settings
 
     async def _slow() -> list[int]:
         await asyncio.sleep(1)
@@ -58,7 +60,7 @@ async def test_a_failed_or_slow_enrichment_is_noted_and_a_budget_cut_is_not(
 
     assert await bounded(_slow(), [], seconds=0.001) == []
     assert degradations.current() == []
-    monkeypatch.setattr(enrich.settings, "code_enrich_timeout_s", 0.001)
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.001)
     assert await bounded(_slow(), []) == []
     assert await bounded(_boom(), []) == []
     assert degradations.current() == [
@@ -268,10 +270,10 @@ async def test_a_later_grep_page_names_its_scans_notes(monkeypatch: pytest.Monke
         query.model_copy(update={"cursor": cursor}),
         "org",
         "ns",
-        None,
+        None,  # type: ignore[arg-type]  # The saved page needs no store.
         "grep",
         0,
-        scope=scope,  # type: ignore[arg-type]
+        scope=scope,
     )
     assert second is not None and second.matches == hits[1:]
     assert degradations.current() == ["code_index: pattern_scan_dropped (DatabaseError)"]
@@ -408,13 +410,24 @@ def test_a_search_without_its_embedder_says_so_and_is_not_memoized(
     assert kept == []
 
 
+class _NoEntries:
+    async def all_state(self, *_: Any) -> dict[str, Any]:
+        return {"git_head": {"value": "head"}}
+
+    async def live_paths_named(self, *_: Any, **__: Any) -> list[str]:
+        return []
+
+    async def list_files(self, *_: Any, **__: Any) -> tuple[list[Any], int]:
+        return [], 0
+
+
 @pytest.mark.asyncio
 async def test_a_map_without_its_hubs_says_so_and_is_not_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.code.app import context, fan_in
 
-    class _Repo:
+    class _Repo(_NoEntries):
         async def get_state(self, *_: Any) -> str:
             return "head"
 
@@ -428,7 +441,7 @@ async def test_a_map_without_its_hubs_says_so_and_is_not_kept(
         raise ConnectionError("replica gone")
 
     monkeypatch.setattr(fan_in, "top_under", _boom)
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0, name="code.map"))
+    monkeypatch.setattr(context, "_MAP_CACHE", TtlCache(900.0, name="code.map"))
     artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
     assert artifact.text.startswith("# Repo map")
     assert degradations.current() == [
@@ -446,7 +459,7 @@ async def test_a_map_attempt_left_behind_by_an_index_advance_names_nothing(
     whole: the served map is the second's, so the response names none of the first's."""
     from server.code.app import context, fan_in
 
-    class _Repo:
+    class _Repo(_NoEntries):
         heads = iter(["h1", "h2", "h2", "h2"])
 
         async def get_state(self, *_: Any) -> str:
@@ -467,7 +480,7 @@ async def test_a_map_attempt_left_behind_by_an_index_advance_names_nothing(
         return []
 
     monkeypatch.setattr(fan_in, "top_under", _first_fails)
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0, name="code.map"))
+    monkeypatch.setattr(context, "_MAP_CACHE", TtlCache(900.0, name="code.map"))
     artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
     assert artifact.commit_sha == "h2" and len(calls) == 2
     assert degradations.current() == []

@@ -932,13 +932,15 @@ def test_a_run_beside_the_worker_s_index_starts_its_owed_edge_pass_over(
     ids=["repair", "twin"],
 )
 @pytest.mark.parametrize(
-    ("state", "refused"),
+    ("state", "prefixes", "refused"),
     [
-        ({"backfill_cursor:index": "2"}, True),
-        ({"backfill_cursor:index": ""}, False),  # the pin counts no file
-        ({"backfill_cursor:index": "2", "git_head": "a" * 40}, False),
+        ({"backfill_cursor:index": "2"}, "", True),
+        ({"backfill_cursor:index": "2"}, "src/", True),  # restored, the index resumes
+        ({"backfill_cursor:index": ""}, "", False),  # the pin counts no file
+        ({"backfill_cursor:index": "2", "git_head": "a" * 40}, "", False),
+        ({"backfill_cursor:index": "2", "backfill_head:index": ""}, "", False),  # an N-1 build's
     ],
-    ids=["part-done", "no-cursor", "indexed"],
+    ids=["part-done", "other-prefixes", "no-cursor", "indexed", "no-pin"],
 )
 def test_a_run_at_another_commit_is_refused_beside_a_part_done_first_index(
     monkeypatch: pytest.MonkeyPatch,
@@ -946,12 +948,14 @@ def test_a_run_at_another_commit_is_refused_beside_a_part_done_first_index(
     capsys: pytest.CaptureFixture[str],
     run: dict[str, Any],
     state: dict[str, str],
+    prefixes: str,
     refused: bool,
 ) -> None:
     """The resumed index passes over the files its cursor counted, so it would publish its
     commit with `b.py` as another one holds it."""
     store, plan = _harness(monkeypatch, tmp_path, ["b.py"])
     store.state |= {"backfill_head:index": "a" * 40, **state}
+    store.details["backfill_head:index"] = prefixes
     before = dict(store.state)
     assert _backfill(**run) == int(refused)
     assert plan["batches"] == ([] if refused else ["b.py"])

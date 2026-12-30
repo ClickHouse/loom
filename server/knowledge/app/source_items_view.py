@@ -12,9 +12,11 @@ it reads, counted over every copy; a followed channel whose copies a source of p
 channels does not keep (waiting for its notice, left out by the follow limit before it was
 read, read by an older source, stopped) is private. The items and the follow block name
 channels too: a channel item is projected as its channel is, and the follow item and the
-channel names of the follow block of a source of private channels go only to an admin. A
-channel a propose item offered, until a turn reads it, goes only to an admin of the
-namespace, by name and state alone: an offer is an admin's to confirm.
+channel names of the follow block of a source of private channels go only to an admin. An
+add's or an update's audit row, which any viewer of the namespace reads, names that follow
+item only by its type (`audit_items`). A channel a propose item offered, until a turn reads
+it, goes only to an admin of the namespace, by name and state alone: an offer is an admin's
+to confirm.
 
 A tracker team is judged as a channel is: a team of a mirrored source in full to a
 reader its copies admit, counted over those copies, by name and state alone
@@ -59,10 +61,12 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.kinds.linear import team_held
 from server.knowledge.domain.sources import (
     CHAT_KIND,
+    ITEM_FIELDS,
     NAMESPACE_ACCESS,
     KnowledgeSource,
     channel_items,
     linear_mirrored,
+    private_access,
     private_slack,
     propose_item,
     reads_issues,
@@ -311,6 +315,26 @@ def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dic
         if (shown := listing_visibility.project_item(item, visibility)) is not None:
             out.append(shown)
     return out
+
+
+# Every item type of the chat kind but the channel item (`domain.sources.ITEM_FIELDS`): one
+# the kind takes later is in the set until its author decides how a row names it.
+_PATTERN_ITEMS = frozenset(ITEM_FIELDS[CHAT_KIND]) - {"channel"}
+
+
+def audit_items(answer: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
+    """The items an add's or an update's dumped `answer` names under `key`, as its audit
+    row names them. Any viewer of the namespace reads the row (`audit.list`), and the
+    patterns of a follow item of a source of private channels go to a namespace admin
+    alone (`Seen.view`), so the row names that item by its type, and a propose item with
+    it; so does the row of an answer that states no `kind_options`. Every other item is
+    named as the answer names it."""
+    options = answer.get("kind_options")
+    private = options is None or bool(private_access(CHAT_KIND, options))
+    return [
+        {"type": item["type"]} if private and item.get("type") in _PATTERN_ITEMS else dict(item)
+        for item in answer[key]
+    ]
 
 
 def _held(c: KnowledgeSourceChannel) -> bool:
