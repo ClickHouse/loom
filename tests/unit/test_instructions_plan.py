@@ -29,9 +29,9 @@ from server.memory.api.models_instructions import InstructionsPlanInput
 from server.memory.app import event_ref_reads, instructions_plan
 from server.memory.app.code_link_reads import memory_inputs
 from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
-from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import id12
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
 from server.memory.store import reads

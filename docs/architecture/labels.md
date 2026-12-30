@@ -789,8 +789,12 @@ which the record reads judge it by ([every rewrite carries
 them](#every-rewrite-carries-them)). A Postgres head is read by the writer's newest shared
 version at the key under either name, live first, deleted or not, read as a row of the
 namespace, without the shadow's label set (`pg_records._WRITER_HEAD_OF`). Under Postgres a
-decision write over a head stored in the shadow waits for every live server to read a head
-so (`rollout_incomplete`, [rolling upgrades](rolling-upgrades.md)). The review queue and
+record write of any kind (a decision's, a requirement's, a hypothesis's or an experiment's)
+over a head stored in the shadow waits for every live server to read a head so
+(`kind_records.require_shadow_records`, `rollout_incomplete`, [rolling
+upgrades](rolling-upgrades.md)), and `decision.review` refuses a correction, its dry run
+included, or an accept of such a decision before it writes a version, a record, a pin of a
+source edge or a review record. The review queue and
 the trust fields read the caller's grants on the namespace, and offer, refuse and name on
 a decision stored in a shadow what they do on one stored in the namespace,
 `owner_inactive` included, which a correction settles. The trust fields read a decision's
@@ -1969,10 +1973,11 @@ person. Who reads such a decision is the current list of the item it governs fro
   decisions go to another namespace whose readers do not all read the document's),
   nothing is mined and the run reports why: a decision's record is kept in the namespace
   itself with no label entry, so every reader of the namespace would read the decision's
-  text in it, whichever name held its row. A candidate whose key holds the extractor's own
-  decision, its row stored in the derived shadow by a labelled write and its record live
-  in the namespace, leaves that decision and its edge whole (`deferred`): the run reads no
-  row there, and its write over the key would land beside that row.
+  text in it, whichever name held its row. A candidate whose key holds a live decision,
+  the extractor's own or a person's, its row stored in the derived shadow by a labelled
+  write and its record live in the namespace, leaves that decision and its edge whole
+  (`deferred`): the run reads no row there, and its write over the key would land beside
+  that row.
 - **Waits.** A label that cannot be stored yet (`rollout_incomplete`) or read
   (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and so
   do removals until every live build keeps them on a decision's record
@@ -3898,7 +3903,10 @@ tombstoned one included.
 - **Supersede.** Once the new row is stored, each live version under the other name is
   tombstoned with its vectors and chunks (`handlers.tombstone_unannounced`, `source_trace`
   `superseded:label`), drawn over the version read. What follows the key (a procedure's
-  run ledger, the summaries that cite it, its kind records) stays with the new row. The
+  run ledger, the summaries that cite it, its kind records) stays with the new row: under
+  the Postgres authority the tombstone of the namespace's version owes no record
+  retirement (`pg_memory.deleted_kind_record`), and that of a shadow's version owes one
+  that keeps the record while its writer's row under the namespace is live. The
   tombstone sends no webhook and refuses no value. On ClickHouse it writes no audit row,
   which would name a version the caller may not be served: the write's own row records
   the key. Under the Postgres authority each tombstone is a commit of its own after the

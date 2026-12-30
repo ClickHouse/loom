@@ -543,6 +543,41 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_lands_beside_its_row
 
 
 @pytest.mark.parametrize("action", ["correct", "accept"])
+async def test_under_postgres_a_rewrite_of_a_shadow_decision_waits_for_every_server(
+    people: _People, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """Under Postgres a decision's version over a row stored in the derived shadow refuses
+    with 503 `rollout_incomplete` until every live server judges its record by its
+    writer's row under either name (`decision_gates.shadow_records_ready`). Fails when a
+    correction, its dry run included, or an accept of such a decision answers anything
+    else, or pins its source edges, writes its version or stores a review record first:
+    a dry run would answer what its save refuses, and an accept would pin edges to a
+    version never written."""
+    written = _stored_in_shadow(people, monkeypatch)
+    monkeypatch.setattr(dr, "pg", SimpleNamespace(enabled=lambda: True))
+    sends: list[Any] = []
+    if action == "correct":
+        fixed = CorrectFields(owner="Dana")
+        for dry in (True, False):
+            sends.append(
+                lambda dry=dry: _review(
+                    BEN, "correct", if_match_sha256=SHA, fields=fixed, dry_run=dry
+                )
+            )
+    else:
+        sends.append(lambda: _decide(BEN, "accept"))
+    for send in sends:
+        with pytest.raises(OverloadedError) as held:
+            await send()
+        assert (held.value.status_code, held.value.to_detail()["reason"]) == (
+            503,
+            "rollout_incomplete",
+        )
+    assert (people.pinned, people.rewrites, people.states, people.restamps) == ([], [], [], [])
+    assert people.m.op.world.records == [] and written == {"records": [], "links": []}
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
 @pytest.mark.parametrize("holder", ["none", "namespace"])
 async def test_a_caller_not_served_a_shadow_decision_is_answered_as_for_a_missing_one(
     people: _People, monkeypatch: pytest.MonkeyPatch, action: str, holder: str
@@ -551,12 +586,11 @@ async def test_a_caller_not_served_a_shadow_decision_is_answered_as_for_a_missin
     an accept of a decision stored there. The read of the id's holders leaves the head
     out (`reads.live_heads`), so either no namespace holds the id for the caller (`none`),
     or the namespace does, as a revision that moved the id leaves it under both names,
-    and the read by id finds no head the caller reads (`namespace`). Fails when the answer
-    differs from the one for an id with nothing to serve under the same holder (one no
-    namespace holds, or one whose namespace holds no live head, a decision deleted
-    since): in its detail, its `Server-Timing` store parts, which a missing row's answer
-    leaves out, or the reads it makes before the refusal; or when anything is written or
-    audited."""
+    and the read by id finds no head the caller reads (`namespace`). The same caller then
+    sends the same review of an id whose decision was deleted since, so no head of it is
+    stored, under the same holder. Fails when the two answers differ: in their detail,
+    their `Server-Timing` store parts, which a missing row's answer leaves out, or the
+    reads made before the refusal; or when anything is written or audited."""
     from server.core import request_work
 
     _stored_in_shadow(people, monkeypatch)
@@ -594,7 +628,7 @@ async def test_a_caller_not_served_a_shadow_decision_is_answered_as_for_a_missin
     hidden = await send()
     if holder == "namespace":
         monkeypatch.setattr(dr, "live_head_by_id", served)
-        del people.m.op.world.heads[MID]
+    del people.m.op.world.heads[MID]  # the decision deleted since: nothing to serve
     missing = await send()
     assert hidden == missing and hidden[1]
     assert hidden[2] == (

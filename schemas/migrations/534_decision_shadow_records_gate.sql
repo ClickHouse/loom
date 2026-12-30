@@ -1,8 +1,8 @@
 -- No statement: this file raises the build's schema version past the first build whose
--- Postgres reads judge a decision's record by its writer's newest shared row under the
--- namespace or its derived shadow (DECISION_SHADOW_MIGRATION in
--- server/memory/domain/decision_schema.py). Under the Postgres memory authority a decision
--- is written beside a row a labelled write stored in the shadow only once every live
--- process runs this version (machines.fleet_at): an older build judges the record by the
--- writer's row under the namespace alone, which a reader the shadow row's removals leave
--- out would then read.
+-- Postgres reads judge a kind's record (a decision's, requirement's, hypothesis's or
+-- experiment's) by its writer's newest shared row under the namespace or its derived
+-- shadow (DECISION_SHADOW_MIGRATION in server/memory/domain/decision_schema.py). Under the
+-- Postgres memory authority such a record is written beside a row a labelled write stored
+-- in the shadow only once every live process runs this version (machines.fleet_at): an
+-- older build judges the record by the writer's row under the namespace alone, which a
+-- reader the shadow row's removals leave out would then read.

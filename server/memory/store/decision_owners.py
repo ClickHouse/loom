@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params, label_scope, pg, pg_registry
-from server.core.naming import RESERVED_NAME_PATTERN, target_sql
+from server.core.naming import not_reserved_sql, target_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.store.reads import CURRENT_ROWS
@@ -64,7 +64,7 @@ FROM (
   SELECT {target_sql()} AS place, namespace, agent, user_id, session_id, memory_key,
          arrayJoin(arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags)) AS tag
   FROM loom.memory FINAL
-  WHERE org = {{org:String}} AND NOT match({target_sql()}, {{reserved:String}}) AND /*open*/
+  WHERE org = {{org:String}} AND {not_reserved_sql(target_sql())} AND /*open*/
 ) AS m
 INNER JOIN (/*owners*/) AS o ON o.tag = m.tag
 GROUP BY place, person
@@ -219,7 +219,7 @@ async def open_by_target(
     statement; none for no owners."""
     if not owners:
         return []
-    params: dict[str, Any] = {"org": org, "reserved": RESERVED_NAME_PATTERN}
+    params: dict[str, Any] = {"org": org}
     tags = sorted(owners)
     pairs = ch_params.bound_rows(
         params, "owners", ("tag", "person"), ("String", "UInt32"), [(t, owners[t]) for t in tags]

@@ -24,11 +24,12 @@ server holds the re-derivation table and serves a stripped version as one being 
 its namespace's mirror only once every live server reads a decision there through its
 item's list, and keeps one record per mined decision with its people fields
 (`per_item_ready`), since an older build reads no decision in a mirror. Under the
-Postgres memory authority a decision is written beside a row a labelled write stored in
-the namespace's derived shadow only once every live server judges its record by its
-writer's newest shared row under either name (`shadow_records_ready`), since an older
-build judges it by the namespace's row alone and serves it to a reader the shadow row's
-removals leave out. Each answer is the cached fleet read (`instances.fleet_at_cached`): an
+Postgres memory authority a decision, requirement, hypothesis or experiment record is
+written beside a row a labelled write stored in the namespace's derived shadow only once
+every live server judges its record by its writer's newest shared row under either name
+(`shadow_records_ready`, checked by `kind_records.require_shadow_records`), since an
+older build judges it by the namespace's row alone and serves it to a reader the shadow
+row's removals leave out. Each answer is the cached fleet read (`instances.fleet_at_cached`): an
 unread fleet answers no.
 """
 
@@ -93,9 +94,10 @@ async def removals_ready() -> bool:
 
 
 async def shadow_records_ready() -> bool:
-    """Whether every live server's Postgres reads judge a decision's record by its writer's
-    newest shared row under the namespace or its derived shadow, so a decision may be
-    written beside a row a labelled write stored in the shadow."""
+    """Whether every live server's Postgres reads judge a kind's record (a decision's,
+    requirement's, hypothesis's or experiment's) by its writer's newest shared row under
+    the namespace or its derived shadow, so such a record may be written beside a row a
+    labelled write stored in the shadow."""
     return await instances.fleet_at_cached(DECISION_SHADOW_MIGRATION)
 
 

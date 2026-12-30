@@ -1150,9 +1150,10 @@ async def heads_by_ids_for_write(
     write that acts on the version every reader is served, such as a review's status or
     attestation, never lands on one.
 
-    No head is left out by the request's label scope, and no derived shadow is read: a
-    write path rewrites every head it names in the namespace, each carrying its label
-    columns into the version written. A read that serves rows calls `heads_by_ids`. A
+    No head is left out by the request's label scope: a write path rewrites every head it
+    names, each carrying its label columns into the version written. Only `namespace` is
+    read, never its derived shadow; a caller that acts on a shadow-stored row passes the
+    shadow's name. A read that serves rows calls `heads_by_ids`. A
     person erasure's added rows read through it too (`id_namespace.heads_with_admission`),
     which judges each head's admission itself. On ClickHouse, a statement per slice of ids
     locates their keys and one per slice of keys reads those keys' heads under FINAL,

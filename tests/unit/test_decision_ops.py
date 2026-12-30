@@ -481,7 +481,7 @@ def test_a_decision_writes_head_is_read_under_the_name_it_lands(monkeypatch) -> 
     answer 409, or write a record an older build serves. A person's kept version beside it
     is never the row."""
     from server.core import label_scope
-    from server.memory.app import decision as h
+    from server.memory.app import kind_records as h
     from server.memory.store import MemoryRow
 
     def head(namespace: str, version: int, entries: list[str]) -> MemoryRow:
@@ -517,18 +517,18 @@ def test_a_decision_writes_head_is_read_under_the_name_it_lands(monkeypatch) -> 
     target = ("o", "n", "claude", "-", "-", "decision:k")
     shadow = ("o", "n~derived", "claude", "-", "-", "decision:k")
     held[shadow] = head("n~derived", 5, ["r1#0"])
-    row = asyncio.run(h._writer_head("o", "n", writer, "decision:k"))
+    row = asyncio.run(h.shared_writer_head("o", "n", writer, "decision:k"))
     assert asked == [[target, shadow]]
     assert row is not None and (row["namespace"], row["version"]) == ("n~derived", 5)
     # Both names hold a shared head: the newest is the one the write stored.
     held[target] = head("n", 4, [])
-    row = asyncio.run(h._writer_head("o", "n", writer, "decision:k"))
+    row = asyncio.run(h.shared_writer_head("o", "n", writer, "decision:k"))
     assert row is not None and row["namespace"] == "n~derived"
     held[shadow] = head("n~derived", 6, [label_scope.kept_entry("ana")])
-    row = asyncio.run(h._writer_head("o", "n", writer, "decision:k"))
+    row = asyncio.run(h.shared_writer_head("o", "n", writer, "decision:k"))
     assert row is not None and row["namespace"] == "n"
     del held[target]
-    assert asyncio.run(h._writer_head("o", "n", writer, "decision:k")) is None
+    assert asyncio.run(h.shared_writer_head("o", "n", writer, "decision:k")) is None
 
 
 @pytest.mark.parametrize("ready", [False, True])
@@ -548,8 +548,11 @@ def test_under_postgres_a_decision_over_a_shadow_version_waits_for_every_server(
     key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
     heads = {"n~derived": {"namespace": "n~derived"}}
     asked: list[Any] = []
+    others = kind_records.memory_rows_by_identity_keys
 
     async def rows_by_identity(idents, **_k):
+        if [i[1] for i in idents] != ["n", "n~derived"]:
+            return await others(idents)  # the writers' rows the record reads read
         asked.extend(idents)
         return {
             i: SimpleNamespace(
@@ -563,8 +566,9 @@ def test_under_postgres_a_decision_over_a_shadow_version_waits_for_every_server(
         return ready
 
     monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(kind_records, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(h.decision_gates, "shadow_records_ready", gate)
-    monkeypatch.setattr(h, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", rows_by_identity)
     if not ready:
         with pytest.raises(OverloadedError) as held:
             asyncio.run(h.handle_decision_record(record_input()))
@@ -621,8 +625,11 @@ def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
         raise pg_lease.PublicationPending()
 
     asked: list[Any] = []
+    others = kind_records.memory_rows_by_identity_keys
 
     async def rows_by_identity(idents):
+        if [i[1] for i in idents] != ["n", "n~derived"]:
+            return await others(idents)  # the writers' rows the record reads read
         asked.extend(idents)
         return {
             ident: SimpleNamespace(
@@ -635,7 +642,7 @@ def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
     monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
     _fleet_judges_shadow_records(monkeypatch, h)
     monkeypatch.setattr(write_mod, "handle_memory_set", pending_set)
-    monkeypatch.setattr(h, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", rows_by_identity)
     return asked
 
 

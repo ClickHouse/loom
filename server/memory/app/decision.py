@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from server.auth import machines
 from server.auth.context import current_auth
 from server.auth.sessions import is_primary_session
-from server.core import label_scope, pg, pg_lease, scan_slots
+from server.core import pg, pg_lease, scan_slots
 from server.core.background import gather_or_cancel, read_beside
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now as _now
@@ -32,7 +32,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.naming import SENTINEL, is_mirror_name, is_shadow, named, shadow_of, target_of
+from server.core.naming import SENTINEL, is_mirror_name, is_shadow, named, target_of
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.knowledge.app import source_access
@@ -90,7 +90,9 @@ from server.memory.app.kind_records import (
     checked_text,
     ensure_kind_schema,
     in_read_scope,
+    require_shadow_records,
     set_kind_row,
+    shared_writer_head,
     writer_heads,
     writer_rows,
 )
@@ -524,9 +526,9 @@ async def _write_decision(
     in the shadow only over a version stored there, whose label it keeps. Under Postgres
     such a write refuses with 503 `rollout_incomplete`, before it writes anything, until
     every live server judges a record by its writer's row under either name
-    (`decision_gates.shadow_records_ready`): an older build judges it by the namespace's
-    row alone. The record carries the removals of its row as stored (`write_record`), those
-    the replaced version carried included, so a rewrite of a decision keeps them on its
+    (`require_shadow_records`): an older build judges it by the namespace's row alone.
+    The record carries the removals of its row as stored (`write_record`), those the
+    replaced version carried included, so a rewrite of a decision keeps them on its
     record too. A row whose publication is pending (`set_kind_row`) still gets its record,
     with the removals Postgres holds on it, and is returned as Postgres holds it, with
     `WrittenDecision.pending`. Under Postgres a row deleted before the record write, which
@@ -554,12 +556,9 @@ async def _write_decision(
         raise ValueError("a decision cannot carry a label that names a namespace")
     if is_shadow(namespace):
         raise ValueError("a decision is written under the namespace it is stored for")
-    if pg.enabled() and not await decision_gates.shadow_records_ready():
-        # memory.set lands the row beside the writer's head: in the shadow, an older build
-        # would serve the record by the namespace's row alone.
-        head = await _writer_head(org, namespace, (agent, user_id, session_id), key)
-        if head is not None and is_shadow(str(head["namespace"])):
-            raise machines.rollout_refusal()
+    # memory.set lands the row beside the writer's head: in the shadow, an older build
+    # would serve the record by the namespace's row alone.
+    await require_shadow_records(org, namespace, (agent, user_id, session_id), key)
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
     if is_mirror_name(namespace):
@@ -604,7 +603,7 @@ async def _write_decision(
     else:
         # Pending: the row as Postgres holds it, ClickHouse not yet, under whichever name
         # it landed; None once deleted, and the record write then retires its record.
-        held = await _writer_head(org, namespace, (agent, user_id, session_id), key)
+        held = await shared_writer_head(org, namespace, (agent, user_id, session_id), key)
     await check_revised()
     with own_write_reads():
         rec_out = await write_record(
@@ -644,25 +643,6 @@ async def _write_decision(
         except Exception as e:  # noqa: BLE001 — the decision is written
             log.warning("decision: closing record check failed for %s: %s", key, e)
     return WrittenDecision(record_id, stored._row, payload)
-
-
-async def _writer_head(
-    org: str, namespace: str, writer: tuple[str, str, str], key: str
-) -> dict[str, Any] | None:
-    """The newest shared head of `writer` (agent, user_id, session_id) at `key`, under
-    `namespace` or its derived shadow, as Postgres holds it: where a decision write lands
-    its row, beside a version a labelled write stored there, and the row a write whose
-    publication is pending stored; None with none live. A person's kept version there is
-    never it."""
-    agent, user_id, session_id = writer
-    idents = [
-        (org, name, agent, user_id or "-", session_id or "-", key)
-        for name in (namespace, shadow_of(namespace))
-    ]
-    heads = await memory_rows_by_identity_keys(idents)
-    shared = [h for h in heads.values() if not label_scope.holds_kept(h.input_namespaces)]
-    newest = max(shared, key=lambda h: int(h.version), default=None)
-    return None if newest is None else newest.model_dump()
 
 
 async def set_decision_row(

@@ -6250,18 +6250,19 @@ async def test_a_writer_record_whose_row_is_deleted_between_the_reads_is_a_race(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dry_run", [False, True])
-async def test_a_candidate_over_the_extractors_decision_stored_in_the_shadow_leaves_it(
-    monkeypatch, dry_run: bool
+@pytest.mark.parametrize("writer", [{}, {"agent": "claude"}], ids=["extractor", "person"])
+async def test_a_candidate_over_a_decision_stored_in_the_shadow_leaves_it(
+    monkeypatch, dry_run: bool, writer: dict[str, str]
 ) -> None:
-    """The candidate's key holds the extractor's own decision, whose row a labelled write
-    stored in the namespace's derived shadow; its record stays in the namespace, live
-    while that row stands. The run reads no row there. Fails when it records the
-    candidate over the key, which memory.set would land beside the shadow's row over text
-    the run never read, deletes anything, or reports the decision as deleted since the
-    run read it: it is left whole, as `deferred`, with why."""
+    """The candidate's key holds a live decision, the extractor's own or a person's,
+    whose row a labelled write stored in the namespace's derived shadow; its record stays
+    in the namespace, live while that row stands. The run reads no row there. Fails when
+    it records the candidate over the key, which memory.set would land beside the
+    shadow's row over text the run never read, deletes anything, or reports the decision
+    as deleted since the run read it: it is left whole, as `deferred`, with why."""
     c = _candidate()
     world = _World(monkeypatch, [c])
-    world.record(_key(c), _same_fields(c), namespace="ns~derived")
+    world.record(_key(c), _same_fields(c), namespace="ns~derived", **writer)
     report = await _run(dry_run=dry_run)
     assert world.recorded == [] and world.deletes == [] and report.races == []
     (rec,) = report.records

@@ -59,6 +59,11 @@ from server.core.label_scope import person_of as person_of
 from server.core.per_item_scope import Rows
 from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, bot_of
 
+# The source_trace of the tombstone a keyed write, a copy or a restore leaves on its key's
+# version under the other name than the row it stored (`labels.supersede_other_name`): the
+# key lives on in that row, under the same identity.
+SUPERSEDED_TRACE: Final = "superseded:label"
+
 WriterRule = Literal["bot", "person"]
 WriterKind = Literal[
     "registered_bot",

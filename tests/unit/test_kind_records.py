@@ -83,6 +83,10 @@ class _World:
         self.restated = False  # memory.set stores no row: the head stays as it was
         self.record_removals: list[list[str]] = []  # each record write's removals
         self.closings: list[list[str]] = []  # the keys of each ClickHouse record closing
+        # The name the writer's shared head is stored under, as Postgres holds it, and the
+        # names of each read of it (`kind_records.shared_writer_head`).
+        self.stored_in = "n"
+        self.shared_head_reads: list[list[str]] = []
 
 
 def _row(
@@ -209,8 +213,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             w.head = _row(rk.with_status(w.head.tags, None) + w.recompute_tags)
         return []
 
+    async def rows_by_identity_keys(idents: list[Any], **_: Any) -> dict[Any, Any]:
+        w.shared_head_reads.append([i[1] for i in idents])
+        return {
+            i: SimpleNamespace(
+                input_namespaces=(), version=1, model_dump=lambda ns=i[1]: {"namespace": ns}
+            )
+            for i in idents
+            if w.head is not None and i[1] == w.stored_in
+        }
+
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
     monkeypatch.setattr(kind_records, "held_writer_heads", held_writer_heads)
+    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", rows_by_identity_keys)
     monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
     monkeypatch.setattr(kind_records, "ensure_kind_schema", nothing)
     monkeypatch.setattr(kind_records, "checked_text", checked_text)
@@ -362,6 +377,45 @@ def test_under_postgres_the_record_write_itself_keeps_no_head_for_a_deleted_row(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     _hypothesis()
     assert world.flags == [(True, False)] and world.closings == []
+
+
+@pytest.mark.parametrize("kind", ["requirement", "hypothesis", "experiment"])
+def test_under_postgres_a_record_over_a_shadow_head_waits_for_every_server(
+    world: _World, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Under Postgres this build keeps a kind's record live while its writer's shared row
+    is live under the namespace or its derived shadow (`pg_records._WRITER_LIVE`), and an
+    older build judges it by the namespace's row alone. Fails when, before every live
+    server judges it by either name (`decision_gates.shadow_records_ready`), a record op
+    over a head a labelled write stored in the shadow writes its row or its record, or
+    answers anything but 503 `rollout_incomplete`: an older build would serve that record
+    to a reader the shadow row's removals leave out. A record over a head in the
+    namespace goes ahead, and once every server is ready the head is not read first."""
+    from server.core import pg
+    from server.memory.app import decision_gates
+
+    send = {"requirement": _requirement, "hypothesis": _hypothesis, "experiment": _experiment}
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    world.head, world.stored_in = _row([], memory_type=kind), "n~derived"
+    with pytest.raises(OverloadedError) as held:
+        send[kind]()
+    assert (held.value.status_code, held.value.to_detail()["reason"]) == (
+        503,
+        "rollout_incomplete",
+    )
+    assert world.events == [] and world.sets == [] and world.records == []
+    assert world.shared_head_reads == [["n", "n~derived"]]
+    world.stored_in = "n"
+    send[kind]()
+    assert world.events[:2] == ["set", "record"]
+
+    async def ready() -> bool:
+        return True
+
+    monkeypatch.setattr(decision_gates, "shadow_records_ready", ready)
+    world.stored_in, world.events = "n~derived", []
+    send[kind]()
+    assert world.events[:2] == ["set", "record"] and len(world.shared_head_reads) == 2
 
 
 def _publication_pending(monkeypatch: pytest.MonkeyPatch) -> None:

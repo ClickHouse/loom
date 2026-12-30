@@ -4003,9 +4003,10 @@ async def _stored_in_shadow(org: str, namespace: str, writer: Any, key: str) -> 
 
 
 def _stored_apart(rec: RecordReport) -> RecordReport:
-    """A live decision under the candidate's key whose row a labelled write stored in the
-    derived shadow: the run reads no row there, so it is left whole, its edge included
-    (`deferred`), and its text reaches no reader its label leaves out."""
+    """A live decision under the candidate's key, the extractor's own or a person's, whose
+    row a labelled write stored in the derived shadow: the run reads no row there, so it
+    is left whole, its edge included (`deferred`), and its text reaches no reader its
+    label leaves out."""
     rec.action = "deferred"
     rec.note = (
         "a labelled write stored it apart from the namespace's rows, which the run reads "

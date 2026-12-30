@@ -48,12 +48,13 @@ from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
+from server.auth import machines
 from server.core import label_scope, pg, pg_lease
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.core.listed_names import quoted_name
-from server.core.naming import SENTINEL, named
+from server.core.naming import SENTINEL, is_shadow, named, shadow_of
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
@@ -78,7 +79,7 @@ from server.memory.api.models_records import (
     RecordFieldInput,
     SchemaFieldInput,
 )
-from server.memory.app import kind_status, upstream_settle
+from server.memory.app import decision_gates, kind_status, upstream_settle
 from server.memory.app.kind_edges import edge_input, edge_keys, link_structural, not_linked
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitivity_level import decoded_text, detect_level, resolve_level
@@ -253,6 +254,45 @@ async def writer_rows(
     return {key: found[i] for key, i in idents.items() if i in found}
 
 
+async def shared_writer_head(
+    org: str, namespace: str, writer: tuple[str, str, str], key: str
+) -> dict[str, Any] | None:
+    """The newest shared head of `writer` (agent, user_id, session_id) at `key`, under
+    `namespace` or its derived shadow, as Postgres holds it: where a record write lands
+    its row, beside a version a labelled write stored there, and the row a write whose
+    publication is pending stored; None with none live. A person's kept version there is
+    never it."""
+    agent, user_id, session_id = writer
+    idents = [
+        (org, name, agent, user_id or SENTINEL, session_id or SENTINEL, key)
+        for name in (namespace, shadow_of(namespace))
+    ]
+    heads = await memory_rows_by_identity_keys(idents)
+    shared = [h for h in heads.values() if not label_scope.holds_kept(h.input_namespaces)]
+    newest = max(shared, key=lambda h: int(h.version), default=None)
+    return None if newest is None else newest.model_dump()
+
+
+async def require_shadow_records(
+    org: str, namespace: str, writer: tuple[str, str, str], key: str
+) -> None:
+    """Under the Postgres memory authority, refuse with 503 `rollout_incomplete` a kind's
+    record write whose writer's head at `key` a labelled write stored in the namespace's
+    derived shadow (`decision.record`, `decision.outcome`, a decision's correction or
+    accepted revision, a mined decision's version, `requirement.record`,
+    `hypothesis.record`, `experiment.record`), until every live server judges a record by
+    its writer's newest shared row under either name (`decision_gates.shadow_records_ready`).
+    This build keeps such a record live while that row is (`pg_records._WRITER_LIVE`); an
+    older build judges it by the writer's row under the namespace alone, and would serve it
+    to a reader the shadow row's removals leave out. While the gate is closed this reads
+    the head first (`shared_writer_head`), one keyed statement; once it opens, nothing."""
+    if not pg.enabled() or await decision_gates.shadow_records_ready():
+        return
+    head = await shared_writer_head(org, namespace, writer, key)
+    if head is not None and is_shadow(str(head["namespace"])):
+        raise machines.rollout_refusal()
+
+
 def in_read_scope(found: Mapping[str, MemoryRow]) -> dict[str, MemoryRow]:
     """The rows of `found` the request's read scope holds (`row_in_read_scope`)."""
     scope = request_scope()
@@ -371,7 +411,8 @@ async def record_kind(
     (`_row_removals`), as a decision's does, so a read that leaves the row out leaves the
     record out too. A row whose publication is pending (`set_kind_row`) gets its record,
     edges and status all the same, and `RecordedKind.pending` for the op to raise. The
-    caller has checked the kinds gate (`require_kinds_open`)."""
+    caller has checked the kinds gate (`require_kinds_open`); under Postgres a write over a
+    head stored in the derived shadow waits for every server (`require_shadow_records`)."""
     from server.memory.app.records import write_record
 
     key = kind_key(spec, input)
@@ -391,6 +432,9 @@ async def record_kind(
             reason="field_invalid",
             field="memory_key",
         )
+    # Before anything is written: an older build would serve a record kept live by a row
+    # stored in the shadow to a reader that row's removals leave out.
+    await require_shadow_records(org, namespace, identity, key)
     live = head is not None and is_live(head.status, head.tombstoned_at)
     assessed = head is not None and live and bool(tag_value(head.tags, STATUS_BY))
     # The caller's text, checked below; the stated status the server stamps is not.

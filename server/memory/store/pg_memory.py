@@ -62,7 +62,7 @@ from server.core.errors import (
 )
 from server.core.hashing import hash_text, served_row_value
 from server.core.label_scope import LabelScope, kept_entry
-from server.core.naming import key_names, named, shadow_of, target_of
+from server.core.naming import is_shadow, key_names, named, shadow_of, target_of
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.per_item_scope import OwnKept
 from server.core.pg_lease import lease_deadline
@@ -72,6 +72,7 @@ from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit, other_names
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row, typed_over
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
     DELETE_CONTENT_KEYS_SQL,
@@ -1435,8 +1436,14 @@ async def check_policy(conn: Any, generations: Mapping[tuple[str, str], int]) ->
 
 def deleted_kind_record(row: Mapping[str, Any]) -> bool:
     """The tombstone of a requirement, hypothesis, experiment or decision row, whose record
-    goes once it is visible."""
-    return row.get("memory_type") in KIND_TYPES and row.get("tombstoned_at") is not None
+    goes once it is visible. Not the one a write leaves on the namespace's version when it
+    stores the key's row in the derived shadow (`SUPERSEDED_TRACE`): the key lives on in
+    that row, under the same identity, and its record with it, as on ClickHouse
+    (`handlers.tombstone_unannounced`)."""
+    if row.get("memory_type") not in KIND_TYPES or row.get("tombstoned_at") is None:
+        return False
+    moved = row.get("source_trace") == SUPERSEDED_TRACE
+    return not (moved and not is_shadow(str(row.get("namespace", ""))))
 
 
 def _batch_indexes(

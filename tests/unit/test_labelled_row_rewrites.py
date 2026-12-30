@@ -49,7 +49,7 @@ from server.memory.app import move as mv
 from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
 from server.memory.domain.delete_marks import move_trace, moved_from
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from server.memory.domain.upstream import Edge, Version
 from server.memory.store import operator_edges, pg_memory, upstream_reads
 from server.memory.store import reads as memory_reads
@@ -886,7 +886,7 @@ async def _revised_into_shadow(
     store: MemoryStore, trace: str = ""
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """A row a labelled revision moved to the shadow: its memory id, its deleted version
-    under the target (`labels.SUPERSEDED_TRACE`) and its live one under the shadow. Its
+    under the target (`SUPERSEDED_TRACE`) and its live one under the shadow. Its
     first version, under the target, carries `trace` when given (a move's marker)."""
     await _set("Deploys freeze on Friday.", key=OLD, label=None, trace=trace)
     source_id = await _set("Deploys freeze on Friday at noon.", key=OLD, label=LABELLED)
@@ -894,7 +894,7 @@ async def _revised_into_shadow(
     deleted, moved = heads[NS], heads[SHADOW]
     assert str(deleted["memory_id"]) == str(moved["memory_id"]) == source_id
     assert deleted["tombstoned_at"] is not None
-    assert deleted["source_trace"] == labels.SUPERSEDED_TRACE
+    assert deleted["source_trace"] == SUPERSEDED_TRACE
     assert moved["tombstoned_at"] is None
     return source_id, deleted, moved
 
@@ -1103,7 +1103,7 @@ async def test_a_moves_marker_reads_no_lineage_of_a_deleted_other_version(
 ) -> None:
     """Fails when the move of x's shared row marks the destination for a move marker on
     x's kept version beside it, which x deleted: that version was deleted as itself, not by
-    the write that stored the shared row (`labels.SUPERSEDED_TRACE`), so its versions are
+    the write that stored the shared row (`SUPERSEDED_TRACE`), so its versions are
     its own lineage, whatever memory id the two hold."""
     monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
     shared = await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id=X)
@@ -1116,7 +1116,7 @@ async def test_a_moves_marker_reads_no_lineage_of_a_deleted_other_version(
     assert (await handlers.handle_memory_delete(forget)).tombstoned
     heads = {r["namespace"]: r for r in store.final().values() if r["memory_key"] == OLD}
     assert heads[SHADOW]["tombstoned_at"] is not None
-    assert heads[SHADOW]["source_trace"] != labels.SUPERSEDED_TRACE
+    assert heads[SHADOW]["source_trace"] != SUPERSEDED_TRACE
     assert heads[NS]["tombstoned_at"] is None
     _chain_reads(monkeypatch, store, [])
     out = await mv.handle_memory_move(_move(user_id=X))

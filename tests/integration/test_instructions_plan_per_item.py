@@ -28,8 +28,8 @@ from typing import Any
 import pytest
 
 from server.core.label_scope import label_identity
-from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.instruction_lines import marker_for
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from tests.integration.disclosure_world import (  # noqa: F401 — fixture reuse
     Disclosing,
     disclosing,

@@ -404,7 +404,7 @@ async def _live_rows(
 async def _moved_across(source: MemoryRow, ch: Any) -> bool:
     """Whether the versions of the source's identity under the other name of its target
     are the source's own: a keyed write that stored the row under its name deleted the
-    version there (`labels.SUPERSEDED_TRACE`), so the key lives on in the source. A live
+    version there (`label_rules.SUPERSEDED_TRACE`), so the key lives on in the source. A live
     version there is the writer's other one (a kept version beside its shared one, or the
     shared one beside a kept version), and one deleted otherwise was deleted as itself:
     either holds the source's identity and can hold its memory id, and its versions are its
@@ -429,7 +429,7 @@ async def _moved_across(source: MemoryRow, ch: Any) -> bool:
     return (
         other is not None
         and other.tombstoned_at is not None
-        and other.source_trace == labels.SUPERSEDED_TRACE
+        and other.source_trace == label_rules.SUPERSEDED_TRACE
     )
 
 
