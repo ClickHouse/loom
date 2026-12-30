@@ -575,3 +575,17 @@ async def test_a_search_keeps_a_key_whose_line_depends_on_unmerged_rows(
         margin_s=0,
     )
     assert [store._key_id(r) for r in await ch.query_all(as_of.sql, as_of.params)] == [KEY_ID]
+
+
+async def test_a_reader_of_no_shadow_sends_the_bounds_statement_of_one_name(
+    served_by: Any,
+) -> None:
+    """A read by key whose request reads no set of the shadow judges one name, so its bounds
+    statement reads no line: the statement it sent before names were judged apart. Fails
+    when every read by key pays for the aggregates of two names."""
+    ch = _store(MOVED)
+    await _get(ch, PLAIN, served_by, V4)
+    assert not [sql for sql in ch.sent if "ln_ns" in sql]
+    held = _store(MOVED)
+    await _get(held, READER, served_by, V4)
+    assert [sql for sql in held.sent if "ln_ns" in sql]
