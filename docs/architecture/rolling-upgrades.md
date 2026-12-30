@@ -28342,7 +28342,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_list_instruction_filters.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1104. **A changed experiment outcome removes the caller's own row of the outcome it
+1105. **A changed experiment outcome removes the caller's own row of the outcome it
       replaces and leaves every other author's** (no migration, no wire field, no stored
       form; `kind_records.handle_experiment_record`). N tombstones the caller's live rows
       of the experiment's other evidence links to a tested hypothesis, and only those.
