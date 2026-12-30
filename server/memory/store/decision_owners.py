@@ -122,7 +122,9 @@ async def open_owned_rows(
         params |= {"ct": after[0], "ck": after[1], "cm": after[2]}
     sql = _OWNED_ROWS.replace("/*open*/", open_owned_sql(params, owner_tags))
     sql = sql.replace("/*after*/", _OWNED_AFTER if after is not None else "")
-    sql = await label_scope.filled(sql, params, org=org, targets=[mirror])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[mirror], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     return [
         OwnedRow(
@@ -180,6 +182,8 @@ async def count_by_owner(
         params,
         org=org,
         targets=None if namespace is None else [namespace],
+        table="loom.memory",
+        requested=False,
     )
     rows = await (ch or _default_client()).query_all(sql, params)
     return [

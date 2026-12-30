@@ -92,6 +92,7 @@ from server.memory.store import usage as usage_store
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
     PEER_LIMIT,
+    fill_pinned_peers,
     head_written_before,
     not_renamed_key,
     peer_candidates,
@@ -396,7 +397,9 @@ async def nearest_peer_rows(
         if inside and from_heads:
             rows = await _peer_heads(params, inside, label)
         elif inside:
-            sql = label_scope.fill(_PEER_ROWS_SQL + written_before(params), label, params)
+            sql = label_scope.fill(
+                _PEER_ROWS_SQL + written_before(params), label, params, table="loom.memory"
+            )
             rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
         live = {_ident(r): r for r in rows}
         out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
@@ -430,7 +433,7 @@ async def _indexed_keys(
     serves are scanned. A scan method proposes none before any of those is weighed."""
     if method not in memory_vector_leg.INDEXED_METHODS:
         return None
-    if label.narrows or label_scope.read_names(label) != [params["ns"]]:
+    if label.narrows or label_scope.read_names(label, table="loom.memory") != [params["ns"]]:
         return None
     if params["mt"] in excluded_from_unfiltered_search():
         return None
@@ -466,7 +469,7 @@ async def _pinned_past(
     under."""
     bound = scope_and(scope, params, "m") + not_renamed_key(params, "m")
     rows = await ch.query_all(
-        label_scope.fill(pinned_peers_sql(bound), label, params), params=params
+        fill_pinned_peers(pinned_peers_sql(bound), label, params), params=params
     )
     return [dict(r) for r in rows if _ident(r) not in seen]
 
@@ -504,7 +507,7 @@ async def _peer_heads(
         for h in heads.values()
         if h.get("memory_type") == params["mt"]
         and _live_peer(h)
-        and label_scope.admits(h, label)
+        and label_scope.admits(h, label, table="loom.memory")
         and head_written_before(h, params)
     ]
 
@@ -574,7 +577,7 @@ async def _foreign_pinned_rows(
     params = {**params, **fact_scope.peer_params(write_scope)}
     with query_step_tag(PEER_STEP):
         label = await _peer_label(params, label_set_id)
-        sql = label_scope.fill(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
+        sql = fill_pinned_peers(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
         pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
 
