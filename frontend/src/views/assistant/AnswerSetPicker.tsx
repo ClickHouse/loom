@@ -22,7 +22,7 @@ import { useDock } from "../../lib/assistantDock";
 import { type EveryCollection, sharedEveryCollection } from "../../lib/collectionPlaces";
 import { COLLECTIONS_LISTED } from "../../lib/collections";
 import { onSettingsSaved } from "../../lib/settingsSaved";
-import { sharedMine } from "../../lib/sharedReads";
+import { recoverMemberships } from "../../lib/recoverMemberships";
 import { useStore } from "../../lib/state";
 import { sendsChosen, setChosen, useChat } from "./chatStore";
 import { forgetChosen, readChosen, saveChosen } from "./conversations";
@@ -146,8 +146,7 @@ export function AnswerSetPicker({ home }: { home: string }) {
     }
     // Once the list is in, the effect above reads the home's settings.
     setListing(true);
-    sharedMine(org)
-      .then((rows) => useStore.getState().setMyNamespaces(rows))
+    recoverMemberships(org)
       .catch(() => {
         // Still unread: the failure line stays, with Try again.
       })

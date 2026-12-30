@@ -96,6 +96,30 @@ describe("NamespaceNoAccess", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
   });
 
+  it("reopens a link reached under the new wildcard token even without a direct grant", () => {
+    const { namespace, visibility, description, joined_at, is_new } = pending;
+    const reached: MyNamespaceEntry = {
+      namespace,
+      visibility,
+      description,
+      joined_at,
+      is_new,
+      role: "jwt",
+      added: true,
+    };
+    useStore.setState({
+      whoami: { authenticated: true, org: "dev", subject: "ada", roles: ["ADMIN"], namespaces: ["*"], reads_org: true },
+      myNamespaces: [reached],
+      reachedNamespaces: [],
+    });
+    render(<NamespaceNoAccess namespace={namespace} />);
+    expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
+    act(() => useStore.getState().addReachedNamespace(reached));
+    expect(screen.getByRole("button", { name: "Open original link" })).toBeVisible();
+    act(() => useStore.getState().setWhoami({ authenticated: true, org: "dev", subject: "ada", roles: ["USER"] }));
+    expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
+  });
+
   it("opens an earlier refusal only after a confirmed direct grant", () => {
     useStore.setState({
       whoami: { authenticated: true, org: "dev", subject: "ada", roles: ["ORG_ADMIN"], reads_org: true },

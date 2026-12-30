@@ -9495,33 +9495,42 @@ describe("ReviewQueue", () => {
       expect(readReviewWork).toHaveBeenCalledTimes(1);
     });
 
-    it("rechecks a refused link after the last role expired and its replacement failed", async () => {
-      const { listMine } = await import("../../api");
-      const { recoverMemberships } = await import("../../lib/recoverMemberships");
-      const mine = vi.mocked(listMine).mockClear();
-      const whoami = { ...person, roles: ["ORG_ADMIN"], namespaces: ["ns-a"], reads_org: true };
-      const tokenRow = (token_role: "admin" | "viewer") =>
-        Object.assign([{ ...member("ns-a", "viewer"), role: "jwt" as const, token_role }], { token_roles_read: true });
-      window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
-      vi.mocked(readReviewWork).mockResolvedValue(counted({ duplicate: 3 }));
-      useStore.setState({
-        identity: { org: ORG, namespace: "ns-a", agent: "loom-ui" },
-        whoami,
-        myNamespaces: null,
-      });
-      mine.mockResolvedValueOnce(tokenRow("viewer"));
-      await recoverMemberships(ORG);
-      useStore.getState().setMyNamespaces(null);
-      mine.mockRejectedValueOnce(new Error("unavailable"));
-      render(<ReviewQueue />);
-      await waitFor(() => expect(mine).toHaveBeenCalledTimes(2), WAIT);
-      const retry = await screen.findByRole("button", { name: "Retry access check" }, WAIT);
-      expect(listMemoryDuplicates).not.toHaveBeenCalled();
-      mine.mockResolvedValueOnce(tokenRow("admin"));
-      await userEvent.click(retry);
-      await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
-      expect(retry).not.toBeInTheDocument();
-    });
+    it.each([false, undefined])(
+      "rechecks a refused link after the last role expired and its replacement failed (%s)",
+      async (read) => {
+        const { listMine } = await import("../../api");
+        const { recoverMemberships } = await import("../../lib/recoverMemberships");
+        const mine = vi.mocked(listMine).mockClear();
+        const whoami = { ...person, roles: ["ORG_ADMIN"], namespaces: ["ns-a"], reads_org: true };
+        const tokenRow = (token_role: "admin" | "viewer") =>
+          Object.assign([{ ...member("ns-a", "viewer"), role: "jwt" as const, token_role }], {
+            token_roles_read: true,
+          });
+        window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+        vi.mocked(readReviewWork).mockResolvedValue(counted({ duplicate: 3 }));
+        useStore.setState({
+          identity: { org: ORG, namespace: "ns-a", agent: "loom-ui" },
+          whoami,
+          myNamespaces: null,
+        });
+        mine.mockResolvedValueOnce(tokenRow("viewer"));
+        await recoverMemberships(ORG);
+        useStore.getState().setMyNamespaces(null);
+        mine.mockRejectedValueOnce(new Error("unavailable"));
+        render(<ReviewQueue />);
+        await waitFor(() => expect(mine).toHaveBeenCalledTimes(2), WAIT);
+        const retry = await screen.findByRole("button", { name: "Retry access check" }, WAIT);
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        mine.mockResolvedValueOnce(Object.assign([], read === undefined ? {} : { token_roles_read: read }));
+        await userEvent.click(retry);
+        expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        mine.mockResolvedValueOnce(tokenRow("admin"));
+        await userEvent.click(retry);
+        await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+        expect(retry).not.toBeInTheDocument();
+      },
+    );
 
     it("keeps focus when checking the replacement sign-in fails again", async () => {
       const { retry, mine } = await open();
@@ -9547,22 +9556,29 @@ describe("ReviewQueue", () => {
       expect(screen.getByRole("button", { name: "Retry access check" })).toHaveFocus();
     });
 
-    it("asks again after a delegated token gets an active row without a role answer", async () => {
-      const { mine, retry } = await open({ ...person, delegated: true });
-      const row = member("ns-a", "admin");
-      mine.mockResolvedValueOnce(Object.assign([{ ...row, token_role: null }], { token_roles_read: false }));
-      await userEvent.click(retry);
-      expect(retry).toBeInTheDocument();
-      expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
-      expect(listMemoryDuplicates).not.toHaveBeenCalled();
-      expect(listDocumentDuplicates).not.toHaveBeenCalled();
-      expect(listMemoryAgents).not.toHaveBeenCalled();
-      mine.mockResolvedValueOnce(Object.assign([{ ...row, token_role: "admin" as const }], { token_roles_read: true }));
-      await userEvent.click(retry);
-      await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
-      expect(mine).toHaveBeenCalledTimes(3);
-      expect(retry).not.toBeInTheDocument();
-    });
+    it.each([false, undefined])(
+      "asks again after a delegated token gets an active row without a role answer (%s)",
+      async (read) => {
+        const { mine, retry } = await open({ ...person, delegated: true });
+        const row = member("ns-a", "admin");
+        mine.mockResolvedValueOnce(
+          Object.assign([{ ...row, token_role: null }], read === undefined ? {} : { token_roles_read: read }),
+        );
+        await userEvent.click(retry);
+        expect(retry).toBeInTheDocument();
+        expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+        expect(listMemoryAgents).not.toHaveBeenCalled();
+        mine.mockResolvedValueOnce(
+          Object.assign([{ ...row, token_role: "admin" as const }], { token_roles_read: true }),
+        );
+        await userEvent.click(retry);
+        await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+        expect(mine).toHaveBeenCalledTimes(3);
+        expect(retry).not.toBeInTheDocument();
+      },
+    );
 
     it.each(["pending", "missing", "none", "added"] as const)(
       "does not retry a %s grant on a delegated token",

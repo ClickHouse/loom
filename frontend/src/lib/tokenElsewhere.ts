@@ -83,6 +83,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   // A refused URL can name a different namespace than the saved landing page.
   const linked = pageNamespace();
   let reached: MyNamespaceEntry | null = null;
+  let denied = false;
   if (linked && readsOrg(now)) {
     try {
       const reach = await import("./ownReach");
@@ -100,24 +101,24 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
       // Keep the original address, but leave no selected namespace behind it.
       s().bootIdentity({ org, namespace: "", agent: "loom-ui" }, linked);
       s().setMyNamespaces(Object.assign([], { denied: new Set([linked]) }));
-      s().setWhoami(now);
-      s().setReachRefused(linked);
-      s().setSessionExpired(false);
-      sessionEndedNote();
-      return;
+      denied = true;
     }
   }
   s().setWhoami(now);
-  if (reached && !now.namespaces?.includes(reached.namespace)) s().addReachedNamespace(reached);
+  if (denied) s().setReachRefused(linked);
+  if (reached && (s().deniedNamespace === linked || !now.namespaces?.includes(reached.namespace)))
+    s().addReachedNamespace(reached);
   s().setSessionExpired(false);
   sessionEndedNote();
   const current = () => s().whoami === now && sameOrg() && !s().sessionExpired;
-  try {
-    const request = sharedMine(org);
-    const rows = await request;
-    if (current() && currentMine(org, request) && s().myNamespaces === null) s().setMyNamespaces(rows);
-  } catch {
-    /* The picker and the page can retry the membership read. */
+  if (!denied) {
+    try {
+      const request = sharedMine(org);
+      const rows = await request;
+      if (current() && currentMine(org, request) && s().myNamespaces === null) s().setMyNamespaces(rows);
+    } catch {
+      /* The picker and the page can retry the membership read. */
+    }
   }
   if (!current()) return;
   if (storedToken() !== token) return restart();

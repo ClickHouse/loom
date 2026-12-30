@@ -61,7 +61,8 @@ export function invalidateOtherMemberships(org: string | undefined, rows: MineRo
 /** A retry replaces an incomplete answer, but still joins a pending refresh. */
 export function forgetUnreadRoles(org: string): void {
   const key = `mine:${org}`;
-  if (cache.get(key)?.memberships?.token_roles_read === false) forgetShared(key);
+  const rows = cache.get(key)?.memberships;
+  if (rows && !rows.token_roles_read) forgetShared(key);
 }
 
 let checkingIdentity: (() => boolean) | undefined;

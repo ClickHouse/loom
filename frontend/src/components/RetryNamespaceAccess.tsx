@@ -20,10 +20,11 @@ export function RetryNamespaceAccess({ read, namespace }: { read: NamespaceRoleR
     button.current = node;
   }, []);
   const unreadRole = (rows: MineRows) =>
-    whoami &&
-    (rolePerRow(whoami) || rows.denied?.has(namespace)) &&
-    rows.token_roles_read === false &&
-    rows.some((r) => r.namespace === namespace && r.status === "active" && !r.added && !r.token_role);
+    !rows.token_roles_read &&
+    (rows.denied?.has(namespace) ||
+      (whoami &&
+        rolePerRow(whoami) &&
+        rows.some((r) => r.namespace === namespace && r.status === "active" && !r.added && !r.token_role)));
   if (
     !whoami ||
     !org ||

@@ -38,7 +38,15 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   const refused = useStore((s) => s.reachRefused === namespace);
   const granted = useStore((s) => {
     const row = s.myNamespaces?.find((m) => m.namespace === namespace);
-    if (!s.whoami || !row || row.added || row.status !== "active") return false;
+    if (!s.whoami) return false;
+    // A renewed token can reach the link without a direct grant.
+    if (!row || row.added)
+      return (
+        !refused &&
+        heldRole(s.whoami, s.myNamespaces, namespace) !== "none" &&
+        s.reachedNamespaces.some((r) => r.namespace === namespace)
+      );
+    if (row.status !== "active") return false;
     if (refused && !row.token_role && row.role === "jwt") return false;
     const role = heldRole(s.whoami, s.myNamespaces, namespace);
     return role !== null && role !== "none";

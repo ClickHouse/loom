@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, renderHook } from "../test/rtl";
+import { useRepositoryRoleRead } from "./useGrantRows";
+import { act, renderHook, waitFor } from "../test/rtl";
 import { useTrackerSources } from "../views/TrackerSources";
 import { getNamespace, listMine, type MyNamespaceEntry, storedToken, type WhoAmI } from "../api";
 import { reloadPage } from "./navigation";
@@ -393,35 +394,86 @@ describe("tokenChangedElsewhere", () => {
     }
   });
 
-  it("rechecks the linked namespace and the org picker after verifying an org admin", async () => {
+  it("drops a repository grant from the previous token while checking a replacement", async () => {
     const saved = useStore.getState();
-    const admin = { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true };
-    const mine = vi.mocked(listMine).mockResolvedValueOnce([row("mine", "admin")]);
-    const verify = vi.mocked(whoamiWhenReady).mockResolvedValueOnce(admin);
-    const linked: MyNamespaceEntry = { ...row("linked", "jwt"), added: true };
-    const before: MyNamespaceEntry = { ...row("old", "jwt"), added: true };
+    const previous = { authenticated: true, subject: "ada", org: "dev", roles: [], ns_roles: { "code-app": "admin" } };
+    const next = { ...previous, ns_roles: { "code-app": "viewer" } };
+    const mine = vi
+      .mocked(listMine)
+      .mockResolvedValueOnce([{ ...row("code-app", "admin"), token_role: "admin" }])
+      .mockRejectedValue(new Error("down"));
+    let finish!: (w: WhoAmI) => void;
+    const verify = vi.mocked(whoamiWhenReady).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    invalidateShared();
     useStore.setState({
-      identity: { org: "dev", namespace: "linked", agent: "loom-ui" },
-      whoami: admin,
-      myNamespaces: [linked],
-      reachedNamespaces: [linked],
-      orgNamespaces: [before],
+      identity: { org: "dev", namespace: "code-app", agent: "loom-ui" },
+      whoami: previous,
+      myNamespaces: null,
       sessionExpired: false,
     });
+    const hook = renderHook(() => useRepositoryRoleRead("dev", "code-app"));
+    let check: Promise<void> | undefined;
     try {
-      const check = tokenChangedElsewhere("same-person", null);
-      expect(useStore.getState()).toMatchObject({ reachedNamespaces: [], orgNamespaces: [], myNamespaces: null });
-      await check;
-      expect(getNamespace).toHaveBeenCalledWith({ org: "dev", namespace: "linked" });
-      expect(useStore.getState().myNamespaces?.map((m) => m.namespace)).toEqual(["mine", "linked"]);
-      expect(useStore.getState().orgNamespaces.map((m) => m.namespace)).toEqual(["fresh"]);
+      await waitFor(() => expect(hook.result.current.role).toBe("admin"));
+      act(() => {
+        check = tokenChangedElsewhere("same-person", null);
+      });
+      expect(hook.result.current.rows).toBeNull();
+      expect(hook.result.current.role).not.toBe("admin");
+      await act(async () => {
+        finish(next);
+        await check;
+      });
+      expect(hook.result.current.role).not.toBe("admin");
     } finally {
+      hook.unmount();
+      finish?.(next);
+      await check;
       mine.mockReset();
       verify.mockReset();
       invalidateShared();
       useStore.setState(saved);
     }
   });
+
+  it.each([true, false])(
+    "rechecks the linked namespace and the org picker after verifying an org admin (%s)",
+    async (allowed) => {
+      const saved = useStore.getState();
+      const admin = { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true };
+      const mine = vi.mocked(listMine).mockResolvedValueOnce([row("mine", "admin")]);
+      const verify = vi.mocked(whoamiWhenReady).mockResolvedValueOnce(admin);
+      const linked: MyNamespaceEntry = { ...row("linked", "jwt"), added: true };
+      const before: MyNamespaceEntry = { ...row("old", "jwt"), added: true };
+      useStore.setState({
+        identity: { org: "dev", namespace: "linked", agent: "loom-ui" },
+        whoami: admin,
+        myNamespaces: [linked],
+        reachedNamespaces: [linked],
+        orgNamespaces: [before],
+        sessionExpired: false,
+      });
+      try {
+        if (!allowed) vi.mocked(getNamespace).mockResolvedValueOnce(null);
+        const check = tokenChangedElsewhere("same-person", null);
+        expect(useStore.getState()).toMatchObject({ reachedNamespaces: [], orgNamespaces: [], myNamespaces: null });
+        await check;
+        expect(getNamespace).toHaveBeenCalledWith({ org: "dev", namespace: "linked" });
+        if (allowed) expect(useStore.getState().myNamespaces?.map((m) => m.namespace)).toEqual(["mine", "linked"]);
+        else expect(useStore.getState()).toMatchObject({ deniedNamespace: "linked", identity: { namespace: "" } });
+        expect(useStore.getState().orgNamespaces.map((m) => m.namespace)).toEqual(["fresh"]);
+      } finally {
+        mine.mockReset();
+        verify.mockReset();
+        invalidateShared();
+        useStore.setState(saved);
+      }
+    },
+  );
 
   it("rejects the previous tracker's membership answer during sign-in", async () => {
     const saved = useStore.getState();

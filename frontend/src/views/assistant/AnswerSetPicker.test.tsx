@@ -10,6 +10,8 @@ import { ANSWER_SET_TOO_MANY } from "../../lib/answerSetWords";
 import { useDock } from "../../lib/assistantDock";
 import { COLLECTIONS_LISTED, COLLECTIONS_PAGES } from "../../lib/collections";
 import { settingsSaved } from "../../lib/settingsSaved";
+import { keepRoleLimits } from "../../lib/namespaceRole";
+import { heldRole } from "../../lib/role";
 import { invalidateShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
@@ -72,6 +74,7 @@ function answer(): Response {
 function signIn(mine: MyNamespaceEntry[] | null, home = "docs") {
   useStore.setState({
     identity: { org: "acme", namespace: home, agent: "loom-ui" },
+    whoami: { ...alice, authenticated: true, roles: ["USER"] },
     myNamespaces: mine,
     membershipSettled: true,
     view: "memories",
@@ -199,6 +202,20 @@ describe("the Reads chip", () => {
     await user.click(box("docs-public"));
     await user.keyboard("{Escape}");
     expect((await ask(user)).loom).toEqual({ ...LOOM, namespaces: ["docs-public"] });
+  });
+
+  it("keeps an earlier denial when the answer picker refresh has no token roles", async () => {
+    signIn(null);
+    const who = { ...alice, authenticated: true, roles: ["ORG_ADMIN"], namespaces: ["sealed"], reads_org: true };
+    useStore.setState({ whoami: who });
+    const sealed = row("sealed", { role: "jwt" });
+    keepRoleLimits("acme", who, Object.assign([sealed], { token_roles_read: true }));
+    mineAgain = async () => json({ rows: [row("docs"), sealed], token_roles_read: false });
+    show();
+    const user = await open();
+    await user.click(await within(popover()).findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(useStore.getState().myNamespaces).not.toBeNull());
+    expect(heldRole(who, useStore.getState().myNamespaces, "sealed")).toBe("none");
   });
 
   it("sends no set after the list failed, and Try again reads the list again", async () => {
