@@ -24,7 +24,8 @@ own, and a set that does not fit refuses itself alone; a memo apart has a bound 
 own; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets
 load in parts that each fit a form field, or as bigints from Postgres, and the statement
 that finds the caller's own sets sends its ids in such parts too, and asks once per
-request and writer of a set, also from scopes built at once."""
+request and writer of a set, also from scopes built at once. The scope names each
+shadow's sets whose every item was checked, read or refused (`items_judged`)."""
 
 from __future__ import annotations
 
@@ -660,6 +661,50 @@ async def test_past_the_item_bound_the_remaining_sets_are_refused_and_counted(
     assert world.check.asked == [[A, B]] and world.capped == [1]
     # The set past the bound is not loaded either: its count says it does not fit.
     assert world.loads == [[101]] and world.unverified == 0
+
+
+@pytest.mark.parametrize(
+    ("how", "judged"),
+    [
+        ("admitted", {21, 22}),
+        ("refused", {21, 22}),
+        ("retired", {21, 22}),
+        ("unverified", set()),
+        ("loads short", {21, 22}),
+        ("load fails", set()),
+        ("past the item bound", {21}),
+        ("past the id bound", {21}),
+    ],
+)
+async def test_the_scope_names_each_set_whose_every_item_was_checked(
+    world: Any, monkeypatch: pytest.MonkeyPatch, how: str, judged: set[int]
+) -> None:
+    """`items_judged` holds a shadow's sets whose every item the request checked, read or
+    refused by a list or the retired marker (a purge, or a load short of an erased item):
+    none an unverified check, a failed load or a bound left unchecked, nor 23, whose
+    entries the request does not hold. A pin guard reads by it whether a write's own set
+    was checked (`conflict_candidates._reads_unseen`), so a bound another set met says
+    nothing of it."""
+    if how == "refused":
+        world.check.admits = {A, C}
+    elif how == "retired":
+        world.items[102] = (RETIRED_ITEM, B)
+    elif how == "unverified":
+        world.check.admits = None
+    elif how == "loads short":
+        world.items[102] = (B,)
+    elif how == "load fails":
+
+        async def down(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+            raise ConnectionError("replica down")
+
+        monkeypatch.setattr(namespace_labels, "_read_item_sets", down)
+    elif how == "past the item bound":
+        monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 2)
+    elif how == "past the id bound":
+        monkeypatch.setattr(label_scope, "SHADOW_IDS_BOUND_MAX", 1)
+    scope = await _read()
+    assert scope.items_judged == ({SHADOW: frozenset(judged)} if judged else {})
 
 
 async def test_a_set_an_unverified_check_refused_earlier_stays_unchecked(world: Any) -> None:
