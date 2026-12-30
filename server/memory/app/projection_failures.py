@@ -159,6 +159,8 @@ CHUNKS_APART = "memory_chunks_apart"
 _CHUNKS = ("memory_chunks", CHUNKS_APART)
 # Intents written (a waited async insert) right before the commit their writer then
 # settles itself: the repair leaves one this long, so the two never settle it side by side.
+# A belief-source failure whose rows no store shows live is given up only past it too
+# (`NO_LIVE_ROWS`).
 _GRACED = (FOLLOW_OWED, SENSITIVITY_FACTS)
 OWED_GRACE_S = 600  # not a setting: protocol timing between writer and repair
 
@@ -177,9 +179,10 @@ UNREAD_SESSION = "unread_session"
 # any pass can link.
 NO_ROWS_NAMED = "no_rows_named"
 # Why a retry gives up a belief-source failure (`memory_belief_sources`, its rows stored
-# apart too) none of whose rows is live, once it is older than `OWED_GRACE_S`: its writer
-# deleted them, and a deleted row needs no link. Younger, it stays: under the Postgres
-# memory authority `loom.memory` holds a committed row only once its delivery published it.
+# apart too) whose rows neither `loom.memory` nor the Postgres memory authority holds live,
+# once it is older than `OWED_GRACE_S`: none of them is live, and a row that is not live
+# needs no link. Younger, it stays: under that authority `loom.memory` holds a committed row
+# only once its delivery published it.
 NO_LIVE_ROWS = "no_live_rows"
 
 
@@ -1032,7 +1035,8 @@ async def _retry_belief_sources(
     (`BELIEF_SOURCES_APART`) are those of the ids the failure names. So no row the capture
     did not link takes its turns: the table keeps one link per key and turn, so a second
     row of a key would replace the capture's link under FINAL. With none of its rows live,
-    the failure stays until it is older than `OWED_GRACE_S` (`NO_LIVE_ROWS`)."""
+    the failure stays until it is older than `OWED_GRACE_S` and the Postgres memory
+    authority holds none live either (`NO_LIVE_ROWS`)."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids:
         raise ValueError("memory_belief_sources retry requires evidence_ids")
@@ -1084,10 +1088,12 @@ async def _retry_belief_sources(
             linked = (key, mid) in adopted or (key in own and row["session_id"] == session)
         if mid and linked:
             links.append((key, mid))
-    if not links and _older_than(failure, OWED_GRACE_S):
-        return NO_LIVE_ROWS
     if not links:
-        raise ValueError("no live memories found for belief-source retry")
+        if not _older_than(failure, OWED_GRACE_S):
+            raise ValueError("no live memories found for belief-source retry")
+        if pg.enabled() and await _authority_holds(failure, ids, adopted, session):
+            raise ValueError("live memories not yet published to loom.memory")
+        return NO_LIVE_ROWS
     from server.memory.app.evidence import link_belief_sources
 
     await link_belief_sources(
@@ -1099,6 +1105,41 @@ async def _retry_belief_sources(
         ch=ch,
     )
     return ""
+
+
+async def _authority_holds(
+    failure: ProjectionFailureRow,
+    ids: set[str],
+    adopted: set[tuple[str, str]],
+    session: str | None,
+) -> bool:
+    """Whether the Postgres memory authority holds a live row of a belief-source failure,
+    as `_retry_belief_sources` names them, that `loom.memory` does not show: a commit its
+    delivery has not published yet (publishing off, a parked lane, an outage). A failed
+    read raises, and the failure stays."""
+    from server.memory.store import pg_memory
+
+    uid = str(failure.payload.get("user_id") or "-")
+    named = ids or {mid for _, mid in adopted}
+    if named:
+        heads = await pg_memory.heads_holding_ids_in(
+            [(failure.org, failure.namespace, mid) for mid in sorted(named)]
+        )
+        for head in heads:
+            if head.get("tombstoned_at") is not None or head.get("agent") != failure.agent:
+                continue
+            key, mid = str(head.get("memory_key")), str(head.get("memory_id"))
+            if (mid in ids and key in failure.memory_keys) or (
+                (key, mid) in adopted and head.get("user_id") == uid
+            ):
+                return True
+    if ids or session is None or not failure.memory_keys:
+        return False  # rows stored apart are named by id alone
+    own = [
+        (failure.org, failure.namespace, failure.agent, uid, session, key)
+        for key in failure.memory_keys
+    ]
+    return bool(await pg_memory.live_ids_by_keys(own))
 
 
 # A capture's rows under its user: those of its session, and the rows it adopted by id. With
@@ -1637,8 +1678,7 @@ async def _live_refs(failure: ProjectionFailureRow, *, ch: Any) -> list[tuple[in
     """The line ranges a link failure names for its request's turns (`evidence_refs`),
     less those of a turn whose evidence row is gone or tombstoned in its latest version;
     none, with no read, for a failure that names none. The turns are read by their ids:
-    the failure of a retried chunk write is recorded under a source name with no run, which
-    no evidence row stores."""
+    the failure of a retried chunk write names run `-`, not its capture's run."""
     named = failure.payload.get("evidence_refs")
     refs = [
         (int(r[0]), int(r[1]), str(r[2]))

@@ -174,6 +174,8 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
+    "server/memory/app/projection_failures.py": "a live head keeps a belief-source "
+    "failure open for a later repair pass; sends nothing",
     "server/memory/app/records.py": "the heads `memory.record.query` serves (sends "
     "nothing); a record rewrite's Postgres step only leaves records out of its ClickHouse "
     "insert, whose rows were read from ClickHouse, and commits the head it rewrites first",

@@ -28178,24 +28178,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       session, and links neither when that session does not read (`unread_session`). It
       links each row to every turn of the capture, as it does the rows the capture
       wrote. A `memory_belief_sources` or `memory_belief_sources_apart` failure none of
-      whose rows is live N gives up as `no_live_rows` once it is older than
-      `OWED_GRACE_S` (600 s), by its row's creation time or its job's: its writer
-      deleted them, and a deleted row needs no link. Younger, it stays active, since
-      under the Postgres memory authority `loom.memory` holds a committed row only once
-      its delivery published it. N-1 fails its retry of such a failure on every pass and
-      leaves it active. A failure N-1 recorded names no adopted row: N links what it
-      names, the rows of its keys, and the rows its capture adopted stay without that
-      link, as they do on N-1. One that names no key either, from a capture that only
-      adopted, N gives up as `no_rows_named` before any read, since no pass can tell
-      which rows its capture adopted; N-1 fails its retry on every pass and leaves it
-      active. N-1 reads no `adopted`: it replays N's failure by its keys alone, so an
-      adopted row stays without that link when an N-1 replica resolves the failure, and
-      an N failure from a capture that only adopted fails N-1's retry and stays active
-      until an N replica links it. No pass removes a link an earlier repair wrote. A
-      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N
-      gave up abandoned, and needs no step.
-      `tests/unit/test_belief_source_adopted_retry.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      whose rows `loom.memory` holds live N gives up as `no_live_rows` once it is older
+      than `OWED_GRACE_S` (600 s), by its row's creation time or its job's, and under
+      the Postgres memory authority only when that authority holds none of them live
+      either: none of them is live, and a row that is not live needs no link. Younger,
+      or while the authority holds one live or cannot be read, it stays active, since
+      under that authority `loom.memory` holds a committed row only once its delivery
+      published it. N-1 fails its retry of such a failure on every pass and leaves it
+      active. A failure N-1 recorded names no adopted row: N links what it names, the
+      rows of its keys, and the rows its capture adopted stay without that link, as they
+      do on N-1. One that names no key either, from a capture that only adopted, N gives
+      up as `no_rows_named` before any read, since no pass can tell which rows its
+      capture adopted; N-1 fails its retry on every pass and leaves it active. N-1 reads
+      no `adopted`: it replays N's failure by its keys alone, so an adopted row stays
+      without that link when an N-1 replica resolves the failure, and an N failure from
+      a capture that only adopted fails N-1's retry and stays active until an N replica
+      links it. No pass removes a link an earlier repair wrote. A rollback restores
+      N-1's replay, which ignores `adopted` and leaves a failure N gave up abandoned,
+      and needs no step. `tests/unit/test_belief_source_adopted_retry.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
