@@ -355,7 +355,8 @@ the kind, with no step. A namespace erasure whose only residue is the earlier ve
 versioned document bucket keeps of its erased originals reads as its whole reason, a
 sentence that says so ([the receipt](../memory/retention-and-erasure.md#the-receipt)). A
 stored reason in none of these forms reads as
-`the saga failed; the error is in the server log`.
+`the saga failed; the error is in the server log`. An `erasure.abandoned` row whose saga
+recorded no reason holds an empty `last_error`, which reads as empty.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
