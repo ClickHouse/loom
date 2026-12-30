@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
@@ -65,6 +66,30 @@ async def test_an_admin_sets_a_proven_rung_and_the_answer_shows_it(connected: Ca
     (data_set,) = out.contract.data_sets
     assert data_set.mode.admin_choice is not None and data_set.mode.admin_choice.name == "index"
     assert data_set.mode.computed.name == "index"
+
+
+async def test_a_contract_change_narrowed_to_an_audience_answers_the_contract_a_reader_is_shown(
+    connected: CardWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A contract change answers the contract as a list and an inspect show it to the
+    caller: the admin's view to a namespace admin, and on a request narrowed to an
+    audience the view a reader who is no admin is shown."""
+    views: list[tuple[bool, Any]] = []
+    real = contract_view.view
+
+    def recorded(*args: Any, admin: bool, **kw: Any) -> Any:
+        view = real(*args, admin=admin, **kw)
+        views.append((admin, view))
+        return view
+
+    monkeypatch.setattr(catalog_admin.contract_view, "view", recorded)
+    source = connected.sources["team-chat"]
+    out = await catalog_admin.update_card(source, update(modes=INDEX))
+    assert [admin for admin, _ in views] == [True] and out.contract is views[0][1]
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=source.org, audience=audience)):
+        out = await catalog_admin.update_card(source, update(modes=INDEX))
+    assert [admin for admin, _ in views] == [True, False] and out.contract is views[1][1]
 
 
 # Fails when a rung the source has not proven is written, or its refusal names no way on.

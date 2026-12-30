@@ -794,6 +794,24 @@ async def test_a_head_moved_under_the_lease_refuses_a_confirm_and_moves_a_withdr
     assert out.sha256_before == OTHER and op.world.records[-1].sha256_before == OTHER
 
 
+async def test_a_change_to_the_version_alone_under_the_lease_stops_a_review(op: _Op) -> None:
+    version = 2**60 + 1
+    op.world.heads[MID] = _decision(version=version)
+    op.under_lease = [_decision(version=version + 1)]
+    with pytest.raises(PreconditionFailedError) as e:
+        await _review(BEN, if_version=str(version))
+    assert e.value.to_detail()["current_sha256"] == SHA
+    assert not op.world.records and not op.writes and not op.under_lease
+
+
+@pytest.mark.parametrize("version", [False, 1.5, "", "2.3", "-1", 2**64])
+def test_the_review_version_is_an_exact_unsigned_integer(version: Any) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        DecisionReviewInput(
+            org="o", namespace="ns", memory_id=MID, action="correct", if_version=version
+        )
+
+
 async def test_a_projection_behind_is_said_and_the_repeat_writes_it(op: _Op) -> None:
     await _review(BEN)
     op.fail_writes = [RuntimeError("store down")]
@@ -804,6 +822,13 @@ async def test_a_projection_behind_is_said_and_the_repeat_writes_it(op: _Op) -> 
     assert any("followup_behind" in n for n in notes)
     again = await _review(BEN, "withdraw")
     assert not again.changed and op.head.verified_by == ""
+
+
+async def test_a_review_cannot_follow_a_restored_copy_under_the_lease(op: _Op) -> None:
+    op.under_lease = [_decision(version=101, agent="another")]
+    with pytest.raises(NotFoundError):
+        await _review(BEN)
+    assert op.world.records == [] and op.writes == []
 
 
 async def test_a_busy_lease_answers_overloaded(op: _Op) -> None:

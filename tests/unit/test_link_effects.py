@@ -1330,8 +1330,7 @@ async def test_a_bulk_of_150_closes_the_marks_of_a_document_its_second_wave_repl
 
 
 HIDDEN = (naming.shadow_of(NS), "kb/hidden.md")  # another label's document's address
-# A scope that reads the target and no set of its shadow, whose sets (the hidden
-# document's, 7) its loader read.
+# The request reads the target and no label set of its shadow, whose sets its loader read.
 _UNSERVED = label_scope.LabelScope(targets=(NS,), shadows={}, loaded={HIDDEN[0]: frozenset({7})})
 
 
@@ -1429,7 +1428,7 @@ async def test_a_write_over_a_document_its_writer_is_not_served_inherits_none_of
         _publication_pending(monkeypatch)
     else:
 
-        async def deferred(org: str, doc: DocumentRow) -> None:
+        async def deferred(org: str, doc: DocumentRow, **_: Any) -> None:
             gone = {"version": doc.version + 1, "superseded_at": AT}
             docs.documents[doc.source_uri] = doc.model_copy(update=gone)
 
@@ -1629,7 +1628,7 @@ async def test_a_write_refused_after_it_removes_a_hidden_document_ends_none_of_i
     docs.documents[HIDDEN[1]] = _doc(HIDDEN[1], namespace=HIDDEN[0], label_set_id=7)
     store.edges = [_edge("h1", A, HIDDEN)]
 
-    async def deferred(org: str, doc: DocumentRow) -> None:
+    async def deferred(org: str, doc: DocumentRow, **_: Any) -> None:
         gone = {"version": doc.version + 1, "superseded_at": AT}
         docs.documents[doc.source_uri] = doc.model_copy(update=gone)
 
@@ -1761,7 +1760,7 @@ async def test_a_same_text_write_over_a_hidden_document_parses_its_own_record(
     docs.documents[HIDDEN[1]] = hidden
     assert parses[HIDDEN[1]]["agent"] == "hid-agent"
 
-    async def deferred(org: str, doc: DocumentRow) -> None:
+    async def deferred(org: str, doc: DocumentRow, **_: Any) -> None:
         gone = {"version": doc.version + 1, "superseded_at": AT}
         docs.documents[doc.source_uri] = doc.model_copy(update=gone)
 

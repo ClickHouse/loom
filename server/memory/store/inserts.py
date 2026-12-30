@@ -3,7 +3,7 @@ and the full-row check the loom.memory one applies."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from server.core import request_work
@@ -49,6 +49,7 @@ async def insert_memory_versions(
     on_send: Callable[[], None] | None = None,
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
+    before_write: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
     """The one loom.memory write: every row is checked against
     MEMORY_PERSISTED_COLS before the insert (see `check_memory_rows`), and
@@ -66,12 +67,16 @@ async def insert_memory_versions(
     (`write_fence.checked_write`).
     `on_send` marks a direct ClickHouse insert that passed admission and may land.
     `on_inserted` marks its successful answer before holder cleanup can be cancelled.
+    `before_write`, on ClickHouse alone: awaited inside the fences once their checks
+    passed, before anything is sent (`write_fence.checked_write`).
     Returns the row count; an empty batch writes nothing."""
     if not rows:
         return 0
     check_memory_rows(rows)
     from server.core import pg
 
+    if before_write is not None and pg.enabled():
+        raise ValueError("only a ClickHouse write runs a step inside its fences")
     if pg.enabled() and not published:
         from server.memory.store import pg_memory, pg_publish
 
@@ -108,6 +113,7 @@ async def insert_memory_versions(
             copies=copies,
             ch=ch,
             refuse_values=refuse_values,
+            before_write=before_write,
         )
     )
     async with guard:

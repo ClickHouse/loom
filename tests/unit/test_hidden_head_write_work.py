@@ -1,14 +1,13 @@
 """A labelled document write over a head its writer is not served sends, outside private
 work, the statements a write at the same address holding nothing sends, and answers and
-stores the same: what depends on the hidden document (its removal, under the write's name
-or the other one, the whole-row read of a head that names a person, its open drafts, the
-retirement of its held rows, the reads its parse record would add to the write's
-anchoring, the read of its label set by id, the read of the address under the other name
-that a kept version would call for under the claim) runs as private work or not at all,
-and none of its held values is placed again in the new document. The exception is a live
-head a hold keeps, which no case here writes over: its anchors and marks stay at the
-address, and the write answers its open marks. The `Server-Timing` of `knowledge.upsert`
-and `knowledge.bulk_add` carries no store part, whatever the address holds.
+stores the same: what depends on the hidden document (its removal, under the write's
+name or the other one, the whole-row read of a head that names a person, its open
+drafts, the retirement of its held rows, the reads its parse record would add to the
+write's anchoring, the read of its label set by id, the read of the address under the
+other name that a kept version would call for under the claim) runs as private work or
+not at all, and none of its held values is placed again in the new document. The
+`Server-Timing` of `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
+whatever the address holds.
 
 Statements are counted at the client seam (`_Seam`): each statement a store sends to the
 ClickHouse client, and each one a pooled Postgres connection reports
