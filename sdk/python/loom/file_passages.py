@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from loom.file_selection import (
     _EXCLUSION,
+    _ONE_LOCATION,
     _OTHER_INTENT,
     _OTHER_OWNER,
     _context_only,
@@ -234,6 +235,77 @@ _LIMITED_REPORT = re.compile(
     r"skipping|ignoring|avoiding|omitting|excluding)\b",
     re.I,
 )
+
+
+_OUTPUT_SCOPE = re.compile(
+    r"\b(?:please|kindly|hide|suppress|redact|conceal|withhold|exclude|omit|"
+    r"output|display|reveal|print|line numbers?|snippets?|symbols?|"
+    r"(?:function|method) names?|(?:just|only) (?:the )?(?:lines?|names?|locations?)|"
+    r"(?:lines?|names?|locations?) only)\b",
+    re.I,
+)
+
+
+def _scope_words(part: str) -> str:
+    """Keep an omission made by the subject distinct from a request to omit code."""
+    if not re.search(r"\byou\b", part, re.I) and (verb := _SKIP_ACTION.match(part + " ")):
+        if not re.search(r"\bskip [a-z]+ing\b", part, re.I):
+            part = part[: verb.start("action")] + part[verb.end("action") :]
+    # A modifier on a noun describes the input. Leave directives such
+    # as "without reading ..." and named paths for the scope checks.
+    return re.sub(r"\b((?:in|on|for) an? [a-z]+) without ([a-z]+s)$", r"\1 \2", part, flags=re.I)
+
+
+def _ask(part: str) -> bool:
+    if _ASK.match(part):
+        return True
+    condition, comma, ask = part.partition(",")
+    return bool(
+        comma
+        and condition.lower().startswith("if ")
+        and len(condition.split()) >= 3
+        and _ASK.match(ask.strip())
+        and len(ask.split()) >= 3
+    )
+
+
+def questions(query: str) -> tuple[str, str, str] | None:
+    """Split a report and two questions while preserving the subject of each action."""
+    if (
+        query.count("?") != 2
+        or not query.endswith("?")
+        or not 1 <= len(query) <= 256
+        or not query.isprintable()
+        or any(c in query for c in ("/", "\\", "=", "\x60"))
+        or _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _ONE_LOCATION.search(query)
+        or _requested_count(query)
+        or _SEARCH_SCOPE.search(query)
+        or _limited(query)
+        or _context_only(query)
+    ):
+        return None
+    before, after = query[:-1].split("?")
+    context, _, first = before.rpartition(". ")
+    first, second = first.strip(), after.strip()
+    report = re.sub(r"\b(does|did)n['’]t\b", r"\1", context, flags=re.I)
+    if (
+        not context
+        or re.search(r"[.;!](?=\s|$)", context)
+        or not _observed(report)
+        or _OUTPUT_SCOPE.search(query)
+        or any(
+            not _ask(part)
+            or len(part.split()) < 3
+            or _DIRECTIVE.search(part)
+            or _SCOPE.search(_scope_words(part))
+            or _DIFFERENT_REQUEST.search(part)
+            for part in (first, second)
+        )
+    ):
+        return None
+    return context, first, second
 
 
 def aligned_report(query: str, question: str) -> bool:

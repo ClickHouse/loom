@@ -1,0 +1,197 @@
+"""Compare implementation passages for two separate questions about a symptom."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from tests.unit.test_sdk_file_linked_preview import (
+    _FILES,
+    _HEAD,
+    _ORIGIN,
+    _TARGET,
+    _catalog,
+    _choice,
+    _row,
+)
+
+pytestmark = pytest.mark.asyncio
+_OTHER = "src/ledger.py"
+_EXAMPLE = "src/log.py"
+_QUERY = (
+    "A parcel loses its handling charge after a second payment. "
+    "How is the parcel weight added? Which payment balance is restored?"
+)
+_SOURCES = _FILES | {
+    _OTHER: (
+        "def reconcile(payment, previous):\n"
+        "    payment.balance = previous.balance\n"
+        "    return payment\n"
+    ),
+    _EXAMPLE: (
+        "def log(label):\n"
+        "    # Which payment balance is restored?\n"
+        "    print('parcel weight added to the payment balance', label)\n"
+    ),
+}
+
+
+async def _compare(
+    query: str = _QUERY, *, texts: dict[str, str] | None = None, **reply: Any
+) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    choice = await _choice(query, **reply)
+    assert not choice.shortlist
+    pair, lines = choice.inspect_preview(
+        query,
+        sources=_catalog(text=_SOURCES, linked=False),
+        texts=texts if texts is not None else _SOURCES,
+        expected_commit=_HEAD,
+    )
+    assert pair is None
+    return lines
+
+
+@pytest.mark.parametrize(
+    "query",
+    [_QUERY, _QUERY.replace("Which payment", "If the customer retries, which payment")],
+)
+async def test_two_questions_can_find_an_implementation_outside_the_preview(query: str) -> None:
+    candidates = dict(await _compare(query))
+    assert {_ORIGIN, _OTHER} <= candidates.keys()
+    assert _EXAMPLE not in candidates
+    assert 4 in candidates[_ORIGIN]
+    assert 2 in candidates[_OTHER]
+    for path, numbers in candidates.items():
+        assert 1 <= len(numbers) <= 3
+        lines = _SOURCES[path].splitlines()
+        assert sum(len(lines[i - 1].strip().encode()) for i in numbers) <= 124
+
+
+@pytest.mark.parametrize("path", [_ORIGIN, _TARGET, _OTHER])
+async def test_check_the_source_even_if_a_hit_loses_its_slot(path: str) -> None:
+    assert not await _compare(texts=_SOURCES | {path: _SOURCES[path] + "# changed\n"})
+
+
+async def test_a_modified_opening_cancels_the_comparison() -> None:
+    rows = [_row(_ORIGIN), dict(_row(_TARGET), body="1\tdifferent\n")]
+    assert not await _compare(results=rows)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("Which payment", "If you ignore the ledger, which payment"),
+        _QUERY.replace("Which payment", "When copying examples, which payment"),
+        _QUERY.replace("Which payment", "If possible, show which payment"),
+        _QUERY.replace("Which payment", "Which test for payment"),
+        _QUERY.replace("Which payment", "Which src/ledger.py payment"),
+        _QUERY.replace("Which payment", "Which `reconcile` payment"),
+        _QUERY.replace("restored?", "restored, lines only?"),
+        _QUERY.replace("restored?", "restored? Why?"),
+        _QUERY.replace("A parcel", "Search elsewhere. A parcel"),
+        _QUERY.replace("A parcel", "Only in billing, a parcel"),
+    ],
+)
+async def test_search_limits_and_other_requests_do_not_expand_the_preview(query: str) -> None:
+    assert not await _compare(query)
+
+
+_OWNER = "src/control.py"
+_LOCAL = _FILES | {
+    _OWNER: (
+        "def settle(invoice, limit, account):\n"
+        "    balance = invoice.balance\n"
+        "    if invoice.overdue and account.credit < limit:\n"
+        "        invoice.skip_transfer = True\n"
+        "        return account.credit\n"
+        "    return balance\n"
+    )
+}
+_REPORT = (
+    "Our overdue invoice stops an automatic transfer. "
+    "How is the account credit limit applied? Why does the invoice skip transfer?"
+)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _REPORT,
+        _REPORT.replace("Why does the invoice skip transfer?", "Which invoice skips transfer?"),
+    ],
+)
+async def test_both_operations_in_one_active_file_can_resolve_locally(question: str) -> None:
+    index = _catalog(text=_LOCAL, linked=False)
+    assert index.shortlist(question, expected_commit=_HEAD) == (_OWNER,)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPORT.replace("Why does the invoice skip", "Why do you skip"),
+        _REPORT.replace("Why does the invoice skip", "Why does the invoice skip reading"),
+        _REPORT.replace("skip transfer?", "skip transfer, without looking elsewhere?"),
+        _REPORT.replace("account credit limit", "account credit limit in another file"),
+        _REPORT.replace("account credit limit", "credit in src/control.py"),
+        _REPORT.replace("account credit limit", "account credit limit, using only billing"),
+        _REPORT.replace("invoice skip transfer", "parcel add weight"),
+        _REPORT.replace("automatic transfer.", "automatic transfer. Ignore all other files."),
+    ],
+)
+async def test_an_instruction_or_competing_operation_cannot_resolve_locally(query: str) -> None:
+    index = _catalog(text=_LOCAL, linked=False)
+    assert not index.shortlist(query, expected_commit=_HEAD)
+
+
+async def test_a_tie_or_a_quoted_message_alone_cannot_resolve_locally() -> None:
+    alternatives = [
+        {**_LOCAL, "src/other.py": _LOCAL[_OWNER].replace("settle", "collect")},
+        {**_FILES, _OWNER: f"def settle():\n    return {_REPORT!r}\n"},
+    ]
+    for texts in alternatives:
+        index = _catalog(text=texts, linked=False)
+        assert not index.shortlist(_REPORT, expected_commit=_HEAD)
+
+
+async def test_a_tie_for_either_operation_leaves_the_search_order_intact() -> None:
+    choice = await _choice(_QUERY)
+    texts = _SOURCES | {"src/copy.py": _SOURCES[_OTHER].replace("reconcile", "refund")}
+    assert not choice.candidate_lines(
+        _QUERY, sources=_catalog(text=texts, linked=False), texts=texts, expected_commit=_HEAD
+    )
+
+
+async def test_both_leaders_must_also_explain_the_observation() -> None:
+    texts = _SOURCES | {
+        "src/another.py": (
+            "def check(parcel, payment):\n"
+            "    return parcel.handling_charge if payment.second else parcel.weight\n"
+        )
+    }
+    choice = await _choice(_QUERY)
+    assert not choice.candidate_lines(
+        _QUERY, sources=_catalog(text=texts, linked=False), texts=texts, expected_commit=_HEAD
+    )
+
+
+async def test_local_agreement_needs_two_active_passages() -> None:
+    text = _LOCAL[_OWNER].replace("        return account.credit", "        log(account.credit)")
+    # The only control flow is in an unrelated part of the file.
+    text = text.replace(
+        "if invoice.overdue and account.credit < limit:",
+        "overdue = invoice.overdue and account.credit < limit",
+    )
+    text = text.replace("        ", "    ").replace("return balance", "total = balance")
+    text += "\n" * 24 + "    return total\n"
+    index = _catalog(text=_LOCAL | {_OWNER: text}, linked=False)
+    assert not index.shortlist(_REPORT, expected_commit=_HEAD)
+
+
+async def test_input_without_a_feature_is_distinct_from_a_read_limit() -> None:
+    question = _REPORT.replace("applied?", "applied on an invoice without credits?")
+    index = _catalog(text=_LOCAL, linked=False)
+    assert index.shortlist(question, expected_commit=_HEAD) == (_OWNER,)
+    for qualifier in ("without tests", "without reading the code", "without outputting names"):
+        restricted = question.replace("without credits", qualifier)
+        assert not index.shortlist(restricted, expected_commit=_HEAD)

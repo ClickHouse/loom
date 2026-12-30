@@ -438,6 +438,47 @@ def ranked(
     return passages.rank(docs, weights, code_only=code_only)
 
 
+def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest: _Digest) -> str:
+    """A single answer needs independent code evidence for both operations."""
+    context, left, right = parts
+    observed = terms(context, digest)
+    whole = ranked(docs, parts, digest)
+    if len(whole) < 2 or whole[0].score <= whole[1].score or whole[0].local < 2:
+        return ""
+    code = ranked(docs, parts, digest, code_only=True)
+    if (
+        len(code) < 2
+        or code[0].path != whole[0].path
+        or code[0].local < 3
+        or code[0].score <= 1.2 * code[1].score
+    ):
+        return ""
+    owner = code[0].path
+    doc = next(d for d in docs if d.path == owner)
+    if doc.type_only:
+        return ""
+    # Common words can make a large utility file lead both questions.
+    # Each action must contribute its own code term to a winning window.
+    support = whole[0].code_terms | code[0].code_terms
+    decisive = False
+    for part, other in ((left, right), (right, left)):
+        candidates = ranked(docs, (part,), digest, code_only=True)
+        if not candidates:
+            return ""
+        first, second = candidates[:2]
+        distinct = terms(part, digest) - terms(other, digest) - observed
+        if (
+            first.path != owner
+            or first.score <= second.score
+            or not distinct & first.code_terms & support
+            or not any(any(doc.active[i : i + 2]) for i in first.supported)
+        ):
+            return ""
+        if first.score > 1.5 * second.score:
+            decisive = True
+    return owner if decisive else ""
+
+
 def _nearby(
     full: passages.Match,
     action: passages.Match,
