@@ -635,7 +635,7 @@ async def test_a_card_update_narrowed_to_an_audience_answers_the_card_a_reader_i
 
     monkeypatch.setattr(authz, "row_reach", unverified)
     unknown = (await catalog_admin.update_card(source, update(tags=["team:c"]))).card
-    assert world.written()[-1]["tags"] == ["team:c"]
+    assert [row["tags"] for row in world.written()][2:] == [["team:u"], ["team:c"]]
     assert unknown is not None and unknown.tags == ["team:c"]
     assert shown(unknown) == dict.fromkeys(admins_alone)
 

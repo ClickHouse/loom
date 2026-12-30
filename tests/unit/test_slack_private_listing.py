@@ -470,12 +470,45 @@ def test_an_update_narrowed_to_an_audience_names_and_counts_the_channels_its_vie
     added = _update(add_items=[{"type": "channel", "id": OTHER_SECRET}], members_notified=True)
     out = asyncio.run(narrowed(added))
     assert [i["id"] for i in _stored(world).items] == [SECRET, OTHER_SECRET]
-    assert (out.added, out.probe.channels) == ([], [])
+    assert (out.added, out.probe.channels, out.probe.checked) == ([], [], 0)
 
     out = asyncio.run(narrowed(_update(mine_decisions=True)))
     entries = json.loads(world.store.states[_stored(world).source_id]["detail"])["slack_channels"]
     assert {entries[cid]["mining_notice"] for cid in (SECRET, OTHER_SECRET)} == {"pending"}
     assert (out.channels, out.hint) == ([], "")
+
+
+def test_an_update_narrowed_to_an_audience_keeps_the_channels_its_view_shows_in_full(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update narrowed to an audience, of a source whose copies every
+    reader of the namespace reads, leaves out of `added` or of its probe the channel it
+    adds, which its view shows in full, does not count it, or answers no mining hint
+    while the channels that view shows wait for their notice."""
+
+    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    # The gate asks whether the audience reads the namespace.
+    monkeypatch.setattr(reach, "_namespaces", read_by)
+    _added(world, NAMESPACE, mine_decisions=False)
+    world.slack.channel(OTHER_SECRET, "secret-two", private=True)
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+    async def narrowed(body: Any) -> Any:
+        with reach.bound(audience):
+            return await app.handle_knowledge_source_update(body)
+
+    added = _update(add_items=[{"type": "channel", "id": OTHER_SECRET}], members_notified=True)
+    out = asyncio.run(narrowed(added))
+    assert [item["id"] for item in out.added] == [OTHER_SECRET]
+    assert [(c.id, c.name) for c in out.probe.channels] == [(OTHER_SECRET, "secret-two")]
+    assert out.probe.checked == 1
+
+    out = asyncio.run(narrowed(_update(mine_decisions=True)))
+    waiting = dict.fromkeys((SECRET, OTHER_SECRET), "mining_pending_notice")
+    assert {c.id: c.status for c in out.channels} == waiting
+    assert out.hint == slack_sources.MINING_NOTICE_HINT
 
 
 def test_a_mirror_state_that_cannot_be_read_fails_no_answer_and_is_named(

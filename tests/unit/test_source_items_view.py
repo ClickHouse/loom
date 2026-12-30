@@ -315,9 +315,9 @@ async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_
     """An update shows the admin who sent it a channel waiting for its notice by name,
     the follow item and the offers of a propose item. On a request narrowed to an
     audience its view is the one a list answers a reader who is no admin: the waiting
-    channel, the follow item and each offer are left out, and its probe and mining hint
-    speak of the channels that view shows. An audience that names the person read as
-    narrows nothing: the admin's view, and every channel."""
+    channel, the follow item and each offer are left out, and `audience_channels` keeps
+    the channels that view shows. An audience that names the person read as narrows
+    nothing: the admin's view, and every channel."""
     items = [
         {"type": "channel", "id": SECRET, "read_from": CONFIRMED_AT},
         {"type": "follow", "include": ["seeded-*"]},

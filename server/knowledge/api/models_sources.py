@@ -1510,7 +1510,7 @@ class KnowledgeSourceProbe(BaseModel):
     # True when the probed items were more than the 20 checked.
     sampled: bool = False
     # Slack only: every channel probed, with the name and status Slack answered;
-    # `read_from` ''.
+    # `read_from` ''. An update narrowed to an audience names those its view shows.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack: `available` when the token holds users:read and users:read.email (members'
     # names and emails); recording: `available` when it reads past meetings'
