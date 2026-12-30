@@ -202,9 +202,9 @@ export function DrawButton({ shut, onDraw }: { shut: string | null; onDraw: () =
   );
 }
 
-/** How many decision reviews a `get` answer's progress could not read because an access
- *  check could not be made now (`caller_unchecked`); nothing for none. The decisions still
- *  count as drawn. */
+/** How many decision reviews the progress could not read because an access check could
+ *  not be made now (`precision_unread`); nothing for none. The decisions still count as
+ *  drawn. */
 function UnreadReviews({ count }: { count: number }) {
   if (!(count > 0)) return null;
   return (
@@ -215,10 +215,9 @@ function UnreadReviews({ count }: { count: number }) {
 }
 
 /** Each drawn origin's progress, in the order the origins are listed, and how many
- *  decision reviews a `get` answer's progress could not read (`UnreadReviews`).
- *  `reported`: `sample` is a report's answer, whose report section says what it left out
- *  instead. */
-export function SampleProgress({ sample, reported = false }: { sample: DecisionSample; reported?: boolean }) {
+ *  decision reviews it could not read (`UnreadReviews`). */
+export function SampleProgress({ sample }: { sample: DecisionSample }) {
+  const unread = Object.values(sample.origins).reduce((n, p) => n + p.precision_unread, 0);
   return (
     <>
       <Table
@@ -248,7 +247,7 @@ export function SampleProgress({ sample, reported = false }: { sample: DecisionS
           };
         })}
       />
-      {!reported && <UnreadReviews count={sample.caller_unchecked} />}
+      <UnreadReviews count={unread} />
     </>
   );
 }

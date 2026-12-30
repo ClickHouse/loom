@@ -984,16 +984,28 @@ def test_an_answer_that_left_out_items_it_could_not_check_says_so() -> None:
         "1 item is left out because an access check could not be made now; run the report "
         "again after the source syncs"
     )
-    task = cli_suites_decisions.render_task("team", _sample(caller_unchecked=1))
+
+    def unread(meeting: int, chat: int) -> dict[str, Any]:
+        origins = {o: {**held, "precision_unread": n} for (o, held), n in zip(
+            PROGRESS.items(), (meeting, chat), strict=True
+        )}  # fmt: skip
+        return _sample(origins=origins)
+
+    task = cli_suites_decisions.render_task("team", unread(1, 0))
     assert task[-2] == (
         "  1 decision review could not be read because an access check could not be made "
         "now; read the task again after the source syncs"
     )
-    two = cli_suites_decisions.render_task("team", _sample(caller_unchecked=2))
+    two = cli_suites_decisions.render_task("team", unread(1, 1))
     assert two[-2].startswith("  2 decision reviews could not be read because")
+    # A report's `caller_unchecked` is not its progress: the task prints none for it.
     for render in (cli_suites_decisions.render_report, cli_suites_decisions.render_task):
         none = render("team", {**_report(), "caller_unchecked": 0})
         assert not any("access check" in line for line in none)
+    assert not any(
+        "decision review" in line
+        for line in cli_suites_decisions.render_task("team", _sample(caller_unchecked=2))
+    )
 
 
 # --- every action -------------------------------------------------------------------------

@@ -36,7 +36,7 @@ reads the mirror only to admit its rows reads nothing for a request no per-item 
 can be served to (`serves_items`), and its check raises the same way (`admit`'s
 `listing`). A check that counts admits no copy past its source's recheck age that gets no
 live answer, and says so rather than read it as refused: the report's checks name it
-unchecked, and a listing's count of a leg that holds one names no number (`read_leg`).
+unconfirmed, and a listing's count of a leg that holds one names no number (`read_leg`).
 
 A per-item decision is served with the words of its governing item alone, the one document
 its check admitted: its outcome quote and check flags only when the quote was read said
@@ -500,21 +500,21 @@ async def counting_plan(org: str, collection: str) -> ReadPlan | None:
 @dataclass(frozen=True)
 class CountedCopies:
     """What `counted_copies` found of the copies it was asked: those the caller's access
-    list admits now, and those it left out unchecked (`_unconfirmed`), each a (mirror,
+    list admits now, and those it left out unconfirmed (`_unconfirmed`), each a (mirror,
     stored address) pair."""
 
     admitted: frozenset[tuple[str, str]] = frozenset()
-    unchecked: frozenset[tuple[str, str]] = frozenset()
+    unconfirmed: frozenset[tuple[str, str]] = frozenset()
 
 
 @dataclass(frozen=True)
 class CountedRecords:
     """What `counted_records` found of the keys it was asked: the active records of the
     decisions the caller is admitted to, and the keys of those it left out because their
-    governing item's copy went unchecked (`_unconfirmed`)."""
+    governing item's copy went unconfirmed (`_unconfirmed`)."""
 
     admitted: list[DecisionRecord] = field(default_factory=list)
-    unchecked: frozenset[str] = frozenset()
+    unconfirmed: frozenset[str] = frozenset()
 
 
 async def counted_copies(
@@ -524,7 +524,7 @@ async def counted_copies(
     reads through their own lists, those the caller's access list admits now under `plan`
     (`counting_plan`), from metadata alone: the check marks nothing, notes no item as
     served, and its reads are private work. A copy past its source's recheck age that no
-    live recheck answered for is admitted nowhere and named `unchecked` (`_unconfirmed`), so
+    live recheck answered for is admitted nowhere and named `unconfirmed` (`_unconfirmed`), so
     its caller can say it left it out. None, with no read, under no plan. Raises
     BackendUnavailableError when a read of the check failed, so no caller reads a count it
     never took as a refusal."""
@@ -547,9 +547,9 @@ async def counted_records(
     admitted to under `plan` (`counting_plan`), checked as `counted_copies` checks a copy:
     the records are read once, in one statement as private work, so a caller that reads
     what they state reads nothing more of the mirror, and the check serves and marks
-    nothing. A decision whose governing item's copy went unchecked is named `unchecked`.
-    None, with no read, under no plan. Raises BackendUnavailableError when a read of the
-    check failed."""
+    nothing. A decision whose governing item's copy went unconfirmed is named
+    `unconfirmed`. None, with no read, under no plan. Raises BackendUnavailableError when
+    a read of the check failed."""
     if plan is None:
         return CountedRecords()
     held = await _held(org, mirror, keys)
@@ -688,7 +688,7 @@ async def _read_past[R](
     with the keys of those the caller is admitted to, checked under `plan` (`_admitted`,
     with `counting`). The rows and their records are read as private work. A check that
     counts reads what it withholds into a tally of its own (`_unconfirmed`), and a copy
-    it withheld unchecked leaves the request's count unstated
+    it withheld leaves the request's count unstated
     (`per_item_scope.note_uncounted`): the decisions governed from it are neither admitted
     nor refused, so a count that left them out would read as exact."""
     with private_work():

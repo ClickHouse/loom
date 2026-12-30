@@ -37,6 +37,9 @@ export interface SampleRule {
 export interface OriginProgress {
   precision_drawn: number;
   precision_reviewed: number;
+  /** Decisions drawn whose review in the mirror could not be read because an access check
+   *  could not be made now, and on which no review read stands. */
+  precision_unread: number;
   documents_drawn: number;
   linked_drawn: number;
   claimed: number;
@@ -94,10 +97,7 @@ export interface DecisionSample {
    *  The stored report counts none, so `get` answers 0. */
   caller_counted: number;
   /** On a `report` answer, the items it left out because a copy's access could not be
-   *  checked now, that a figure might count: the item's own copy, or that of the item its
-   *  decision, or a per-item decision quoting it, governs from. On a `get` answer, the
-   *  precision items whose review in the mirror `precision_reviewed` left out for that
-   *  reason and on which no review it read stands. */
+   *  checked now, that a figure might count once it can. `get` answers 0. */
   caller_unchecked: number;
   /** The origins whose public stratum passed the gate, on every answer. */
   public_default_origins: string[];

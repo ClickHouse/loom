@@ -41,6 +41,7 @@ export const originFigures = (over: Partial<OriginFigures> = {}): OriginFigures 
 export const progress = (over: Partial<OriginProgress> = {}): OriginProgress => ({
   precision_drawn: 100,
   precision_reviewed: 12,
+  precision_unread: 0,
   documents_drawn: 30,
   linked_drawn: 7,
   claimed: 4,

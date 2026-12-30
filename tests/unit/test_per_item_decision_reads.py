@@ -357,7 +357,7 @@ async def test_a_count_of_admitted_decisions_marks_nothing_and_notes_no_item(
         copies = await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT])
         assert copies == decision_mirror.CountedCopies(frozenset({ITEM_AT}))
         held = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
-        assert ([r.memory_key for r in held.admitted], held.unchecked) == ([KEY], frozenset())
+        assert ([r.memory_key for r in held.admitted], held.unconfirmed) == ([KEY], frozenset())
         assert not request_work.mirror_marked()
         assert request_work.served_items() == []
     assert seen.reads == [("plan", True, True), ("records", True, False)]
@@ -442,7 +442,7 @@ def _recheck_plan(monkeypatch: pytest.MonkeyPatch, *, past_age: bool) -> Any:
 
 @pytest.mark.parametrize("check", ["copy check", "decision check"])
 @pytest.mark.parametrize("past_age", [True, False])
-async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_counted_unchecked(
+async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_named_unconfirmed(
     monkeypatch: pytest.MonkeyPatch, check: str, past_age: bool
 ) -> None:
     """Through the real `ReadPlan.confirm`. Fails when a report's check reads a copy the
@@ -450,7 +450,7 @@ async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_counted_unch
     source (withheld as `recheck_unavailable`), as admitted, or as one the list refuses with
     no word of it, or refuses the whole count; whether it is a per-item item's copy or the
     copy of the item a per-item decision governs from. Such a copy is left out and named
-    unchecked, so the report can say so in `caller_unchecked`. Within the age the same
+    unconfirmed, so the report can say so in `caller_unchecked`. Within the age the same
     copy counts."""
     plan = _recheck_plan(monkeypatch, past_age=past_age)
     per_item_scope.bind(DASHBOARD)
@@ -460,11 +460,13 @@ async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_counted_unch
     if check == "copy check":
         copies = await decision_mirror.counted_copies(plan, COLLECTION, [copy])
         held = {copy}
-        assert (copies.admitted, copies.unchecked) == ((set(), held) if past_age else (held, set()))
+        assert (copies.admitted, copies.unconfirmed) == (
+            (set(), held) if past_age else (held, set())
+        )
     else:
         records = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
         admitted = [r.memory_key for r in records.admitted]
-        assert (admitted, records.unchecked) == (([], {KEY}) if past_age else ([KEY], set()))
+        assert (admitted, records.unconfirmed) == (([], {KEY}) if past_age else ([KEY], set()))
 
 
 @pytest.mark.parametrize(("scope", "mode"), [(SDK_TRUE, "ask"), (DEFAULT, "count")])

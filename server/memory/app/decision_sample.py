@@ -96,13 +96,13 @@ class MinedOn:
 @dataclass(frozen=True, slots=True)
 class PerItemOn:
     """`per_item_on_items`' answer: the per-item decisions the caller is admitted to, and
-    those it left out because the copy of the item each governs from could not be checked
-    now (`decision_mirror.CountedRecords.unchecked`), with their quotes and memory ids but
-    no people fields, which are not read: whether the gold of an item one quotes is found
-    is not known."""
+    those it left out because the copy of the item each governs from could not be
+    confirmed now (`decision_mirror.CountedRecords.unconfirmed`), with their quotes and
+    memory ids but no people fields, which are not read: whether the gold of an item one
+    quotes is found is not known."""
 
     found: list[MinedOn] = field(default_factory=list)
-    unchecked: list[MinedOn] = field(default_factory=list)
+    unconfirmed: list[MinedOn] = field(default_factory=list)
 
 
 async def _active(org: str, refs: Iterable[_Ref]) -> dict[_Ref, records.DecisionRecord]:
@@ -221,7 +221,7 @@ async def per_item_on_items(
     marks nothing, so the request's statements and answer are the same whether refused
     per-item decisions quote `items` or not. A decision whose governing item's copy is
     past its source's recheck age with no live answer from the source is left out, not
-    refused, and answered in `PerItemOn.unchecked`. Raises BackendUnavailableError when
+    refused, and answered in `PerItemOn.unconfirmed`. Raises BackendUnavailableError when
     the check's read failed: a count under it was never taken."""
     if not mirror or not items or plan is None:
         return PerItemOn()
@@ -235,7 +235,7 @@ async def per_item_on_items(
     )
     ids = _newest_ids(edges)
     people = {(mirror, r.memory_key): _people_of(r) for r in counted.admitted}
-    unread = {(mirror, key): People() for key in counted.unchecked}
+    unread = {(mirror, key): People() for key in counted.unconfirmed}
     return PerItemOn(_mined_on(quotes, people, ids), _mined_on(quotes, unread, ids))
 
 

@@ -20,6 +20,7 @@ import {
   NO_SAMPLE_DRAWN,
   NO_TASK,
   originFigures,
+  progress,
   REPORTED,
   sample,
   figure,
@@ -1147,7 +1148,7 @@ describe("Decision labelling, admin", () => {
       ),
     ).toBeInTheDocument();
     // It left out items because a copy's access could not be checked now: the report says
-    // so, and the progress, which is the report's, does not say it again.
+    // so, and the progress, which read every review, says nothing.
     expect(
       screen.getByText(
         "2 items are left out because an access check could not be made now. Run the report again after the source syncs.",
@@ -1160,7 +1161,8 @@ describe("Decision labelling, admin", () => {
     ["with a stored report", REPORTED],
     ["before the first report", sample()],
   ])("a get whose progress left reviews unread says so beside the progress, %s", async (_, read) => {
-    vi.mocked(decisionSample).mockResolvedValue({ ...read, caller_unchecked: 1 });
+    const origins = { ...read.origins, meeting: progress({ precision_unread: 1 }) };
+    vi.mocked(decisionSample).mockResolvedValue({ ...read, origins });
     vi.mocked(decisionLabel).mockResolvedValue(labels([]));
     page();
     await screen.findByRole("table", { name: "Progress by origin" });

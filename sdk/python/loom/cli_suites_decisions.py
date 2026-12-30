@@ -384,7 +384,7 @@ def _report_line(answer: Mapping[str, Any]) -> str:
 def render_task(namespace: str, answer: Mapping[str, Any]) -> list[str]:
     """A task: its id, state and draw time, its rule as the server states it, each
     origin's progress, how many decision reviews it could not read because an access
-    check could not be made now, and its latest report."""
+    check could not be made now (`precision_unread`), and its latest report."""
     if answer.get("state") == "none":
         return [_none(namespace)]
     drawn = cli_output.utc_minute(answer.get("drawn_at"))
@@ -402,7 +402,7 @@ def render_task(namespace: str, answer: Mapping[str, Any]) -> list[str]:
             ),
         ]
         lines += [f"  {row}" for row in _table(cells)]
-    if unread := _unchecked(answer):
+    if unread := sum(_count(_mapping(held).get("precision_unread")) for held in progress.values()):
         reviews = "review" if unread == 1 else "reviews"
         lines.append(
             f"  {_line(unread)} decision {reviews} could not be read because an access check "
@@ -411,11 +411,9 @@ def render_task(namespace: str, answer: Mapping[str, Any]) -> list[str]:
     return [*lines, f"  report  {_report_line(answer)}"]
 
 
-def _unchecked(answer: Mapping[str, Any]) -> int:
-    """`caller_unchecked`: what the answer left out because an access check could not be
-    made now, a report's items or a task's decision reviews; 0 for none."""
-    left = answer.get("caller_unchecked") or 0
-    return left if isinstance(left, int) and left > 0 else 0
+def _count(value: object) -> int:
+    """A count the server answered, 0 for none or for a value that is not one."""
+    return value if isinstance(value, int) and value > 0 else 0
 
 
 def _figure(name: str, figure: Mapping[str, Any]) -> tuple[str, ...]:
@@ -459,7 +457,7 @@ def render_report(namespace: str, answer: Mapping[str, Any]) -> list[str]:
     passed = [_line(origin) for origin in answer.get("public_default_origins") or []]
     added = answer.get("caller_counted") or 0
     counted = "item or decision" if added == 1 else "items and decisions"
-    left = _unchecked(answer)
+    left = _count(answer.get("caller_unchecked"))
     held = "item is" if left == 1 else "items are"
     unchecked = (
         [

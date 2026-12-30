@@ -136,7 +136,7 @@ only while the lists that admit the decision admit the caller, so an admin those
 refuse reads the count as with no review, as an admin whose label leaves a decision out
 does. A decision whose review in the mirror was left unread because a copy's access
 could not be checked now, and on which no review read stands, is counted in
-`caller_unchecked`. A check of the lists that cannot read them answers 503 rather than
+`precision_unread`. A check of the lists that cannot read them answers 503 rather than
 count, and a draw, which reads its answer's progress before it stores the task, answers
 503 `mirror_unread` then and stores nothing.
 Progress also reads the documents drawn, the linked documents joined to sets,
@@ -423,18 +423,19 @@ source is neither counted nor refused. The answer leaves out each per-item item 
 from it, each sampled decision governed from it, and each per-item item quoted by a
 per-item decision governed from it, whose gold then reads neither as found nor as missed,
 unless the namespace's read keeps that decision too under its key and id, as while a move
-holds it in both stores. `caller_unchecked` counts the items a figure might count: a
-precision item whatever its review, since the review of a decision the mirror stores is
-read only for a caller the lists admit; and a labelling item whose gold holds a decision
-recall counts. One quoted by an unchecked decision is an item the report scores, live at
-its pinned revision. One left out for its own copy counts while it is not marked
-drifted, whether or not its document is still live, since its head is not read; no name
-in its text is read either, so its labels settle as they would were every name they
-compare the same person's: two labels that mark its owner at different spans count it. A
-`get` counts in `caller_unchecked` the precision items whose review in the mirror its
-progress left out and on which no review it read stands, as one the namespace holds may;
-a read after the source syncs again counts them all. No reply names a per-item item's
-address.
+holds it in both stores. `caller_unchecked` counts the items a figure might count once
+the copy is confirmed: a precision item drawn from such a copy, whatever its review, and
+one only its decision's governing copy left out while no review read stands on it, since
+the review of a decision the mirror stores is read only for a caller the lists admit;
+and a labelling item whose gold holds a decision recall counts. One quoted by an
+unchecked decision is an item the report scores, live at its pinned revision. One left
+out for its own copy counts while it is not marked drifted, whether or not its document
+is still live, since its head is not read; no name in its text is read either, so its
+labels settle as they would were every name they compare the same person's: two labels
+that mark its owner at different spans count it.
+`get` answers 0, and each origin's progress counts the reviews it left unread in
+`precision_unread`; a read after the source syncs again counts them all. No reply names a
+per-item item's address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
 per-item decisions a read of the namespace folds in, and per-item decisions only from
@@ -478,7 +479,7 @@ Without `--apply`, the draw prints the rule it would send, each field left out m
 its default; with it, the task's id and `rule_text`. `--status` prints the task's state,
 its rule, each origin's progress and when it was last reported, and how many decision
 reviews could not be read because an access check could not be made now
-(`caller_unchecked`), to read the task again after the source syncs.
+(`precision_unread`), to read the task again after the source syncs.
 
 A labeller claims sets, writes an item's label file, edits it and submits it:
 

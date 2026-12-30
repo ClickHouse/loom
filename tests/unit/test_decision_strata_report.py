@@ -1622,7 +1622,7 @@ def _real_checks(
     opened: set[tuple[str, str]],
     unread: bool = False,
     fails: int = 0,
-    unchecked: frozenset[tuple[str, str]] = frozenset(),
+    unconfirmed: frozenset[tuple[str, str]] = frozenset(),
     moved: bool = False,
 ) -> _Checks:
     """The report's real checks of the per-item copies and decisions
@@ -1631,7 +1631,7 @@ def _real_checks(
     the mirror's decision `decision:k1` on COPY, that decision governing from `governing`,
     a plan (its read failed when `unread`) and a check that admits the copies of `opened`
     and whose read fails at its `fails`th call (none at 0). It withholds the copies of
-    `unchecked` as `ReadPlan.confirm` withholds a copy past its source's recheck age that
+    `unconfirmed` as `ReadPlan.confirm` withholds a copy past its source's recheck age that
     its source gave no live answer for. With `moved`, the namespace also holds the
     mirror's edge, as a move copies it: under its key and memory id, on the mirror's
     document. The check runs its own reads as private work
@@ -1695,11 +1695,11 @@ def _real_checks(
     async def admitted_copies(plan: Any, collection: str, copies: Any) -> list[Any]:
         seen.checked.append(plan)
         plan.failed = len(seen.checked) == fails
-        coverage_tally.add_withheld("recheck_unavailable", set(copies) & unchecked)
+        coverage_tally.add_withheld("recheck_unavailable", set(copies) & unconfirmed)
         return [
             SimpleNamespace(document={"namespace": m, "source_uri": u})
             for m, u in copies
-            if (m, u) in opened - unchecked
+            if (m, u) in opened - unconfirmed
         ]
 
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
@@ -1777,7 +1777,7 @@ async def test_a_per_item_copy_the_check_could_not_confirm_now_is_left_out_and_c
     the item it left out; the stored report is the same in every case."""
     _per_item_task(world)
     opened = {(MIRROR, COPY), (MIRROR, GOVERNING)}
-    _real_checks(monkeypatch, governing=GOVERNING, opened=opened, unchecked=unchecked)
+    _real_checks(monkeypatch, governing=GOVERNING, opened=opened, unconfirmed=unchecked)
 
     out = await app.handle_decision_sample(_input("report"))
     document = out.figures["document"].decision_recall
@@ -1844,16 +1844,18 @@ async def test_caller_unchecked_counts_the_labelling_items_a_figure_might_count(
     assert (got.figures, got.caller_unchecked) == (out.figures, 0)
 
 
+@pytest.mark.parametrize("both", [False, True], ids=["mirror alone", "both stores"])
 async def test_caller_unchecked_counts_each_precision_item_a_copy_left_unchecked(
-    world: World,
+    world: World, both: bool
 ) -> None:
-    """Fails when a report's or a get's `caller_unchecked` leaves out a precision item a
-    copy left unchecked, its own or the one its decision governs from where the mirror
-    stores it, reviewed or not, or counts one no check left out; or when the review the
-    mirror stores of such a decision is read, or counts in `precision_reviewed`, as if the
-    lists had admitted the caller. A get counts those whose review its progress left out,
-    so a count it did not take does not read as a refusal, but not one whose decision the
-    namespace holds with a review its progress counts."""
+    """Fails when a report's `caller_unchecked` leaves out a precision item a copy left
+    unconfirmed that a figure might count once it is confirmed, or counts one no check
+    left out, or one a review the report read already scores: a decision of the
+    namespace's own items held in both stores, by a move, whose review the namespace
+    holds. Or when the review the mirror stores of such a decision is read, or counts in
+    `precision_reviewed`, as if the lists had admitted the caller. Progress counts in
+    `precision_unread` the decisions whose review it left unread and on which no review it
+    read stands, on a report and a get alike; a get's `caller_unchecked` is 0."""
     world.mirror = MIRROR
     pending, reviewed = (
         _precision(n, "document", "mirrored", per_item=1, item_namespace=MIRROR,
@@ -1861,28 +1863,56 @@ async def test_caller_unchecked_counts_each_precision_item_a_copy_left_unchecked
         for n in (1, 2)
     )  # fmt: skip
     # A decision of the namespace's own items that the mirror stores, governed from an
-    # item whose copy went unchecked, with a standing review there; and one the namespace
+    # item whose copy went unconfirmed, with a standing review there; and one the namespace
     # stores, which no check concerns.
     moved, plain = _precision(3, "meeting", "calls"), _precision(4, "meeting", "calls")
     world.governs[moved["memory_key"]] = "doc://g3#src"
     world.add(pending, reviewed, moved, plain)
     # The namespace holds the reviewed item's decision, moved there from the mirror: its
-    # review is read for every caller, whatever its copy's check.
+    # review is read for every caller, but its own copy keeps it out of every figure.
     world.reviews[(NS, reviewed["memory_id"])] = Review("correct")
     world.reviews[(MIRROR, moved["memory_id"])] = Review("correct")
+    if both:
+        world.reviews[(NS, moved["memory_id"])] = Review("correct")
     world.copies = {(MIRROR, f"doc://{n}#src") for n in ("p1", "p2", "g3")}
     world.unconfirmed = set(world.copies)
 
     out = await app.handle_decision_sample(_input("report"))
-    assert out.caller_unchecked == 3
+    # Both per-item items, and the moved one while no review it read stands on it.
+    assert out.caller_unchecked == (2 if both else 3)
     assert out.caller_counted == 0
-    assert out.origins["meeting"].precision_reviewed == 0
+    assert out.origins["meeting"].precision_reviewed == int(both)
+    assert out.origins["meeting"].precision_unread == int(not both)
+    assert out.origins["document"].precision_unread == 1, "the pending per-item item"
     got = await app.handle_decision_sample(_input("get", task_id=TASK))
-    # The pending item and the one the mirror stores; the reviewed one counts as reviewed.
-    assert (got.caller_unchecked, got.origins) == (2, out.origins)
-    assert got.origins["document"].precision_reviewed == 1
+    assert (got.caller_unchecked, got.origins) == (0, out.origins)
     assert got.figures == out.figures
     assert _mirror_reads(world) == []
+
+
+@pytest.mark.parametrize("reviewed", [False, True], ids=["pending", "reviewed"])
+async def test_a_precision_item_whose_decision_check_went_unconfirmed_through_the_checks(
+    world: World, monkeypatch: pytest.MonkeyPatch, reviewed: bool
+) -> None:
+    """Through the checks themselves: a decision of the namespace's own item that the
+    mirror stores, whose governing item's copy is past its source's recheck age with no
+    live answer. Fails when a report's `caller_unchecked`, or a get's `precision_unread`,
+    leaves it out while no review the caller read stands on it, or counts it while the
+    namespace's review of it stands: that review already scores it."""
+    _per_item_task(world)
+    own = _precision(0, "meeting", "calls")
+    world.add(own)
+    if reviewed:
+        world.reviews[(NS, own["memory_id"])] = Review("correct")
+    _real_checks(
+        monkeypatch, governing=GOVERNING, opened=set(), unconfirmed=frozenset({(MIRROR, GOVERNING)})
+    )
+
+    out = await app.handle_decision_sample(_input("report"))
+    assert out.caller_unchecked == int(not reviewed)
+    assert out.origins["meeting"].precision_unread == int(not reviewed)
+    got = await app.handle_decision_sample(_input("get", task_id=TASK))
+    assert (got.caller_unchecked, got.origins) == (0, out.origins)
 
 
 async def test_a_moved_decision_read_from_both_stores_counts_once_through_the_reads(
@@ -1922,7 +1952,7 @@ async def test_a_moved_decision_whose_mirror_copy_went_unchecked_is_the_namespac
         monkeypatch,
         governing=GOVERNING,
         opened={(MIRROR, COPY), (MIRROR, GOVERNING)},
-        unchecked=frozenset({(MIRROR, GOVERNING)}),
+        unconfirmed=frozenset({(MIRROR, GOVERNING)}),
         moved=True,
     )
 

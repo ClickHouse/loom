@@ -95532,6 +95532,8 @@ pub struct OriginProgress {
     pub precision_drawn: Integer,
     #[serde(default = "default_origin_progress_precision_reviewed")]
     pub precision_reviewed: Integer,
+    #[serde(default = "default_origin_progress_precision_unread")]
+    pub precision_unread: Integer,
     #[serde(default = "default_origin_progress_documents_drawn")]
     pub documents_drawn: Integer,
     #[serde(default = "default_origin_progress_linked_drawn")]

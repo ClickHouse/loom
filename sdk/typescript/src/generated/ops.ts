@@ -19089,6 +19089,7 @@ export interface KnowledgeSuitesDecisionSampleInput {
 export interface OriginProgress {
   precision_drawn?: number;
   precision_reviewed?: number;
+  precision_unread?: number;
   documents_drawn?: number;
   linked_drawn?: number;
   claimed?: number;

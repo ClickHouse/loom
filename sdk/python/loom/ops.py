@@ -34632,6 +34632,7 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
 class OriginProgress(TypedDict, total=False):
     precision_drawn: NotRequired[int]
     precision_reviewed: NotRequired[int]
+    precision_unread: NotRequired[int]
     documents_drawn: NotRequired[int]
     linked_drawn: NotRequired[int]
     claimed: NotRequired[int]
