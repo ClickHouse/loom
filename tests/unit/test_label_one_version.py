@@ -30,7 +30,7 @@ from server.memory.app import handlers as mem
 from server.memory.app import labels, write
 from server.memory.app import update as update_mod
 from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
-from tests.unit.memory_store import MemoryStore, wire_memory_store
+from tests.unit.memory_store import MemoryStore, read_both_names, wire_memory_store
 
 ORG, NS, SHADOW, KEY = "acme", "c", "c~derived", "k"
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
@@ -288,9 +288,8 @@ async def test_a_delete_judges_the_summaries_once_the_key_is_gone_under_both_nam
 async def test_a_kind_record_goes_under_the_target_with_a_row_deleted_in_the_shadow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A kind row stored in the shadow, by a previous build's record op or by memory.move,
-    which keeps its source's label, has its key's records under the target, where every
-    record op writes them. Fails when they are retired under the shadow's name, which
+    """A kind row stored in the shadow, by a previous build's record op or move, has its
+    key's records under the target, where every record op writes them. Fails when they are retired under the shadow's name, which
     holds none: the records would keep serving the deleted text under the target."""
     from server.core import pg
 
@@ -991,26 +990,6 @@ async def _in_shadow(value: Any, memory_type: str, *, key: str = KEY) -> None:
     await mem.handle_memory_set(_body(value, key=key, label=LABELLED, memory_type=memory_type))
 
 
-def _read_both_names(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> None:
-    """A key read (`get_by_key`, memory.move's source read) over the target and the shadow
-    rows the request's label scope admits, as the server's reads both names."""
-    read = store.get_by_key
-
-    async def get_by_key(identity: mr.Identity, memory_key: str, **kw: Any) -> Any:
-        held = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
-        found = [
-            row
-            for name in naming.key_names(identity.namespace)
-            if (
-                row := await read(identity.model_copy(update={"namespace": name}), memory_key, **kw)
-            )
-            and label_scope.admits(row, held)
-        ]
-        return max(found, key=lambda r: (r.tombstoned_at is None, r.version), default=None)
-
-    monkeypatch.setattr(mr, "get_by_key", get_by_key)
-
-
 async def _labelled(*_a: Any) -> LabelSet:
     """The label a wire write computes: `LABELLED`."""
     return LABELLED
@@ -1191,7 +1170,7 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
     _scope(monkeypatch, served=True)
     if op == "move":
         await _in_shadow(value, "semantic", key="moved")
-        _read_both_names(monkeypatch, store)
+        read_both_names(monkeypatch, store)
     before = list(store.versions)
     monkeypatch.setattr(write, "_write_label", _labelled)
     monkeypatch.setattr(protection_gate, "holds", lambda head: head.memory_key == KEY)

@@ -788,8 +788,8 @@ async def _redirect_apart(
 ) -> bool:
     """The redirect of `source`, a row under the target, with the read columns `columns`,
     stored in `stored_in`, the derived shadow. The source's version under the target is
-    tombstoned as memory.set tombstones a key's version under the other name than the row
-    it stores (`labels.SUPERSEDED_TRACE`, its vectors and chunks with it, no webhook), and
+    tombstoned as memory.set tombstones a key's version under the other name than the row it
+    stores (`label_rules.SUPERSEDED_TRACE`, its vectors and chunks with it, no webhook), and
     the redirect is written above it in the shadow, over the identity's version of the old
     key there, a deleted one included, in one insert: a reader who does not read the
     destination finds the old key missing, as after memory.set, and its readers follow the
@@ -797,9 +797,9 @@ async def _redirect_apart(
     there, which memory.set never writes over, was refused before the destination was
     written (`_refuse_redirect_beside`), unless the version of the new key the request is
     served narrowed the label: that version stays, the old key holds no redirect (False),
-    and the source is deleted as a move without a redirect deletes it
-    (`_tombstone_source`), once its `delete` lock allows, its tombstone naming the
-    destination so the upstream rule follows the row."""
+    and the source is deleted as a move without a redirect deletes it (`_tombstone_source`),
+    once its `delete` lock allows, its tombstone naming the destination so the upstream rule
+    follows the row."""
     old = await _old_key_beside(source, deleted=True)
     there = None
     if old is not None:

@@ -3339,28 +3339,28 @@ set no flag and store a kind's row in the shadow when their label is stored apar
 previous build's `memory.move` did; an in-process copy of a stored row (a touch, a
 tombstone) keeps it where it is. Such a row pairs with no record: a moved row's source
 records stay at the old key, retired when the move deletes the source, and paired with
-that key's versions under the target; a copy writes no record; and
-the destination key's records stay paired with its target versions, so a redaction of the
-target version a record was written with purges the record even while the row in the
-shadow states its text. A rename of a row of another type, or a
-labelled `memory.set` of another type over a kind's key, stores that row in the shadow,
-where it pairs with no record, and the target's records stay paired with the target's
-versions. So a record is paired with the key's versions under the target alone. One call
-stamps the row and then the record, and only a live version stamps one: a tombstone, a
-pin, a touch or an entity pass copies a head without a record. A record goes with the
-newest live version at or before its first stamp whose `content_sha256` its statement has
-(built as `decision.record` builds the row's text from the same fields), or whose row has
-no content hash, so a record that lands late, after the other call's row of two
-overlapping writes, still names its version. When a live version of other text lies
-between that version and the record and a later version holds the record's text, the
-record could be either's: it landed after another call's row, or its row was stamped
-above a head from a faster clock. A record that no version before it states goes with
-the earliest later version that does. A record whose text no version holds is paired with
-none: a previous build wrote it beside a version it stored in the shadow, and it goes only
-when that version is redacted, which names its text. A record that states no text goes
-with the newest live version at or before its stamp, and so does a record an erasure
-scrubbed, whose texts are emptied: the erasure writes it again above every version then
-written (`records.restamp_records`), so it goes with the version live when the erasure ran.
+that key's versions under the target; a copy writes no record; and the destination key's
+records stay paired with its target versions, so a redaction of the target version a
+record was written with purges the record even while the row in the shadow states its
+text. A rename of a row of another type, or a labelled `memory.set` of another type over a
+kind's key, stores that row in the shadow, where it pairs with no record, and the target's
+records stay paired with the target's versions. So a record is paired with the key's
+versions under the target alone. One call stamps the row and then the record, and only a
+live version stamps one: a tombstone, a pin, a touch or an entity pass copies a head
+without a record. A record goes with the newest live version at or before its first stamp
+whose `content_sha256` its statement has (built as `decision.record` builds the row's text
+from the same fields), or whose row has no content hash, so a record that lands late,
+after the other call's row of two overlapping writes, still names its version. When a live
+version of other text lies between that version and the record and a later version holds
+the record's text, the record could be either's: it landed after another call's row, or
+its row was stamped above a head from a faster clock. A record that no version before it
+states goes with the earliest later version that does. A record whose text no version
+holds is paired with none: a previous build wrote it beside a version it stored in the
+shadow, and it goes only when that version is redacted, which names its text. A record
+that states no text goes with the newest live version at or before its stamp, and so does
+a record an erasure scrubbed, whose texts are emptied: the erasure writes it again above
+every version then written (`records.restamp_records`), so it goes with the version live
+when the erasure ran.
 
 A record is deleted when the version it was written with is redacted, by this call (the
 named one or one of its later copies) or by an earlier one, and is not of the run of

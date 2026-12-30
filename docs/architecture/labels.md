@@ -210,17 +210,18 @@ caller cannot read, which it reads with no label condition as private work
 so the move reads each name apart (`move._live_rows`): read together, the newer of the two
 would stand for both. They can hold one memory id too, so a lineage marker on the row's
 version under the other name counts only when that version was deleted by the write that
-stored the row under its own name (`labels.SUPERSEDED_TRACE`, `move._moved_across`). That deleted version is the row's own
-and keeps no edge, though a replica whose history lacks the deletion, or under the
-Postgres authority a head the history lacks yet, still reads it live (`move._OwnRows`).
-The move's answer (`old_edges_kept`, and `rows_sharing_edges`, counted once per writer
-identity, as `memory.list` counts a key's rows) counts only the rows the caller reads, by
-its label scope and its read scope, so it names no hidden row: it answers
-`old_edges_kept: false` when only such a row keeps the edges. The edges kept stay readable
-at the old key beside its redirect (`memory.backlinks` lists its links out), so a caller
-that reads `old_edges_kept: false` beside a live link out of the old key learns that some
-row it cannot read rests there, though not which. That residual is accepted: removing the
-link would take from that row what it rests on, which its writer did not ask.
+stored the row under its own name (`labels.SUPERSEDED_TRACE`, `move._moved_across`). That
+deleted version is the row's own and keeps no edge, though a replica whose history lacks
+the deletion, or under the Postgres authority a head the history lacks yet, still reads it
+live (`move._OwnRows`). The move's answer (`old_edges_kept`, and `rows_sharing_edges`,
+counted once per writer identity, as `memory.list` counts a key's rows) counts only the
+rows the caller reads, by its label scope and its read scope, so it names no hidden row:
+it answers `old_edges_kept: false` when only such a row keeps the edges. The edges kept
+stay readable at the old key beside its redirect (`memory.backlinks` lists its links out),
+so a caller that reads `old_edges_kept: false` beside a live link out of the old key
+learns that some row it cannot read rests there, though not which. That residual is
+accepted: removing the link would take from that row what it rests on, which its writer
+did not ask.
 
 Under the Postgres authority every read of a record head judges it by its writer's memory
 row at the key (`pg_records._served`), and a record write's new record and field rows take
@@ -2000,7 +2001,7 @@ it, so the write stores only what such a record can carry:
   a copy rule's run) and the server's rewrites (a correction plan's `revise`, a curator's
   rewrite), which write under the row's type and the served version's label; a previous
   build's `memory.move` stored one there too, under the source's type or the one the call
-  names. Such a row pairs with no record, and the key's records stay paired with its
+  named. Such a row pairs with no record, and the key's records stay paired with its
   versions under the target, so a redaction of the target version a record was written
   with purges the record even while the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its

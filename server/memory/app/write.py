@@ -1591,10 +1591,10 @@ def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
     """A held restatement takes the head's type after `_set_fetch_existing` judged the write
     by its own. A write whose own type and tags make no kind's row, and which the held head
     makes one, is judged again here, whether its writer computed `MemorySetInput._kind_row`
-    (false here) or sets none, and refused when its label stores it apart. A write whose
-    own type and tags already make a kind's row is not: one whose writer sets the flag
-    (memory.move among them) was judged there, and one whose writer sets none (a server
-    rewrite) is stored where its label puts it."""
+    (false here) or sets none, and refused when its label stores it apart. A writer that
+    set the flag true, memory.move's kept redirect among them, was judged there whatever
+    its own type and tags. A write whose own type and tags already make a kind's row and
+    whose writer sets no flag (a server rewrite) is stored where its label puts it."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input._kind_row and stored_label is not None and stored_label.stored_apart:
         text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT
