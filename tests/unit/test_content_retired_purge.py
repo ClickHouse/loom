@@ -235,11 +235,12 @@ async def test_a_pass_at_the_settings_deadline_leaves_its_shard_to_the_next_look
     shard: _Shard, monkeypatch: pytest.MonkeyPatch, pass_seconds: int
 ) -> None:
     """`content_retired_purge_pass_seconds` is the deadline the supervisor arms a pass of
-    the worker with, and a run gives its staging insert and each delete what is left of it.
-    Fails when the deadline is another setting's or a constant, when a pass a second before
-    it leaves out a statement of a run or gives the insert or a delete another timeout than
-    that second, or when a pass at it stages, deletes or advances a watermark, or does not
-    keep its shard among the failed ones the worker runs at its next look."""
+    the worker with, and a run gives its staging insert, the read of what it staged and
+    each delete what is left of it. Fails when the deadline is another setting's or a
+    constant, when a pass a second before it leaves out a statement of a run or gives the
+    insert, that read or a delete another timeout than that second, or when a pass at it
+    stages, deletes or advances a watermark, or does not keep its shard among the failed
+    ones the worker runs at its next look."""
     clock = ManualClock(t=100.0)
     monkeypatch.setattr(pass_context, "time", clock)
     monkeypatch.setattr(supervisor, "time", clock)
@@ -270,8 +271,10 @@ async def test_a_pass_at_the_settings_deadline_leaves_its_shard_to_the_next_look
     failed, sent = await look(pass_seconds - 1)
     assert failed == []
     assert sent == ["stage", "staged", *["purge"] * tables, "drop_run", "write_marks"]
-    # The clock stands still through the run: each of them has the whole second left.
-    assert (shard.timeouts["stage"], shard.timeouts["purge"]) == ([1.0], [1.0] * tables)
+    # The clock stands still through the run: the insert, the read of what it staged and
+    # each delete have the whole second left.
+    assert (shard.timeouts["stage"], shard.timeouts["staged"]) == ([1.0], [1.0])
+    assert shard.timeouts["purge"] == [1.0] * tables
     assert await look(pass_seconds) == ([5], [])
 
 
