@@ -375,14 +375,21 @@ which reads without it ([the fact leg's head test](#the-fact-legs-head-test)):
   the build on this pattern.
 
 A read that takes a key's newest version with `argMax` instead of `FINAL`, as the link and
-turn reads of `memory_belief_sources` and `memory_evidence` do, tests deletion with
-`argMax(tombstoned_at IS NOT NULL, version)` or `argMax(tuple(tombstoned_at), version).1`,
-never `argMax(tombstoned_at, version)`. An aggregate skips a `NULL` argument, so the bare
-column answers the key's newest tombstone rather than its newest row's value: a link
-written again after its tombstone, as a failed link's retry or a summary written again
-over the same sources writes it, would read as deleted until a merge keeps the live row
-alone. `tests/unit/test_link_tombstone_reads.py` fails on a statement that aggregates the
-bare column.
+turn reads of `memory_belief_sources` and `memory_evidence` do, tests deletion with the flag
+(`tombstoned_at IS NULL` or `IS NOT NULL`), never `argMax(tombstoned_at, version)`. An
+aggregate skips a `NULL` argument, so the bare column answers the key's newest tombstone
+rather than its newest row's value: a link written again after its tombstone, as a failed
+link's retry or a summary written again over the same sources writes it, would read as
+deleted until a merge keeps the live row alone. Those two tables' version, `created_at`, is
+whole seconds, so a link and its tombstone can tie: a merge keeps the row written last,
+while `argMax` keeps the first one it meets and a sort leaves equal rows in no set order.
+Their reads break a tie toward the tombstone. They take the flag by one integer,
+`toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)`, which orders as the pair
+`(created_at, tombstoned_at IS NOT NULL)`, and `memory.ask`'s deep pass orders its
+`LIMIT 1 BY` by the same integer. A tie reads as deleted, as a merge reads it when the
+tombstone was written last; a live row written last in the same second stays hidden until a
+merge. `tests/unit/test_link_tombstone_reads.py` fails on a statement that aggregates the
+bare column, or that takes these tables' flag by `created_at` alone.
 
 A read of several memory keys (`memory.bulk_get` and every caller of
 `get_many_by_keys`) locates the heads under `FINAL` and fetches them by

@@ -16,7 +16,7 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app import curation as cur
 from server.operations.registry import ALL_OPERATIONS
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -272,43 +272,57 @@ async def test_backlinks_reads_the_six_inverse_sources(
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
-    assert "argMax(tombstoned_at IS NOT NULL, created_at)" in ev_sql and "NOT deleted" in ev_sql
+    assert "argMax(tombstoned_at IS NULL," in ev_sql and "HAVING live" in ev_sql
 
 
 class _LinksOnLocal(_RoutedCH):
-    """Runs the reads of `loom.memory_belief_sources` on clickhouse-local after `setup`;
-    every other read answers no row."""
+    """Runs the reads of `loom.memory_belief_sources` on clickhouse-local after `setup`, on
+    one thread, which meets the table's parts in the order they were written; every other
+    read answers no row."""
 
     def __init__(self, *setup: str) -> None:
         super().__init__({})
-        self.local = LocalCH(*setup)
+        self.setup = list(setup)
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         if "loom.memory_belief_sources" in sql:
             self.calls.append((sql, dict(params or {})))
-            return await self.local.query_all(sql, params)
+            return run(self.setup, sql, params, settings={"max_threads": 1})
         return await super().query_all(sql, params)
+
+
+_OLDER, _NEWER = "2026-01-01 08:00:00", "2026-01-02 08:00:00"
+# (created_at, tombstoned_at) of a link's two rows in the order they are written, whether
+# the table is merged before the read, and the count: `relinked` writes the live row after
+# the tombstone, `deleted` the tombstone after it, `tied` the tombstone after it in the
+# same second, which a merge keeps.
+_LINK_CASES = {
+    "relinked": (((_OLDER, f"'{_OLDER}'"), (_NEWER, "NULL")), False, 1),
+    "deleted": (((_OLDER, "NULL"), (_NEWER, f"'{_NEWER}'")), False, 0),
+    "tied": (((_OLDER, "NULL"), (_OLDER, f"'{_OLDER}'")), False, 0),
+    "tied_merged": (((_OLDER, "NULL"), (_OLDER, f"'{_OLDER}'")), True, 0),
+}
 
 
 @needs_clickhouse
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("qualified_outline_sources", "link_ends_asked")
-@pytest.mark.parametrize("relinked", [True, False], ids=["relinked", "deleted"])
+@pytest.mark.parametrize("case", _LINK_CASES)
 async def test_backlinks_counts_a_link_by_its_newest_row(
-    monkeypatch: pytest.MonkeyPatch, relinked: bool
+    monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """The link's two rows, each in its own part, merges stopped: a link written again after
-    its tombstone counts, and one tombstoned after it was written does not. An aggregate
-    skips a NULL argument, so the count takes `tombstoned_at IS NOT NULL` of the newest
-    row. Fails under `relinked` while it takes the newest tombstone for the newest row."""
-    rows = [("2026-01-01 08:00:00", "'2026-01-01 08:00:00'"), ("2026-01-02 08:00:00", "NULL")]
-    if not relinked:
-        rows = [("2026-01-01 08:00:00", "NULL"), ("2026-01-02 08:00:00", "'2026-01-02 08:00:00'")]
+    """A link's two rows, each in its own part, unmerged with merges stopped or merged: a
+    link written again after its tombstone counts, and one tombstoned after it was written
+    does not, nor one tombstoned in the same second, which a merge keeps. Fails under
+    `relinked` while the count takes the newest tombstone for the newest row, which an
+    aggregate that skips NULLs answers, and under `tied` while it takes the flag by
+    `created_at` alone, which keeps the row read first."""
+    rows, merged, count = _LINK_CASES[case]
     ch = _LinksOnLocal(
         ddl("memory_belief_sources"),
-        "SYSTEM STOP MERGES loom.memory_belief_sources",
+        *([] if merged else ["SYSTEM STOP MERGES loom.memory_belief_sources"]),
         *(
             "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
             " evidence_id, created_at, tombstoned_at) VALUES ('o', 'n', 'user_pref',"
@@ -316,12 +330,13 @@ async def test_backlinks_counts_a_link_by_its_newest_row(
             f" '{created}', {tomb})"
             for created, tomb in rows
         ),
+        *(["OPTIMIZE TABLE loom.memory_belief_sources FINAL"] if merged else []),
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     out = await cur.handle_memory_backlinks(
         MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="user_pref", limit=5)
     )
-    assert out.evidence_count == int(relinked)
+    assert out.evidence_count == count
 
 
 @needs_clickhouse

@@ -1255,19 +1255,17 @@ _GUIDANCE_COLUMNS = (
 
 async def count_belief_support(ch: _CHClient, org: str, keys: list[tuple[str, str]]) -> int:
     """Count live belief sources for the given namespace and memory key pairs."""
-    # argMax skips NULLs: take it over the flag, or a link written again after its
-    # tombstone reads as deleted until a merge.
     rows = await ch.query_all(
         """
         SELECT count() AS n
         FROM (
             SELECT namespace, memory_key, evidence_id,
-                   argMax(tombstoned_at IS NOT NULL, created_at) AS deleted
+                   argMax(tombstoned_at, created_at) AS tomb_latest
             FROM loom.memory_belief_sources
             WHERE org = {org:String}
               AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}
             GROUP BY namespace, memory_key, evidence_id
-            HAVING NOT deleted
+            HAVING tomb_latest IS NULL
         )
         """,
         params={"org": org, "keys": keys},
@@ -1282,8 +1280,6 @@ async def evidence_turn_rows(
     `scope`, each with the session (`ev_session`) and the metadata `msg_id` (`turn_id`) of
     the turn it copies. Versioned, not FINAL: the latest row per id."""
     params: dict[str, Any] = {"o": org, "ns": namespaces, "ids": ids}
-    # No writer tombstones a turn, whose id is minted per insert: the flag keeps the read on
-    # the link reads' rule all the same (argMax skips NULLs).
     return await ch.query_all(
         "SELECT toString(evidence_id) AS eid, argMax(role, created_at) AS role, "
         "argMax(observed_at, created_at) AS observed_at, "
@@ -1291,12 +1287,14 @@ async def evidence_turn_rows(
         # Not aliased `session_id`: a narrowed scope filters that column in WHERE.
         "argMax(session_id, created_at) AS ev_session, "
         "JSONExtractString(argMax(metadata, created_at), 'msg_id') AS turn_id, "
-        "argMax(tombstoned_at IS NOT NULL, created_at) AS deleted "
+        # The newest row decides, a tie to the tombstone (clickhouse.md; its lint).
+        "argMax(tombstoned_at IS NULL, toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL))"
+        " AS live "
         "FROM loom.memory_evidence "
         "WHERE org = {o:String} AND namespace IN {ns:Array(String)} "
         "AND evidence_id IN {ids:Array(UUID)}"
         + scope_and(scope, params)
-        + " GROUP BY evidence_id HAVING NOT deleted",
+        + " GROUP BY evidence_id HAVING live",
         params,
     )
 

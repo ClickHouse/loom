@@ -882,12 +882,13 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
                    min(created_at) AS first_at,
                    argMin(char_start, created_at) AS char_start,
                    argMin(char_end, created_at) AS char_end,
-                   argMax(tombstoned_at IS NOT NULL, created_at) AS deleted
+                   argMax(tombstoned_at IS NULL,
+                          toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)) AS live
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
               AND {links_of(terms, in_scope)}
             GROUP BY namespace, memory_key, memory_id, evidence_id
-            HAVING NOT deleted
+            HAVING live
         ) AS link
         INNER JOIN ({memories_sql(terms, in_scope, named=True, held=True)}
         ) AS named
@@ -916,14 +917,10 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     in_scope = scope_and(request_scope(), params)
     by_key, by_id, _ = memory_terms(hits, input, params)
     labels = await label_scope.scope(input.org, sorted({target_of(ns) for ns in namespaces}))
-    # No FINAL on either read. A link is written once per (memory_key, evidence_id) and an
-    # evidence row's id is minted per insert, so there is nothing for FINAL to collapse except
-    # a tombstone re-insert; FINAL still merges every selected granule across parts and reads
+    # No FINAL on either read: FINAL merges every selected granule across parts and reads
     # the extra key columns (ClickHouse, SELECT … FINAL). Measured over the same 8 granules:
     # 20.28 MiB → 2.71 MiB for the evidence read, 161 KiB → 69 KiB for the links. GROUP BY
-    # does the collapse; the latest version (created_at) decides the tombstone, by the flag:
-    # argMax skips NULLs, so over the column a link written again after its tombstone would
-    # read as deleted until a merge. No writer tombstones a turn; its read keeps the rule.
+    # does the collapse. The newest row of a key decides, by the flag, a tie to the tombstone.
     links_sql = fill_terms(_source_links_sql([*by_key, *by_id], in_scope), labels, params)
     links = await ch.query_all(links_sql, params)
     if not links:
@@ -953,12 +950,13 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         SELECT namespace, toString(evidence_id) AS eid,
                argMax(content, created_at) AS body,
                argMax(source_class, created_at) AS source_class,
-               argMax(tombstoned_at IS NOT NULL, created_at) AS deleted
+               argMax(tombstoned_at IS NULL,
+                      toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)) AS live
         FROM loom.memory_evidence
         WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
           AND (namespace, evidence_id) IN {{pairs:Array(Tuple(String, UUID))}}{scope_sql}
         GROUP BY namespace, evidence_id
-        HAVING NOT deleted
+        HAVING live
         """,
         {**asked, "nss": sorted({name for name, _ in pairs}), "pairs": pairs},
     )

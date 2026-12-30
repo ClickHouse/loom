@@ -222,12 +222,8 @@ async def select_candidates(
     return [memories[i] for i in picks], False
 
 
-# The link rows behind a set of memory rows. `memory_belief_sources` is a
-# ReplacingMergeTree(created_at) keyed (org, namespace, memory_key,
-# evidence_id); a link is written once and re-inserted only as a tombstone, so
-# `LIMIT 1 BY` over the key after `ORDER BY created_at DESC` is the merge, on
-# the granules the primary key already selected. The tombstone filter sits
-# outside so a tombstoned latest version cannot let an older live one through.
+# The link rows behind a set of memory rows: the newest row of a key decides, by the flag, a
+# tie to the tombstone (`LIMIT 1 BY` the key, the tombstone filter outside; clickhouse.md).
 # A key repeats across users, agents and sessions and the link table has no identity or
 # label columns, so the read keeps the links of the memory rows of the terms (`memory_terms`)
 # stored under the hits' name (`ns`) whose newest version the request's label condition
@@ -257,7 +253,8 @@ def _links_sql(
             WHERE org = {{org:String}}
               AND namespace IN {{linked:Array(String)}}
               AND (own_key OR {links_of(by_id, named)})
-            ORDER BY namespace, memory_key, evidence_id, created_at DESC
+            ORDER BY namespace, memory_key, evidence_id,
+                     toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL) DESC
             LIMIT 1 BY namespace, memory_key, evidence_id
         )
         WHERE tombstoned_at IS NULL
@@ -283,7 +280,8 @@ def _evidence_sql(in_scope: str) -> str:
             WHERE org = {{org:String}}
               AND namespace IN {{linked:Array(String)}}
               AND (namespace, evidence_id) IN {{pairs:Array(Tuple(String, UUID))}}{in_scope}
-            ORDER BY namespace, evidence_id, created_at DESC
+            ORDER BY namespace, evidence_id,
+                     toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL) DESC
             LIMIT 1 BY namespace, evidence_id
         )
         WHERE tombstoned_at IS NULL AND content != ''
