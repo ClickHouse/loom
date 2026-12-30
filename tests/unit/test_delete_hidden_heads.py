@@ -192,11 +192,21 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
         if through:  # as the store's: no catalog read for none
             s.send("datasets.forget", namespace)
 
+    def effects_read(namespace: str) -> None:
+        """The effects' read of what `namespace` links, once per request: its answer is
+        kept in a request memo (`request_work.memo`), as the effects' reach reads are."""
+        known = request_work.memo("effects.links")
+        if namespace not in known:
+            known[namespace] = True
+            s.send("effects.links", namespace)
+
     async def after_delete(ctx: Any) -> Any:
+        effects_read(ctx.namespace)
         s.send("effects", ctx.namespace)
         return SimpleNamespace(marks_cleared=[])
 
     async def after_delete_many(ctxs: list[Any]) -> list[Any]:
+        effects_read(ctxs[0].namespace)
         s.send("effects", ctxs[0].namespace)
         return [SimpleNamespace(marks_cleared=[]) for _ in ctxs]
 
@@ -576,13 +586,20 @@ async def test_a_publication_owed_on_the_served_commit_still_supersedes_the_olde
     `PUBLICATION_PENDING`, committed). Fails when the older copy under the other name that
     the caller is not served stays: the served document is gone, the caller is told not
     to repeat the call, and a later delete by a caller served a tombstone there removes no
-    copy, so its readers would be served the stale version."""
+    copy, so its readers would be served the stale version. Its counted statements and
+    records are those of the call without the copy."""
     other = SHADOW if served == NS else NS
-    store.put(_doc(served, version=9), chunks=3)
-    store.put(_doc(other, 5, hidden=True), chunks=2)
     store.fail[(served, URI)] = PublicationPending()
+    store.put(_doc(served, version=9), chunks=3)
     with pytest.raises(PublicationPending):
         await _delete(op)
+    sent, records = list(store.sent), list(store.records)
+    store.clear()
+    store.put(_doc(served, version=9), chunks=3)
+    store.put(_doc(other, 5, hidden=True), chunks=2)
+    with pytest.raises(PublicationPending):
+        await _delete(op)
+    assert (store.sent, store.records) == (sent, records)
     assert not store.live(served) and not store.live(other)
     assert store.chunks == {(served, URI): 0, (other, URI): 0}
     assert ("documents.insert", other) in store.private
@@ -605,6 +622,34 @@ async def test_a_refused_namespace_pass_leaves_none_of_the_shadow_passs_supersed
         await _delete("knowledge.bulk_delete", uris=(URI, other))
     assert not store.live(SHADOW) and not store.live(NS)
     assert store.live(NS, other) and store.chunks[(NS, other)] == 1
+
+
+async def test_counted_work_after_the_shadow_passs_copies_is_that_of_a_world_without_them(
+    store: Store,
+) -> None:
+    """A bulk delete served URI's document from the shadow, beside an older target copy
+    the caller is not served, and another address's from the target: the copy goes after
+    the shadow's commit, before the namespace's counted pass. Fails when that pass sends
+    other counted statements than in a world without the copy, such as a read it skips
+    because the copy's effects warmed a memo of the request (`request_work.memos_apart`
+    keeps theirs apart), or when the answer or the records differ."""
+    other = URIS[1]
+
+    def world(copy: bool) -> None:
+        store.put(_doc(SHADOW, version=9), chunks=3)
+        store.put(_doc(NS, 9, uri=other), chunks=1)
+        if copy:
+            store.put(_doc(NS, 5, hidden=True), chunks=2)
+
+    world(copy=False)
+    alone = await _delete("knowledge.bulk_delete", uris=(URI, other))
+    sent, records = list(store.sent), list(store.records)
+    store.clear()
+    world(copy=True)
+    assert await _delete("knowledge.bulk_delete", uris=(URI, other)) == alone
+    assert (store.sent, store.records) == (sent, records)
+    assert ("effects.links", NS) in store.sent and ("effects.links", NS) in store.private
+    assert not store.live(SHADOW) and not store.live(NS) and not store.live(NS, other)
 
 
 async def test_superseded_copies_go_in_one_commit_per_name(store: Store) -> None:

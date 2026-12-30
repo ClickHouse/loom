@@ -17,6 +17,7 @@ verdicts run as written."""
 from __future__ import annotations
 
 import contextlib
+import logging
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -420,6 +421,7 @@ async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_s
     served: bool,
     failure: str,
     refusal: type[Exception],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Fails when the other name's document that stays after the served one was deleted is
     answered wrongly: one the caller is served must fail the call, since that document
@@ -427,7 +429,9 @@ async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_s
     delete supersedes it (`_remove_superseded`), and whatever its removal meets leaves it,
     logged, with the served one's delete answered. It stays on a backend error, holds that
     cannot be read, a hold of the target its removal reads, one placed after that read
-    (the store's refusal of its tombstone), or a head that moved since its read."""
+    (the store's refusal of its tombstone), or a head that moved since its read. The log
+    shows the removal of one not served met the failure; a hold it reads keeps it
+    unlogged."""
     world.put(_doc(SHADOW, 1, "source:wiki"))
     world.put(_doc(NS, 2))
     _scope(monkeypatch, served=served)
@@ -449,12 +453,15 @@ async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_s
             return await found(input, namespace, *args, **kw)
 
         monkeypatch.setattr(writes, "_delete_found", refusing)
-    if served:
-        with pytest.raises(refusal):
-            await _delete()
-    else:
-        assert (await _delete()).deleted
+    with caplog.at_level(logging.INFO, logger=writes.log.name):
+        if served:
+            with pytest.raises(refusal):
+                await _delete()
+        else:
+            assert (await _delete()).deleted
     assert (world.acted, sorted(world.live)) == ([NS], [SHADOW])
+    left = [r for r in caplog.records if "superseded documents were left" in r.getMessage()]
+    assert len(left) == (0 if served or failure == "held" else 1)
 
 
 @pytest.mark.parametrize("served", [False, True], ids=["hidden", "served"])

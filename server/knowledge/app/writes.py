@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
+from server.auth import context as auth_context
 from server.auth.machines import is_machine_subject
 from server.core import (
     audit_label,
@@ -3180,7 +3181,9 @@ async def _remove_superseded(org: str, docs: Sequence[DocumentRow], route: str) 
     """Remove `docs` (`_superseded_by`), live documents under a target and its derived
     shadow, once the delete that superseded them committed, inside its removal, whose
     record names each address under the target. They go as private work
-    (`ch.uncounted_in_request`) under `audit_label.unnoted`: unjudged, with no record,
+    (`ch.uncounted_in_request`) under `audit_label.unnoted`, with memos of their own
+    (`request_work.memos_apart`, `context.request_memos_apart`) so no counted read the
+    call makes after them takes an answer their effects read: unjudged, with no record,
     counted statement, audit label or chunk count of their own, so the caller's answer and
     what it may read of the call are those of an address without them. One read of the
     target's holds, which keep each document they cover by its address or its own source
@@ -3191,7 +3194,12 @@ async def _remove_superseded(org: str, docs: Sequence[DocumentRow], route: str) 
     if not docs:
         return
     target = naming.target_of(docs[0].namespace)
-    with uncounted_in_request(), audit_label.unnoted():
+    with (
+        uncounted_in_request(),
+        audit_label.unnoted(),
+        request_work.memos_apart(),
+        auth_context.request_memos_apart(),
+    ):
         try:
             held = await legal_holds.held_set(org, target)
         except HoldsUnreadable as e:

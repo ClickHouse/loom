@@ -4082,7 +4082,8 @@ tombstoned one included.
   committed, so a refused target pass leaves none the shadow pass superseded), under the
   delete's governance record, which names the address under the target, unjudged and as
   uncounted work (`ch.uncounted_in_request`), in one commit per name. A hold that covers
-  it, holds that cannot be read or a store refusal leaves it, logged; a newer one stays.
+  it leaves it, holds that cannot be read leave every such copy, and a store refusal or
+  another failure of a name's commit leaves that name's copies, logged; a newer one stays.
   Every other document the caller is not served, live or deleted, under either name,
   stays as it is: neither op judges, deletes, counts or names it, and it adds no counted
   statement to the call. The pair read splits the address's documents by the caller's
