@@ -370,10 +370,10 @@ async def test_stack_excludes_mirror_rows_without_matching_postgres_heads(monkey
     }
 
     class Mirror:
+        """Answers a section's read with the stored row; the row has no usage credits."""
+
         async def query_all(self, sql, **kwargs):
-            if sql == usage_counters.TOTALS_BY_NAME:
-                return []
-            return [row]
+            return [] if sql == usage_counters.TOTALS_BY_NAME else [row]
 
     async def heads(keys, **_):
         assert keys == [("o", "n", "a", "-", "-", "k")]

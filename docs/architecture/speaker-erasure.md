@@ -1012,14 +1012,15 @@ after the purge:
 2. Each scrubbed version's quotes, and the speaker of an edge left supporting no other
    version, are emptied under the erasure cause, which no later extraction replaces, and
    each memory version holding its text is redacted as `memory.redact` redacts one,
-   purging only the records that state its text: the records item 1 emptied, and every
-   one kept as written, stay, one stamped in that version's span by an overlapping write
-   included. A replay of that redaction after a restore purges the same way, keyed on the
-   reason the erasure stored, which `memory.redact` refuses from a caller; it keeps no
-   record that states the text. A memory version that a version left as written also
-   holds stays: a scrubbed version that restates the text of the current version, whose
-   memory versions hold the live head, or of another earlier version shares its memory
-   versions. An edge rewritten since the stamp's read leaves the step to run again.
+   purging only the records written with a version it or an earlier redaction scrubbed
+   that state a scrubbed version's text: the records item 1 emptied, and every one kept
+   as written, stay, one stamped in that version's span by an overlapping write
+   included. A replay of that redaction after a restore purges the same way, keyed on
+   the reason the erasure stored, which `memory.redact` refuses from a caller. A memory
+   version that a version left as written also holds stays: a scrubbed version that
+   restates the text of the current version, whose memory versions hold the live head,
+   or of another earlier version shares its memory versions. An edge rewritten since the
+   stamp's read leaves the step to run again.
 3. Its proposals that quote or link the person are deleted, once a read finds one still
    stored, after the quotes of the edges supporting only them are emptied under the
    erasure cause: a mined change stored as a proposal leaves its source's edge naming it.

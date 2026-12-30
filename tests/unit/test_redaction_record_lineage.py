@@ -141,6 +141,119 @@ def test_a_head_without_a_hash_keeps_every_record_from_its_stamp_on() -> None:
     assert records_of_versions(history, [10], records, live=20) == ["r1"]
 
 
+def test_a_version_the_redaction_leaves_keeps_its_record() -> None:
+    """X at 10, Y at 20, X written again at 30 and Z at 40, the live head: version 30 is
+    no copy of 10, so a redaction of 10 leaves it, and its record stays though it states
+    the redacted text."""
+    history = [
+        Version(10, _sha("x")),
+        Version(20, _sha("y")),
+        Version(30, _sha("x")),
+        Version(40, _sha("z")),
+    ]
+    records = [
+        _record("r11", 11, "x"),
+        _record("r21", 21, "y"),
+        _record("r31", 31, "x"),
+        _record("r41", 41, "z"),
+    ]
+    assert records_of_versions(history, [10], records, live=40) == ["r11"]
+
+
+def test_a_version_an_earlier_redaction_scrubbed_gives_up_its_record() -> None:
+    """X at 10 and its copy at 15, the head: a redaction of 10 keeps record 11, the
+    head's. Once Y at 20 is the head, or a delete tombstones the key at 20, a redaction
+    of version 15 takes record 11 too: version 10 reads as redacted. Fails when a version
+    counts as redacted only when this call names it."""
+    records = [_record("r11", 11, "x"), _record("r21", 21, "y")]
+    pinned = [Version(10, _sha("x")), Version(15, _sha("x"))]
+    assert records_of_versions(pinned, [10], records, live=15) == []
+    scrubbed = [Version(10, _sha("x"), redacted=True), Version(15, _sha("x"))]
+    moved_on = [*scrubbed, Version(20, _sha("y"))]
+    assert records_of_versions(moved_on, [15], records, live=20) == ["r11"]
+    deleted = [*scrubbed, Version(20, _sha("x"), tombstoned=True)]
+    assert records_of_versions(deleted, [15, 20], records[:1], live=None) == ["r11"]
+
+
+def test_a_rewrite_after_a_delete_gives_up_the_deleted_versions_record() -> None:
+    """X at 10, deleted at 15, written again at 20 and replaced by Y at 30, the head: an
+    earlier redaction of 10 and 15 kept record 11 while 20 was the head, and a redaction
+    of 20 takes it with record 21."""
+    history = [
+        Version(10, _sha("x"), redacted=True),
+        Version(15, _sha("x"), tombstoned=True, redacted=True),
+        Version(20, _sha("x")),
+        Version(30, _sha("y")),
+    ]
+    records = [_record("r11", 11, "x"), _record("r21", 21, "x"), _record("r31", 31, "y")]
+    assert records_of_versions(history[:3], [10, 15], records[:2], live=20) == []
+    assert records_of_versions(history, [20], records, live=30) == ["r11", "r21"]
+
+
+def test_a_doubtful_record_goes_only_when_both_versions_of_its_text_are_scrubbed() -> None:
+    """C at 50, A at 100, B at 1000 from a faster clock and C again at 1002, the head,
+    whose record is stamped at 961, below A's version: a live version of other text lies
+    between version 50 and the record, and the head holds its text, so the record could
+    be either's and a redaction of 50 keeps it. Fails when a record goes with the newest
+    version at or before its stamp holding its text."""
+    history = [
+        Version(50, _sha("c")),
+        Version(100, _sha("a")),
+        Version(1000, _sha("b")),
+        Version(1002, _sha("c")),
+    ]
+    records = [
+        _record("r51", 51, "c"),
+        _record("r101", 101, "a"),
+        _record("r1001", 1001, "b"),
+        _record("r961", 961, "c"),
+    ]
+    assert records_of_versions(history, [50], records, live=1002) == ["r51"]
+
+
+def test_a_record_of_overlapping_calls_stays_while_its_earlier_version_is_unscrubbed() -> None:
+    """X at 10, Y at 20 from an overlapping call, a record of X stamped at 22, after that
+    call's row, X again at 30 (record 31) and Z at 40, the head. A redaction of 30 purges
+    record 31 alone: record 22 could be version 10's, which no redaction scrubbed, or
+    version 30's. Once 10 is redacted too, record 22 goes. Fails when a doubtful record
+    goes with the later version alone: record 22 is purged with version 30 (2)."""
+    history = [
+        Version(10, _sha("x")),
+        Version(20, _sha("y")),
+        Version(30, _sha("x")),
+        Version(40, _sha("z")),
+    ]
+    records = [_record("r22", 22, "x"), _record("r31", 31, "x"), _record("r41", 41, "z")]
+    assert records_of_versions(history, [30], records, live=40) == ["r31"]
+    assert records_of_versions(history, [10, 30], records, live=40) == ["r22", "r31"]
+
+
+def test_a_text_redacted_under_the_other_name_takes_the_records_no_version_here_holds() -> None:
+    """A redaction of a version stored under the key's other name names its text: a
+    record that states it and no text of a version here goes, and one that states the
+    text of a version here is paired with that version."""
+    records = [_record("r11", 11, "x"), _record("r21", 21, "y")]
+    apart = [Version(20, _sha("y"))]
+    assert records_of_versions(apart, [], records, live=20, apart_texts=[_sha("x")]) == ["r11"]
+    held = [Version(20, _sha("x"))]
+    assert records_of_versions(held, [], records[:1], live=20, apart_texts=[_sha("x")]) == []
+
+
+def test_a_record_whose_text_no_version_here_holds_is_paired_with_none() -> None:
+    """X at 10 (record r11), the target deleted at 21 by a previous build's labelled write
+    of Y beside it, whose record r22 states Y, and Z at 30, the live head. A redaction of
+    version 10 takes r11 alone: no version here holds Y, so r22 belongs to the version
+    stored apart and goes only when that version is redacted, which names its text. A
+    record an erasure scrubbed states no text and is paired by its stamp."""
+    history = [Version(10, _sha("x")), Version(21, _sha("x"), tombstoned=True)]
+    history.append(Version(30, _sha("z")))
+    records = [_record("r11", 11, "x"), _record("r22", 22, "y")]
+    assert records_of_versions(history, [10, 21], records, live=30) == ["r11"]
+    assert records_of_versions(history, [], records, live=30, apart_texts=[_sha("y")]) == ["r22"]
+    scrubbed = RecordStamp("r22", 22, json.dumps({"outcome": "", "scrubbed": True}), "decision")
+    assert records_of_versions(history, [10, 21], [scrubbed], live=30) == ["r22"]
+
+
 def test_a_record_that_is_not_an_object_is_matched_by_its_stamp_alone() -> None:
     history = [Version(10, _sha("a")), Version(20, _sha("b"))]
     records = [
