@@ -3584,29 +3584,15 @@ async def served_key_heads(
     """The first head of each exact key in the readable namespaces and shadows
     inside `scope`, in `WILDCARD_KEY_ORDER`. History includes deleted heads.
     Filter deletion and expiry before choosing the head, as `head_by_key` does."""
-    ids = [i for i in ids if not pg.unstorable(i)]
-    if not ids:
-        return {}
-    args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
-    bind = label_scope.binder(args)
-    condition = label_scope.pg_namespaces(label, bind, table="loom.memory")
-    # The names alone (`pg_key`) beside the condition, which holds the namespace only
-    # inside an OR of a term per name and so bounds no index: each key is then a
-    # primary-key lookup per name. They hold every name the condition admits.
-    names = label_scope.pg_key(label, bind, table="loom.memory")
-    where = f"c.org = $1 AND {names} AND {condition}"
-    where += _live_sql(include_tombstoned, include_expired=include_expired)
-    pick = (
-        "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
-        "FROM loom.memory_current c "
-        "JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
-        "AS k(agent, user_id, session_id, memory_key) "
-        "USING (agent, user_id, session_id, memory_key) "
-        f"WHERE {where}{pg_scope_and(scope, args)} "
-        f"ORDER BY agent, user_id, session_id, memory_key, {WILDCARD_KEY_ORDER}"
+    return await _first_key_heads(
+        org,
+        ids,
+        label=label,
+        scope=scope,
+        table="loom.memory",
+        include_tombstoned=include_tombstoned,
+        include_expired=include_expired,
     )
-    rows = await pg.fetch(_counted_pick(pick), *args)
-    return {key_in_namespace(r): _counted(r) for r in rows}
 
 
 async def first_live_heads(
@@ -3619,21 +3605,45 @@ async def first_live_heads(
     head. The condition names no table, as that statement's does, so it leaves out the
     reader's own rows of a set read on those rows alone and the versions a publication
     request lets in. A key with none is absent."""
+    return await _first_key_heads(
+        org,
+        ids,
+        label=label,
+        scope=scope,
+        table="",
+        include_tombstoned=False,
+        include_expired=True,
+    )
+
+
+async def _first_key_heads(
+    org: str,
+    ids: Sequence[KeyInNamespace],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+    table: str,
+    include_tombstoned: bool,
+    include_expired: bool,
+) -> dict[KeyInNamespace, dict[str, Any]]:
+    """The first head of each exact key in `WILDCARD_KEY_ORDER` (`DISTINCT ON` the key),
+    of its heads in the names `label` reads, kept by its condition rendered for `table`
+    beside the names alone (`label_scope.pg_namespaces_with_key`), inside `scope`; a
+    deleted or expired head is left out before the pick unless asked for."""
     ids = [i for i in ids if not pg.unstorable(i)]
     if not ids or pg.unstorable((org, *(label.targets or ()))):
         return {}  # no head holds what Postgres cannot store
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
-    bind = label_scope.binder(args)
-    condition = label_scope.pg_namespaces(label, bind)
-    # The names alone, as `served_key_heads` binds them.
-    where = f"c.org = $1 AND {label_scope.pg_key(label, bind)} AND {condition}"
+    condition = label_scope.pg_namespaces_with_key(label, label_scope.binder(args), table=table)
+    where = f"c.org = $1 AND {condition}"
+    where += _live_sql(include_tombstoned, include_expired=include_expired)
     pick = (
         "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
         "FROM loom.memory_current c "
         "JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
         "AS k(agent, user_id, session_id, memory_key) "
         "USING (agent, user_id, session_id, memory_key) "
-        f"WHERE {where} AND row->>'tombstoned_at' IS NULL{pg_scope_and(scope, args)} "
+        f"WHERE {where}{pg_scope_and(scope, args)} "
         f"ORDER BY agent, user_id, session_id, memory_key, {WILDCARD_KEY_ORDER}"
     )
     rows = await pg.fetch(_counted_pick(pick), *args)
@@ -5510,14 +5520,11 @@ async def readable_key_heads(
     if not wanted or pg.unstorable((org, *(label.targets or ()))):
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, wanted]
-    bind = label_scope.binder(args)
-    condition = label_scope.pg_namespaces(label, bind)
-    # The names alone, as `served_key_heads` binds them: with the keys, a lookup in
-    # `memory_current_by_key` per name.
-    names = label_scope.pg_key(label, bind)
+    # With the keys, the names make the read a lookup in `memory_current_by_key` per name.
+    condition = label_scope.pg_namespaces_with_key(label, label_scope.binder(args))
     rows = await pg.fetch(
         f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
-        f"WHERE org = $1 AND {names} AND {condition} AND memory_key = ANY($2::text[]) "
+        f"WHERE org = $1 AND {condition} AND memory_key = ANY($2::text[]) "
         f"AND row->>'tombstoned_at' IS NULL{pg_scope_and(scope, args)}",
         *args,
     )

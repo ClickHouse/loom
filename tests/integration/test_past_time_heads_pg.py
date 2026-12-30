@@ -117,8 +117,9 @@ _HEADS: list[dict[str, Any]] = [
         "label_set": READ_SET,
         "memory_id": KEPT_ID,
     },
-    # a head that carries a removal entry
-    {"key": "removed", "namespace": NS, "version": 1, "removed": [REMOVED]},
+    # a head that carries a removal entry, newer than a readable shadow head at its identity
+    {"key": "removed", "namespace": NS, "version": 2, "removed": [REMOVED]},
+    {"key": "removed", "namespace": SHADOW, "version": 1, "label_set": READ_SET},
 ]
 _IDS = [("a", r.get("user_id", "-"), "-", r["key"]) for r in _HEADS]
 _KEYS = sorted({r["key"] for r in _HEADS})
@@ -130,14 +131,15 @@ _TODAY = {
     "both": (NS, 8),
     "theirs": (NS, 2),
     "kept": (SHADOW, 11),
-    "removed": (NS, 1),
+    "removed": (NS, 2),
 }
 _KINDS = [
     ("both", NS, 8),
     ("both", SHADOW, 7),
     ("kept", NS, 10),
     ("kept", SHADOW, 11),
-    ("removed", NS, 1),
+    ("removed", NS, 2),
+    ("removed", SHADOW, 1),
     ("shadow_only", SHADOW, 5),
     ("stamped", SHADOW, 6),
     ("theirs", NS, 2),
@@ -178,7 +180,7 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
         "deleted": (4, True),
         "theirs": (2, False),
         "kept": (11, False),
-        "removed": (1, False),
+        "removed": (2, False),
     }
     own = ReadFilters(scope="own_user", user_id="-", session_id=None)
     assert "theirs" not in judged(await past_time._authority_heads(org, NS, ids, own))
@@ -186,9 +188,10 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
 
 async def _three_reads(
     org: str, scope: ReadFilters
-) -> tuple[dict[str, tuple[str, int]], list[tuple[str, str, int]], set[str]]:
-    """Today's row of each key, the rows at the keys and the keys the past-time head check
-    holds a head of, as the authority answers them inside `scope`."""
+) -> tuple[dict[str, tuple[str, int]], list[tuple[str, str, int]], dict[str, int]]:
+    """Today's row of each key, the rows at the keys and the version of the head the
+    past-time head check holds of each key, as the authority answers them inside
+    `scope`."""
     from server.memory.store import reads
 
     today = await past_time.rows_today(org, NS, _IDS, scope=scope)
@@ -197,7 +200,7 @@ async def _three_reads(
     return (
         {k[3]: (r.namespace, int(r.version)) for k, r in today.items()},
         sorted((h.memory_key, h.namespace, h.version) for h in kinds),
-        {k[3] for k in checked},
+        {k[3]: h.version for k, h in checked.items()},
     )
 
 
@@ -232,9 +235,10 @@ async def test_a_head_carrying_an_entry_the_reader_does_not_hold_is_read_by_none
 ) -> None:
     """A removal entry the reader does not hold, or removals that could not be read, leave
     out the head that carries one from today's rows, a kind's rows and the past-time head
-    check alike, and every other head reads as it does without them. Fails when the
-    condition is tested after a read by the names alone stops at that head, or not at
-    all."""
+    check alike: the older readable shadow head at its identity is read in its place by
+    all three, and every other head reads as it does without them. Fails when the
+    condition is not tested, or is tested on the rows a read by the names alone picked, so
+    that the hidden newer head ends the key's read before the readable one."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={SHADOW: (READ_SET,)}, **left_out)
@@ -244,9 +248,9 @@ async def test_a_head_carrying_an_entry_the_reader_does_not_hold_is_read_by_none
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(label_scope, "_loader", load)
     today, kinds, checked = await _three_reads(org, WHOLE_NAMESPACE)
-    assert today == {k: v for k, v in _TODAY.items() if k != "removed"}
-    assert kinds == [row for row in _KINDS if row[0] != "removed"]
-    assert "removed" not in checked and "kept" in checked
+    assert today == {**_TODAY, "removed": (SHADOW, 1)}
+    assert kinds == [row for row in _KINDS if row[:2] != ("removed", NS)]
+    assert checked["removed"] == 1 and checked["kept"] == 11
 
 
 @pytest.mark.parametrize("deleted_shadow", [False, True])
