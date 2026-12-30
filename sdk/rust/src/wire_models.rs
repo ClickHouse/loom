@@ -3308,7 +3308,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "decision.review",
-        &[("dry_run", "dry_run"), ("audience", "audience")],
+        &[
+            ("dry_run", "dry_run"),
+            ("if_version", ""),
+            ("if_record_version", ""),
+            ("audience", "audience"),
+        ],
     ),
     (
         "delegation.consent_link",
@@ -50886,6 +50891,28 @@ pub enum DecisionReviewInputAction {
     Decline,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
+#[serde(untagged)]
+pub enum DecisionReviewInputIfVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for DecisionReviewInputIfVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for DecisionReviewInputIfVersion",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum CorrectFieldsDue1 {
@@ -51088,6 +51115,18 @@ pub struct DecisionReviewInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub if_version: Option<Option<DecisionReviewInputIfVersion>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_record_version: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub fields: Option<Option<CorrectFields>>,
     #[serde(
         default,
@@ -51129,6 +51168,8 @@ impl DecisionReviewInput {
             memory_id: memory_id.into(),
             action,
             if_match_sha256: None,
+            if_version: None,
+            if_record_version: None,
             fields: None,
             reason: None,
             note: None,
@@ -51155,6 +51196,22 @@ impl DecisionReviewInput {
     }
     pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
         self.if_match_sha256 = Some(if_match_sha256.into());
+        self
+    }
+    pub fn if_version(mut self, if_version: DecisionReviewInputIfVersion) -> Self {
+        self.if_version = Some(Some(if_version));
+        self
+    }
+    pub fn if_version_null(mut self) -> Self {
+        self.if_version = Some(None);
+        self
+    }
+    pub fn if_record_version(mut self, if_record_version: impl Into<String>) -> Self {
+        self.if_record_version = Some(Some(if_record_version.into()));
+        self
+    }
+    pub fn if_record_version_null(mut self) -> Self {
+        self.if_record_version = Some(None);
         self
     }
     pub fn fields(mut self, fields: CorrectFields) -> Self {
@@ -114807,6 +114864,8 @@ pub struct MemoryGetByIdOutput {
     pub status: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_review_text")]
     pub review_text: Option<DecisionReviewText>,
+    #[serde(default = "default_memory_get_by_id_output_review_record_version")]
+    pub review_record_version: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_memory_id")]
     pub memory_id: String,
     #[serde(default = "default_memory_get_by_id_output_namespace")]

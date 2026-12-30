@@ -162,6 +162,7 @@ async def commit(
     if added:
         admission = replace(admission or Admission(), generations={**held, **added})
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
+    key = idempotency.bound_key() if idempotent else None
     try:
         async with protection_gate.refusals():
             committed = await pg_memory.commit_versions(
@@ -174,7 +175,7 @@ async def commit(
                 targets=targets,
                 admission=admission,
                 request_id=rid,
-                idempotency=idempotency.bound_key() if idempotent else None,
+                idempotency=key,
                 documents=documents,
                 follow_ups=follow_ups,
                 refuse_values=refuse_values,
@@ -187,7 +188,13 @@ async def commit(
                 "the namespace's rules changed while the write was checked"
             ) from None
         raise
+    except pg.PostgresUnavailableError as e:
+        if key is not None and pg.may_have_committed(e):
+            idempotency.note_committed(rows, lost=e)
+        raise
     request_work.note_accepted()
+    if key is not None:
+        idempotency.note_committed(committed.rows)
     return committed
 
 
