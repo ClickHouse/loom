@@ -2309,8 +2309,9 @@ under `run.grade`), a document's protection and hidden-text rows, and the
 `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
 an export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
 labelled copy whose state it counts, beside those the request noted of the proposals it
-wrote. A call's row counts the copies its caller reads, as its answer does, and a
-scheduled run's, which has no caller, counts every copy ([copy rules](copy-rules.md#answer)).
+wrote. A call's row counts what its caller was answered, and a scheduled run's, which has
+no caller, what every copy decided, with the stopped copies under the destination's own
+name ([copy rules](copy-rules.md#answer)).
 `erasure.export` reads no shadow (every export read leaves the reserved names out), but it
 reads the label columns of the memory rows it exports, so its row carries the entry of each
 `high` row there that carries a removal. A subject whose rows carry no label stores no
@@ -2372,22 +2373,22 @@ Postgres of a memory stored there, any of which reads `missing`, carries the lab
 whether or not the assign changes the item. A note of a row the caller is not served would
 drop the caller's audit row of the call from its own list, which would tell it the row
 exists. A copy rule's call is held to the same rule: its row counts what a copy decided
-only for a copy the caller reads. A row is noted under its org,
-its target and each of its key, id, URI, document id and content hash, and an audit row of
-that org and target takes the entry of each noted row one of whose identifiers is a value
-in its subject; the transport's row keeps the naming fields of an op's input as sent
-(`audit.input_subject`). An entry so rides only an audit
-row that names its row, or a value the row shares, which lists the audit row to fewer
-readers, never to more, and a request that touches many labelled rows hides no other row's
-audit row. The versions a keyed write or delete leaves behind without serving them to its
-caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
-`_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
-own audit row of the key or address is listed as it would be with no such version. A read
-judges inside `audit_label.unnoted` the rows it serves none of too: a search at a past time
-judges the heads of the ingestions it found under another embedding model only to tell
-whether its block lists `cut` (`past_time._left_out`). The rows the owner's proposal rules
-decide under `run.grade` are noted for none either (`run._policy_apart`): the grade notes
-only the decided rows its answer names, those its caller's label scope admits.
+only for a copy the caller reads. A row is noted under its org, its target and each of its
+key, id, URI, document id and content hash, and an audit row of that org and target takes
+the entry of each noted row one of whose identifiers is a value in its subject; the
+transport's row keeps the naming fields of an op's input as sent (`audit.input_subject`).
+An entry so rides only an audit row that names its row, or a value the row shares, which
+lists the audit row to fewer readers, never to more, and a request that touches many
+labelled rows hides no other row's audit row. The versions a keyed write or delete leaves
+behind without serving them to its caller, under the other name or hidden from it
+(`tombstone_unannounced`, a document's `_remove_unserved`), are noted for no audit row
+(`audit_label.unnoted`), so the caller's own audit row of the key or address is listed as
+it would be with no such version. A read judges inside `audit_label.unnoted` the rows it
+serves none of too: a search at a past time judges the heads of the ingestions it found
+under another embedding model only to tell whether its block lists `cut`
+(`past_time._left_out`). The rows the owner's proposal rules decide under `run.grade` are
+noted for none either (`run._policy_apart`): the grade notes only the decided rows its
+answer names, those its caller's label scope admits.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
