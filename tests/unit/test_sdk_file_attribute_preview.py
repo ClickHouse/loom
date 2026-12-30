@@ -113,6 +113,9 @@ async def test_a_stale_opening_or_checkout_prevents_the_comparison() -> None:
         _QUERY.replace("in transit", "missing a label"),
         _QUERY.replace("Where", "In which test files"),
         _QUERY.replace("Where", "In which single file"),
+        "In one file, where does cargo.tracking read its code?",
+        "In a single file, where does cargo.tracking read its code?",
+        "In the same file, where does cargo.tracking read its code?",
     ],
 )
 async def test_a_different_owner_or_request_does_not_select_the_branch(query: str) -> None:
@@ -157,7 +160,20 @@ async def test_another_module_can_change_the_binding(path: str) -> None:
     assert not await _inspect(edits={path: "def other(): pass\n"})
 
 
-@pytest.mark.parametrize("name", ["__file__", "__doc__", "__name__", "__path__", "__spec__"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "__file__",
+        "__doc__",
+        "__name__",
+        "__path__",
+        "__spec__",
+        "__dir__",
+        "__repr__",
+        "__str__",
+        "__getattribute__",
+    ],
+)
 async def test_an_existing_package_attribute_can_bypass_the_getter(name: str) -> None:
     assert not await _inspect(
         _QUERY.replace("tracking", name),
@@ -174,6 +190,20 @@ async def test_another_definition_can_hide_the_indexed_target(suffix: str) -> No
 
 async def test_a_second_target_needs_a_more_specific_link() -> None:
     assert not await _inspect(links=((0, 0, 1, 0), (0, 0, 2, 0)))
+
+
+@pytest.mark.parametrize("where", ["origin", "target", "getter"])
+@pytest.mark.parametrize("change", ["Badge.normalize = str", "del Badge.normalize"])
+async def test_a_replaced_class_member_is_not_the_indexed_helper(where: str, change: str) -> None:
+    files = _FACTORY.copy()
+    if where == "getter":
+        files[_MODULE] = files[_MODULE].replace(
+            "        if name", f"        {change}\n        if name"
+        )
+    else:
+        path = _MODULE if where == "origin" else _FORMAT
+        files[path] += change + "\n"
+    assert not await _inspect(edits=files, links=_NESTED)
 
 
 async def test_a_match_in_the_preview_still_needs_its_own_opening() -> None:

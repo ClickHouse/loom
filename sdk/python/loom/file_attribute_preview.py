@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
+from types import ModuleType
 from typing import Any
 
 from loom.file_candidate_lines import _verified, verified_pair
@@ -11,7 +12,9 @@ from loom.file_declaration_evidence import can_verify
 from loom.file_linked_preview import Assessment
 from loom.file_links import Link
 from loom.file_lookups import _body, _params
+from loom.file_passages import _SEARCH_SCOPE, _limited
 from loom.file_selection import (
+    _ONE_LOCATION,
     _OTHER_INTENT,
     _OTHER_OWNER,
     _file_match,
@@ -24,7 +27,7 @@ from loom.pointers import _TEST_PATH
 
 _Lines = tuple[tuple[str, tuple[int, ...]], ...]
 # These attributes can already exist before the package initializer runs.
-_IMPLICIT = frozenset(
+_IMPLICIT = frozenset(dir(ModuleType)).union(
     "__name__ __file__ __loader__ __doc__ __spec__ __package__ __path__ __cached__ "
     "__builtins__ __dict__ __class__ __annotations__".split()
 )
@@ -89,7 +92,13 @@ def _target(
         case ast.Attribute(ast.Name(owner), method) if method == target.name:
             imported = owner
             classes = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == owner]
-            if len(classes) != 1 or _bindings(tree)[owner] != 1:
+            if (
+                len(classes) != 1
+                or _bindings(tree)[owner] != 1
+                or method in hidden
+                or method in _bindings(tree)
+                or method in _bindings(origin)
+            ):
                 return None
             container = classes[0]
             module += "::" + owner
@@ -169,6 +178,9 @@ def suggest(
         or query.count(anchors[0]) != 1
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)
+        or _ONE_LOCATION.search(query)
+        or _SEARCH_SCOPE.search(query)
+        or _limited(query)
         or _file_match(query, preview)
         or any(_TEST_PATH.search(p) for p in preview)
         or not can_verify(catalog)
