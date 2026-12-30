@@ -10,18 +10,19 @@ operations→handlers layering acyclic.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import math
 import weakref
 from collections import defaultdict
-from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.core.background import gather_or_cancel
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, gather_uncounted, get_client
 from server.core.naming import named
 from server.core.repo_base import _CHClient
 from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
@@ -248,23 +249,32 @@ async def _measures_and_names(
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, str]]:
     """`raw_rows` with the measures `input` asks for and their estimated cost, the
     output's measure totals (the rows and totals as they are without `measures`), and
-    the names of the sources the rows book to (`_source_names`). The reads run side by
-    side: the measures over the summary's own scope (`scope_where`, the fragment `where`
-    holds), compute only for the tuples of `raw_rows`. The first read that fails cancels
-    the others and raises, so no partial figure is answered."""
-    named = _source_names(input, dims, raw_rows, scope)
+    the names of the sources the rows book to (`_source_names`). The measures read over
+    the summary's own scope (`scope_where`, the fragment `where` holds), compute only for
+    the tuples of `raw_rows`. Each of these reads takes in rows past that scope (every
+    build unit of the org, the org's whole key range of the source registry and of each
+    table whose sort key does not put `namespace` after `org`, every org's parts and
+    statements), where the ledger read before them is bounded by its `(org, namespace,
+    ...)` key, so they run side by side as the request's private work
+    (`ch.gather_uncounted`). The first read that fails cancels the others and raises, so
+    no partial figure is answered."""
+    named = functools.partial(_source_names, input, dims, raw_rows, scope)
     if not input.measures:
-        return raw_rows, {}, await named
+        (names,) = await gather_uncounted(named)
+        return raw_rows, {}, names
     wanted = set(input.measures)
     computed = "compute" in wanted
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        usage_measures.storage_by_namespace(input.org, scope_where, scope_params, ch=ch)
+    reads: tuple[Callable[[], Awaitable[Any]], ...] = (
+        functools.partial(
+            usage_measures.storage_by_namespace, input.org, scope_where, scope_params, ch=ch
+        )
         if "storage" in wanted
-        else _not_read(),
-        _index_memory(input.org, input.namespace, scope)
+        else _not_read,
+        functools.partial(_index_memory, input.org, input.namespace, scope)
         if "index_memory" in wanted
-        else _not_read(),
-        usage_measures.compute_rows(
+        else _not_read,
+        functools.partial(
+            usage_measures.compute_rows,
             where,
             params,
             dims=dims,
@@ -274,13 +284,13 @@ async def _measures_and_names(
             ch=ch,
         )
         if computed
-        else _not_read(),
-        usage_measures.compute_from(input.from_date, input.to_date, ch=ch)
+        else _not_read,
+        functools.partial(usage_measures.compute_from, input.from_date, input.to_date, ch=ch)
         if computed
-        else _not_read(),
+        else _not_read,
         named,
     )
-    storage_by_ns, index_by_ns, compute, compute_from, names = await gather_or_cancel(*reads)
+    storage_by_ns, index_by_ns, compute, compute_from, names = await gather_uncounted(*reads)
     compute_rows, compute_total = compute if compute is not None else (None, None)
     prices = measures_domain.prices_from(settings)
     days = max(0, (input.to_date - input.from_date).days + 1)

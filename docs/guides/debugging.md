@@ -59,7 +59,10 @@ reads below the whole namespace (a token pinned to a user, or an `own_user` or `
 [marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part. The
 ledger row of a request that reads the whole namespace, of an MCP call, of a narrowed
 request and of a marked one carries the same figures as `out_provider_wait_ms`,
-`out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
+`out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`. A large `handler`
+with a small `ch` can also be the request's private work, such as the measure and
+source-name reads of `cost.summary`, which count in no `ch` or `pg` part and no `out_ch_*`
+or `out_pg_*` figure ([query attribution](../architecture/clickhouse.md#query-attribution)).
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list` or `memory.delete_version` (above) is a held request, over HTTP and
