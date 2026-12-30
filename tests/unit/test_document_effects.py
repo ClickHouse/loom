@@ -1,26 +1,38 @@
 """`document_effects`: a route's documents are planned a few at a time over one read of
 their parse records and inserted in waves, one insert per table a wave; a failure defers
-anchoring and never fails the write, while a nested claim is raised."""
+anchoring and never fails the write, while a nested claim is raised; and a write's answer
+names only the open marks its caller is served, while its plan reads them all."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
+from server.knowledge.api.models_anchors import MarkRef
 from server.knowledge.app import anchoring, code_readers, document_effects
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.source_claims import ClaimNested
 from server.knowledge.domain.anchor_grammar import AnchorWarning
 from server.knowledge.domain.anchor_rows import anchor_row
+from server.knowledge.domain.marks import Mark
+from server.knowledge.store import document_marks
+from server.knowledge.store.document_marks import DocIdentity, DocRow, EpisodeLabel
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.principals import acting_as, principal
+from tests.unit.test_document_marks_reads_sql import MARK, _open_mark
 
 pytestmark = pytest.mark.document_anchors
 
@@ -283,3 +295,112 @@ async def test_a_write_with_no_principal_on_an_authenticated_deployment_reads_as
     await document_effects.after_publish(_ctx(1))
     assert seen[0] is None
     assert callable(seen[1])
+
+
+# A document of set 9 kept at the shadow address (its removal refused) left marks 1 and 2
+# there, each episode withheld with its label; the document of set 7 stored over it opened
+# marks 3 and 4. A write plans to close the marks of its sections s1 and s3.
+SHADOW = naming.shadow_of("docs")
+LEFT = {1: "s1", 2: "s2"}
+OWN = {3: "s3", 4: "s4"}
+CLOSES = frozenset({"s1", "s3"})
+
+
+def _shadow_ctx(*, deleted: bool) -> WriteContext:
+    row = DocumentRow(
+        org="acme",
+        namespace=SHADOW,
+        source_uri="doc://a.md",
+        doc_id="a",
+        content="# A\n",
+        version=3,
+        ingested_at=T0,
+    )
+    if deleted:
+        return WriteContext.deleted(row, route="knowledge.delete", actor="ada")
+    return WriteContext("acme", SHADOW, row.source_uri, "knowledge.upsert", "ada", row, row)
+
+
+async def _held_at_the_shadow(ch: KeptCH) -> None:
+    for n, section in [*LEFT.items(), *OWN.items()]:
+        label = EpisodeLabel((9, ()) if n in LEFT else (7, ()), withheld=n in LEFT)
+        mark = replace(_open_mark(section, T0), mark_id=MARK.format(n))
+        row = DocRow("acme", DocIdentity("-", "-", "-"), "human:ada", {}, 1, label)
+        await document_marks.insert(document_marks.EPISODES, [document_marks.mark_row(mark, row)])
+        await document_marks.insert(document_marks.OPEN, [document_marks.open_row(mark, row)])
+
+
+def _refs(held: Sequence[Mark]) -> list[MarkRef]:
+    return [MarkRef(mark_id=m.mark_id, section=m.section_key, cause=m.cause) for m in held]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    "seam", ["after_publish", "after_publish_many", "after_delete", "after_delete_many"]
+)
+async def test_a_write_at_a_shadow_address_answers_no_open_mark_its_caller_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, seam: str
+) -> None:
+    """The caller of set 7 writes the document at the shadow address again: an upsert's or
+    an add's effects (`after_publish`), a batch entry's (`after_publish_many`), a delete's
+    (`after_delete`) or a bulk delete's (`after_delete_many`). The plan reads every open
+    mark at the address, the kept document's too, over the real read on clickhouse-local,
+    and settles them; the answer names only the caller's own: mark 3 cleared and mark 4
+    open, or both cleared by a delete. Fails when the answer lists marks 1 or 2, whose ids
+    and sections, and the parts each carries, the caller's reads never served."""
+    _unlinked(_ch(monkeypatch))
+    kept = KeptCH(tmp_path, ddl("document_open_marks"), ddl("document_marks"))
+    monkeypatch.setattr(document_marks, "_default_client", lambda: kept)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await _held_at_the_shadow(kept)
+    planned: list[list[str]] = []
+
+    def settled(held: Sequence[Mark], *, every: bool) -> AnchorOutcome:
+        planned.append(sorted(m.mark_id for m in held))
+        closed = [m for m in held if every or m.section_key in CLOSES]
+        return AnchorOutcome(
+            marks_cleared=_refs(closed), marks_open=_refs([m for m in held if m not in closed])
+        )
+
+    async def revision(row: DocumentRow, *, wave: anchoring.WaveReads, **_: Any) -> Any:
+        held = wave.open_marks(row.org, row.namespace, row.source_uri)
+        outcome = settled(held, every=False)
+        return RevisionPlan(row.namespace, row.source_uri, anchors=[], parse=None, outcome=outcome)
+
+    async def deleted(org: str, ns: str, uri: str, *, wave: anchoring.WaveReads, **_: Any) -> Any:
+        outcome = settled(wave.open_marks(org, ns, uri), every=True)
+        return RevisionPlan(ns, uri, anchors=[], parse=None, outcome=outcome)
+
+    monkeypatch.setattr(anchoring, "plan_revision", revision)
+    monkeypatch.setattr(anchoring, "delete_plan", deleted)
+    ctx = _shadow_ctx(deleted=seam.startswith("after_delete"))
+    effects = getattr(document_effects, seam)
+    with acting_as(principal("writer", namespaces=("docs",))):
+        out = (await effects([ctx]))[0] if seam.endswith("_many") else await effects(ctx)
+    assert planned == [[MARK.format(n) for n in (1, 2, 3, 4)]]  # the plan reads them all
+    cleared = sorted(r.mark_id for r in out.marks_cleared)
+    still = sorted(r.mark_id for r in out.marks_open)
+    if ctx.row is None:
+        assert (cleared, still) == ([MARK.format(3), MARK.format(4)], [])
+    else:
+        assert (cleared, still) == ([MARK.format(3)], [MARK.format(4)])
+
+
+def test_an_outcome_without_a_mark_drops_it_from_its_lists_and_as_its_decision_mark() -> None:
+    """The reply's filter (`AnchorOutcome.without`): a mark the request is not served
+    leaves `marks_cleared`, `marks_open` and `decision_mark`, which words the decision
+    warnings; the others stay, and no id leaves the outcome as it is."""
+    left, own = _open_mark("s1", T0), _open_mark("s2", T0)
+    outcome = AnchorOutcome(
+        marks_cleared=_refs([left, own]), marks_open=_refs([left, own]), decision_mark=left
+    )
+    assert outcome.without(frozenset()) is outcome
+    hidden = outcome.without({left.mark_id})
+    assert [r.mark_id for r in hidden.marks_cleared] == [own.mark_id]
+    assert [r.mark_id for r in hidden.marks_open] == [own.mark_id]
+    assert hidden.decision_mark is None
+    assert outcome.without({"other"}).decision_mark is left

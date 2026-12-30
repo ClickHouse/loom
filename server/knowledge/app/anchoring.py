@@ -36,6 +36,7 @@ from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, TypeGuard, cast
 
+from server.auth.context import current_auth
 from server.code.app import memory_links
 from server.code.app.repo_scope import (
     AnchorTarget,
@@ -50,6 +51,7 @@ from server.code.domain.anchor_globs import stored_name
 from server.code.domain.declaration import CONTAINER_KINDS
 from server.code.domain.index.remote import repo_id_of
 from server.code.domain.index.repo_documents import placed, repo_path_of
+from server.core import label_scope, naming
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.tombstone_purge import TOMBSTONE_DAYS
@@ -139,6 +141,18 @@ class AnchorOutcome:
     # a decisions entry as written -> the namespaces the writer reads that hold its bare key
     decision_hints: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     decision_mark: Mark | None = None  # the open decision mark after the write
+
+    def without(self, mark_ids: Collection[str]) -> AnchorOutcome:
+        """The outcome with no mark of `mark_ids` in its lists or as its decision mark."""
+        if not mark_ids:
+            return self
+        d = self.decision_mark
+        return replace(
+            self,
+            marks_cleared=[r for r in self.marks_cleared if r.mark_id not in mark_ids],
+            marks_open=[r for r in self.marks_open if r.mark_id not in mark_ids],
+            decision_mark=None if d is not None and d.mark_id in mark_ids else d,
+        )
 
 
 @dataclass(frozen=True)
@@ -503,7 +517,8 @@ class WaveReads:
     marks, read before the plans start with one statement per namespace and one per org,
     and each repository scope's anchor targets and each namespace's rules, read once for
     all the plans that name them. The marks are read whatever the record holds: a page
-    built from sources holds its source mark without any anchor."""
+    built from sources holds its source mark without any anchor. The plans read every
+    open mark; the replies only those the request is served (`unserved_of`)."""
 
     def __init__(
         self,
@@ -511,9 +526,14 @@ class WaveReads:
         marks: Mapping[tuple[str, str, str], list[Mark]],
         *,
         links_open: bool = False,
+        unserved: Collection[tuple[str, str, str, str]] = (),
     ) -> None:
         self._records = records  # (org, namespace, source_uri) -> its record
         self._marks = marks  # (org, namespace, source_uri) -> its open marks
+        # (org, namespace, source_uri) -> the ids of its open marks the request is not served
+        self._unserved: defaultdict[tuple[str, str, str], set[str]] = defaultdict(set)
+        for org, ns, uri, mark_id in unserved:
+            self._unserved[org, ns, uri].add(mark_id)
         # the decision links gate, read once for the wave: its parses and link plan agree
         self.links_open = links_open
         self._targets: dict[tuple[str, tuple[str, ...]], dict[str, AnchorTarget]] = {}
@@ -541,7 +561,7 @@ class WaveReads:
                 asyncio.gather(
                     *(document_parses.records(org, ns, u) for (org, ns), u in uris.items())
                 ),
-                asyncio.gather(*(document_marks.open_of_documents(o, k) for o, k in keys.items())),
+                asyncio.gather(*(_held_marks(o, k) for o, k in keys.items())),
             )
         if links_open is None:
             links_open = await decision_gate.links_open()
@@ -553,10 +573,11 @@ class WaveReads:
             },
             {
                 (org, ns, uri): ms
-                for org, marks in zip(keys, held, strict=True)
-                for (ns, uri), ms in marks.items()
+                for org, h in zip(keys, held, strict=True)
+                for (ns, uri), ms in h.marks.items()
             },
             links_open=links_open,
+            unserved=[(org, *k) for org, h in zip(keys, held, strict=True) for k in h.unserved],
         )
 
     def record(self, org: str, namespace: str, source_uri: str) -> ParseRow | None:
@@ -568,6 +589,11 @@ class WaveReads:
     def marks_of(self, org: str) -> dict[tuple[str, str], list[Mark]]:
         """The open marks of the wave's documents of `org`, by (namespace, source_uri)."""
         return {(ns, uri): ms for (o, ns, uri), ms in self._marks.items() if o == org}
+
+    def unserved_of(self, org: str, namespace: str, source_uri: str) -> frozenset[str]:
+        """The ids of the document's open marks the request is not served, which its
+        reply leaves out (`AnchorOutcome.without`)."""
+        return frozenset(self._unserved.get((org, namespace, source_uri), ()))
 
     async def targets(self, org: str, repo_ids: Sequence[str]) -> Mapping[str, AnchorTarget]:
         key = (org, tuple(repo_ids))
@@ -641,6 +667,20 @@ async def plan_revision(
         anchor_at=anchor_at,
         draft_clears=draft_clears,
     )
+
+
+async def _held_marks(org: str, docs: Sequence[tuple[str, str]]) -> document_marks.HeldMarks:
+    """Every open mark of `docs`, and, under a caller, those of a derived shadow among
+    them the request is not served (`document_marks.held_marks`, one statement as for
+    the marks alone): one shadow address holds in turn the documents of label sets a
+    writer may not read, whose marks its write plans over and its reply leaves out. A
+    wave with no caller, a worker's, answers no one."""
+    targets = sorted({naming.target_of(ns) for ns, _ in docs if naming.is_shadow(ns)})
+    if not targets or current_auth() is None:
+        marks = await document_marks.open_of_documents(org, docs)
+        return document_marks.HeldMarks(marks, frozenset())
+    scope = await label_scope.scope(org, targets)
+    return await document_marks.held_marks(org, docs, scope)
 
 
 async def marks_open(org: str, namespace: str, source_uri: str) -> list[MarkRef]:

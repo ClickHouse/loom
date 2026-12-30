@@ -574,6 +574,100 @@ async def test_a_capped_shadows_open_marks_are_judged_by_their_episodes_label_se
     assert [(k.source_uri, k.marks) for k in keys] == [("doc://a.md", 1)]
 
 
+async def test_a_shadows_open_mark_whose_episode_carries_a_removal_the_reader_lacks_is_not_served(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader of set 7 whose scope leaves out the removal entry LAPSED (a grant it held
+    lapsed): at a shadow address of set 7, a.md holds mark 1, alarmed on day 2, whose
+    episode carries no removal, mark 2, alarmed on day 1, whose episode carries LAPSED,
+    and mark 3, alarmed on day 3, whose episode carries a removal the reader holds; b.md
+    holds mark 4, whose episode carries LAPSED. A page's open marks (`open_reads`), the
+    stale page and the `stale` filter (`served_open_rows`) serve marks 1 and 3 alone, so
+    a.md is stale since day 2 with two marks and b.md is not stale, and a write's read of
+    the open marks (`held_marks`) reads all four and names marks 2 and 4 unserved. Fails
+    when the open-row term judges an episode's label set but not its removals."""
+    kept_removal = "docs#2:user:ann:shared"
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        unheld = {t: (LAPSED,) for t in targets or ()}
+        return LabelScope(targets=targets, unheld=unheld, shadows={SHADOW: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        f" label_set_id) VALUES ('acme', '{SHADOW}', 'doc://a.md', 'a', 1, 7),"
+        f" ('acme', '{SHADOW}', 'doc://b.md', 'b', 1, 7)"
+    )
+    episodes = (
+        (1, "doc://a.md", 2, ()),
+        (2, "doc://a.md", 1, (LAPSED,)),
+        (3, "doc://a.md", 3, (kept_removal,)),
+        (4, "doc://b.md", 1, (LAPSED,)),
+    )
+    for n, uri, day, removed in episodes:
+        alarm = timedelta(days=day)
+        await _mark(ch, n, uri, namespace=SHADOW, section=f"s{n}", alarm=alarm)
+        await _episode(ch, n, uri=uri, label=7, removed=removed, open=True)
+    docs = [(SHADOW, "doc://a.md"), (SHADOW, "doc://b.md")]
+    page = await document_marks.open_reads("acme", docs, ch=ch)
+    assert {k: sorted(r.mark.mark_id for r in rs) for k, rs in page.items()} == {
+        docs[0]: [MARK.format(1), MARK.format(3)]
+    }
+    keys = await document_marks.stale_page(
+        "acme", ["docs"], repo_id="", after=document_marks.STALE_START, limit=10, ch=ch
+    )
+    assert [(k.source_uri, k.since, k.marks) for k in keys] == [
+        ("doc://a.md", T0 + timedelta(days=2), 2)
+    ]
+    stale = await list_living.Selection(stale=True).exclude("acme", ["docs"], lambda params: "")
+    params: dict[str, Any] = {}
+    rows = await ch.query_all(
+        "SELECT source_uri FROM loom.documents FINAL"
+        f" WHERE org = 'acme' AND {stale(params)} ORDER BY source_uri",
+        params,
+    )
+    assert [r["source_uri"] for r in rows] == ["doc://a.md"]
+    scope = await label_scope.scope("acme", ["docs"])
+    held = await document_marks.held_marks("acme", docs, scope, ch=ch)
+    assert {k: sorted(m.mark_id for m in ms) for k, ms in held.marks.items()} == {
+        docs[0]: [MARK.format(n) for n in (1, 2, 3)],
+        docs[1]: [MARK.format(4)],
+    }
+    assert held.unserved == {(*docs[0], MARK.format(2)), (*docs[1], MARK.format(4))}
+
+
+async def test_a_writes_read_of_its_open_marks_names_those_its_request_is_not_served(
+    ch: KeptCH,
+) -> None:
+    """The open marks a write's plans read, at a shadow address whose marks are those of
+    the page case (mark 1 served to set 7; mark 2 carried, withheld; mark 3 raised from
+    another text's parse, withheld; mark 4 with no stored episode; mark 5 of set 9) and at
+    the target, mark 6: under the request's scope of set 7 the read (`held_marks`) holds
+    all six, and names marks 2 to 5 as not served, in the one statement that reads them;
+    with no scope (`open_of_documents`, a worker's wave) it reads the rows alone. Fails when
+    the write's reply is judged by anything but the condition a page's read applies, or the
+    plans lose a mark the reply may not name."""
+    for n in range(1, 6):
+        await _mark(ch, n, "doc://a.md", namespace=SHADOW, section=f"s{n}")
+    await _mark(ch, 6, "doc://a.md", section="s6")
+    await _episode(ch, 1, label=7, open=True)
+    await _episode(ch, 2, label=7, open=True)
+    await _episode(ch, 2, label=7, open=True, version=2, withheld=1)
+    await _episode(ch, 3, label=7, open=True, withheld=1)
+    await _episode(ch, 5, label=9, open=True)
+    docs = [(SHADOW, "doc://a.md"), ("docs", "doc://a.md")]
+    scope = LabelScope(targets=("docs",), shadows={SHADOW: (7,)})
+    held = await document_marks.held_marks("acme", docs, scope, ch=ch)
+    assert {k: sorted(m.mark_id for m in ms) for k, ms in held.marks.items()} == {
+        docs[0]: [MARK.format(n) for n in range(1, 6)],
+        docs[1]: [MARK.format(6)],
+    }
+    assert held.unserved == {(*docs[0], MARK.format(n)) for n in range(2, 6)}
+    plain = await document_marks.open_rows_of_documents("acme", docs, ch=ch)
+    assert len(plain) == 6 and not any("served" in r for r in plain)
+    assert await document_marks.open_of_documents("acme", docs, ch=ch) == held.marks
+
+
 def _open_mark(section: str, at: datetime) -> marks.Mark:
     """An open code mark of `doc://a.md` in the shadow, one part, raised at `at`."""
     change = PartChange(

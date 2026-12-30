@@ -279,7 +279,8 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     """Plan `ctxs`, then insert their plans at once with their edges and source marks;
     then mark the pages built from those whose title or text changed or that went, and
     close the marks of the documents they newly replace. A failed shared read or insert
-    defers the whole wave, a failed plan only its document."""
+    defers the whole wave, a failed plan only its document. Each answer names only the
+    open marks its request is served."""
     started = time.perf_counter()
     at = naive_utc_now_ms()
     links = LinkWave(ctxs[0].org, at)
@@ -314,7 +315,7 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     outcomes = [
         _recorded(c, p, ms) if isinstance(p, RevisionPlan) else _deferred(ms) for c, p in pairs
     ]
-    return await _with_sources(links, items, outcomes)
+    return await _with_sources(links, items, outcomes, shared)
 
 
 async def guarded(step: Awaitable[None], ctx: WriteContext) -> bool:
@@ -376,11 +377,16 @@ def _merged(anchor: AnchorOutcome, link: LinkOutcome | None) -> AnchorOutcome:
 
 
 async def _with_sources(
-    links: LinkWave, items: Sequence[LinkItem], outcomes: list[AnchorOutcome]
+    links: LinkWave, items: Sequence[LinkItem], outcomes: list[AnchorOutcome], wave: WaveReads
 ) -> list[AnchorOutcome]:
-    """`outcomes` with each source part named as the caller may know of it; a failed
-    naming read names each `source:unavailable` (the write is stored)."""
-    merged = [_merged(o, links.outcomes.get(i.key)) for i, o in zip(items, outcomes, strict=True)]
+    """`outcomes` with no open mark the request is not served (`WaveReads.unserved_of`),
+    which the plans settled with the rest, and each source part named as the caller may
+    know of it; a failed naming read names each `source:unavailable` (the write is
+    stored)."""
+    merged = [
+        _merged(o, links.outcomes.get(i.key)).without(wave.unserved_of(links.org, *i.key))
+        for i, o in zip(items, outcomes, strict=True)
+    ]
     groups = [(i.key, o.marks_cleared) for i, o in zip(items, merged, strict=True)]
     groups += [(i.key, o.marks_open) for i, o in zip(items, merged, strict=True)]
     try:

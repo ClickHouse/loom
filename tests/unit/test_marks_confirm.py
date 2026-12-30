@@ -525,4 +525,4 @@ async def test_a_confirm_at_a_shadow_address_takes_only_an_open_mark_its_caller_
     await marks_confirm.apply(plan)
     named = held.mark_id if result == "cleared" else ""
     assert [(r.result, r.mark_id) for r in plan.results] == [(result, named)]
-    assert len(world.waves) == (result == "cleared")
+    assert len(world.waves) == (1 if result == "cleared" else 0)

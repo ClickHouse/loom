@@ -1440,9 +1440,10 @@ of another label that a later wave closes or carries there, one carried while an
 text's parse is in force, and one a pass raises from the replaced version before the
 head's parse lands keep the label of the version they describe and are withheld from every
 reader (`withheld`), so a reach erasure of that label still finds them. Its open marks, on
-every page, in the report and in a stale list, are those whose episode the caller's
-condition admits on its newest version and that is not withheld
-(`document_marks.served_open_rows`): an open row carries no label. No ended edge of such a
+every page, in the report, in a stale list and in a write's answer, are those whose
+episode the caller's condition admits on its newest version and that is not withheld
+(`document_marks.served_open_rows`, `document_marks.held_marks`): an open row carries no
+label. No ended edge of such a
 document is read, since an edge row carries no label. The report also reads the episodes
 the other name holds when a write moved the document between the target and its shadow,
 and the target's ended edges when it moved from there (`serving.in_history_of`,
@@ -1483,7 +1484,11 @@ the derivation `stewardship.list` uses, and fails the list when a namespace's it
 cannot be derived, never serving a cut list as whole. A stale list derives the same items
 after its rows are read, for the namespaces on the page alone, to fill `steward` and
 `responsible`, which degrade (`stewards_unread`) when a namespace's items cannot be
-derived or it holds more than one read derives.
+derived or it holds more than one read derives. The stale page and the `stale` filter
+run under the caller-shaped ceilings (`list_living.stale_shaped`): each reads the
+namespaces' open set and, over a derived shadow, the episodes of its open rows, those the
+caller is not served included, so an open set past the ceilings fails the list with a 422
+that says how to narrow it, rather than answering otherwise.
 
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check

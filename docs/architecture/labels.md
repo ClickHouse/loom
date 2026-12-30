@@ -2380,20 +2380,32 @@ marks are read only where the row's episode is one the caller's condition admits
 newest version and not withheld, in each statement that reads them
 (`document_marks.served_open_rows`): a page's, the report's sources' and a confirm's
 (`open_reads`), and a stale list's page, with each document's `since` and count, and its
-`stale` filter (`stale_page`, `open_documents_term`). An open mark carried through or
-raised from another text's parse, one whose episode lost its stored versions, and one an
-earlier build opened, whose episode carries no label, are served to no reader: a document
-whose open marks are all such is stale to none, and a confirm of its section answers
-`not_open` and leaves it open. No reader reads such an episode again, open or closed, and
-a reach erasure of its label still finds it once its versions merge. The heads are read as
-a write reads its own, and the episodes' stored labels, the parses and the versions'
-labels at sequential consistency. A target's episodes carry neither label column and are
-never withheld, and its history reads them under the condition without the shadows. An
-edge row holds no label column, so a history reads a shadow's live edges alone, never its
-ended ones. A document's history takes the episodes the other name holds when a write
-moved it between the two, and the target's ended edges when it moved from there
-(`serving.in_history_of`), as its revisions do. It reads no open mark, parse record or
-live edge under the other name (`marks_read.marks_for`'s `lent`): the document there is
+`stale` filter (`stale_page`, `open_documents_term`). A write plans over every open mark
+at its document's address, and its answer names only those the condition admits: the read
+its plans take selects the same condition as a column, in its one statement
+(`document_marks.held_marks`), and the answer's `marks_cleared` and `marks_open`, and the
+decision mark its `decisions` warnings are worded from, leave out the others
+(`AnchorOutcome.without`), on every op that writes or deletes a document. An open mark
+carried through or raised from another text's parse, one whose episode lost its stored
+versions, and one an earlier build opened, whose episode carries no label, are served to
+no reader: a document whose open marks are all such is stale to none, a confirm of its
+section answers `not_open` and leaves it open, and a write's answer does not name it. No
+reader reads such an episode again, open or closed, and a reach erasure of its label still
+finds it once its versions merge. An open row and its episode are matched by key, not by
+version: an erasure's scrub rewrites each table apart, at a version of its own
+(`steps_living_documents._scrub_decision_parts`), so a match on versions would hide a
+scrubbed mark from its readers. A replica that holds an open row's new version before the
+episode version written with it judges the row by the episode's older version, so while it
+lags, an open row carried while another text's parse is in force, whose new episode
+version is withheld, is served by the older one, with that parse's section path. The heads
+are read as a write reads its own, and the episodes' stored labels, the parses and the
+versions' labels at sequential consistency. A target's episodes carry neither label column
+and are never withheld, and its history reads them under the condition without the
+shadows. An edge row holds no label column, so a history reads a shadow's live edges
+alone, never its ended ones. A document's history takes the episodes the other name holds
+when a write moved it between the two, and the target's ended edges when it moved from
+there (`serving.in_history_of`), as its revisions do. It reads no open mark, parse record
+or live edge under the other name (`marks_read.marks_for`'s `lent`): the document there is
 deleted, so what is open there is what a failed, deferred or unpublished delete left, of a
 document of a label the reader may not read. The notes are worded from the row stored
 under that name when the condition admits it, by the target's review rules, and a code
@@ -2405,7 +2417,7 @@ as over none, so the `derived_from` edges that document left stay live unless th
 sends its own, and a removal refused for a legal hold, for holds that cannot be read, or
 for a head moved or not yet published (`writes._head_after_removing_unserved`) leaves that
 document's edges at the address, and its open marks, each served only to the readers of
-its episode's label.
+its episode's label, on a read and in the answer of a write there.
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

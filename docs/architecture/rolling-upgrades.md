@@ -28277,9 +28277,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the caller's label condition and a target's under the condition without the shadows,
       and N reads a shadow's open row, on a page, in a history, in a report's sources, in
       a confirm and in a stale list (its page, each document's `since` and count, and the
-      `stale` filter), only where its episode's newest version is one that condition
-      admits and not withheld, where N-1 serves, lists and confirms every open row at the
-      address: N's confirm answers `not_open` for another and leaves it open. N-1 writes
+      `stale` filter), and names it in a write's answer, only where its episode's newest
+      version is one that condition admits and not withheld, where N-1 serves, lists,
+      confirms and answers every open row at the address: N's confirm answers `not_open`
+      for another and leaves it open. N runs a stale list's page and filter under the
+      caller-shaped ceilings, so an open set past them fails N's list where N-1 answers
+      it. N-1 writes
       no label column, so an episode version it writes in a shadow (an open, a close, a
       scrub, a reopen) carries 0, which no label set is, and every version N writes of it
       after carries 0 too, withheld: N serves it to no reader, as N-1 serves no closed
@@ -28308,7 +28311,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       document's open marks alone again. `tests/unit/test_mark_writes.py`,
       `tests/unit/test_document_marks_reads_sql.py`,
       `tests/unit/test_document_list_labelled_rows.py`, `tests/unit/test_links_read.py`,
-      `tests/unit/test_marks_confirm.py`, `tests/unit/test_inspect_shadow_sections.py` and
+      `tests/unit/test_marks_confirm.py`, `tests/unit/test_inspect_shadow_sections.py`,
+      `tests/unit/test_document_effects.py`, `tests/unit/test_update_metadata_confirm.py`,
+      `tests/unit/test_knowledge_list_stale.py` and
       `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
       not check this rule.
 

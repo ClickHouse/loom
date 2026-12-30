@@ -10,7 +10,9 @@ when it holds another version's text (`DocRow`). A history reads the episodes un
 reader's label condition (`history_reads`), and every read of a shadow's open marks, a
 page's, a stale list's or its filter's, reads an open row only when its episode is one
 that condition admits (`served_open_rows`): one shadow address holds in turn the
-documents of label sets a reader may not read. The erasure statements live in
+documents of label sets a reader may not read. A write plans over every open mark of its
+documents and reads with them whether that condition admits each (`held_marks`), so its
+reply names only those. The erasure statements live in
 `server/erasure/store/steps_living_documents.py`.
 """
 
@@ -341,17 +343,31 @@ def identity_of(row: Mapping[str, Any]) -> DocIdentity:
 
 
 async def open_rows_of_documents(
-    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+    org: str,
+    docs: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+    scope: label_scope.LabelScope | None = None,
 ) -> list[OpenMarkRow]:
     """The open rows of `docs`: point ranges of the open table's key, which holds only
-    open marks and young tombstones, the documents bound a slice at a time."""
+    open marks and young tombstones, the documents bound a slice at a time. With `scope`,
+    when a derived shadow is among them, each row also carries `served`, whether `scope`
+    admits its episode (`served_open_term`), selected in the same statement."""
     wanted = sorted(set(docs))
+    params: dict[str, Any] = {"org": org, "docs": wanted, "limit": _OPEN_PER_DOCUMENT * len(wanted)}
+    served = ""
+    shadows = sorted({ns for ns, _ in wanted if naming.is_shadow(ns)})
+    if scope is not None and shadows:
+        within = "(namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
+        served = (
+            f", {served_open_term(scope, shadows, params, prefix='so', within=within)} AS served"
+        )
     rows = await query_all_sliced(
         ch or _default_client(),
-        f"SELECT * FROM {OPEN} FINAL WHERE org = {{org:String}}"
+        f"SELECT *{served} FROM {OPEN} FINAL WHERE org = {{org:String}}"
         " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
         " AND tombstoned_at IS NULL LIMIT {limit:UInt32}",
-        {"org": org, "docs": wanted, "limit": _OPEN_PER_DOCUMENT * len(wanted)},
+        params,
         "docs",
     )
     return [cast(OpenMarkRow, r) for r in rows]
@@ -365,6 +381,33 @@ async def open_of_documents(
     for r in await open_rows_of_documents(org, docs, ch=ch):
         out[(r["namespace"], r["source_uri"])].append(mark_of(r))
     return dict(out)
+
+
+class HeldMarks(NamedTuple):
+    """Every open mark of some documents, and those of them a request is not served."""
+
+    marks: dict[tuple[str, str], list[Mark]]  # (namespace, source_uri) -> its open marks
+    unserved: frozenset[tuple[str, str, str]]  # (namespace, source_uri, mark_id)
+
+
+async def held_marks(
+    org: str,
+    docs: Sequence[tuple[str, str]],
+    scope: label_scope.LabelScope,
+    *,
+    ch: _CHClient | None = None,
+) -> HeldMarks:
+    """Every open mark of `docs`, as `open_of_documents` reads them, with those of a
+    derived shadow whose episode `scope` does not admit (`served_open_term`), judged in
+    the same statement: what a write plans over, and what its reply leaves out."""
+    marks: dict[tuple[str, str], list[Mark]] = defaultdict(list)
+    unserved: set[tuple[str, str, str]] = set()
+    for r in await open_rows_of_documents(org, docs, ch=ch, scope=scope):
+        key = (str(r["namespace"]), str(r["source_uri"]))
+        marks[key].append(mark_of(r))
+        if not cast(Mapping[str, Any], r).get("served", 1):
+            unserved.add((*key, str(r["mark_id"])))
+    return HeldMarks(dict(marks), frozenset(unserved))
 
 
 async def open_key_versions(
@@ -560,18 +603,34 @@ def served_open_rows(
     within: str = "",
     org: str = "org",
 ) -> str:
-    """' AND …' keeping an open row of one of the derived shadows `shadows` only when its
-    episode's newest version is one `scope` admits and not withheld, as `history_reads`
-    judges an episode; '' for no shadow, and a target's rows are kept. An open row carries
-    no label, and one shadow address holds in turn the documents of label sets a reader
-    may not read: an open mark a document its writer was not served left there, one
-    carried through or raised from another text's parse, and one whose episode lost its
-    stored versions hold the section and parts of a version the head's readers may not
-    read, and their episodes are withheld or carry that version's label. `within`, a term
-    over the episodes' key columns, bounds the episodes read; with none they are read by
-    point ranges of the episode key at the shadows' open rows, so a term over a whole
-    namespace reads the episodes of its open set, however long its history. `org` names
-    the parameter of the org; the values are bound in `params` under `prefix`."""
+    """' AND ' and `served_open_term`; '' for no shadow."""
+    term = served_open_term(scope, shadows, params, prefix=prefix, within=within, org=org)
+    return f" AND {term}" if term else ""
+
+
+def served_open_term(
+    scope: label_scope.LabelScope,
+    shadows: Sequence[str],
+    params: dict[str, Any],
+    *,
+    prefix: str,
+    within: str = "",
+    org: str = "org",
+) -> str:
+    """The condition that keeps an open row of one of the derived shadows `shadows` only
+    when its episode's newest version is one `scope` admits and not withheld, as
+    `history_reads` judges an episode; '' for no shadow, and a target's rows are kept. An
+    open row carries no label, and one shadow address holds in turn the documents of label
+    sets a reader may not read: an open mark a document its writer was not served left
+    there, one carried through or raised from another text's parse, and one whose episode
+    lost its stored versions hold the section and parts of a version the head's readers
+    may not read, and their episodes are withheld or carry that version's label. The two
+    tables are judged by key, not by version: an erasure rewrites each apart, at versions
+    of its own (`steps_living_documents._scrub_decision_parts`). `within`, a term over the
+    episodes' key columns, bounds the episodes read; with none they are read by point
+    ranges of the episode key at the shadows' open rows, so a term over a whole namespace
+    reads the episodes of its open set, however long its history. `org` names the
+    parameter of the org; the values are bound in `params` under `prefix`."""
     if not shadows:
         return ""
     params[f"{prefix}_sh"] = sorted(shadows)
@@ -582,7 +641,7 @@ def served_open_rows(
         f" AND namespace IN {{{prefix}_sh:Array(String)}} AND tombstoned_at IS NULL)"
     )
     return (
-        f" AND (namespace NOT IN {{{prefix}_sh:Array(String)}}"
+        f"(namespace NOT IN {{{prefix}_sh:Array(String)}}"
         " OR (namespace, source_uri, cause, mark_id) IN ("
         f"SELECT namespace, source_uri, cause, mark_id FROM {EPISODES} FINAL"
         f" WHERE org = {{{org}:String}} AND {within} AND {names} AND withheld = 0))"
