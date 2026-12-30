@@ -896,7 +896,7 @@ def _needs_token(server_url: str) -> str:
     if not _on_this_machine(server_url):
         return "--token is required"
     op, body = _SIGN_IN_PROBE
-    status, answer = post_op(server_url, op, body, "", _SIGN_IN_PROBE_S)
+    status, answer = post_op(server_url, op, body, "", _SIGN_IN_PROBE_S, direct=True)
     if status == 200:
         return ""
     shown = server_shown(server_url)

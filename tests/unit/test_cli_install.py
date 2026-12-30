@@ -3,13 +3,16 @@ Code capture (settings.json `env`) writer."""
 
 from __future__ import annotations
 
+import http.server
 import json
 import sys
+import threading
 
 import pytest
 
 import server.cli._install_common as common
 import server.cli.install as cli
+from server.cli import _client
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
 from server.code.domain.clients import HOOK_INSTALL_CLIENTS
 from server.identity.app.token_clients import MCP_CLIENTS, client_config
@@ -2154,7 +2157,7 @@ def tokenless(monkeypatch: pytest.MonkeyPatch, _no_plugin_home):
     asked: list[tuple[str, str]] = []
 
     def answering(status: int, body: dict | None = None) -> list[tuple[str, str]]:
-        def post_op(base_url, op, body_sent, token, timeout):
+        def post_op(base_url, op, body_sent, token, timeout, *, direct):
             asked.append((base_url, token))
             return status, body or {}
 
@@ -2191,6 +2194,37 @@ def test_an_install_without_a_token_writes_and_prints_no_bearer(
         assert word not in said + files, word
     if client in HOOK_INSTALL_CLIENTS:
         assert f'"X-Loom-Client": "{client}"' in files
+
+
+def test_the_sign_in_check_goes_past_a_proxy(tokenless, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the check of a server on this machine goes to the proxy the environment
+    names, which cannot reach it, or carries a token."""
+    seen: list[tuple[str, str | None]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            seen.append((self.path, self.headers.get("Authorization")))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    _client._opener.cache_clear()
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            assert cli._needs_token(f"http://127.0.0.1:{server.server_port}") == ""
+        finally:
+            server.shutdown()
+            _client._opener.cache_clear()
+    assert seen == [("/v1/memory.get", None)]
 
 
 def test_a_dry_run_without_a_token_previews_no_bearer(
