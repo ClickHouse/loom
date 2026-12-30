@@ -213,31 +213,47 @@ async def test_a_counter_row_raises_the_usage_rows_evidence(
 async def test_set_chunk_values_answer_as_the_clickhouse_statement(
     stores: tuple[Any, Any], ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The values of the served rows, each keyed by the row it is stored as: a kept version
+    in the shadow under the set 7 the reader reads takes its own value beside the row of
+    its identity in the namespace, and a shadow row of a set the reader does not read, a
+    deleted head and a missing copy hold none."""
     from server.memory.app.retrieval.pool import _row_values
+    from server.memory.domain.search_types import RowKey
 
     conn, ch = stores
     org = unique_org("search-heads-values")
-    await _write(
-        ch_client,
-        conn,
-        org,
-        [
-            {**c, "value": f"value of {c['user_id']}/{c['session_id']}", "memory_type": "episodic"}
-            for c in _COPIES[:4]
-        ],
-    )
-    q = _q(org=org, namespace="n")
-    rows = [
-        {"agent": "a", "user_id": c["user_id"], "session_id": c["session_id"], "memory_key": "k1"}
+    copies = [
+        {**c, "value": f"value of {c['user_id']}/{c['session_id']}", "memory_type": "episodic"}
         for c in _COPIES[:4]
-    ] + [{"agent": "a", "user_id": "u9", "session_id": "s1", "memory_key": "k1"}]
+    ]
+    kept = [
+        {**c, "namespace": _SHADOW, "label_set_id": label_set, "value": f"kept {c['value']}"}
+        for c, label_set in ((copies[0], 7), (copies[2], 8))
+    ]
+    await _write(ch_client, conn, org, copies + kept)
+    q = _q(org=org, namespace="n", label=replace(_READER, org=org))
+    rows = [
+        {
+            "namespace": c.get("namespace", "n"),
+            "agent": "a",
+            "user_id": c["user_id"],
+            "session_id": c["session_id"],
+            "memory_key": "k1",
+        }
+        for c in copies + kept
+    ] + [{"namespace": "n", "agent": "a", "user_id": "u9", "session_id": "s1", "memory_key": "k1"}]
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     on_clickhouse = await _row_values(ch, q, rows)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     on_postgres = await _row_values(ch, q, rows)
     assert on_postgres == on_clickhouse
-    assert len(on_clickhouse) == 3  # the deleted head and the missing copy hold no value
+    assert {row: text for row, (text, _type) in on_clickhouse.items()} == {
+        RowKey("n", "a", "u1", "s1", "k1"): "value of u1/s1",
+        RowKey("n", "a", "u1", "s2", "k1"): "value of u1/s2",
+        RowKey("n", "a", "u2", "s1", "k1"): "value of u2/s1",
+        RowKey(_SHADOW, "a", "u1", "s1", "k1"): "kept value of u1/s1",
+    }
 
 
 def _vector(cos: float) -> list[float]:
