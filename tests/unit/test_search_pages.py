@@ -28,6 +28,7 @@ def _current_heads(monkeypatch: pytest.MonkeyPatch) -> None:
         return {key: {"version": 7, "status": "active"} for key in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
 
 
 def _encode(top_k: int, candidates_total: int, tail: list[_MemorySearchHit], **lists: Any) -> str:
@@ -715,6 +716,7 @@ async def test_a_row_the_readers_label_leaves_out_is_withheld_not_stale(
         return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows={"n~derived": held})
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(label_scope, "scope", scope)
     tail = [labelled("b", 0.8), search_hit("c", 0.7, ns="n"), labelled("d", 0.6)]
     first = [labelled("first", 1), search_hit("plain", 1, ns="n")]
@@ -1048,6 +1050,7 @@ async def test_a_parked_hit_rewritten_since_the_cut_is_dropped_as_stale(monkeypa
         return {key: {"version": 8 if key[5] == "c" else 7, "status": "active"} for key in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     callers_namespaces(monkeypatch, ["n"])
     page = await h.handle_memory_search(MemorySearchInput(**call.arguments))
     assert [hit.memory_key for hit in page.results] == ["b", "d"]
