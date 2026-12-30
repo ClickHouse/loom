@@ -1283,6 +1283,28 @@ describe("DiscussionReviewTab", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    ["kind=owner_unadmitted", "No private decisions have an owner who lost access."],
+    ["kind=owner_inactive", "No open decisions have an owner who left."],
+    ["key=decision%3A1", "No decisions match these filters."],
+    ["source_uri=zoom%3A%2F%2Fweekly", "No decisions match these filters."],
+  ])("keeps an unrelated count warning out of the complete filter %s", async (filter, empty) => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&" + filter);
+    vi.mocked(listReviewQueue)
+      .mockResolvedValueOnce({
+        ...PAGE,
+        degraded: ["decision_trust: review_records_over_cap", "decision_trust: reviewer_count_unread"],
+      })
+      .mockResolvedValue(PAGE);
+    render(<DiscussionReviewTab />);
+    await waitFor(() => expect(listReviewQueue).toHaveBeenCalledTimes(2), WAIT);
+    expect(sent(0)).toEqual({ limit: 1 });
+    expect(screen.queryByText(/too many review records/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry checks" })).toBeNull();
+    await screen.findByText(empty, {}, WAIT);
+    expect(listDecisionEntries).not.toHaveBeenCalled();
+  });
+
   it("drops a private list when the new count refuses access", async () => {
     window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
     vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);

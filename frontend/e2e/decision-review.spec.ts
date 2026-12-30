@@ -258,6 +258,26 @@ test("the Decisions tab lists a waiting decision with its marks, and Confirm tak
   await expect(page.getByText("Nothing you took part in, own or confirmed.")).toBeVisible();
 });
 
+test("a complete owner filter ignores unrelated count warnings on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installApi(page);
+  await page.route("**/v1/decision.review_queue", (route) => {
+    const read = posted(route);
+    return route.fulfill({
+      json: {
+        ...queuePage([]),
+        degraded: read.kind === "owner_unadmitted" ? [] : ["decision_trust: review_records_over_cap"],
+      },
+    });
+  });
+  await page.goto("/admin/review_queue?tab=meetings_chat&kind=owner_unadmitted");
+  await expect(page.getByText("No private decisions have an owner who lost access.")).toBeVisible();
+  await expect(page.getByText(/too many review records/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Show every decision that waits" }).click();
+  await expect(page.getByText(/too many review records/)).toBeVisible();
+  await expect(page.getByText("No decisions wait for review.")).toHaveCount(0);
+});
+
 test("Browse lets you open older decisions when roles are unread", async ({ page }) => {
   await installApi(page);
   await page.route("**/v1/namespace.worklist", (r) =>

@@ -532,12 +532,14 @@ export function DiscussionReviewPanel({
   const checks = entries ?? NO_ENTRIES;
   const listWarning = queueWarning(listed?.degraded);
   const countMissing = listed?.degraded.some(countFailed);
+  // The initial count decides which tab opens. A narrower list has its own checks.
+  const general = !marked && !pinned && !kind && origin === "all" && !mine && !withFlags && !needsEvidence && !older;
   const warning =
     listWarning ||
     (countMissing && ACCESS_WARNING) ||
-    (!marked && probe.warning) ||
+    (general && probe.warning) ||
     (entriesShow && checks.unavailable && ACCESS_WARNING);
-  const overLimit = overReviewLimit(listed?.degraded) || (!marked && probe.overLimit);
+  const overLimit = overReviewLimit(listed?.degraded) || (general && probe.overLimit);
   const orphaned = checks.entries.find((e) => e.kind === ORPHANED_KIND);
   const unadmitted = checks.entries.find((e) => e.kind === UNADMITTED_KIND);
   const ownersLeftListed = {
@@ -556,7 +558,7 @@ export function DiscussionReviewPanel({
       : explained
         ? null
         : words.none;
-  const others = probe.total - probe.participant_items;
+  const others = probe.warning || probe.overLimit ? 0 : probe.total - probe.participant_items;
   // A failed check leaves the positive counts and their links usable.
   const mineOnly = mine && !pinned;
   const earlier = listed && listed.olderTotal > 0 && !older && !kind;
