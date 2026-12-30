@@ -327,6 +327,23 @@ async def test_an_unfinished_erasure_of_the_namespace_refuses_the_write_before_a
     assert shapes[shapes.index("try refusal locks") :] == ["try refusal locks", "SELECT"]
 
 
+# Fails when a Postgres delete waits for an erasure: it writes no text, and the erasure
+# deletes the same rows.
+@pytest.mark.erasure_hold
+async def test_an_unfinished_erasure_of_the_namespace_leaves_a_delete_to_run(
+    store: Store,
+) -> None:
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="secret"), label=_label()
+    )
+    store.erasures = [("namespace", "n")]
+    store.statements.clear()
+    out = await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))
+    assert out.deleted and store.rows == {}
+    assert stored_hold.PG_OPEN not in store.statements
+    assert "DELETE" in _shapes(store)
+
+
 @pytest.mark.erasure_hold
 async def test_a_user_s_or_a_session_s_erasure_leaves_the_write_to_land(store: Store) -> None:
     store.erasures = [("user_id", "u"), ("session", '{"namespace": "n", "session_id": "s"}')]

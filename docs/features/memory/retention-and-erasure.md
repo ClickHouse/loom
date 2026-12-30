@@ -548,8 +548,11 @@ While a `namespace` or `namespace_list` erasure is unfinished (a failed one unti
 recovery worker ends it), a write it may reach answers 503 `BACKEND_UNAVAILABLE`, retryable,
 and stores nothing: memory intake, and a document, a working-memory block, a context
 offload or a conversation turn, its vector or its save, written to a namespace the erasure
-names or to that namespace's derived shadow. A `session` erasure holds back the turns of
-its own session, their vectors and their saves. Send the write again once the erasure
+names or to that namespace's derived shadow. So do `knowledge.delete` and
+`knowledge.bulk_delete` of a document there, and on ClickHouse a `working_memory.delete`,
+whose tombstone copies the block; `knowledge.move` leaves such a document where it is and
+answers it `erased`. A `session` erasure holds back the turns of its own session, their
+vectors and their saves. Send the write again once the erasure
 finishes (`erasure.status`). A queued `knowledge.ingest` job runs again 30 seconds later
 on its own, its attempt not counted. A write that read the ledger before the erasure was
 recorded can still land after the step that erases its table: under ClickHouse any of

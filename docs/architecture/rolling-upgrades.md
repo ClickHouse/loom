@@ -27977,9 +27977,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and refuses the write with the retryable 503 `BACKEND_UNAVAILABLE`
       (`ErasureUnfinished`) while an erasure of the target of the namespace it stores
       under, of a list that names that target, of a scope type N cannot read, or of the
-      turn's own session is unfinished ([memory consent](memory-consent.md)). N's delete,
-      bulk delete and move read the ledger before they record a removal, and N's move
-      reads it again under its claims before it copies. N's save takes the namespace's
+      turn's own session is unfinished ([memory consent](memory-consent.md)). N's document
+      delete, bulk delete and move, and its ClickHouse working-memory delete, read the
+      ledger before they record a removal, and N's move reads it again under its claims
+      before it copies. A source sync file N holds back keeps the wait reason
+      `erasure_unfinished`, which N reads as class `dependency` and N-1 as `item`, so a
+      retry of dependency failures that N-1 serves leaves it to its next pass. N's save takes the namespace's
       conversation heads lock shared, and N's erasure page of a namespace's or a session's
       heads takes it alone. Under the Postgres authority N reads the ledger for a context
       offload, a turn and its vector on a pooled connection, which no lock orders with the

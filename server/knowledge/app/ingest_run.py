@@ -1945,9 +1945,9 @@ async def _hold(
 async def _erasure_wait(job: dict[str, Any], e: ErasureUnfinished) -> str:
     """Back to pending for `_ERASURE_WAIT`, the attempt given back: an unfinished erasure
     may reach the job's namespace (ErasureUnfinished, raised before anything was sent), a
-    wait for that scope, not a failure of the job or of a store. Its class is `dependency`,
-    as a hold's is: the job waits on work outside it, and nothing in its item is wrong. An
-    erasure of the namespace deletes the job; one abandoned lets its next run publish."""
+    wait for that scope, not a failure of the job or of a store. Its class is `dependency`
+    (`failures.ERASURE_WAIT`), as a held sync item's is. An erasure of the namespace
+    deletes the job; one abandoned lets its next run publish."""
     await _retire_unpublished(job)
     await _save(
         job,
@@ -1955,7 +1955,7 @@ async def _erasure_wait(job: dict[str, Any], e: ErasureUnfinished) -> str:
         attempts=int(job["attempts"]) - 1,
         error_code="retrying",
         error_message=_told(job, "retrying", str(e))[:2000],
-        failure_class="dependency",
+        failure_class=failures.failure_class(e),
         next_attempt_at=_now() + _ERASURE_WAIT,
     )
     return "pending"

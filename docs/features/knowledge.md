@@ -13208,10 +13208,7 @@ print(status["state"], status["revision"], status["coverage"])
 
 A failed job records whose fault the failure was in its `failure_class`: `item` for the
 file's own (a refusal, a broken artifact, a text no extractor reads), `dependency` when
-the embedder, an extractor or a store did not answer, or when an unfinished erasure may
-reach the job's namespace: such a job deletes what it wrote and goes back to `pending`
-with its attempt refunded, `error_code` `retrying`, and its next try 30 seconds later
-(an erasure of the namespace deletes the job). A dependency failure is checked
+the embedder, an extractor or a store did not answer. A dependency failure is checked
 before it is charged: the worker asks the dependency once (the embedder with a probe,
 the extractor service that failed for its capabilities, ClickHouse, Postgres and the
 document bucket for a trivial answer, each but the embedder within 5 seconds), and while
@@ -13236,6 +13233,13 @@ answers the check charges the attempt as any failure does, so a job that only fa
 working dependency still reaches `retries_exhausted`. An extractor that refuses the
 server's credential is the deployment's configuration, not an outage: the job is
 charged, as for a format no extractor takes.
+
+A job whose namespace an unfinished erasure may reach is not a dependency's outage, and
+nothing is asked: it deletes what it wrote and goes back to `pending` with its attempt
+refunded, `error_code` `retrying`, `failure_class` `dependency`, and its next try 30
+seconds later, until the erasure ends (an erasure of the namespace deletes the job). A
+source sync file held back the same way waits with the reason `erasure_unfinished`, of
+class `dependency`, and is charged its pass.
 
 `knowledge.ingest_retry ingestion_id=<id>` runs a failed job again from its stored
 upload: nothing is uploaded again, the job keeps its id and its writer, and its attempts

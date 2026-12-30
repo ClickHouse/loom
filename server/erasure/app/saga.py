@@ -138,10 +138,9 @@ def _gives_back_attempt(e: BaseException) -> bool:
     (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
     does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
     speaker rewrite in a namespace under erasure): no namespace, list or session step
-    writes through a held path, so that erasure ends. A
-    step whose rows still wait for mutations on their table once its wait ran out
-    (`MutationsAhead`) counts: such a mutation may keep failing, and other writers'
-    may never leave the table idle."""
+    writes through a held path, so that erasure ends. A step whose rows still wait for
+    mutations on their table once its wait ran out (`MutationsAhead`) counts: such a
+    mutation may keep failing, and other writers' may never leave the table idle."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True

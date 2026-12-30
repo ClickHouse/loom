@@ -689,16 +689,21 @@ async def _delete_pg(input: Any) -> bool:
         spared = tuple(r["namespace"] for r in rows if r["namespace"] not in gone)
         return pg_working_memory.Decided(None, pair.served is not None, spared=spared)
 
-    return (await _pg_write(identity, input, decide)).out
+    # A delete writes no text: an erasure deletes the same rows, so none holds it.
+    return (await _pg_write(identity, input, decide, held=False)).out
 
 
 async def _pg_write[T](
-    identity: dict[str, Any], input: Any, decide: pg_working_memory.Decide[T]
+    identity: dict[str, Any],
+    input: Any,
+    decide: pg_working_memory.Decide[T],
+    *,
+    held: bool = True,
 ) -> pg_working_memory.Decided[T]:
     try:
         with traced("working_memory.commit"):
             decided = await pg_working_memory.write(
-                identity, input.block_key, decide, actor=writer_actor() or ""
+                identity, input.block_key, decide, actor=writer_actor() or "", held=held
             )
     except pg.PostgresUnavailableError as e:
         if pg.may_have_committed(e):
@@ -1437,7 +1442,14 @@ async def handle_working_memory_delete(
     """Remove the block under both names (`_deleted`), but for the shared block when the
     caller is served their own kept one, and a person's kept block, which stays theirs.
     `deleted` is false when no head was served to the caller, the answer for a missing
-    block, a hidden head removed or not."""
+    block, a hidden head removed or not. On ClickHouse an unfinished erasure that may
+    reach the block refuses before the removal's record, which is written before the
+    tombstone (`refusals.hold_stored`; the lease reads it again). A Postgres delete writes
+    no text, so no erasure holds it."""
+    if not pg.enabled():
+        await refusals.hold_stored(
+            input.org, input.namespace, what="A working-memory delete", ch=get_client()
+        )
     try:
         async with governance_journal.removal(
             "working_memory.delete",

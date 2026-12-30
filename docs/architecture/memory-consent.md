@@ -186,10 +186,13 @@ that names no session. A user erasure and a speaker erasure hold none of these w
 document write whose chunks went in before the refusal deletes them, as it does when an
 erasure removed the document it was built from. An ingestion job deletes its chunk
 version and its tables and goes back to `pending` for a fixed 30 seconds, its attempt
-given back. A delete, a bulk delete and a move's removal of its source read the ledger
+given back, and a source sync file waits with the reason `erasure_unfinished`, of class
+`dependency` as the job's is (`failures.ERASURE_WAIT`). A document delete, a bulk delete,
+a move's removal of its source and a ClickHouse working-memory delete read the ledger
 before they record the removal, since an outbox other than Postgres's writes the record
 before the tombstone; a tombstone the store refuses after that read records no removal
-under the Postgres outbox, and the move takes its copy back. A move also reads the ledger
+under the Postgres outbox, and the move takes its copy back. A Postgres working-memory
+delete writes no text, so no erasure holds it. A move also reads the ledger
 of both namespaces under its claims right before it copies, so an erasure recorded since
 its first read finds no copy where the document goes. The refusal names the erasure's
 scope, not a store that is down: a background writer leaves that namespace, or that

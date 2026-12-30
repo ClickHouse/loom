@@ -306,6 +306,40 @@ async def test_a_working_memory_delete_writes_no_tombstone_while_an_erasure_runs
     assert ch.inserts == []
 
 
+# Fails when a ClickHouse delete the hold refuses writes its removal record first: the
+# outbox writes it before the tombstone, and replaying it would remove a block the call
+# kept.
+async def test_a_working_memory_delete_an_erasure_holds_records_no_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.store import governance_outbox
+    from server.settings import settings
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "document_object_store", "s3")  # a journal store
+    recorded: list[str] = []
+
+    async def insert_ch(rows: list[dict[str, Any]], **_: Any) -> None:
+        recorded.extend(r["kind"] for r in rows)
+
+    head = {
+        "namespace": TARGET,
+        "block_key": "notes",
+        "content": "the plan",
+        "char_limit": 64,
+        "version": 1,
+        "updated_at": datetime(2026, 1, 1),
+        "tombstoned_at": None,
+    }
+    ch = _BlockCH([("namespace", TARGET)], [head])
+    monkeypatch.setattr(wm, "get_client", lambda: ch)
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
+    with pytest.raises(ErasureUnfinished, match="waits for an unfinished erasure"):
+        await wm.handle_working_memory_delete(_block_input(WorkingMemoryDeleteInput))
+    assert recorded == [] and ch.inserts == []
+    assert [(r["target"], r["sessions"]) for r in ch.ledger] == [(TARGET, False)]
+
+
 async def test_a_working_memory_write_beside_a_user_or_session_erasure_is_stored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
