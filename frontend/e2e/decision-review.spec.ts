@@ -101,6 +101,8 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
         found: true,
         namespace: NAMESPACE,
         memory_key: KEY,
+        version_text: "1152921504606846977",
+        review_record_version: "a".repeat(64),
         review_text: {
           outcome: "Drop the Redis session cache",
           reasoning: "One cache is enough",
@@ -141,10 +143,17 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
   expect(reviews[0]).toMatchObject({
     action: "correct",
     if_match_sha256: meetingDecision(KEY).content_sha256,
+    if_version: "1152921504606846977",
+    if_record_version: "a".repeat(64),
     fields: { outcome: "Keep the in-process cache at 80 MB" },
   });
   expect(previews).toHaveLength(1);
-  expect(previews[0]).toMatchObject({ action: "correct", fields: { outcome: "Keep the in-process cache at 80 MB" } });
+  expect(previews[0]).toMatchObject({
+    action: "correct",
+    if_version: "1152921504606846977",
+    if_record_version: "a".repeat(64),
+    fields: { outcome: "Keep the in-process cache at 80 MB" },
+  });
   await expect(drawer.getByRole("button", { name: "Withdraw my confirmation (your edit stays)" })).toBeVisible();
 });
 

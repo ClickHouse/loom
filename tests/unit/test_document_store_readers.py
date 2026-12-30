@@ -363,6 +363,7 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.item_links_read.OwnerCheck.__call__",
         "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read._resolve",
         "knowledge.app.item_links_read.seed_refs",
@@ -405,8 +406,6 @@ APPLIES = frozenset(
         "knowledge.app.worklist.stale_sections",
         "memory.app.declassify.Reader.admits",
         "memory.app.declassify.Reader.served",
-        "memory.app.entity_address_decide.dry_run_mentions",
-        "memory.app.entity_suggestions._examples",
         "memory.app.labelled_list._derived",
         "tracker.app.loom_gate.read_scope",
     }
@@ -575,11 +574,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # documents a later page of a link-filtered search serves again, those of the sample
     # a source profile preview draws, those of a link audit's sampled owners, and those
     # of the items an entity suggestion's example or an address decision's dry run
-    # names a mention by, each then checked by `visible`; and those a source profile
-    # preview reads once a chunk is planned, of items it checked before it read their
-    # text, to leave out one whose head moved since
+    # names a mention by (`OwnerCheck`), each then checked by `visible`; and those a
+    # source profile preview reads once a chunk is planned, of items it checked before it
+    # read their text, to leave out one whose head moved since
     "knowledge.app.item_links_read.head_rows": (
         "inner",
+        "knowledge.app.item_links_read.OwnerCheck.__call__",
         "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read._resolve",
         "knowledge.app.item_links_read.seed_refs",
@@ -587,8 +587,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
         "knowledge.app.source_profile.preview",
-        "memory.app.entity_address_decide.dry_run_mentions",
-        "memory.app.entity_suggestions._examples",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",

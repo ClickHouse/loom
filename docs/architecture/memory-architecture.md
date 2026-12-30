@@ -3020,12 +3020,10 @@ same version is another remover's while the removal has none of its own in the k
 history: a delete whose tombstone was refused because a withdrawal's landed first
 answers `found=false` and writes no tombstone, so it never says the text is refused when
 no refusal was recorded, and a withdrawal that lost to a delete answers `found=false`
-too. Neither copies the other's tombstone under its own marker. Under the Postgres
-authority the removal that lost keeps no removal record: the one its tombstone's commit
-would have carried is dropped. Under the ClickHouse authority the record is written
-before the tombstone, so a deployment with a journal store keeps a
-`memory.delete_version` record of the call that removed nothing, with `withdrawn` for a
-withdrawal and without it for a delete
+too. Neither copies the other's tombstone under its own marker. Under either authority
+the removal that lost keeps no removal record: its record goes only with a tombstone the
+head compare admitted, in the tombstone's commit under Postgres and inside its write fence
+on ClickHouse, so the refused one never carried it
 ([governance journal](governance-journal.md#the-write-rule)).
 Should both tombstones be in, which the head compare of each tombstone's insert is
 there to exclude, each removal stands and retires what the version derived: the
@@ -3038,22 +3036,30 @@ under a delete's marker, which may be another run's retire; a run never withdraw
 served only once every live replica reads the choice
 ([rolling-upgrade rule 716](rolling-upgrades.md#the-rules)).
 
-Before its tombstone the delete records the check it owes in `loom.delete_version_checks`,
-and marks it done once the check has run; if its insert fails, the call answers the same
-503 as below: nothing is deleted unless the insert committed anyway, and then a retry or
-the worker finishes the delete. If the tombstone's insert or the read after it fails, the
-delete answers 503 and retires nothing. The transport audits only a call that succeeds, so
-a 503 writes the op's audit row itself, outcome `deferred`, after the key lock is released
-on a best-effort basis; the worker that finishes the delete writes none, and
-a retry is its own call with its own row.
+Inside the tombstone's write fence, once the head compare and the refusal checks passed,
+the delete writes its governance record and then the check it owes in
+`loom.delete_version_checks`, before the tombstone, and marks the check done once it has
+run. A tombstone the fence refuses leaves neither, and a check is never owed without the
+record a retry or the worker finishes it under ([governance
+journal](governance-journal.md#the-write-rule)). A protection placed since the call's
+own check refuses the tombstone in its checks, and that refusal is the call's answer,
+not a 503, since nothing is owed. A pending proposal that replaced the head since the
+read is refused there too (403), and the delete reconciles the key as for a head that
+moved. If the check's insert fails, the call
+answers the same 503 as below: nothing is deleted unless the insert committed anyway, and
+then a retry or the worker finishes the delete. If the tombstone's insert or the read
+after it fails, the delete answers 503 and retires nothing. The transport audits only a
+call that succeeds, so a 503 writes the op's audit row itself, outcome `deferred`, after
+the key lock is released on a best-effort basis; the worker that finishes the delete
+writes none, and a retry is its own call with its own row.
 
 Under the Postgres authority the check is a job of kind `delete_version_check` in
-`loom.jobs`, which the tombstone's commit inserts in place of the record: the two commit
-together or not at all, so a failed commit deleted nothing and leaves nothing owed, and
-the 503 asks for a retry. The finished check deletes its ready jobs, a retry finds an open
-one, and the worker claims each job and runs it under the job's lease, which bounds its
-ClickHouse writes, so an erasure that fenced the job waits out that lease
-(`memory/store/pg_delete_checks.py`). A job is named by its identity, its key and the
+`loom.jobs`, which the tombstone's commit inserts in place of the check's row: the two
+commit together or not at all, so a failed commit deleted nothing and leaves nothing
+owed, and the 503 asks for a retry. The finished check deletes its ready jobs, a retry
+finds an open one, and the worker claims each job and runs it under the job's lease,
+which bounds its ClickHouse writes, so an erasure that fenced the job waits out that
+lease (`memory/store/pg_delete_checks.py`). A job is named by its identity, its key and the
 version it removed, and a withdrawal's by its choice too. So the removal that loses to
 the other choice closes its own check and leaves the ready job of the one that won, which
 runs that check when the winner's own call does not finish it, and a retry never finds
@@ -3423,6 +3429,28 @@ and content. `server/memory/domain/review_state.py` holds every fold, with no I/
   statement and source still match the row the caller can read. A private decision
   stays in the mirror. The response names the collection. The text is absent when the
   value is withheld. The editor checks the ID, namespace, key and hash before opening.
+  It sends the row's `version_text` as `if_version` and the active record's
+  `review_record_version` as `if_record_version` for both preview and save.
+  The row version is decimal text. The record version is a digest of the active
+  record ID and its exact version, or `absent`. Two records for one key can share
+  a version. A change to the reader's grants can switch which one they see.
+  A direct record write or the retirement of a revision
+  can change the owner while both the statement hash and the row version stay the same.
+  The server checks the row on entry and checks both versions under the review lease
+  before it saves a review.
+
+  A decision writer holds the record key from the row write through the record
+  write. The editor, the interactive command and `loom review show --save` use
+  `include_review_text` so the read of the active record waits for that key.
+  `memory.record.write` takes the same key when writing a decision. Once the
+  preceding writer releases the key, the editor reads the record with sequential
+  consistency. A replica can otherwise return the old owner with the new row version.
+  A review that supplies a version takes the review lease first and then the
+  record key before it reads the current row. It keeps both through a correction
+  or confirmation, including a repeated confirmation that finishes updating the
+  owner. The record key covers all writers of the same decision on both stores.
+  A preview takes neither lease and writes nothing.
+
 - **Attestations no record explains.** A build without records, or `namespace.restore`,
   can leave an attestation with no record behind it. Every read folds it as an `upgrade`
   record of its actor (`adopted`), whose id is a UUIDv5 of the decision, the content, the
@@ -4778,7 +4806,7 @@ both tables (`server/memory/app/webhook_boot.py`).
   are not atomic.
 - Loom deletes only what its writer asked to delete
   ([retention](../concepts/memory.md#retention)), the memory retention window being a
-  removal the operator or a namespace's administrator asks for, with five exceptions: the
+  removal the operator or a namespace's administrator asks for, with six exceptions: the
   copies of a source assigned to a worker subject are retired once nobody has verified
   its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
@@ -4790,16 +4818,56 @@ both tables (`server/memory/app/webhook_boot.py`).
   erases the turns its derived shadow holds for readers other than the caller, and under
   the Postgres authority a turn stored in that shadow under a key whose head an undo
   tombstoned reads as removed, since the head names no label set
-  ([a conversation turn drawn from per-item reads](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
+  ([a conversation turn drawn from per-item reads](labels.md#a-conversation-turn-drawn-from-per-item-reads)),
+  and a `memory.link` re-point removes an author's row of the edge from the key it leaves
+  without writing it at a replacement that holds the author's removal dated after that
+  row but not after the author's last link of the edge (the newest live row of it the
+  author wrote, rather than a re-point moved, at any key), or an earlier re-point's
+  tombstone of the author's row dated after that row; when no replacement takes the row
+  (each holds a removal of the author's, or is the dependent's own key), that author's
+  link stands at no key (the authored-link invariant below).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's
   author rows as one edge, live while any of them is (`operator_edges.collapse`). A
-  re-point removes every author's row of the edge it replaces, as the writer asked for
-  that edge to go. A changed experiment outcome removes the caller's own row of the
-  outcome it replaces and leaves every other author's: an experiment record is its
-  writer's own, so another author's row of an outcome is that author's to remove. The
-  author is the token subject, so the writers under one subject share one row.
+  re-point that moves an edge off its old key writes each author's live row of it, under
+  that author, at every key that replaced the upstream but the dependent's own, then removes
+  every author's row from the old key. An author keeps its position at a replacement, and
+  loses its row at the old key, when it holds a live row of the edge there, the re-point's
+  own copy included, or removed the edge there after it wrote its row at the old key. A
+  moved row is dated one second before the edge's newest live row at the replacement, or,
+  when later, one second after its author's older removal there, which it then outranks. A
+  moved row that also outranks the edge's newest live row there, by a later date or by the
+  author tie-break in the same second, becomes the edge's, and the notes there are judged on
+  its date, at most one second past the author's row at the old key, and on its author and
+  declaration, which a refutation or set-aside note reads (`edge_term` in
+  `server/memory/domain/upstream.py`). That can clear a note there, which the call lists in
+  `notes_settled` as `memory.move` lists the edges it refreshes, and through the author and
+  declaration it can also open a refutation or set-aside note. Otherwise that newest row
+  stays the edge's and its notes stay as they were. Each tombstone at the old key is dated
+  one second after the row it removes, so a later re-point back to that key moves back each
+  author's row dated after it. A later re-point judges an author's position at the key it
+  moves to against the author's row it leaves, not against the author's last link of the
+  edge (the newest live row of it the author wrote, rather than a re-point moved, at any
+  key), and reads a re-point's tombstone as the author's removal. A removal there dated
+  after that row but not after that link, or an earlier re-point's tombstone there dated
+  after that row, therefore holds the author, so the re-point writes its row at no such key,
+  and when no replacement takes the row (each holds a removal of the author's, or is the
+  dependent's own key), the author's link stands at no key (the sixth exception above); a
+  removal dated after that link but not after a moved row dated later is overridden. A moved
+  row's date comes from the rows at its new key, not from its author's last link, so it can
+  fall on either side of that link; each later move dates it again, and an author's own
+  older row at a replacement keeps its date. Judging by the last link needs its time stored
+  beside every moved row, a migration; dating every moved row at it instead would make the
+  row the edge's newest at each replacement rested on through older rows and clear the notes
+  there on every such move, not only past an author's own removal. So the re-point judges by
+  the row it reads. During a rolling upgrade a re-point the previous build serves still
+  removes the other authors' rows without moving them, and dates its tombstones at the call,
+  which then hold their authors as before ([rule 1106](rolling-upgrades.md#the-rules)). A
+  changed experiment outcome removes the caller's own row of the outcome it replaces and
+  leaves every other author's: an experiment record is its writer's own, so another author's
+  row of an outcome is that author's to remove. The author is the token subject, so the
+  writers under one subject share one row.
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner

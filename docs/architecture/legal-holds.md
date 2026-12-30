@@ -1151,13 +1151,13 @@ pass removes its rows and `held_keys` rows. It then runs the user step on each d
 whose `hold_waits` rows no active hold names any more, and writes the rows' done versions,
 `content_hold_release_page` waiting rows of a namespace a read until they or the pass's time
 run out. A hold whose release fails waits for a later pass, and a shard that cannot be read,
-or a namespace whose holds cannot be read or whose step fails, waits for the next pass,
-while the others run. Each of these is noted on the pass as a failure, except holds that
-cannot be read. A namespace being moved, restored or dropped leaves its holds for a later
-pass, and a pass cut short runs again to the same end. The
+or a namespace whose holds cannot be read or whose step fails, waits for a later pass, while
+the others run. Each of these is noted on the pass as a failure, except holds that cannot be
+read. A namespace being moved, restored or dropped leaves its holds for a later pass, and a
+pass cut short runs again to the same end. The
 [compaction pass](content-shards.md#the-compaction-pass) deletes a wait's rows, the user's
 id with them, 90 days after its done row. A done row goes to the shard alone: a restore that
-loses it leaves the wait to the next pass, whose user step finds nothing left to end.
+loses it leaves the wait to a later pass, whose user step finds nothing left to end.
 
 **A content restore** replays the batch logs, which carry the `held_keys` and waiting rows
 but no `erased` head of the rule, so it applies the rule again to each namespace it brings
