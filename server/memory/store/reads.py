@@ -1275,7 +1275,7 @@ async def _served_heads(
     own rows alone included). With `requested` False, no version an open publication
     request lets in, which no read beside the rows an answer serves reads; True for a
     reader whose rows were read with them, so a requested version it served keeps its
-    head. One statement for each org the keys name."""
+    head. One statement for each org the keys name, and none for no key."""
     out: dict[IdentityKey, dict[str, Any]] = {}
     for org, of_org in groupby(sorted(set(keys)), key=itemgetter(0)):
         part = list(of_org)
@@ -1307,8 +1307,6 @@ async def guidance_heads(
     (`procedure_fields`). A reader that tests each head's label columns itself reads
     `judged_heads`. `requested` as in `_served_heads`: True for a reader whose rows let in
     the versions an open publication request names (`for_file.current_file_rows`)."""
-    if not keys:
-        return {}
     return await _served_heads(keys, _GUIDANCE_COLUMNS, requested=requested)
 
 
@@ -1352,8 +1350,6 @@ async def row_dates(
 ) -> dict[IdentityKey, tuple[datetime | None, datetime | None]]:
     """Each head's (valid_at, created_at) by identity key, of the heads `guidance_heads`
     reads; a key with no head the request may read is absent."""
-    if not keys:
-        return {}
     heads = await _served_heads(keys, _DATE_COLUMNS)
     return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
 

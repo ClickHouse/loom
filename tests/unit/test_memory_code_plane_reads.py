@@ -1613,8 +1613,11 @@ def _scope_world(
         return [r for r in records if r.memory_key in keys]
 
     async def current(
-        org: str, rows: list[dict[str, Any]], **_: Any
+        org: str, rows: list[dict[str, Any]], *, requested: bool
     ) -> tuple[list[dict[str, Any]], int]:
+        # a scope's decisions are read beside a draft, with no requested version: their
+        # head filter reads none either
+        assert requested is False
         return (heads(rows) if heads else rows), 0
 
     monkeypatch.setattr(reads, "scope_decided", scope_decided)

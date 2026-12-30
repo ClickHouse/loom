@@ -556,7 +556,9 @@ async def test_the_stack_reads_the_callers_own_rows_of_a_clamped_set(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any], **_: Any) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        # a stack section serves its holder a requested version: its head filter reads alike
+        assert requested is True
         return rows, 0
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)

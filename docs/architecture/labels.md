@@ -2214,25 +2214,29 @@ version an open publication request lets in, which no search serves. A key holds
 in a shadow, so a version written there under a set the request does not read replaces the
 version that was served. That version lends the row no origin, confirmation, attestation,
 review state, stage, writer or date: the key answers as one with no head, with the same
-fields, in the same statement. `memory.timeline` and `memory.related` read their decisions'
-trust fields this way, and so does every decision trust read that lacks the head's columns,
-a search hit's and a `context.pack` section's among them. `memory.timeline`,
-`memory.related`, search, `context.pack` and `memory.evidence`, the row it finds under an
-open user or session axis included, key each such row by the name it is stored under, a
-shadow's included, so the head they read is that of the row served. Search reads its
-guidance, review and taken-up checks and its date window this way too, and a fresh search
-drops a hit whose head it cannot read, as it drops one whose head is gone. The other
-readers of those heads read them under the condition as well: the marker check of
-`memory.instructions_sync` and the decisions a links read resolves as ends.
+fields, in the same statement.
+
+`memory.timeline` and `memory.related` read their decisions' trust fields this way, and so
+does every decision trust read that lacks the head's columns, a search hit's and a
+`context.pack` section's among them. `memory.timeline`, `memory.related`, search,
+`context.pack` and `memory.evidence`, the row it finds under an open user or session axis
+included, key each such row by the name it is stored under, a shadow's included, so the
+head they read is that of the row served. Search reads its guidance, review and taken-up
+checks and its date window this way too, and a fresh search drops a hit whose head it
+cannot read, as it drops one whose head is gone. The other readers of those heads read them
+under the condition as well: the marker check of `memory.instructions_sync` and the
+decisions a links read resolves as ends.
+
 `memory.for_file` and `memory.stack` serve its holder a version an open publication request
 lets in, so the head check of their rows under the Postgres authority
 (`for_file.current_file_rows`) lets in what their read let in, and a requested version
-keeps its row; their rows carry every column a decision's trust fields are folded from, so
-the trust read reads no head beside them. A parked search page tests each row on its head
-under the reading caller's condition, so its label test reads every head and judges each
-with `admits`, with no requested version, as a fresh search reads its heads
-(`reads.judged_heads`): a row whose head the condition leaves out is withheld and not
-served.
+keeps its row. Their rows carry every column a decision's trust fields are folded from, so
+the trust read reads no head beside them.
+
+A parked search page tests each row on its head under the reading caller's condition, so
+its label test reads every head and judges each with `admits`, with no requested version,
+as a fresh search reads its heads (`reads.judged_heads`): a row whose head the condition
+leaves out is withheld and not served.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a

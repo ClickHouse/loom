@@ -14,6 +14,7 @@ every head and judges each itself (`reads.judged_heads`).
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -25,13 +26,15 @@ from server.core import label_scope, pg
 from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import shadow_of
 from server.core.seal import SEALED
+from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.api.models_temporal import MemoryTimelineInput
 from server.memory.app import curation, decision_trust, for_file
 from server.memory.app.search import guidance
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.store import reads
 from server.memory.store.rows import IDENTITY_COLUMNS
-from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
 from tests.unit.memory_rows import sealed
 
 _SHADOW = shadow_of("n")
@@ -392,15 +395,38 @@ async def test_a_requested_version_memory_for_file_serves_keeps_its_row_under_po
     assert await for_file.current_file_rows("o", [served], requested=False) == ([], 1)
 
 
+@needs_clickhouse
 async def test_memory_for_file_hands_the_trust_read_its_rows_with_every_fact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """memory.for_file reads each row from ClickHouse with every column a decision's trust
-    fields are folded from, its status as `status_text`. The trust read takes the rows as
-    read (`decision_trust._lacks_facts`), so it reads no head beside them, and a version
-    an open publication request let in keeps its trust fields. A row handed over without
-    `status` is read again at its key's head, which leaves that version out, and fails on
-    `[True] == [False]`."""
+    """memory.for_file reads each row from ClickHouse (`for_file._rows_for`) with every
+    column a decision's trust fields are folded from, its status as `status_text`. The
+    trust read takes the rows as read (`decision_trust._lacks_facts`), so it reads no head
+    beside them, and a version an open publication request let in keeps its trust fields.
+    A row handed over without `status` is read again at its key's head, which leaves that
+    version out, and fails on `[True] == [False]`."""
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, memory_type, value, version, status, content_sha256, files,"
+        " verified_by, actor) VALUES ('o', 'n', 'a', '-', '-', 'd1',"
+        " '00000009-0000-0000-0000-000000000000', 'decision', '\"d1\"', 1, 'active',"
+        f" '{_SHA}', ['src/a.py'], '{_BEN}', '{_BEN}')",
+    )
+    monkeypatch.setattr(for_file, "get_client", lambda: ch)
+    linked: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    linked.set_result({})
+    asked = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
+    # the read takes a task; a settled future answers it the same
+    rows = await for_file._rows_for(
+        asked,
+        "n",
+        "src/a.py",
+        [],
+        linked,  # type: ignore[arg-type]
+        line=ServeLine(),
+    )
+    assert [r["memory_key"] for r in rows] == ["d1"]
     lacking: list[bool] = []
 
     async def trust(org: str, rows: list[Any], **_: Any) -> dict[str, Any]:
@@ -408,34 +434,5 @@ async def test_memory_for_file_hands_the_trust_read_its_rows_with_every_fact(
         return {}
 
     monkeypatch.setattr(for_file, "trust_fields", trust)
-    await for_file.guided_file_rows("o", [_file_row()])
+    await for_file.guided_file_rows("o", rows)
     assert lacking == [False]
-
-
-def _file_row() -> dict[str, Any]:
-    """A decision as memory.for_file reads it from ClickHouse (`for_file._namespace_sql`)."""
-    return {
-        "memory_key": "d1",
-        "memory_type": "decision",
-        "value": '"d1"',
-        "tags": [],
-        "confidence": 0.9,
-        "pinned": 0,
-        "status_text": "active",
-        "agent": "a",
-        "user_id": "-",
-        "session_id": "-",
-        "namespace": _SHADOW,
-        "actor": _BEN,
-        "memory_id": "00000002-0000-0000-0000-000000000000",
-        "version": 3,
-        "source_class": "",
-        "requires_review": 0,
-        "verified_by": _BEN,
-        "verified_sha256": _SHA,
-        "verified_at": datetime(2026, 1, 5),
-        "confirmed_at": None,
-        "content_sha256": _SHA,
-        "conflict_with": [],
-        "matched_files": ["src/a.py"],
-    }

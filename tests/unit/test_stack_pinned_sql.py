@@ -40,7 +40,9 @@ async def test_the_stack_pins_only_keys_whose_newest_version_is_pinned(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any], **_: Any) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        # a stack section serves its holder a requested version: its head filter reads alike
+        assert requested is True
         return rows, 0
 
     async def no_guidance(
@@ -86,7 +88,9 @@ async def test_each_stack_section_hands_its_guidance_read_rows_with_every_fact(
 
     lacking: list[bool] = []
 
-    async def same_rows(_org: str, rows: list[Any], **_: Any) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        # a stack section serves its holder a requested version: its head filter reads alike
+        assert requested is True
         return rows, 0
 
     async def no_guidance(

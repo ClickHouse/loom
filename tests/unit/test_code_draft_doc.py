@@ -708,8 +708,11 @@ async def test_a_draft_takes_its_class_from_each_listed_decisions_record_and_row
         return [record]
 
     async def current(
-        org: str, rows: list[dict[str, Any]], **_: Any
+        org: str, rows: list[dict[str, Any]], *, requested: bool
     ) -> tuple[list[dict[str, Any]], int]:
+        # a scope's decisions are read beside a draft, with no requested version: their
+        # head filter reads none either
+        assert requested is False
         return rows, 0
 
     monkeypatch.setattr(reads, "scope_decided", decided)
