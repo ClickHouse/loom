@@ -285,8 +285,8 @@ class _MemoryRelatedHit(DecisionTrustOptional):
     # copied source (the answer's `source_class`) a row that names none is fenced too.
     source_class: str = ""
     # The namespace the row is stored in, private and never on the wire: a labelled row's
-    # derived shadow, which the reply names by its target. The row's receipt names it, at
-    # the version the read noted there. '' = not read; the namespace asked then names it.
+    # derived shadow; the reply names no namespace. The row's receipt names it, at the
+    # version the read noted there. '' = not read; the namespace asked then names it.
     _row_namespace: str = ""
 
 

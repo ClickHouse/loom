@@ -167,7 +167,7 @@ def private_written(
     return batches
 
 
-def test_a_shadow_matchs_receipt_names_the_shadow_at_the_version_read(
+def test_the_receipt_of_a_shadow_match_names_the_shadow_at_the_version_read(
     written: list[list[dict[str, Any]]],
     private_written: list[list[dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,

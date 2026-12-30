@@ -14,10 +14,14 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.store import Identity
 from server.memory.store.reads import CURRENT_ROWS, SERVED_ROWS, WILDCARD_KEY_ORDER
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 _IDENT = Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
 
@@ -294,3 +298,48 @@ async def test_related_leaves_high_rows_out() -> None:
     )
     scan = next(sql for sql in ch.sqls if "arrayIntersect" in sql)
     assert "sensitivity != 'high'" in scan
+
+
+def _stored(*rows: tuple[str, str, int, str, list[str], int]) -> str:
+    """One insert of `rows`, each (key, namespace, version, status, entities, label set)."""
+    values = ", ".join(
+        f"('o', '{ns}', 'a', '-', '-', '{key}', '0000000{i}-0000-0000-0000-000000000000',"
+        f" 'semantic', '{key}', {version}, '{status}', {entities!r}, {set_id})"
+        for i, (key, ns, version, status, entities, set_id) in enumerate(rows, 1)
+    )
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, memory_type, value, version, status, entities, label_set_id) VALUES {values}"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_source_read_picks_the_row_memory_get_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shadow = shadow_of("n")
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch: Any = LocalCH(
+        ddl("memory"),
+        # One key superseded in the target at the higher version and active in its shadow,
+        # in one part, where the target's row comes first in sort-key order.
+        _stored(
+            ("src", "n", 5, "superseded", ["old"], 0),
+            ("src", shadow, 3, "active", ["acme"], 7),
+            ("shares-acme", "n", 1, "active", ["acme"], 0),
+            ("shares-old", "n", 1, "active", ["old"], 0),
+        ),
+    )
+    entities, hits, source = await memory_repo.find_related_by_entities(
+        _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    got = await memory_repo.get_by_key(_IDENT, "src", scope=WHOLE_NAMESPACE, ch=ch)
+    assert got is not None and (got.namespace, got.label_set_id) == (shadow, 7)
+    assert (source["namespace"], source["label_set_id"]) == (got.namespace, got.label_set_id)
+    assert entities == ["acme"]
+    assert [h["memory_key"] for h in hits] == ["shares-acme"]
