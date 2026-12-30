@@ -755,53 +755,82 @@ async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
             assert {r["memory_key"]: r["claim_order"] for r in full["rows"]} == orders
 
 
+# The conflicted rows of a namespace as stored, read in this process.
+_CONFLICTED_SQL = (
+    "SELECT memory_id, agent, user_id, session_id, memory_key, version, content_sha256,"
+    " entities FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+    " AND status = 'conflicted' AND tombstoned_at IS NULL"
+    " SETTINGS select_sequential_consistency = 1"
+)
+
+
 @pytest.mark.asyncio
-async def test_a_bulk_write_s_conflicted_rows_are_each_listed_once_across_pages(
+@pytest.mark.skipif(pg.enabled(), reason="the entity pass runs here on the ClickHouse rows")
+async def test_conflicted_rows_the_entity_pass_stamps_with_one_version_are_each_listed_once(
     control_plane_url: str,
     mint_test_token: Any,
 ) -> None:
-    """`memory.bulk_set` writes rows that conflict with a stored one, more conflicted rows
-    than a page of one holds. Read one row a page, each next page asked with the
+    """The entity pass re-emits the rows it extracted from at one version. Three
+    conflicted rows take their entities from the pass run here, or from the server's own
+    pass where it reached them first; either way at least two of them share a version,
+    which a page of one row cuts. Read one row a page, each next page asked with the
     `next_version_cursor` and `next_row_cursor` the page before answered over HTTP, every
-    conflicted row is listed exactly once: none twice, none that one page of all of them
-    listed before is skipped, and none that one page read after does not list. A verdict
-    can flag a row while the pages are read, so the two whole pages bound the listing."""
+    conflicted row is listed exactly once. The pass never re-emits a row that holds
+    entities, so no row moves while the pages are read. Fails when the next page is asked
+    with the version alone, which starts below the shared version and never lists the rest
+    of it."""
     from loom import Agent
+
+    from server.core.ch import get_client
+    from server.memory.store import entities as entity_store
 
     ns = f"pages-{uuid.uuid4().hex[:6]}"
     tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+    ch, where = get_client(), {"org": ORG, "ns": ns}
     async with Agent(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
-        # The threshold and strings test_semantic_conflict_flags_both_rows uses.
+        # The threshold test_semantic_conflict_flags_both_rows uses: each later text is
+        # 0.24 to 0.28 from the first under the CI embedder (fake-ngram-1024), inside it.
         await a.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
         await a.memory.set(
             "style", "Always use 2-space indentation", memory_type="semantic", labels=[]
         )
         await _wait_for_embedding(a, "2-space indentation", "style")
-        tails = ("throughout the project", "in every source file", "across the repository")
-        entries = [
-            {
-                "memory_key": f"style_v{i}",
-                "value": f"Always use 2-space indentation {tail}",
-                "memory_type": "semantic",
-                "labels": [],
-            }
-            for i, tail in enumerate(tails, 2)
+        for key, tail in (
+            ("style_v2", "throughout the project"),
+            ("style_v3", "across the repository"),
+        ):
+            await a.memory.set(
+                key,
+                f"Always use 2-space indentation {tail}",
+                memory_type="semantic",
+                wait_for_verdict=True,
+                labels=[],
+            )
+
+        async def flagged():
+            rows = await ch.query_all(_CONFLICTED_SQL, params=where)
+            return rows if len(rows) == 3 else None
+
+        heads = await eventually(flagged, description="the three conflicted rows")
+        columns = ("agent", "user_id", "session_id", "memory_key", "version", "content_sha256")
+        unstamped = [
+            {"org": ORG, "namespace": ns, **{c: r[c] for c in columns}, "entities": ["style"]}
+            for r in heads
+            if not r["entities"]
         ]
-        await a.transport.post(
-            "/v1/memory.bulk_set", {"org": ORG, "namespace": ns, "agent": "t", "entries": entries}
-        )
+        if unstamped:
+            await entity_store.apply_entities_batch(unstamped)
+        stamped = await ch.query_all(_CONFLICTED_SQL, params=where)
+        versions = {str(r["memory_id"]): int(r["version"]) for r in stamped}
+        assert len(versions) == 3 and all(r["entities"] for r in stamped), stamped
+        # The tie the pages cross: two of the rows share one version.
+        assert len(set(versions.values())) < len(versions), versions
         scope = {"org": ORG, "namespace": ns, "fresh": True}
-
-        async def whole():
-            page = await a.transport.post("/v1/conflicts.list", {**scope, "limit": 50})
-            return page if len(page["rows"]) > 1 else None
-
-        everything = await eventually(whole, description="the conflicted rows in the queue")
         listed: list[str] = []
         cursor: dict[str, Any] = {}
-        for _ in range(len(everything["rows"]) + 1):
+        for _ in range(len(versions) + 1):
             page = await a.transport.post("/v1/conflicts.list", {**scope, "limit": 1, **cursor})
             listed += [r["memory_id"] for r in page["rows"]]
             if page["next_version_cursor"] is None:
@@ -812,10 +841,7 @@ async def test_a_bulk_write_s_conflicted_rows_are_each_listed_once_across_pages(
                 "row_cursor": page["next_row_cursor"],
             }
         assert page["next_row_cursor"] is None
-        after = await a.transport.post("/v1/conflicts.list", {**scope, "limit": 50})
-    assert len(listed) == len(set(listed)), listed
-    before = {r["memory_id"] for r in everything["rows"]}
-    assert before <= set(listed) <= {r["memory_id"] for r in after["rows"]}, listed
+    assert sorted(listed) == sorted(versions), (listed, versions)
 
 
 @pytest.mark.asyncio

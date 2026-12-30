@@ -1218,14 +1218,16 @@ the dashboard warns that the check is incomplete. It offers no bulk update.
 You can still check the selected pair and review the two memories individually.
 For the next page of `conflicts.list`, pass its decimal `next_version_cursor` as
 `before_version` to preserve every digit even when the reader rounds large numbers, and
-its `next_row_cursor` as `row_cursor`. A batch write stamps one version on all its rows,
-and the rows of a version are listed by namespace, writer, user, session and key: with the
-row cursor the page starts after the last row listed, so each row of a version cut by a
-page boundary is listed once. Sent alone, `before_version` starts the page below that
-version, past the rest of its rows. A `row_cursor` that does not decode to a row
-position, or one sent with another namespace or version than the answer that gave it, is
-refused with 422 (`CURSOR_INVALID`, `CURSOR_FILTERS_CHANGED`); any position reads only the
-rows you can read.
+its `next_row_cursor` as `row_cursor`. Rows share a version when the entity pass re-emits
+the memories it extracted entities from at one version, a person's kept version and the
+shared memory beside it among them. The rows of a version are listed by namespace,
+writer, user, session and key: with the row cursor the page starts after the last row
+listed, so each row of a version cut by a page boundary is listed once. Sent alone,
+`before_version` starts the page below that version, past the rest of its rows. A
+`row_cursor` that does not decode to a row position, one of another cursor version, or
+one sent with another namespace or version than the answer that gave it, is refused with
+422 (`CURSOR_INVALID`, `CURSOR_VERSION_UNKNOWN`, `CURSOR_FILTERS_CHANGED`); any position
+reads only the rows you can read.
 Only a flagged update of the same entity and attribute with both judged values still current
 is a candidate. A contradiction needs a person's decision. When the selected memory has no
 update suggestion, the queue also checks the pins and keys of its peers for a rule-based

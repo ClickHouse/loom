@@ -613,8 +613,8 @@ describe("ReviewQueue", () => {
     expect(listAuditLog).toHaveBeenCalledTimes(1);
   });
 
-  // Rows of one batch write share a version. Fails when the next page is asked with the
-  // version alone, which starts below it and never lists the rest of that version.
+  // Rows the entity pass re-emits share a version. Fails when the next page is asked with
+  // the version alone, which starts below it and never lists the rest of that version.
   it("asks the next page within a version with the row cursor the page answered", async () => {
     vi.mocked(listConflicts)
       .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30, next_row_cursor: "after-b" })
