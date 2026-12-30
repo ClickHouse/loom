@@ -13,7 +13,7 @@ from loom.file_passage_pairs import Evidence, select
 from loom.file_passage_terms import Document, Routine
 from loom.file_passages import Layout, Match, _score
 
-from tests.unit.test_sdk_file_handoffs import _REV, _catalog
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
 
 _A, _B, _C = "a.py", "b.py", "c.py"
 _SAVE = sha256(b"save").digest()
@@ -224,6 +224,28 @@ def test_an_incidental_call_must_not_choose_a_neighbor_that_loses_both_actions(k
 def test_a_close_competitor_can_prevent_an_unsupported_single() -> None:
     whole = _rank(10, 8.5, 2)
     assert not select(whole, _rank(9, 8, 1), _rank(10, 2, 1), whole, _TERMS, {})
+
+
+@pytest.mark.parametrize("caller", [_A, _B])
+def test_a_link_repeating_only_the_report_and_subject_cannot_add_a_file(caller: str) -> None:
+    retry = sha256(b"retry").digest()
+    terms = _TERMS[0] | {retry}, _TERMS[1]
+    whole = _rank(10, 6, 1)
+    whole[0] = replace(whole[0], code_terms=frozenset({_SAVE, _SEND, _SHARED}))
+    left, right = _action_rank(_SAVE, (10, 9, 1)), _action_rank(_SEND, (10, 9, 1))
+    left[1] = replace(left[1], code_terms=frozenset({_SHARED, retry}))
+    right[1] = replace(right[1], local=1, code_terms=frozenset({_SHARED}))
+    links = _links(_call(caller, _B if caller == _A else _A, _SHARED))
+    layout = Layout((2, 2, 3), b"\x01\x01\x02", frozenset())
+    other = Document(_B, layout, {_SHARED: (0,), retry: (1,), _SEND: (2,)}, b"", bytes(3))
+    evidence = Evidence((other,), terms[0] | terms[1], {retry})
+    assert not select(whole, left, right, whole, terms, links, evidence=evidence)
+    assert not select(whole, right, left, whole, terms[::-1], links, evidence=evidence)
+
+    # A weaker passage can mention the action in code instead of a string.
+    sender = replace(other, layout=replace(layout, code=b"\x01" * 3))
+    evidence = replace(evidence, docs=(sender,))
+    assert select(whole, left, right, whole, terms, links, evidence=evidence) == (_A, _B)
 
 
 def test_without_a_link_each_file_needs_support_from_the_observation() -> None:
@@ -473,6 +495,40 @@ def test_a_repeated_subject_at_the_call_does_not_explain_either_action() -> None
         "Where does it archive the parcel and how does it publish the parcel?"
     )
     assert sources.shortlist(ask, expected_commit=_REV) == ("lib/send.py",)
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        ("", ("lib/work.py",)),
+        ('        log("send pending order batch")\n', ()),
+        ("        send(pending_order_batch)\n", ("lib/work.py", "lib/front.py")),
+    ],
+)
+def test_logging_an_action_cannot_add_a_forwarder_to_the_shortlist(
+    step: str, expected: tuple[str, ...]
+) -> None:
+    files = {
+        "lib/front.py": (
+            "from .work import process\n\n"
+            "def retry(pending_order_batch):\n"
+            "    if pending_order_batch:\n"
+            f"{step}"
+            "        return process(pending_order_batch)\n"
+        ),
+        "lib/work.py": (
+            "def process(pending_order_batch):\n"
+            "    if pending_order_batch:\n"
+            "        save(pending_order_batch)\n"
+            "        return send(pending_order_batch)\n"
+        ),
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(3)},
+    }
+    ask = (
+        "Our pending order batch arrives twice. "
+        "Where does it save the pending order batch? How does it send the pending order batch?"
+    )
+    _check(files, ask, expected)
 
 
 def test_one_term_per_question_cannot_settle_a_choice_against_an_incoming_call() -> None:

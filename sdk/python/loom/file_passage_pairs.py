@@ -420,6 +420,12 @@ class Evidence:
             (joint & first and joint & second) or lead.left.supported & lead.right.supported
         )
 
+    def repeats_context(self, path: str, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
+        # A weaker passage can still contain the action at the call site.
+        doc = next((d for d in self.docs if d.path == path), None)
+        asked = (distinct[0] | distinct[1]) - self.observation
+        return doc is not None and not any(_in_code(doc, word) for word in asked)
+
     def covered(self, caller: str, sites: set[int], target: _File) -> bool:
         doc = next((d for d in self.docs if d.path == caller), None)
         if not doc or not sites:
@@ -523,6 +529,14 @@ def _choose(
                 single = evidence.unlinked(lead, best.file, ranked[1:], distinct)
                 if single is not None:
                     return single
+            if (
+                linked
+                and best.gain <= 0
+                and evidence
+                and evidence.supports_both(lead, distinct)
+                and evidence.repeats_context(best.file.whole.path, distinct)
+            ):
+                return ()
             return lead.whole.path, best.file.whole.path
     if (
         observed
