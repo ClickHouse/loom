@@ -6,11 +6,21 @@ import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
-from itertools import groupby
+from itertools import groupby, product
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_options import _items, _nodes, _text
-from loom.file_passage_terms import _ROUTINES, _invocation, _root, _tokens
+from loom.file_passage_terms import (
+    _PLACEHOLDER,
+    _ROUTINES,
+    _invocation,
+    _literal_placeholders,
+    _placeholder_group,
+    _placeholders,
+    _query_words,
+    _root,
+    _tokens,
+)
 from loom.file_selection import repository_path
 from loom.file_sources import _FILE_BYTES
 
@@ -38,6 +48,7 @@ class _Window(NamedTuple):
     anchor: int
     declaration: int | None = None
     routine: Node | None = None
+    required: tuple[int, ...] = ()
 
 
 def _ranges(path: str, numbers: set[int]) -> Iterator[ReadingRange]:
@@ -154,17 +165,30 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
 
 
 def _windows(
-    path: str, root: Node | None, lines: list[str], matches: list[set[str]], *, whole: bool
+    path: str,
+    root: Node | None,
+    lines: list[str],
+    matches: list[set[str]],
+    *,
+    whole: bool,
+    question: str,
 ) -> Iterator[_Window]:
-    if whole:
+    names = _placeholders(question)
+    _, group = _placeholder_group(root, lines, names)
+    # A short file still has to contain the group when the question has no other terms.
+    if whole and _query_words(question, names):
         terms = {term for part in matches for term in part}
         yield _Window(
             path,
             tuple(range(len(lines))),
             dict.fromkeys(terms, 1.0),
-            max(range(len(lines)), key=lambda n: len(matches[n])),
+            group[0] if group else max(range(len(lines)), key=lambda n: len(matches[n])),
+            required=group,
         )
         return
+    # The substitutions are one piece of evidence even across a window boundary.
+    for i in group:
+        matches[i].update("@" + name for name in names)
     for first, end, declaration, omit, routine in _sections(path, root, lines):
         indexes = [i for i in range(first, end) if i not in omit]
         if not indexes:
@@ -173,6 +197,10 @@ def _windows(
         summary = {term for i in omit for term in matches[i]}
         for start in range(0, len(indexes), 9):
             ns = indexes[start : start + 23] if len(indexes) > 32 else indexes
+            last = ns[-1] == indexes[-1]
+            required = group if group and not set(group).isdisjoint(ns) else ()
+            if required:
+                ns = sorted(set(ns).union(required))
             hits: dict[str, float] = {}
             for n in ns:
                 weight = 0.35 if lines[n].lstrip().startswith(("#", "//", "/*")) else 1.0
@@ -182,11 +210,14 @@ def _windows(
                 for word in summary:
                     hits[word] = hits.get(word, 0.0) + 0.6
             if hits:
-                peak = max(ns, key=lambda n: len(matches[n]))
+                peak = required[0] if required else max(ns, key=lambda n: len(matches[n]))
                 if declaration is not None and declaration not in ns:
                     ns = [declaration, *ns]
-                yield _Window(path, tuple(ns), hits, peak, declaration, routine)
-            if ns[-1] == indexes[-1]:
+                    if not required and declaration in group:
+                        required = group
+                        ns = sorted(set(ns).union(required))
+                yield _Window(path, tuple(ns), hits, peak, declaration, routine, required)
+            if last:
                 break
 
 
@@ -331,19 +362,34 @@ def _size(path: str, extra: set[int], sizes: list[int]) -> int:
     return sum(sizes[i] for i in extra) + 4 * sum(1 for _ in _ranges(path, extra))
 
 
-def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count: int) -> set[int]:
+def _fit(
+    window: _Window,
+    sizes: list[int],
+    chosen: set[int],
+    space: int,
+    count: int,
+    *,
+    intact: bool,
+) -> set[int]:
     # Charge a separator for every span. Two overlapping reads share their lines.
     extra = set(window.lines) - chosen
-    if not count or not extra or len(extra) * 2 < len(window.lines):
+    if count <= 0 or space <= 0 or not extra:
         return set()
-    if window.anchor in extra and sizes[window.anchor] + 4 > space:
+    if len(extra) * 2 < len(window.lines) and extra.isdisjoint(window.required):
+        return set()
+    if not window.required and window.anchor in extra and sizes[window.anchor] + 4 > space:
         return set()
     while extra:
         if len(extra) <= count and _size(window.path, extra, sizes) <= space:
             return extra
+        if intact:
+            return set()
+        removable = extra.difference(window.required) if window.required else extra
+        if not removable:
+            return set()
         # When both fit, keep the declaration with a distant match.
         drop = max(
-            extra,
+            removable,
             key=lambda i: (i != window.anchor, i != window.declaration, abs(i - window.anchor), i),
         )
         extra.remove(drop)
@@ -366,6 +412,76 @@ def _routine_lines(
     return {i for i in body if i not in omit}
 
 
+class _Reservation(NamedTuple):
+    size: int
+    height: int
+    required: tuple[int, ...] = ()
+
+
+def _reservations(
+    windows: list[_Window], sizes: dict[str, list[int]], budget: int
+) -> dict[str, _Reservation]:
+    """Prefer a complete group when each other file can still supply a match."""
+    if not any(w.required for w in windows):
+        return {}
+    choices: dict[str, dict[bool, _Reservation]] = defaultdict(dict)
+    for w in windows:
+        # Only a separate, verified identifier can stand in for a companion window.
+        rows = w.required or (w.lines if len(sizes) > 1 else (w.anchor,))
+        cost = _Reservation(_size(w.path, set(rows), sizes[w.path]), len(rows), w.required)
+        options = choices[w.path]
+        group = bool(w.required)
+        options[group] = min(options.get(group, cost), cost)
+    # One group and one ordinary anchor per file leave at most eight plans.
+    paths = sorted(choices)
+    plans = product(*(choices[p].values() for p in paths))
+    best = min(
+        (
+            plan
+            for plan in plans
+            if sum(c.size for c in plan) <= budget and sum(c.height for c in plan) <= _LINES
+        ),
+        key=lambda plan: (-sum(bool(c.required) for c in plan), sum(c.size for c in plan), plan),
+        default=(),
+    )
+    return dict(zip(paths, best, strict=True)) if best else {}
+
+
+def _identifier_rows(root: Node | None, matches: list[set[str]], markers: set[str]) -> list[int]:
+    """An isolated line needs a match in code. Comments can describe another line."""
+    if root is None:
+        return []
+    rows = set()
+    marked = set()
+    for node in _nodes(
+        root, "identifier", "property_identifier", "field_identifier", "type_identifier", "regex"
+    ):
+        i = node.start_point.row
+        if not matches[i]:
+            continue
+        if node.type == "regex":
+            if not markers.isdisjoint(_literal_placeholders(node)):
+                marked.add(i)
+        elif _words(_text(node)) & matches[i]:
+            rows.add(i)
+    return sorted(rows - marked)
+
+
+def _isolated_windows(
+    path: str, windows: list[_Window], candidates: Iterator[int], sizes: list[int]
+) -> list[_Window]:
+    rows = set(candidates)
+    if not rows:
+        return []
+    cheapest = min(rows, key=lambda i: (sizes[i], i))
+    # Preserve a verified anchor when it fits. A shorter match can cost less.
+    anchor = next(
+        (w.anchor for w in windows if w.path == path and not w.required and w.anchor in rows),
+        cheapest,
+    )
+    return [_Window(path, (i,), {}, i) for i in dict.fromkeys((anchor, cheapest))]
+
+
 def _plan(
     roots: dict[str, Node | None],
     lines: dict[str, list[str]],
@@ -386,26 +502,58 @@ def _plan(
         whole = len(src) <= min(36, count // len(lines)) and sum(sizes[p]) + 4 <= space // len(
             lines
         )
-        windows.extend(_windows(p, roots[p], src, matches[p], whole=whole))
+        windows.extend(_windows(p, roots[p], src, matches[p], whole=whole, question=question))
     freqs = Counter(w for part in windows for w in part.weights)
     values = {
         w: math.log1p(len(windows) / n)
         * (2.0 if w.startswith("call:") else 1.5 if w.startswith("@") else 1.0)
         for w, n in freqs.items()
     }
+    # A cheaper match in any selected file can leave room for a group elsewhere.
+    # Keep these alternatives unscored so the original windows win whenever they fit.
+    if groups := {w.path: w.required for w in windows if w.required}:
+        markers = _placeholders(question)
+        for p in sorted({w.path for w in windows}):
+            independent = (
+                i
+                for i in _identifier_rows(roots[p], matches[p], markers)
+                if i not in groups.get(p, ())
+                and markers.isdisjoint(_PLACEHOLDER.findall(lines[p][i]))
+            )
+            windows.extend(_isolated_windows(p, windows, independent, sizes[p]))
     seen: dict[str, set[str]] = defaultdict(set)
+    floors = _reservations(windows, sizes, budget)
+    order = list(lines)
+    if floors:
+        order.sort(key=lambda p: (floors.get(p, _Reservation(0, 0)), p))
     # Reserve a turn for each file before spending the balance on new terms.
-    for turn, path in enumerate([*lines, None, None, None, None]):
+    for turn, path in enumerate([*order, None, None, None, None]):
         if path is None and (not count or space < 7):
             break
         remaining = max(1, len(lines) - turn)
+        share, quota = space // remaining, count // remaining
+        reserved: tuple[int, ...] = ()
+        if path is not None and floors:
+            # Leave room for one read per file before including surrounding lines.
+            cost, height, reserved = floors.pop(path, _Reservation(0, 0))
+            share = min(max(share, cost), space - sum(c.size for c in floors.values()))
+            quota = min(max(quota, height), count - sum(c.height for c in floors.values()))
         options = [
             w
             for w in windows
-            if w.path == path or path is None and any(w.path not in seen[t] for t in w.weights)
+            if w.path == path
+            or path is None
+            and (
+                any(w.path not in seen[t] for t in w.weights)
+                or any(n not in chosen[w.path] for n in w.required)
+            )
         ]
         for w in sorted(options, key=lambda w: _score(w, values, seen), reverse=True):
-            extra = _fit(w, sizes[w.path], chosen[w.path], space // remaining, count // remaining)
+            intact = bool(groups) and len(lines) > 1 and not w.required
+            # The strongest ordinary match can be far from the substitutions.
+            if reserved and not w.required:
+                w = w._replace(lines=w.lines + reserved, required=reserved)
+            extra = _fit(w, sizes[w.path], chosen[w.path], share, quota, intact=intact)
             if extra:
                 chosen[w.path].update(extra)
                 for i in extra:
@@ -423,6 +571,9 @@ def _plan(
         p = next(iter(lines))
         if extra := _routine_lines(windows, question, lines[p], matches[p]):
             combined = chosen[p] | extra
+            for w in windows:
+                if not combined.isdisjoint(w.required):
+                    combined.update(w.required)
             if len(combined) <= _LINES and _size(p, combined, sizes[p]) - 4 <= budget:
                 chosen[p] = combined
     return tuple(r for p, numbers in chosen.items() for r in _ranges(p, numbers))
@@ -443,8 +594,9 @@ def reading_ranges(question: str, sources: Mapping[str, str]) -> tuple[ReadingRa
         or not 1 <= len(sources) <= 3
     ):
         return ()
-    terms = _words(question)
-    if not terms:
+    names = _placeholders(question)
+    terms = _query_words(question, names)
+    if not terms and not names:
         return ()
     rows: dict[str, list[str]] = {}
     trees: dict[str, Node | None] = {}

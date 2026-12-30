@@ -3,6 +3,9 @@ FULL OUTER JOIN of live heads and heads-as-of-T. CH-free."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -26,6 +29,29 @@ def no_retention_window(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(past_time, "window_days", _none)
+
+
+@pytest.fixture(autouse=True)
+def passes_take_no_store_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pass an applied rollback leaves after its answer takes its lease, takes and reads
+    its mark and reads the end of each page from these, never from a store."""
+    from server.core import leases
+    from server.memory.store import key_slices
+
+    @contextlib.asynccontextmanager
+    async def _lease(name: str, **_k: object) -> AsyncIterator[None]:
+        yield
+
+    async def _taken(name: str, **_k: object) -> object:
+        return object()
+
+    async def _no_end(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(leases, "cluster_lease", _lease)
+    monkeypatch.setattr(leases, "take", _taken)
+    monkeypatch.setattr(leases, "holder_row", _no_end)
+    monkeypatch.setattr(key_slices, "slice_end", _no_end)
 
 
 def _r(key: str, now: int, at: int, tomb: int = 0) -> dict:
@@ -786,10 +812,11 @@ async def test_the_answer_names_no_row_of_the_shadow_the_caller_does_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the dry run's `sample` or `held`, or the refusal of its apply, names a
-    row of the derived shadow the caller's label scope leaves out: another person's kept
-    row, and a row whose documents' lists refuse the caller. Their keys and hashes reach
-    the caller through no read. Each is held and counted all the same, and the shadow row
-    the caller reads is named."""
+    row of the derived shadow the caller's label scope leaves out when it answers: another
+    person's kept row, and a row whose documents' lists refuse the caller. Their keys and
+    hashes reach the caller through no read. The plan's read here returns them, as it does
+    a key whose label changed after that read took it for one the caller reads: each is
+    counted as the plan counts it, and the shadow row the caller reads is named."""
     from server.core import label_scope
     from server.core.errors import ChecksRequiredError
     from server.identity.app import namespace_rollback as handler
@@ -859,7 +886,11 @@ async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
     }
     limits: list[tuple[str, int]] = []
 
-    async def _rows(org: str, namespace: str, *_a: object, limit: int, **_k: object) -> list:
+    async def _rows(
+        org: str, namespace: str, *_a: object, limit: int, page: object = None, **_k: object
+    ) -> list:
+        if page is not None:
+            return []  # the pass's read: the caller reads every row of the shadow
         limits.append((namespace, limit))
         return changes[namespace]
 
@@ -895,6 +926,9 @@ async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
         NamespaceRollbackInput(
             org="o", namespace="n", as_of=datetime.now(UTC), max_keys=2, dry_run=False
         )
+    )
+    await asyncio.gather(
+        *(t for t in asyncio.all_tasks() if t.get_name() == memory_rollback.APART_TASK)
     )
     assert limits == [("n", 2), ("n~derived", 1)]
     assert checked == [["n", "n~derived"]]
