@@ -200,6 +200,110 @@ async def test_all_stated_reason_and_second_plan_counts_marked(world: World) -> 
     assert second.already_stated == []
 
 
+async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_no_count(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan reads the repository's refs in every namespace of the org, including those
+    the caller does not read, and keeps those of its own namespaces afterwards. Its answer,
+    the statements, rows and bytes it counts, its ledger columns and its `Server-Timing`
+    are the same with or without a ref in a namespace the caller does not read, beside a
+    ref in one it reads or none. Each read of the refs is noted as one statement of 100
+    bytes a ref it selects, and one more statement is noted once the plan's step returns.
+    Fails when the request counts the read, or none past it."""
+    from server.core import request_work
+    from server.memory.store.instructions import RefRow
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    def note(n: int) -> None:
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
+
+    stored, read_refs = world.refs_for_repo, instructions_plan._Planner.read_refs
+
+    async def counted(org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
+        refs = await stored(org, repo_id)
+        note(len(refs))
+        return refs
+
+    async def then_counted(self: Any) -> None:
+        await read_refs(self)
+        note(0)
+
+    monkeypatch.setattr(world, "refs_for_repo", counted)
+    monkeypatch.setattr(instructions_plan._Planner, "read_refs", then_counted)
+    world.memory(1)
+    shown = world.ref(1, state="present", loaded_by=("claude-code",))
+    hidden = replace(shown, namespace="platform", memory_id=mid(2), memory_key="rules/k2")
+    seen: dict[tuple[int, int], tuple[Any, ...]] = {}
+    for mine in ([], [shown]):
+        for others in ([], [hidden]):
+            world.refs = {r.key: r for r in (*mine, *others)}
+            bag = request_work.RequestWork()
+            with request_work.http_owner({}), request_work.bind(bag):
+                out = await plan({"AGENTS.md": "# App\n"})
+                header = server_timing_header(0, 0, narrowed=False)
+            work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+            assert work == (1, 0, 0), (mine, others)
+            columns = request_work_columns(bag)
+            seen[(len(mine), len(others))] = (out.model_dump(), work, columns, header)
+    assert seen[(0, 0)] == seen[(0, 1)]
+    assert seen[(1, 0)] == seen[(1, 1)]
+
+
+async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The plan's read of the repository's refs covers every namespace of the org, and its
+    read of label columns takes the keys of marked refs of rows the caller does not read,
+    so both run as private work: each one's `log_comment` holds the op alone
+    (`ch.op_named`), the request id is in neither `log_comment` nor `query_id`, its
+    statement counts nowhere, and a record it logs is held until it ends. Fails when
+    either read carries the request id or counts, or when its record is logged at once or
+    dropped."""
+    from server.core import ch, request_work
+
+    comments: dict[str, list[str]] = {"refs": [], "labels": []}
+    query_ids: list[str | None] = []
+    stored, label_heads = world.refs_for_repo, instructions.label_heads_by_identity_keys
+
+    def logged(message: str) -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.getMessage() == message]
+
+    def unseen(read: str, message: str) -> None:
+        comments[read].append(ch.query_settings()["log_comment"])
+        query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
+        logging.getLogger("server.memory.store.instructions").warning(message)
+        assert logged(message) == [], "held until the read ends"
+
+    async def read_refs(org: str, repo_id: str) -> Any:
+        unseen("refs", "refs past the cap")
+        return await stored(org, repo_id)
+
+    async def read_labels(keys: list[tuple[str, ...]], **kw: Any) -> Any:
+        unseen("labels", "label heads read")
+        return await label_heads(keys, **kw)
+
+    monkeypatch.setattr(world, "refs_for_repo", read_refs)
+    monkeypatch.setattr(instructions, "label_heads_by_identity_keys", read_labels)
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    world.memory(1)
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag):
+        with ch.query_tag("memory.instructions_plan req-123"):
+            await plan()
+    assert comments == {
+        "refs": ["memory.instructions_plan"],
+        "labels": ["memory.instructions_plan"],
+    }
+    assert query_ids and not any(q and "req-123" in q for q in query_ids)
+    assert bag.ch_statements == 0
+    assert (logged("refs past the cap"), logged("label heads read")) == (
+        ["refs past the cap"],
+        ["label heads read"],
+    )
+
+
 async def test_new_text_none_when_unchanged(world: World) -> None:
     world.memory(1, tags=ASSISTANT)
     out = await plan({"AGENTS.md": "# App\n"}, memory_ids=[mid(1)])
@@ -616,6 +720,65 @@ async def test_cited_line_of_a_derived_shadow_row_the_request_may_not_read_stays
     world.ref(1, ns=SHADOW)
     out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
     assert (out.removed, out.updated, out.edits, out.new_text) == ([], [], [], None)
+
+
+@pytest.mark.parametrize("located", [False, True], ids=["alone", "beside-a-located-memory"])
+async def test_a_marked_ref_of_a_shadow_row_the_caller_does_not_read_changes_no_count_or_timing(
+    world: World, monkeypatch: pytest.MonkeyPatch, located: bool
+) -> None:
+    """A ref stored under a readable shadow's name whose memory sits under a label set the
+    caller does not read (set 3, where it reads set 1) is kept by the refs read, and the
+    file's marker of it adds its key to the plan's read of label columns: alone it decides
+    whether that read runs, beside a located memory how many rows it reads. Each read of
+    label columns is noted as one statement of 2 kB a key, and one more statement is noted
+    once the step that reads them returns. The answer, the statements, rows and bytes the
+    request counts, its ledger columns and its `Server-Timing` are the same with or without
+    the ref, and the request is marked as withholding its store parts. Fails when the read
+    of label columns counts, or none past it, or the plan's `Server-Timing` shows its
+    store parts."""
+    from server.core import request_work
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    def note(keys: int) -> None:
+        request_work.note_ch_summary(
+            {"read_rows": keys, "read_bytes": 2048 * keys, "elapsed_ns": 1}
+        )
+
+    label_heads = instructions.label_heads_by_identity_keys
+    forget_unreadable = instructions_plan._Planner.forget_unreadable
+
+    async def counted(keys: list[tuple[str, ...]], **kw: Any) -> Any:
+        heads = await label_heads(keys, **kw)
+        note(len(keys))
+        return heads
+
+    async def then_counted(self: Any) -> None:
+        await forget_unreadable(self)
+        note(0)
+
+    monkeypatch.setattr(instructions, "label_heads_by_identity_keys", counted)
+    monkeypatch.setattr(instructions_plan._Planner, "forget_unreadable", then_counted)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    if located:
+        world.memory(2, "Keep migrations additive.")
+    files = {"AGENTS.md": f"# App\n{line(1, RULE)}\n"}
+    seen: list[tuple[Any, ...]] = []
+    withheld: list[bool] = []
+    for hidden in (False, True):
+        if hidden:
+            world.memory(1, ns=SHADOW, label_set_id=3, located=False)
+            world.ref(1, ns=SHADOW)
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag):
+            out = await plan(files)
+            header = server_timing_header(0, 0, narrowed=False)
+        work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+        seen.append((out.model_dump(), work, request_work_columns(bag), header))
+        withheld.append(bag.store_parts_withheld)
+    assert seen[0] == seen[1]
+    assert seen[0][1] == (1, 0, 0)
+    assert withheld == [True, True]
 
 
 def _admitted(
