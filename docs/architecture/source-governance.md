@@ -1240,15 +1240,21 @@ outside a mirror (`source_sync.retire`) writes a `knowledge.delete` row that nam
 address in `source_uri`, as a person's delete does.
 
 The keyed hash is `removal_audit.address_hmac`: the hex HMAC-SHA-256 of the compact JSON
-`["<org>","<namespace>","<address>"]`, the address as stored and the namespace the row is
-filed under, keyed by the HMAC-SHA-256 of `document-audit` under the root secret
-(`audit.keyed`). An address can end in an upstream title's words, a person's name or a
-slugged email address among them, and `loom.audit_log` outlives every erasure, so a reader
-of the log cannot confirm a guessed address without the secret. A namespace admin's
-document check and whoever may change a source's exclusion list make the server hash an
-address they choose, so the value binds the org and the namespace: a guess hashed in one
-namespace matches no row of another. A rotated root secret gives every address another
-value, and a check matches no row written before it. An absorb from another installation
+`["<org>","<namespace>","<sha256>"]`, where `<sha256>` is the lowercase hex sha256 of the
+address as stored (`address_sha256`, the key the stores hold a document's records by) and
+the namespace is the one the row is filed under, keyed by the HMAC-SHA-256 of
+`document-audit` under the root secret (`audit.keyed`). An operator who holds the root
+secret computes it offline over the sha256 hex with that derived key. An address can end
+in an upstream title's words, a person's name or a slugged email address among them, and
+`loom.audit_log` outlives every erasure, so a reader of the log cannot confirm a guessed
+address without the secret. A namespace admin's document check and whoever may change a
+source's exclusion list make the server hash an address they choose, so the value binds
+the org and the namespace: a guess hashed in one namespace matches no row of another. An
+exclusion keys only the addresses it adds and those it lets back in that the list held,
+so a remove of an address the list never held keys nothing. A rotated root secret gives
+every address another value: an address check matches no keyed row written before it, and
+a day's check, which reads the values the day's rows hold, misses the rows written after
+it about a document removed or deferred before it. An absorb from another installation
 copies the team's audit rows as stored, keyed under the team's root secret (and under the
 team's org name when `--as-org` renames it), so on this deployment a document check
 matches none of them: run the document checks the team needs on its own deployment before
@@ -1256,10 +1262,10 @@ the absorb ([absorb a whole
 installation](../operations/consolidation.md#absorb-a-whole-installation)). A row an
 earlier build wrote names the address by its sha256 (`address_sha256`,
 `address_sha256s`, `released_sha256s`), and the check and the dashboard still read it. A
-day's check reads the address of each such sha256 from the document's removal record while
-the record lasts, and matches its keyed hash too, so the purge and the released hold's
-delete this build wrote join the earlier build's removal or deferral row; it answers the
-pairs in `document_sha256_of` ([rolling upgrades](rolling-upgrades.md), rule 1091).
+day's check computes the keyed hash of each such sha256 too, with no other read, so the
+purge and the released hold's delete this build wrote join the earlier build's removal or
+deferral row; it answers the pairs in `document_sha256_of` ([rolling
+upgrades](rolling-upgrades.md), rule 1091).
 
 The Events tab of the audit log draws the rows of one pass as one line, grouped by
 namespace, event type and pass id, and for a removal or a deferral by cause too: one pass

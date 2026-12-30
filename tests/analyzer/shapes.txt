@@ -6857,7 +6857,6 @@ cdcb5bf2b440	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 cdcb7021a4fd	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
 cdec9e99bfd1	SELECT count() AS n FROM loom.memory_chunks WHERE org = {org:String} AND (user_id = {uid:String} OR (user_id = ? AND (namespace, parent_memory_key) IN {keys:Array(Tuple(String, String))}))
 cdfcc2805725	SELECT (SELECT count() FROM loom.categories FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND embedding_dim = {dim:UInt16} A
-ce004985a2c4	SELECT toString(address_sha256) AS hash, any(source_uri) AS uri FROM loom.document_removals WHERE org = {org:String} AND namespace = {ns:String} AND address_sha256 IN {h:Array(FixedString(?))} GROUP B
 ce028f42d7f4	SELECT count() AS n FROM loom.knowledge_presenter_sets WHERE org = {org:String} AND hasAny(arrayMap(p -> lowerUTF8(p), presenters), {spellings:Array(String)})
 ce0fd8b93ea7	SELECT f AS path, argMin(pr_number, merged_at) AS first_pr, min(merged_at) AS first_merged_at FROM loom.code_pr_history FINAL ARRAY JOIN files AS f WHERE org = {org:String} AND namespace = {ns:String}
 ce1e927c04b8	SELECT DISTINCT org, namespace, source_name, toString(source_id) AS source_id FROM loom.knowledge_source_rules FINAL WHERE state = ? AND kind NOT IN {profile_kinds:Array(String)} LIMIT ?

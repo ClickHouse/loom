@@ -1,8 +1,8 @@
 """The hash an audit row names a removed, excluded or retired document by
 (`removal_audit.address_hmac`). `loom.audit_log` is not erased and an address can end in
 an upstream title's words, so a row holds neither the address nor a hash a reader can
-compute from a guessed address: only an HMAC under a key derived from the root secret,
-bound to the org and the namespace the row is filed under."""
+compute from a guessed address: only an HMAC of the address's sha256 under a key derived
+from the root secret, bound to the org and the namespace the row is filed under."""
 
 from __future__ import annotations
 
@@ -24,9 +24,11 @@ ADDRESS = "https://tracker.example/issues/4471-ana-ruiz-leave-request"
 
 
 def _expected(org: str, namespace: str, address: str) -> str:
-    """The keyed hash as an operator who holds the root secret computes it offline."""
+    """The keyed hash as an operator who holds the root secret computes it offline, over
+    the address's sha256 hex."""
     key = hmac.new(settings.jwt_secret.encode(), b"document-audit", hashlib.sha256).digest()
-    value = json.dumps([org, namespace, address], separators=(",", ":"), ensure_ascii=False)
+    sha256 = hashlib.sha256(address.encode()).hexdigest()
+    value = json.dumps([org, namespace, sha256], separators=(",", ":"), ensure_ascii=False)
     return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
 
 
@@ -51,7 +53,7 @@ async def test_a_removal_row_names_its_document_by_the_keyed_hash_alone(
 ) -> None:
     """Fails when a removal's audit row holds the address, its unkeyed sha256 (which any
     reader of the log can compute from a guessed address), or a value other than the
-    HMAC of `[org, namespace, address]` under the `document-audit` key."""
+    HMAC of `[org, namespace, sha256 of the address]` under the `document-audit` key."""
     row = removal_audit.RemovedRow(
         ORG, NS, ADDRESS, "tracker_issue", datetime(2026, 11, 4, 15), "erasure", "tracker"
     )
@@ -75,6 +77,19 @@ def test_the_keyed_hash_binds_the_org_and_the_namespace() -> None:
     assert here != removal_audit.address_sha256(ADDRESS)
     # The address as stored: another case is another address.
     assert here != removal_audit.address_hmac(ORG, NS, ADDRESS.upper())
+
+
+def test_the_keyed_hash_of_a_sha256_is_that_of_its_address() -> None:
+    """Fails when the keyed hash a day's check computes from the sha256 a row of an
+    earlier build holds is not the one this build writes for the same address: the
+    check would then read the transcript's later rows as another document's."""
+    sha256 = removal_audit.address_sha256(ADDRESS)
+    assert removal_audit.sha256_hmac(ORG, NS, sha256) == removal_audit.address_hmac(
+        ORG, NS, ADDRESS
+    )
+    assert removal_audit.sha256_hmac(ORG, "eng", sha256) != removal_audit.address_hmac(
+        ORG, NS, ADDRESS
+    )
 
 
 def test_a_rotated_root_secret_gives_every_address_another_value(

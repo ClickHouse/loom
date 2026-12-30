@@ -27,7 +27,7 @@ from server.knowledge.app.removal_audit import (
     PURGED,
     address_hmac,
     address_sha256,
-    keyed_of_earlier,
+    sha256_hmac,
 )
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
@@ -193,7 +193,7 @@ async def _document_match(
     rows on. `document` takes each address the value may name, by its keyed hash in `ns`
     and in each mirror of `mirrors_read`, by its sha256 and by itself. A day takes the
     hashes its `.removed` and `.deferred` rows name, with the keyed hash of each sha256
-    one of them names (`keyed_of_earlier`)."""
+    one of them names (`sha256_hmac`)."""
     if input.document is not None:
         slack = is_slack_message_link(input.document)
         teams = await sources.slack_team_ids(input.org, ns) if slack else ()
@@ -206,7 +206,7 @@ async def _document_match(
     day = await audit_repo.removed_on_day(
         input.org, ns, source, input.document_day, limit=MAX_DAY_DOCUMENTS
     )
-    pairs = await keyed_of_earlier(input.org, ns, day.sha256s)
+    pairs = {sha256_hmac(input.org, ns, h): h for h in day.sha256s}
     return audit_repo.DocumentMatch(
         sorted({*day.hmacs, *pairs}), day.sha256s, [], tuple(sorted(pairs.items()))
     )

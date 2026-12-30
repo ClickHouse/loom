@@ -22,7 +22,7 @@ from server.insights.api.models_audit import AuditListInput
 from server.insights.app import audit as handler
 from server.insights.store import audit as audit_store
 from server.knowledge.app import sources
-from server.knowledge.app.removal_audit import address_hmac, address_sha256
+from server.knowledge.app.removal_audit import address_hmac, address_sha256, sha256_hmac
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.store import sources as sources_store
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -152,23 +152,15 @@ async def test_a_day_reads_its_hashes_then_matches_them(
     """Fails when the day read is not bounded on the sorting key's `ts` an hour before the
     day, when it bounds `ts` above, or when its hashes do not reach the page read alone:
     the keyed hash a row of this build holds, and the sha256 a row of an earlier build
-    holds, each matched against its own fields, with the keyed hash of the address the
-    removal record of that sha256 holds, which the answer pairs with it."""
+    holds, each matched against its own fields, with the keyed hash of that sha256, which
+    the answer pairs with it and which takes no other read."""
     rows = [{"k": "a" * 64, "h": ""}, {"k": "", "h": "b" * 64}]
-    held = "zoom://acme/meeting-b"
-    record = [{"hash": "b" * 64, "uri": held}]
-    fake = RecordingCH().on("FROM loom.document_removals", record).on("AS h", rows)
-    fake.on("SELECT ts", []).install(monkeypatch, "server.insights.app.audit")
+    fake = RecordingCH().on("AS h", rows).on("SELECT ts", [])
+    fake.install(monkeypatch, "server.insights.app.audit")
     day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
     out = await handler.handle_audit_list(_check(namespace=NS, **day))
     assert out.rows == [] and admin == [(ORG, NS, handler.Role.ADMIN)]
-    [resolve] = fake.statements("FROM loom.document_removals")
-    assert (resolve.params["org"], resolve.params["ns"], resolve.params["h"]) == (
-        ORG,
-        NS,
-        ["b" * 64],
-    )
-    keyed = address_hmac(ORG, NS, held)
+    keyed = sha256_hmac(ORG, NS, "b" * 64)
     assert out.document_sha256_of == {keyed: "b" * 64}
     [read] = fake.statements("'address_hmac') AS k")
     sql = " ".join(read.sql.split())
@@ -184,6 +176,7 @@ async def test_a_day_reads_its_hashes_then_matches_them(
     [page] = fake.statements("SELECT ts")
     assert (page.params["doc_k"], page.params["doc_h"]) == (sorted(["a" * 64, keyed]), ["b" * 64])
     assert page.params["doc_u"] == []
+    assert len(fake.calls) == 2
 
 
 async def test_a_day_with_no_document_reads_no_page(

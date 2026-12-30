@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from loom import cli_audit
 
 from server.auth import authz
 from server.core.errors import AuthInsufficientError, ValidationError
@@ -35,7 +36,6 @@ from server.knowledge.app.removal_audit import (
 )
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
-from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import mirrors as knowledge_mirrors
 from server.observability import audit
 from server.operations.base import Role
@@ -132,21 +132,17 @@ async def test_mirror_purges_names_the_namespace(auth_on: None, unread: Recordin
 
 
 class _Store:
-    """A ClickHouse client that keeps the rows written to `loom.audit_log`,
-    `loom.knowledge_mirrors` and `loom.document_removals` and answers each read on
-    clickhouse-local over them, in the production tables."""
+    """A ClickHouse client that keeps the rows written to `loom.audit_log` and
+    `loom.knowledge_mirrors` and answers each read on clickhouse-local over them, in the
+    production tables."""
 
     def __init__(self) -> None:
         self.audit: list[dict[str, Any]] = []
         self.mirrors: list[dict[str, Any]] = []
-        self.removals: list[dict[str, Any]] = []
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
-        kept = {
-            "loom.audit_log": self.audit,
-            "loom.knowledge_mirrors": self.mirrors,
-            "loom.document_removals": self.removals,
-        }[table]
+        assert table in ("loom.audit_log", "loom.knowledge_mirrors"), table
+        kept = self.audit if table == "loom.audit_log" else self.mirrors
         kept.extend(dict(r) for r in rows)
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
@@ -160,15 +156,9 @@ class _Store:
             for r in self.audit
         ]
         mirror_rows = [{**r, "version": i + 1} for i, r in enumerate(self.mirrors)]
-        removal_cols = ("org", "namespace", "address_sha256", "removal_id", "source_uri")
-        removal_rows = [
-            {**{k: r[k] for k in removal_cols}, "version": i + 1}
-            for i, r in enumerate(self.removals)
-        ]
         setup = [
             ddl("audit_log"),
             ddl("knowledge_mirrors"),
-            ddl("document_removals"),
             "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, "
             "request_id, row_hash) SELECT * FROM format(JSONEachRow, 'ts DateTime64(3), "
             "event_type String, org String, namespace String, actor String, subject String, "
@@ -176,16 +166,11 @@ class _Store:
             "INSERT INTO loom.knowledge_mirrors (org, namespace, mirror, deleted, version) "
             "SELECT * FROM format(JSONEachRow, 'org String, namespace String, mirror String, "
             "deleted Bool, version UInt64', {mirror_rows:String})",
-            "INSERT INTO loom.document_removals (org, namespace, address_sha256, removal_id, "
-            "source_uri, version) SELECT * FROM format(JSONEachRow, 'org String, namespace "
-            "String, address_sha256 String, removal_id String, source_uri String, version "
-            "UInt64', {removal_rows:String})",
         ]
         bound = {
             **(params or {}),
             "audit_rows": "\n".join(json.dumps(r) for r in audit_rows),
             "mirror_rows": "\n".join(json.dumps(r) for r in mirror_rows),
-            "removal_rows": "\n".join(json.dumps(r) for r in removal_rows),
         }
         return run(setup, sql, bound)
 
@@ -426,8 +411,9 @@ async def test_a_day_check_matches_the_keyed_and_the_earlier_rows_of_its_documen
         out = await handler.handle_audit_list(
             AuditListInput(org=ORG, namespace=NS, document_source="Zoom", document_day=day)
         )
-    assert out.document_hmacs == [address_hmac(ORG, NS, keyed)]
+    assert out.document_hmacs == sorted(address_hmac(ORG, NS, u) for u in (keyed, earlier))
     assert out.document_sha256s == [sha]
+    assert out.document_sha256_of == {address_hmac(ORG, NS, earlier): sha}
     passes = sorted((r.event_type, json.loads(r.subject)["pass_id"]) for r in out.rows)
     assert passes == [(PURGED, "p_2"), (PURGED, "p_3"), (REMOVED, "p_0"), (REMOVED, "p_1")]
 
@@ -458,59 +444,58 @@ async def test_a_day_check_reads_the_keyed_purge_of_a_document_an_earlier_build_
     auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a day's check leaves out the purge row this build wrote of a transcript
-    whose `.removed` row an earlier build wrote by its sha256, while the removal record
-    holds the address, or does not answer the keyed hash's sha256 in `document_sha256_of`
-    so a client groups both rows as one transcript. A transcript whose record is gone has
-    its keyed purge row left out: the sha256 names no address."""
+    whose `.removed` row an earlier build wrote by its sha256, or does not answer the
+    keyed hash's sha256 in `document_sha256_of` so a client groups both rows as one
+    transcript. The keyed hash is computed from the sha256 the row holds: no removal
+    record is read, so none is needed however long ago the record finished."""
     monkeypatch.setattr(authz, "row_reach", AsyncMock(return_value=True))
     day = datetime.now(UTC).date()
     at = datetime.combine(day, time(9), UTC)
-    kept, gone = "zoom://acme/meeting-r", "zoom://acme/meeting-g"
-    for uri in (kept, gone):
+    uris = ("zoom://acme/meeting-r", "zoom://acme/meeting-g")
+    for uri in uris:
         await _earlier_day_row(REMOVED, uri, at)
         row = RemovedRow(ORG, NS, uri, "meeting", at, "retention", "zoom")
         await audit_removed([row], event_type=PURGED, pass_id=f"p_{uri[-1]}", actor="sa:purge")
-    record = {"org": ORG, "namespace": NS, "removal_id": "r1", "source_uri": kept}
-    await removals_store.insert([{**record, "address_sha256": address_sha256(kept)}])
     out = await _day_check(day)
-    keyed = address_hmac(ORG, NS, kept)
-    assert out.document_sha256_of == {keyed: address_sha256(kept)}
-    assert out.document_hmacs == [keyed]
-    assert sorted(out.document_sha256s or []) == sorted(map(address_sha256, (kept, gone)))
+    pairs = {address_hmac(ORG, NS, u): address_sha256(u) for u in uris}
+    assert out.document_sha256_of == pairs
+    assert out.document_hmacs == sorted(pairs)
+    assert out.document_sha256s == sorted(pairs.values())
     passes = sorted((r.event_type, json.loads(r.subject)["pass_id"]) for r in out.rows)
-    assert passes == [(PURGED, "p_r"), (REMOVED, "p_0"), (REMOVED, "p_0")]
+    assert passes == [(PURGED, "p_g"), (PURGED, "p_r"), (REMOVED, "p_0"), (REMOVED, "p_0")]
 
 
 @needs_clickhouse
-async def test_a_day_check_reads_the_keyed_release_of_a_document_an_earlier_build_deferred(
+async def test_a_day_check_reads_the_keyed_release_and_purge_of_a_document_an_earlier_build_deferred(
     auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a day's check leaves out the `knowledge.delete` row this build's hold
-    release wrote of a transcript whose `.deferred` row an earlier build wrote by its
-    sha256: the check would answer the deferral as the last word for good."""
+    """Fails when a day's check of a transcript whose `.deferred` row an earlier build
+    wrote by its sha256, and whose removal record is gone, leaves out the
+    `knowledge.delete` row this build's hold release wrote of it or its purge row, each
+    by the keyed hash: the dashboard and `loom audit document` would then answer
+    "Deletion deferred by a legal hold" for a transcript deleted for good."""
     monkeypatch.setattr(authz, "row_reach", AsyncMock(return_value=True))
     day = datetime.now(UTC).date()
     at = datetime.combine(day, time(9), UTC)
     uri = "zoom://acme/meeting-d"
     await _earlier_day_row(DEFERRED, uri, at)
-    sha = address_sha256(uri)
     record = Removal("r2", "restorable", "retention", "removed", "zoom", "meeting", at, (), "")
-    await removals_store.insert(
-        [
-            {
-                "org": ORG,
-                "namespace": NS,
-                "removal_id": "r2",
-                "source_uri": uri,
-                "address_sha256": sha,
-            }
-        ]
-    )
     await hold_release._audit_retired(ORG, NS, [replace(record, source_uri=uri)], "p_4")
+    row = RemovedRow(ORG, NS, uri, "meeting", at, "retention", "zoom")
+    await audit_removed([row], event_type=PURGED, pass_id="p_5", actor="sa:purge")
+    # Written a minute apart in this order, as a release and a purge follow a deferral.
+    for i, written in enumerate(store.audit):
+        written["ts"] = at + timedelta(minutes=i)
     out = await _day_check(day)
-    keyed = address_hmac(ORG, NS, uri)
+    keyed, sha = address_hmac(ORG, NS, uri), address_sha256(uri)
     assert out.document_sha256_of == {keyed: sha}
     events = sorted((r.event_type, json.loads(r.subject)["pass_id"]) for r in out.rows)
-    assert events == [("knowledge.delete", "p_4"), (DEFERRED, "p_0")]
+    assert events == [("knowledge.delete", "p_4"), (DEFERRED, "p_0"), (PURGED, "p_5")]
     (released,) = [json.loads(r.subject) for r in out.rows if r.event_type == "knowledge.delete"]
     assert released["address_hmacs"] == [keyed] and released["reason"] == "legal_hold_released"
+    # As `loom audit document` words the day: one transcript, deleted for good.
+    rows = [r.model_dump(mode="json") for r in out.rows]
+    [(_, _, members, known)] = cli_audit._day_groups(rows, out.document_sha256_of)
+    verdict = cli_audit._verdict(members, {"zoom": "zoom"}, known)
+    assert verdict is not None and verdict[0]["event_type"] == PURGED
+    assert verdict[1].startswith("Deleted for good")

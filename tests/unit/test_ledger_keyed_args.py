@@ -300,7 +300,8 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("person.alias_add", "person"),
         ("person.alias_remove", "person"),
     ],
-    "server.knowledge.app.removal_audit:address_hmac": [
+    # Through `address_hmac`, which keys an address by its sha256.
+    "server.knowledge.app.removal_audit:sha256_hmac": [
         ("knowledge.source.exclude", "add"),
         ("knowledge.source.exclude", "remove"),
         ("audit.list", "document"),
@@ -310,7 +311,7 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("knowledge.source.exclude", "requester"),
         ("knowledge.source.set_rules", "add"),
     ],
-    "server.knowledge.app.removal_audit:_scoped_hmac": "the hash `address_hmac` and "
+    "server.knowledge.app.removal_audit:_scoped_hmac": "the hash `sha256_hmac` and "
     "`requester_hmac` share, whose callers this list names",
     "server.knowledge.app.suites:publish_audit_subject": [("knowledge.suites.publish", "cases")],
     "server.knowledge.app.suite_drafts:add_draft_audit_subject": [

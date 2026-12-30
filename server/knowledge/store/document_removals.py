@@ -12,7 +12,6 @@ winner)."""
 
 from __future__ import annotations
 
-import re
 import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -29,8 +28,6 @@ from server.knowledge.domain.legal_holds import covered_sql
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE, STATES, Removal, record_doc_id
 
 TABLE: Final = "loom.document_removals"
-# An address hash as the key holds it: 64 lowercase hex characters.
-_SHA256: Final = re.compile(r"[0-9a-f]{64}")
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
 _KEYS: Final = "(address_sha256, removal_id) IN {keys:Array(Tuple(FixedString(64), String))}"
 # The columns a read decodes into a Removal.
@@ -437,26 +434,6 @@ async def source_addresses(
             },
         )
     return [(str(r["hash"]), str(r["uri"])) for r in rows]
-
-
-async def addresses_of(
-    org: str, namespace: str, hashes: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, str]:
-    """The address each of these address hashes names, read from the namespace's records,
-    by hash; a hash no record holds, as once its finished records were deleted, is
-    absent. Every version of a record holds the address, so the read takes no FINAL."""
-    wanted = sorted({h for h in hashes if _SHA256.fullmatch(h)})
-    if not wanted:
-        return {}
-    rows = await query_all_sliced(
-        ch or _default_client(),
-        "SELECT toString(address_sha256) AS hash, any(source_uri) AS uri"
-        f" FROM {TABLE} WHERE {_NS} AND address_sha256 IN {{h:Array(FixedString(64))}}"
-        " GROUP BY address_sha256 LIMIT {lim:UInt32}",
-        {"org": org, "ns": namespace, "h": wanted, "lim": len(wanted)},
-        "h",
-    )
-    return {str(r["hash"]): str(r["uri"]) for r in rows}
 
 
 RETIREMENT_ROWS: Final = 128  # not a setting: (mechanism, cause) pairs one summary answers

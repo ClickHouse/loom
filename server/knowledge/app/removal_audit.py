@@ -18,7 +18,6 @@ from typing import Any
 from server.core.errors import BadConfigError
 from server.knowledge.domain.removal_request import names_an_address, requester_of
 from server.knowledge.domain.removals import Removal, decision_subject
-from server.knowledge.store import document_removals as removals_store
 from server.observability import audit
 
 PURGED = "knowledge.document.purged"
@@ -45,21 +44,30 @@ def address_sha256(source_uri: str) -> str:
 
 def address_hmac(org: str, namespace: str, source_uri: str) -> str:
     """The keyed hash an audit row names the document at `source_uri` in `namespace` by:
-    the hex HMAC-SHA-256 of the compact JSON `[org, namespace, source_uri]`, the address as
-    stored (case-sensitive, never normalized), under the key `audit.keyed` derives from
-    the root secret and the label `document-audit`. An address can end in an upstream
-    title's words, a person's name or a slugged email address among them, and
-    `loom.audit_log` outlives the document and every erasure, so an unkeyed hash would let
-    any reader of the row confirm a guessed address. A namespace admin's document check
-    (`audit.list` `document`) and whoever may change a source's exclusion list make the
-    server hash an address they choose and read the value back, so the value binds the
-    scope the row is read in, the org and the namespace the row is filed under: a guess
-    hashed in one namespace matches no row of another, and none of another org. A rotated
-    root secret gives every address another value, so a check matches no keyed row written
-    before it. An absorb from another installation copies the team's rows as stored, keyed
-    under the team's root secret (and its org name, under `--as-org`), so no check here
-    matches them: the team runs the checks it needs on its own deployment first."""
-    return _scoped_hmac(DOCUMENT_AUDIT_LABEL, org, namespace, source_uri)
+    `sha256_hmac` of its `address_sha256`. An address can end in an upstream title's
+    words, a person's name or a slugged email address among them, and `loom.audit_log`
+    outlives the document and every erasure, so an unkeyed hash would let any reader of
+    the row confirm a guessed address. A namespace admin's document check (`audit.list`
+    `document`) and whoever may change a source's exclusion list make the server hash an
+    address they choose, so the value binds the scope the row is read in, the org and the
+    namespace the row is filed under: a guess hashed in one namespace matches no row of
+    another, and none of another org. A rotated root secret gives every address another
+    value: an address check matches no keyed row written before it, and a day's check,
+    which reads the values the day's rows hold, misses the rows written after it about a
+    document removed or deferred before it. An absorb from another installation copies
+    the team's rows as stored, keyed under the team's root secret (and its org name, under
+    `--as-org`), so no check here matches them: the team runs the checks it needs on its
+    own deployment first."""
+    return sha256_hmac(org, namespace, address_sha256(source_uri))
+
+
+def sha256_hmac(org: str, namespace: str, sha256: str) -> str:
+    """The keyed hash of the address whose `address_sha256` is `sha256`: the hex
+    HMAC-SHA-256 of the compact JSON `[org, namespace, sha256]` under the key `audit.keyed`
+    derives from the root secret and the label `document-audit`. Over the sha256, not the
+    address, so a row an earlier build wrote, which holds the sha256, gives the keyed hash
+    of its document with no other read."""
+    return _scoped_hmac(DOCUMENT_AUDIT_LABEL, org, namespace, sha256)
 
 
 def requester_hmac(org: str, namespace: str, address: str) -> str:
@@ -75,15 +83,6 @@ def requester_hmac(org: str, namespace: str, address: str) -> str:
     that names them. A guess hashed in one namespace matches no row of another, so one
     requester's rows in two namespaces hold two values."""
     return _scoped_hmac(REQUESTER_AUDIT_LABEL, org, namespace, address)
-
-
-async def keyed_of_earlier(org: str, namespace: str, sha256s: Sequence[str]) -> dict[str, str]:
-    """For each address sha256 a row of an earlier build names a document of `namespace`
-    by, the keyed hash (`address_hmac`) rows of this build name it by, as {keyed hash:
-    sha256}. The address is read from the namespace's removal records, so a sha256 no
-    record holds any more, as once its records finished `FINISHED_KEPT` ago, is left out."""
-    uris = await removals_store.addresses_of(org, namespace, sha256s)
-    return {address_hmac(org, namespace, uri): h for h, uri in uris.items()}
 
 
 def _scoped_hmac(label: bytes, org: str, namespace: str, value: str) -> str:
