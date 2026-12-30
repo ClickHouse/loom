@@ -476,17 +476,19 @@ def _plan(
         * (2.0 if w.startswith("call:") else 1.5 if w.startswith("@") else 1.0)
         for w, n in freqs.items()
     }
-    # A group can share every window with an independent match. Keep one unscored
-    # alternative for the file so the original windows still win whenever they fit.
-    for p, group in {w.path: w.required for w in windows if w.required}.items():
+    # A cheaper match in any selected file can leave room for a group elsewhere.
+    # Keep these alternatives unscored so the original windows win whenever they fit.
+    if groups := {w.path: w.required for w in windows if w.required}:
         markers = _placeholders(question)
-        independent = (
-            i
-            for i in _identifier_rows(roots[p], matches[p])
-            if i not in group and markers.isdisjoint(_PLACEHOLDER.findall(lines[p][i]))
-        )
-        if (row := min(independent, key=sizes[p].__getitem__, default=None)) is not None:
-            windows.append(_Window(p, (row,), {}, row))
+        for p in sorted({w.path for w in windows}):
+            independent = (
+                i
+                for i in _identifier_rows(roots[p], matches[p])
+                if i not in groups.get(p, ())
+                and markers.isdisjoint(_PLACEHOLDER.findall(lines[p][i]))
+            )
+            if (row := min(independent, key=sizes[p].__getitem__, default=None)) is not None:
+                windows.append(_Window(p, (row,), {}, row))
     seen: dict[str, set[str]] = defaultdict(set)
     floors = _reservations(windows, sizes, budget)
     order = list(lines)

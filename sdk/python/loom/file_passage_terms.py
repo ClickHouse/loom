@@ -39,6 +39,7 @@ _STOP = frozenset(
 )
 _WORD = re.compile(r"[A-Za-z]\w{0,63}|\d{2,12}\b")
 _PLACEHOLDER = re.compile(r"(?<![\w$])\$[0-9]+(?![\w$]|[.,][0-9])")
+_REGEX_PUNCTUATION = re.compile(r"\\([\\$.,])|\$")
 _QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:[^\W\d]\w*(?:\.|::))+[^\W\d]\w*")
 _PART = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _CONTROL = re.compile(
@@ -295,7 +296,11 @@ def _placeholder_group(
             or not lines[row].strip().replace("\t", "").isprintable()
         ):
             continue
-        found = names.intersection(_PLACEHOLDER.findall(_text(node)))
+        text = _text(node)
+        if node.type == "regex":
+            # Pair backslashes before distinguishing literal dollars from end anchors.
+            text = _REGEX_PUNCTUATION.sub(lambda m: m[1] or " ", text)
+        found = names.intersection(_PLACEHOLDER.findall(text))
         if found:
             literals.append((node.end_byte, owner, row, found))
     # Routines on one line compete in the order their arguments complete the group.

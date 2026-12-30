@@ -464,3 +464,58 @@ def test_a_block_comment_cannot_supply_an_independent_match(
         + '  log("$2");\n  log("$5");\n}\n'
     )
     assert _selected({"notice.ts": text}, _QUERY) == ({"notice.ts": {5}} if match else {})
+
+
+_LARGE_AMOUNT = (
+    "def calculate(amount):\n"
+    '    value = parcel.amount + negative.checked + turned.expand + "' + "b" * 1700 + '"\n'
+    "    return amount\n"
+)
+
+
+@pytest.mark.parametrize(("padding", "count"), [(0, 2), (50, 2), (50, 3)])
+def test_another_file_can_use_a_cheaper_identifier_beside_a_group(padding: int, count: int) -> None:
+    notice = _SUBSTITUTIONS.replace("first", '"' + "x" * 1800 + '"').replace(
+        "second", '"' + "y" * 1800 + '"'
+    )
+    sources = {"a.py": notice} | {
+        p + ".py": _LARGE_AMOUNT + "\n" * padding for p in "bc"[: count - 1]
+    }
+    for paths in permutations(sources):
+        selected = _selected({p: sources[p] for p in paths}, _QUERY)
+        assert tuple(selected) == paths
+        assert {2, 3} <= selected["a.py"]
+        assert all(selected[p] == {3} for p in paths if p != "a.py")
+
+
+@pytest.mark.parametrize("question", [_QUERY, _QUERY.replace("$", "")])
+def test_an_isolated_identifier_requires_a_verified_group(
+    monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    monkeypatch.setattr(file_reading, "_BYTES", 120)
+    assert not reading_ranges(question, {"amount.py": _LARGE_AMOUNT})
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        (r"/^\$2$/", True),
+        (r"/^item\$2/", False),
+        (r"/\$2\.00/", False),
+        (r"/\$2\,00/", False),
+        (r"/\$\$2/", False),
+        (r"/^$2/", False),
+        (r"/^\\$2/", False),
+        (r"/^\\\$2$/", True),
+    ],
+)
+def test_regular_expression_arguments_need_literal_placeholder_boundaries(
+    pattern: str, expected: bool
+) -> None:
+    source = (
+        "function render(text) {\n"
+        f"  return text.replace({pattern}, first).replace(/\\$5/g, second);\n"
+        "}\n"
+    )
+    rows = _selected({"notice.ts": source}, "Where are $2 and $5 used?")
+    assert (2 in rows.get("notice.ts", set())) is expected
