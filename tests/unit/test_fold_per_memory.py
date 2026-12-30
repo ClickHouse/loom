@@ -142,8 +142,10 @@ async def test_each_reader_takes_the_folds_of_the_rows_it_reads(kept: KeptCH) ->
 async def test_the_migration_copies_each_identitys_newest_named_row(tmp_path: Path) -> None:
     """The old table holds one row per identity, the values of the memory folded last. The
     new table takes that row under its memory, at its version; an older row of the identity
-    and a row that names no memory are not copied. Fails when B's older score, which a
-    later fold of the identity replaced, or the zero id's row comes over."""
+    and a row that names no memory are not copied, and an identity whose newest row names
+    no memory gets none, not an older row that names one. Fails when B's older score, which
+    a later fold of the identity replaced, the zero id's row, or `k3`'s older row comes
+    over."""
     zero = "00000000-0000-0000-0000-000000000000"
     kept = KeptCH(tmp_path, ddl("memory_reinforcement"))
     old = [
@@ -151,24 +153,27 @@ async def test_the_migration_copies_each_identitys_newest_named_row(tmp_path: Pa
         (NS, "k", A, 3, 2),
         (SHADOW, "k", C, 8, 3),
         (NS, "k2", zero, 9, 4),
+        (NS, "k3", B, 20, 5),
     ]
-    await kept.insert(
-        "loom.memory_reinforcement",
-        [
-            {
-                "org": ORG,
-                "namespace": ns,
-                "agent": "x",
-                "user_id": "-",
-                "memory_key": key,
-                "memory_id": mid,
-                "reinforcement_count": score,
-                "last_reinforced_at": datetime(2026, 1, version),
-                "version": version,
-            }
-            for ns, key, mid, score, version in old
-        ],
-    )
+    # A later fold's row is a part of its own, so the older row stands until a merge.
+    for batch in (old, [(NS, "k3", zero, 7, 6)]):
+        await kept.insert(
+            "loom.memory_reinforcement",
+            [
+                {
+                    "org": ORG,
+                    "namespace": ns,
+                    "agent": "x",
+                    "user_id": "-",
+                    "memory_key": key,
+                    "memory_id": mid,
+                    "reinforcement_count": score,
+                    "last_reinforced_at": datetime(2026, 1, version),
+                    "version": version,
+                }
+                for ns, key, mid, score, version in batch
+            ],
+        )
     for statement in migration("533_memory_folds.sql"):
         await kept.execute(statement)
     rows = await kept.query_all(

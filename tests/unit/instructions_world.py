@@ -325,19 +325,20 @@ class World:
         self, ch: Any, *, org: str, keys: Iterable[FoldKey]
     ) -> dict[FoldKey, Folded]:
         """`folded` names, by key, the one memory folded under each identity and the name it
-        was folded under: a memory asked takes its score only when it is that memory, asked
-        under that name."""
+        was folded under; the row is keyed by that memory's writer, as its head names it (the
+        agent `a` and the user `-` with no head). A memory asked takes the score only when
+        its whole key, name, agent, user, key and id, is the row's."""
         asked = list(keys)
         if not asked:
             return {}
         self.folded_reads.append([key for _ns, _agent, _user, key, _mid in asked])
+        writers = {(m.namespace, m.memory_id): (m.agent, m.user_id) for m in self.heads.values()}
+        rows: dict[FoldKey, int] = {}
+        for key, (score, memory_id, name) in self.folded.items():
+            agent, user = writers.get((name, memory_id), ("a", "-"))
+            rows[(name, agent, user, key, memory_id)] = score
         clock = datetime(2026, 12, 9)
-        return {
-            own: Folded(score, clock)
-            for own in asked
-            for score, memory_id, name in [self.folded.get(own[3], (0, "", ""))]
-            if (name, memory_id) == (own[0], own[4])
-        }
+        return {own: Folded(rows[own], clock) for own in asked if own in rows}
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         self.embedded.append(list(texts))

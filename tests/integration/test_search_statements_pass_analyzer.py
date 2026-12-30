@@ -762,8 +762,9 @@ async def test_the_acted_join_statement_passes_the_analyzer(ch_client) -> None:
 async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_trip(
     ch_client,
 ) -> None:
-    """The keyed post-fetch read passes EXPLAIN QUERY TREE; a row built by the
-    builder inserts into the CI table and reads back through that statement."""
+    """The fact leg's read by identity and the read by whole key pass EXPLAIN QUERY TREE; a
+    row built by the builder inserts into the CI table and reads back through each, and the
+    read by whole key returns no other copy's row of the key."""
     from datetime import UTC, datetime
 
     from server.memory.app import reinforcement as R
@@ -789,9 +790,12 @@ async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_t
     assert rows and rows[0]["memory_key"] == "k1" and rows[0]["reinforcement_count"] == 7
     # The read by whole key returns the asked memory's row and no other copy's of its key.
     other = R.build_reinforcement_row(
-        **{**row, "memory_id": "6b47c9b7-0000-0000-0000-000000000002", "version": 0}
+        **{
+            **row,
+            "memory_id": "6b47c9b7-0000-0000-0000-000000000002",
+            "reinforcement_count": 50,
+        }
     )
-    other["reinforcement_count"] = 50
     ch_client.insert(R.TABLE, [list(other.values())], column_names=list(other))
     by_memory = R.folds_by_memory_sql()
     asked = {

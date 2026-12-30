@@ -949,22 +949,22 @@ memory's identity less its session and by its id, under the name the memory is s
 with no session and no label column. So each row takes the folded count of the memory it
 holds under its own name, a row of the derived shadow and a kept version, which keeps the
 shared row's id, included: in the fact leg's rank (`reinforcement._own_fold`: the holds,
-read with the fold, name the memory each row holds), the score order of `memory.list` and of
-the stack's recent section (`usage_counters.folded_join`) and the instructions plan's order
-of a namespace's rules (`instructions_plan._read_helped`). A hit's `reinforcement_count`
-under `include_usage` is its key's: the largest folded count of the copies of the key the
-read serves, each copy's own, so two hits of one key in two sessions show the same count. A
-copy the reader is not served, in another session or under another label set, neither lends
-a row its count nor takes it away, and no later fold of it moves a served row. A row with no
-hold takes no folded count and ranks by its write-time base. A procedure's key vector comes
-from the newest row of its key that holds one and that the whole condition admits within the
-request's read scope, named by the target (`procedure._load_key_embeddings`). Under the
-Postgres authority the chunk leg reads a chunk's parent head in the namespace the chunk is
-stored in
-(`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
-`NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A hit's usage counters
-(`include_usage`) are its own copy's: a ledger credit counts for the row of its id stored
-under the name the credit was recorded under, and for no other (`payload._credit_owners`).
+read with the fold, name the memory each row holds), the score order of `memory.list` and
+of the stack's recent section (`usage_counters.folded_join`) and the instructions plan's
+order of a namespace's rules (`instructions_plan._read_helped`). A hit's
+`reinforcement_count` under `include_usage` is its key's: the largest folded count of the
+copies of the key the read serves, each copy's own, so two hits of one key in two sessions
+show the same count. A copy the reader is not served, in another session or under another
+label set, neither lends a row its count nor takes it away, and no later fold of it moves a
+served row. A row with no hold takes no folded count and ranks by its write-time base. A
+procedure's key vector comes from the newest row of its key that holds one and that the
+whole condition admits within the request's read scope, named by the target
+(`procedure._load_key_embeddings`). Under the Postgres authority the chunk leg reads a
+chunk's parent head in the namespace the chunk is stored in (`pg_memory.parent_heads`) and
+drops the chunk when that head is not served, as ClickHouse's `NOT IN loom.memory FINAL`
+keyed by the chunk's namespace does. A hit's usage counters (`include_usage`) are its own
+copy's: a ledger credit counts for the row of its id stored under the name the credit was
+recorded under, and for no other (`payload._credit_owners`).
 Every writer of a usage credit (`memory.outcome`, `memory.outcome_run`, `run.complete`, a
 batch's merge and restatement, a capture's dropped restatement, the recall touch and the
 usage fold) records it under the name the credited row is stored in, a labelled row's

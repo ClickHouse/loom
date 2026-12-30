@@ -2692,18 +2692,18 @@ Upgrading to the first release after 1.4 does not roll: it is
    deletes five things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`, `memory_event_refs` and
    `memory_folds` whose memory has no live row and no row written since the erasure's
-   census), read receipts that landed
-   after that census ([read receipts](../architecture/read-receipts.md#erasure)), the
-   rows of the history of shared copies stamped before that census
-   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), the parse
-   records and anchors of documents written before it, which an old replica's erasure
-   left (rule 247), and the lineage edges of mined decisions written before it, which it
-   deletes or stamps (rule 296). Without `--resume` it counts them and exits 1 if any are
+   census), read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)), the rows of the history of
+   shared copies stamped before that census
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), the parse records
+   and anchors of documents written before it, which an old replica's erasure left (rule
+   247), and the lineage edges of mined decisions written before it, which it deletes or
+   stamps (rule 296). Without `--resume` it counts them and exits 1 if any are
    left. Data
    written after the erasure stays. A run that stops on a store error has not checked
    the erasures after it ([maintenance](./maintenance.md#erasure)). An old replica's
-   decision purge leaves the purged decisions' folded counts too; delete them with the
-   statement under [rollback](#rollback) (rule 1100).
+   decision purge, and the purge that ends its decision move, leave the decisions' folded
+   counts too; delete them with the statement under [rollback](#rollback) (rule 1100).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -4679,11 +4679,12 @@ WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'
 ```
 
 A decision purge run by a build without `loom.memory_folds`, during a rollout or after a
-rollback to such a build, leaves the folded counts of the decisions it purged: each row
-holds a decision's key and counts, no text, and no read serves it, since each is read only
-for a memory row a read serves ([rolling upgrades](../architecture/rolling-upgrades.md),
-rule 1100). Once the newer build serves alone, delete the rows of the extractor's identity
-whose memory has no row left:
+rollback to such a build, leaves the folded counts of the decisions it purged, and so does
+the purge of the source that ends such a build's decision move: each row holds a decision's
+key and counts, no text, and no read serves it, since each is read only for a memory row a
+read serves ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1100). Once the
+newer build serves alone, delete the rows of the extractor's identity whose memory has no
+row left:
 
 ```sql
 DELETE FROM loom.memory_folds

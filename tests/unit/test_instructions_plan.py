@@ -1003,6 +1003,15 @@ async def test_a_rule_of_the_shadow_takes_no_fold_written_under_the_namespaces_n
     assert orders == [[mid(2), mid(1)], [mid(1), mid(2)]]
 
 
+async def test_a_rule_takes_the_fold_of_its_own_writer(world: World) -> None:
+    """The fold keeps a row per writer: a rule filed under a user takes the row of its own
+    agent and user. Fails when the plan asks for it under another writer (`mid(2)` first)."""
+    world.memory(1, "Rule one is here.", user_id="x", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", user_id="x", updated_days_ago=1)
+    world.folded = {"rules/k1": (50, mid(1), "P")}
+    assert added_ids(await plan(user_id="x")) == [mid(1), mid(2)]
+
+
 async def test_pre_rank_bounds_the_folded_scores_read(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
