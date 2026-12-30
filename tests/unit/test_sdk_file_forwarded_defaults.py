@@ -1806,6 +1806,23 @@ def test_an_unsupported_default_cannot_prove_an_exit_is_open(
         ("1", "order.active and strict", "enabled is not True", ()),
         ("False", "order.active or strict", "enabled != 2", _PAIR),
         ("True", "order.active and strict", "enabled != 2", _PAIR),
+        ("False", "(order.active and False) or order.reversed", "enabled", _PAIR),
+        ("True", "(order.active or True) and order.reversed", "not enabled", _PAIR),
+        ("False", "(order.active and strict) or order.reversed", "enabled", _PAIR),
+        ("True", "(order.active or strict) and order.reversed", "not enabled", _PAIR),
+        (
+            "False",
+            "order.reversed or (order.active and strict) or None",
+            "enabled is not None",
+            _PAIR,
+        ),
+        ("True", "order.reversed and (order.active or strict) and True", "enabled", _PAIR),
+        ("False", "strict or (order.active and False)", "enabled is not None", _PAIR),
+        ("False", "order.reversed or (order.active and strict)", "enabled", _PAIR),
+        ("False", "order.reversed or (order.active and strict)", "enabled is not None", _PAIR),
+        ("False", "order.reversed or ((not order.active) and strict)", "enabled is not None", ()),
+        ("True", "order.reversed and (order.active or strict)", "not enabled", _PAIR),
+        ("False", "order.active or (order.active and strict)", "enabled is not None", _PAIR),
     ],
 )
 def test_an_assigned_condition_can_block_the_call_despite_a_runtime_operand(

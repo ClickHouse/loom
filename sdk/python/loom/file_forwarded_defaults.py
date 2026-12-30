@@ -45,6 +45,16 @@ class _Runtime(NamedTuple):
         )
 
 
+class _Fallback:
+    """Possible final operands with the same truth value but different identities."""
+
+    def __init__(self, choices: tuple[object, ...]) -> None:
+        self.choices = choices
+
+    def __bool__(self) -> bool:
+        return bool(self.choices[0])
+
+
 class _OtherValue(Enum):
     """A short circuit can return a non-singleton with known truth but unknown equality."""
 
@@ -167,6 +177,11 @@ def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
 
 
 def _compare(left: object, operator: ast.cmpop, right: object) -> bool | None:
+    if isinstance(left, _Fallback):
+        results = {_compare(item, operator, right) for item in left.choices}
+        return results.pop() if len(results) == 1 else None
+    if isinstance(right, _Fallback):
+        return _compare(right, operator, left)
     if isinstance(operator, (ast.Eq, ast.NotEq)):
         if isinstance(left, _OtherValue) or isinstance(right, _OtherValue):
             return None
@@ -416,12 +431,32 @@ def _short_circuit(value: ast.BoolOp, known: Mapping[str, object], depth: int) -
         if isinstance(operand, ast.expr):
             return value
         if isinstance(operand, _Runtime):
-            # Two live operands can contradict each other.
-            if live or not operand.live:
+            truths = {bool(item) for item in operand.choices}
+            last = part is value.values[-1]
+            if not last and truths == {not decisive}:
+                continue
+            if not operand.live:
                 return value
-            if part is value.values[-1] or (
-                operand.choices and all(bool(item) is decisive for item in operand.choices)
-            ):
+            if live:
+                if not last or truths != {not decisive}:
+                    return value
+                # The first operand determines truth. The last can still supply the value.
+                inputs = live.choices or _IDENTITY_INPUTS
+                fallback = operand.choices
+                if live.source != operand.source:
+                    if any(isinstance(item, _Fallback) for item in fallback):
+                        return value
+                    fallback = (_Fallback(fallback),) * len(inputs)
+                if len(inputs) != len(fallback):
+                    return value
+                return _Runtime(
+                    tuple(
+                        item if bool(item) is decisive else fallback[i]
+                        for i, item in enumerate(inputs)
+                    ),
+                    live.source,
+                )
+            if last or truths == {decisive}:
                 return operand
             live = operand
         elif bool(operand) is decisive or part is value.values[-1]:
