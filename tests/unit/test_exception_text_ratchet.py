@@ -159,6 +159,14 @@ BASELINE = {
     # token_for's cleanup compares a failed refresh's text with GRANT_REFUSED, a string
     # check: the text goes nowhere.
     "server/knowledge/app/connected_accounts.py": 1,
+    # require_boto3's refusal, which names the setting and the boto3 it needs, and the Cloud
+    # client's CloudApiError, which holds of an answer its HTTP status or the error's class:
+    # Loom-written, for the boot and `loom doctor`.
+    "server/knowledge/app/content_backups.py": 2,
+    # Why a replaced shard's database was not read or removed, and why its placement table
+    # was not read: a store's error text in the report `loom content restore` prints and in
+    # the finding `loom doctor` prints, each to the operator who ran it; no op answers it.
+    "server/knowledge/app/content_restore.py": 2,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,
@@ -175,8 +183,12 @@ BASELINE = {
     # A transcription option's path and rule (`MediaOptionsInvalid`), which quote no value.
     "server/knowledge/app/ingest.py": 1,
     # A transcriber's refusal of a code Loom names no text for, bounded by the client as
-    # the document path's; a transcript check's path and rule, which quote no value.
-    "server/knowledge/app/ingest_run.py": 6,
+    # the document path's; a transcript check's path and rule, which quote no value; a mail
+    # job's cancel, one fixed text (`mail_ingest.CANCELLED_TEXT`).
+    "server/knowledge/app/ingest_run.py": 7,
+    # `MailUploadInvalid`: Loom-written, a message's place in the file and what the reader
+    # refused of it, with none of the file's words.
+    "server/knowledge/app/mail_ingest.py": 1,
     "server/knowledge/app/originals.py": 7,
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
@@ -277,7 +289,10 @@ BASELINE = {
     "server/operations/consumer_census.py": 1,
     "server/settings/_env.py": 4,
     "server/settings/_file.py": 1,
-    "server/settings/catalog.py": 1,
+    # validate_namespace_name's ValueError, which quotes the operator's own default
+    # namespace, and content_backups.destination's, Loom-written: it names the form a
+    # backup destination's URL takes and quotes none of the one set.
+    "server/settings/catalog.py": 2,
     "server/storage/retention_overrides.py": 1,
     "server/tasks/store/repo.py": 1,
     "server/tracker/app/contract.py": 1,

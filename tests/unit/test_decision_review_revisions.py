@@ -267,6 +267,19 @@ async def test_a_text_correction_confirms_only_the_unconfirmed_people(people: _P
     assert people.m.op.world.records[0].fields == ("outcome",)
 
 
+async def test_a_correction_preserves_the_stored_alternatives(people: _People) -> None:
+    options = ["Keep both plans", "Delay the export"]
+    people.record["alternatives"] = "\n".join(options)
+    with pytest.raises(ValidationError) as e:
+        await _review(
+            BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(alternatives=options)
+        )
+    assert e.value.to_detail()["reason"] == "no_change"
+    await _review(BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(owner="Dana"))
+    assert people.rewrites[0]["payload"]["alternatives"] == options
+    assert people.m.op.world.records[0].fields == ("owner",)
+
+
 async def test_the_same_owner_changes_nothing(people: _People) -> None:
     with pytest.raises(ValidationError) as e:
         await _review(BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(owner="Priya"))

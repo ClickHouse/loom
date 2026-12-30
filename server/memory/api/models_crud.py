@@ -1909,8 +1909,18 @@ class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
     # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
     # every read carries `confirmation`, and the history is for a person reading it.
     include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # True requests the current decision's editable text if you can correct it. Off by default.
+    include_review_text: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # True also answers `entity_types`, as on memory.get. Unlisted on MCP.
     with_entity_types: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+
+class DecisionReviewText(BaseModel):
+    """The current text a reviewer can correct. The row already carries its people."""
+
+    outcome: Annotated[str, CONTENT]
+    reasoning: Annotated[str, CONTENT]
+    alternatives: Annotated[list[str], CONTENT]
 
 
 class MemoryGetByIdOutput(
@@ -1952,6 +1962,9 @@ class MemoryGetByIdOutput(
     coverage: Coverage | None = None
     # The lifecycle status of the version served; only with a time field.
     status: str | None = None
+    # With include_review_text, the active record's text when the row still states it
+    # and the caller may correct it. Omitted with a withheld value.
+    review_text: DecisionReviewText | None = Field(default=None, exclude_if=operator.not_)
     # The id asked for; '' when not found.
     memory_id: str = ""
     namespace: str = ""
