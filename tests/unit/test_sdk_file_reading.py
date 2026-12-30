@@ -786,6 +786,26 @@ def test_a_pair_of_calls_can_replace_partial_matches_in_unrelated_reports(revers
     }
 
 
+@pytest.mark.parametrize("mention", ["tree.py", "`tree.py`", "src/tree.py", "'src/tree.py'"])
+def test_a_filename_does_not_make_its_stem_an_explicit_reference(mention: str) -> None:
+    files = _policy_files()
+    files["src/tree.py"] = files.pop("tree.py")
+    found = _selected(files, _POLICY + f" In {mention}?")
+    assert found["src/tree.py"] == set(range(1, 6)) | set(range(7, 12))
+    assert found["store.py"] == set(range(1, 5))
+
+
+def test_an_explicit_call_can_have_the_same_spelling_as_a_filename() -> None:
+    files = _policy_files()
+    files["tree.py"] = (
+        files["tree.py"]
+        .replace("# show and save parent policy reports to storage", "tree.py(status)")
+        .replace("    save(child)", "    # tree.py(status)\n    save(child)")
+    )
+    found = _selected(files, _POLICY + " Where is tree.py called?")
+    assert 16 in found["tree.py"]
+
+
 def test_a_match_only_in_the_report_keeps_the_wider_read() -> None:
     files = _policy_files()
     files["tree.py"] = files["tree.py"].replace("policy reports", "existing policy reports")
@@ -865,6 +885,13 @@ def test_a_complete_report_keeps_its_body() -> None:
         ("def sample(st):\n        return st", True),
         ("sample = lambda st: st", True),
         ("list(map(lambda st: st, values))", False),
+        ("sorted(values, key=lambda st: st)", False),
+        ("run(callback=lambda st: st)", False),
+        ("run(callback=lambda st: (\n        st\n    ))", False),
+        ("helpers = Helpers(callback=lambda st: st)", True),
+        ("helpers = Helpers(lambda st: st)", True),
+        ("run(save=lambda st: st)", True),
+        ("def sample(st, key=lambda x: x):\n        return key(st)", True),
     ],
 )
 def test_dropping_a_call_can_omit_its_inline_callback_but_keeps_definitions(
@@ -963,6 +990,49 @@ def test_indirect_names_cannot_hide_a_selected_method(start: str, end: str, name
     }
     found = _selected(files, f"When does {name} enqueue a pending job?")
     assert {4, 5, 6} <= found["jobs.ts"]
+
+
+@pytest.mark.parametrize(
+    ("key", "padding", "keep"),
+    [
+        ("submit: ", 0, True),
+        ("submit: ", 42, True),
+        ("", 42, True),
+        ("report: ", 0, True),
+        ("report: ", 42, False),
+    ],
+)
+@pytest.mark.parametrize("name", ["submit", "retry()"])
+def test_a_go_struct_field_can_bind_a_function_literal(
+    name: str, key: str, padding: int, keep: bool
+) -> None:
+    files = {
+        "jobs.go": (
+            "package app\n\nvar helpers = build()\n\n"
+            "func build() Helpers {\n"
+            "    helpers := Helpers{\n"
+            f"        {key}func(job Job) {{\n"
+            "            if job.pending { enqueue(job) } else { archive(job) }\n"
+            + "            tick()\n"
+            * padding
+            + "        },\n"
+            "    }\n" + "    tick()\n" * 42 + "    return helpers\n}\n\n"
+            "func retry(job Job) {\n"
+            "    if job.failed { helpers.submit(job); return }\n"
+            "    enqueue(job)\n}\n"
+        ),
+        "queue.go": (
+            "package app\n\nfunc enqueue(job Job) {\n"
+            "    job.pending = false\n"
+            "    queue = append(queue, job)\n}\n\n"
+            "func unrelated() {\n" + "    tick()\n" * 36 + "}\n"
+        ),
+    }
+    found = _selected(files, f"When does {name} enqueue a pending job?")
+    assert ({7, 8, 9} <= found["jobs.go"]) == keep
+    assert "helpers.submit(job)" in "\n".join(
+        files["jobs.go"].splitlines()[i - 1] for i in sorted(found["jobs.go"])
+    )
 
 
 @pytest.mark.parametrize("padding", [42, 112])

@@ -612,16 +612,53 @@ def _select(
     return chosen
 
 
-def _references(question: str) -> set[str]:
+def _references(question: str, filenames: set[str]) -> set[str]:
     """Keep exact references even if splitting the words loses the distinction."""
     names = {
         s for s in _spellings(question) if "_" in s or "$" in s or any(c.isupper() for c in s[1:])
     }
-    for name in _CALL.findall(question) + _QUALIFIED_NAME.findall(question):
+    for name in _CALL.findall(question):
         names.update(_spellings(name))
-    for _, name in _QUOTED.findall(question):
+    for name in _QUALIFIED_NAME.findall(question) + [s for _, s in _QUOTED.findall(question)]:
+        # A supplied filename is not a reference to its stem. Keep the last
+        # component in case the same spelling also names a member in the code.
+        if name.rsplit("/", 1)[-1] in filenames:
+            name = name.rsplit(".", 1)[-1]
         names.update(_spellings(name))
     return names
+
+
+def _inline_argument(node: Node, names: set[str]) -> bool:
+    """Only omit a callback with a standalone call, never a bound result."""
+    parent = node.parent
+    while parent:
+        if parent.type == "keyword_argument":
+            if _text(parent.child_by_field_name("name")) in names:
+                return False
+            parent = parent.parent
+        if not parent or parent.type not in {"arguments", "argument_list"}:
+            return False
+        call = parent.parent
+        if not call or call.type not in {"call", "call_expression", "method_invocation"}:
+            return False
+        parent = call.parent
+        if parent and parent.type == "expression_statement":
+            return True
+    return False
+
+
+def _declaration_name(node: Node) -> str:
+    """Only a plain declaration or a keyed Go field has a name we can check."""
+    name = None
+    if node.type in _DECLARATIONS:
+        name = node.child_by_field_name("name")
+    elif node.type == "func_literal" and node.parent and node.parent.type == "literal_element":
+        pair = node.parent.parent
+        if pair and pair.type == "keyed_element":
+            key = pair.child_by_field_name("key")
+            if key and key.named_child_count == 1:
+                name = key.named_child(0)
+    return _text(name) if name and name.type in _IDENTIFIERS else ""
 
 
 def _drops_routine(
@@ -639,18 +676,10 @@ def _drops_routine(
         i = bisect_left(lost, start)
         if i == len(lost) or lost[i] > end:
             continue
-        # Only a plain declaration has a single name we can check here.
-        # An anonymous inline callback belongs to its enclosing expression.
-        name = node.child_by_field_name("name")
-        if name is None:
-            if node.parent and node.parent.type in {
-                "arguments",
-                "argument_list",
-                "literal_element",
-            }:
-                continue
-            return True
-        if node.type not in _DECLARATIONS or name.type not in _IDENTIFIERS or _text(name) in names:
+        if node.child_by_field_name("name") is None and _inline_argument(node, names):
+            continue
+        name = _declaration_name(node)
+        if not name or name in names:
             return True
         if end - start < len(original) and original.issuperset(range(start, end + 1)):
             return True
@@ -750,7 +779,7 @@ def _compact(
     visible = names | {
         s for p, rows in chosen.items() for i in rows for s in _spellings(lines[p][i])
     }
-    explicit = _references(question)
+    explicit = _references(question, {p.rsplit("/", 1)[-1] for p in lines})
     for p, rows in chosen.items():
         if not bodies[p].protected <= rows or not any(
             q != p and j in chosen[q] for i in rows for q, j in links.get((p, i), ())
