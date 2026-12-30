@@ -2,10 +2,10 @@
 and its row codec (server/knowledge/store/pg_reports.py): the table holds the ClickHouse
 columns with `person_keys` and `copied_at`, its constraints and partial indexes are the
 domain's lists, no trigger is created, and a row written and read back is the row
-ClickHouse answers, words with a NUL included. The troubleshooting entry for a user
-erasure that fails on `person_keys` lists the names a row's keys hold, for this table and
-for the corrections'. What the statements do to rows is in
-tests/integration/test_pg_reports_erasure.py."""
+ClickHouse answers, words with a NUL included. What the statements do to rows is in
+tests/integration/test_pg_reports_erasure.py. The troubleshooting entry for a user
+erasure that fails on `person_keys` lists the names a row's keys hold, for this table
+and the corrections table."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ from tests.unit._docs_tables import section
 MIGRATION = Path(__file__).resolve().parents[2] / "schemas/pg_migrations/131_knowledge_reports.sql"
 SQL = MIGRATION.read_text()
 NOW = datetime(2026, 1, 2, 3, 4, 5, 678_901)
-# Where an operator reads the names of a row whose keys name a user alone.
+# The entry an operator reads for a row whose keys name a user while none of its names does.
 REPAIR_PAGE = "docs/operations/troubleshooting.md"
 REPAIR_ENTRY = 'A user erasure fails with "person_keys that name the user"'
 
