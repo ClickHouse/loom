@@ -10,14 +10,14 @@ ClickHouse-only and Loom Lite never import this module.
    hold scope. The org's wraps stay for main's key batch, since they wrap its memory and
    journal keys too.
 2. The content shard step, after the batches (`shard_step`): on pooled shards the masking
-   pass drops the org's namespaces whole and turns their `placement` rows `dropped`, ids
-   only, which the step waits for. Then it reads the Cloud backup configurations, and each
-   dedicated warehouse's services drop their filesystem caches and read them back, so a
-   cell that cannot do either waits with every database in place. Each dedicated shard's
-   namespaces get id-only `dropped` rows on a pooled shard, then its database is dropped
-   and, where Loom backs it up, its backups deleted; the caches are dropped again and must
-   read back empty on every replica. Then the directory rows go
-   (`content_directory.forget_org`).
+   pass drops the org's namespaces whole, and the source copies of their flipped moves, and
+   turns their `placement` rows `dropped`, ids only, which the step waits for. Then it reads
+   the Cloud backup configurations, and each dedicated warehouse's services drop their
+   filesystem caches and read them back, so a cell that cannot do either waits with every
+   database in place. Each dedicated shard's namespaces get id-only `dropped` rows on a
+   pooled shard, then its database is dropped and, where Loom backs it up, its backups
+   deleted; the caches are dropped again and must read back empty on every replica. Then the
+   directory rows go (`content_directory.forget_org`).
 
 Both can run again, so a deletion stopped anywhere resumes. The key step goes on after the
 namespace the record's cursor keeps; `loom org erase`, which runs a deletion again, clears
@@ -88,13 +88,16 @@ async def key_step(record: Deletion, left_s: Callable[[], float]) -> bool:
 async def _stop(entry: Entry, dedicated: set[int]) -> None:
     """No write of `entry`'s namespace lands from here and no read serves it: under every
     writer lease of the namespace, its `placement` row on each shard that holds its rows,
-    or takes them in a move, turns `dropping` one generation up, read back, then its
-    directory row turns `dropping`, which a writer's lease take refuses. The leases come
-    with no take wait: the org's stop wait has outlasted every writer of the org. A
-    namespace whose directory row reads `dropping` already leaves out the org's `dedicated`
-    shards: that row keeps reads and writes off it, and the shard step drops their
-    databases whole, or has dropped them."""
-    shards = list(dict.fromkeys((*entry.shard_ids(), *(r.shard for r in entry.target))))
+    takes them in a move, or keeps a flipped move's source copy until the move drops it,
+    turns `dropping` one generation up, read back, then its directory row turns
+    `dropping`, which a writer's lease take refuses. The leases come with no take wait:
+    the org's stop wait has outlasted every writer of the org. A namespace whose directory
+    row reads `dropping` already leaves out the org's `dedicated` shards: that row keeps
+    reads and writes off it, and the shard step drops their databases whole, or has
+    dropped them."""
+    targets = [r.shard for r in entry.target]
+    moved = await content_erasure.moved_from(entry)
+    shards = list(dict.fromkeys((*entry.shard_ids(), *targets, *moved)))
     if entry.state == "dropping":
         shards = [s for s in shards if s not in dedicated]
         if not shards:
@@ -124,6 +127,10 @@ async def shard_step(record: Deletion) -> bool:
     dedicated = _dedicated(registry.shards.values(), org)
     own = {s.shard for s in dedicated}
     pooled = {shard: ns_ids for shard, ns_ids in places.items() if shard not in own}
+    # The source copies of flipped moves, which the key step turned `dropping` too.
+    for shard_id, ns_ids in (await content_erasure.moved_places(org)).items():
+        if shard_id not in own:
+            pooled[shard_id] = sorted({*pooled.get(shard_id, []), *ns_ids})
     if not await _pooled_dropped(org, org_id, pooled):
         return False
     held = _held(registry.shards.values(), registry.warehouses, org)

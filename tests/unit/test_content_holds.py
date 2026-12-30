@@ -600,6 +600,55 @@ async def test_a_restore_applies_the_rule_unguarded_to_its_buckets_where_a_hold_
     ]
 
 
+async def test_the_rule_writes_on_a_flipped_moves_source_copy_too_until_its_drop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rule's heads skip the source copy a flipped move keeps until its drop,
+    which every erasure step writes on (docs/architecture/content-shards.md
+    #moving-a-namespace), or when that copy takes only the buckets the directory row places
+    on it: the source holds every bucket of the namespace."""
+    calls: list[tuple[Any, ...]] = []
+    draining: list[int] = []
+
+    async def rule(*_a: Any) -> tuple[str, dict[str, Any]]:
+        return "sql", {}
+
+    async def writer_client(shard_id: int) -> str:
+        return f"shard{shard_id}"
+
+    async def apply_rule(c: Any, sql: str, params: dict[str, Any]) -> int:
+        calls.append(("rule", c, params["first"]))
+        return 1
+
+    async def mark_recount(c: Any, **_kw: Any) -> None:
+        calls.append(("recount", c))
+
+    async def moved(_org: str, _ns: str, ns_id: int) -> list[int]:
+        assert ns_id == TEAM.ns_id
+        return draining
+
+    monkeypatch.setattr(content_holds, "_rule", rule)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(shard_store, "apply_rule", apply_rule)
+    monkeypatch.setattr(content_holds, "mark_recount", mark_recount)
+    monkeypatch.setattr(content_holds.content_moves, "draining", moved)
+    holds = content_holds.Holds("team", (1,), NO_HOLDS)
+    first, _ = bucket_range(0, TEAM.writer_buckets)
+    second, _ = bucket_range(1, TEAM.writer_buckets)
+    assert await content_holds.apply_rule(TEAM, holds) == 1
+    assert calls == [("rule", "shard1", first), ("recount", "shard1")]
+    calls.clear()
+    draining.append(5)
+    assert await content_holds.apply_rule(TEAM, holds) == 3
+    assert calls == [
+        ("rule", "shard1", first),
+        ("recount", "shard1"),
+        ("rule", "shard5", first),
+        ("rule", "shard5", second),
+        ("recount", "shard5"),
+    ]
+
+
 # -- more targets than one field carries ---------------------------------------------------
 
 

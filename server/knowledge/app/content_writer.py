@@ -79,7 +79,7 @@ from server.core import (
 )
 from server.core.ch_errors import is_throw_if_refusal, retry_may_pass
 from server.core.content_directory import WRITER_LEASE
-from server.core.errors import LoomServerError
+from server.core.errors import BackendUnavailableError, LoomServerError
 from server.knowledge.app import (
     content_quotas,
     content_vectors,
@@ -112,6 +112,7 @@ from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import (
     batch_logs,
     content_metering,
+    content_moves,
     shard_holds,
     shard_writes,
     source_keys,
@@ -1868,6 +1869,9 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         # then reads its marker or its head.
         await shard_writes.insert(shard, "pass_sets", built.restoring)
         await _send_before_heads(shard, built)
+        if erasure:
+            # Before the commit point: a step that fails there runs again whole.
+            await _erase_draining(b, rows["heads"])
         try:
             # A batch of returned vectors or carries alone has no head: nothing is sent.
             refused = await _insert_heads(b, shard, rows["heads"], erasure=erasure)
@@ -1944,6 +1948,28 @@ async def _insert_heads(
             return True
         raise
     return False
+
+
+async def _erase_draining(b: Bucket, heads: Sequence[Mapping[str, Any]]) -> None:
+    """An erasure step's heads on the source copy of the namespace's flipped move too,
+    until its drop, ahead of the namespace's own: the step runs on both copies
+    (docs/architecture/content-shards.md#moving-a-namespace). A copy whose guard refuses
+    them because its drop began is left. Any other failure fails the batch before its
+    heads land on the namespace's shard, so the step runs again on both copies; a second
+    `erased` head on the source copy changes nothing."""
+    e = b.entry
+    for shard_id in await content_moves.draining(e.org, e.namespace, e.ns_id):
+        source = await content_directory.writer_client(shard_id)
+        if not await _insert_heads(b, source, heads, erasure=True):
+            continue
+        found = (await content_placement.rows(source, e.org_id, [e.ns_id])).get(e.ns_id)
+        if found is None or found.state not in ("dropping", "dropped"):
+            raise BackendUnavailableError(
+                f"the source copy of a moved namespace on shard {shard_id} took no erasure "
+                "heads: its move runs again first",
+                reason="namespace_moved",
+                retry_after_s=5,
+            )
 
 
 async def _recheck(b: Bucket) -> None:

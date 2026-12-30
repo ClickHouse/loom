@@ -79,6 +79,8 @@ class _World:
         # Each ClickHouse Cloud service's (backup period, retention) in hours.
         self.cloud: dict[str, tuple[float, float] | Exception] = {}
         self.saved: list[Deletion] = []
+        # The source shards of each namespace's flipped move whose copy is not dropped yet.
+        self.moved: dict[str, list[int]] = {}
 
 
 @pytest.fixture
@@ -102,6 +104,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def mark_dropping(entry: Entry, shards: Any = None) -> None:
         w.calls.append(("mark_dropping", entry.namespace, list(shards)))
+
+    async def moved_from(entry: Entry) -> list[int]:
+        return w.moved.get(entry.namespace, [])
+
+    async def moved_places(org: str) -> dict[int, list[int]]:
+        ids = {e.namespace: e.ns_id for e in w.entries}
+        places: dict[int, list[int]] = {}
+        for ns, shards in w.moved.items():
+            for shard in shards:
+                places.setdefault(shard, []).append(ids[ns])
+        return places
 
     @contextlib.asynccontextmanager
     async def writing() -> AsyncIterator[str]:
@@ -187,6 +200,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(content_directory, "forget_org", forget_org)
     monkeypatch.setattr(content_writer, "operation_leases", leases)
     monkeypatch.setattr(content_erasure, "mark_dropping", mark_dropping)
+    monkeypatch.setattr(content_erasure, "moved_from", moved_from)
+    monkeypatch.setattr(content_erasure, "moved_places", moved_places)
     monkeypatch.setattr(election_fence, "transaction", transaction)
     monkeypatch.setattr(org_scope, "delete_content_keys", delete_content_keys)
     monkeypatch.setattr(org_deletions, "save", save)
@@ -369,6 +384,26 @@ async def test_the_shard_step_waits_for_the_masking_pass_on_a_pooled_shard(world
     record = _record("content_shards", content={"org_id": 7})
     assert await odc.shard_step(record) is False
     assert world.calls == []
+
+
+async def test_a_flipped_moves_source_copy_is_dropped_and_waited_for_too(
+    world: _World,
+) -> None:
+    """Fails when the key step leaves the source copy a flipped move keeps until its drop
+    `draining`, which the masking pass then masks for good and never drops, or when the
+    shard step goes on before the masking pass dropped that copy on its pooled shard."""
+    world.moved = {"team": [4]}
+    await odc.key_step(_record(), _ample)
+    assert ("mark_dropping", "team", [1, 4]) in world.calls
+    world.calls.clear()
+    world.placed[4] = {11: Placed(7, 11, 2, "dropping", 0, "acme", "team")}
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is False
+    assert world.calls == []
+    # Once the pass dropped it, the step goes on as for the org's own namespaces.
+    world.placed[4][11] = Placed(7, 11, 3, "dropped", 0, "", "")
+    assert await odc.shard_step(record) is True
+    assert world.calls[-1] == ("forget_org", "acme", 7, ["acme-wh"])
 
 
 async def test_a_dedicated_shard_keeps_its_ids_before_its_database_and_backups_go(
