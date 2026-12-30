@@ -28949,12 +28949,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       writes, from a capture or a failure N recorded, can name the turns under the row's
       later version, a declassified one included, until every replica runs N, unless the
       second retirement of a write N makes runs after it lands. N keeps a link only beside a
-      live head a row is no wider than (rule 1122), and N-1 leaves such a link live beside a
-      head that reads it wider than its turn's label two ways: it writes a link beside such
-      a head, as above, and its restore, rollback or copy stores such a head beside a link N
-      wrote and retires nothing. That head serves the link already, and a row N writes no
-      wider than it keeps serving the link after that head is gone. A rollback needs no step
-      and no operator step is needed. `tests/unit/test_declassified_evidence_links.py` and
+      live head a row is no wider than (rule 1122). The exception left after the rollout is
+      a link live beside a live head that reads it wider than its turn's label, from two
+      sources: a link N-1 wrote beside such a head, and a link N wrote beside which an N-1
+      restore, rollback or copy stored such a head, retiring nothing. That head serves the
+      link already, and a row N writes no wider than that head keeps the link and serves it
+      on after the head is gone. A rollback needs no step and no operator step is needed.
+      `tests/unit/test_declassified_evidence_links.py` and
       `tests/unit/test_extraction_stored_apart.py` check N's side; the mixed-version gate
       does not check this rule.
 
