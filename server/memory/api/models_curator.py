@@ -82,16 +82,22 @@ class CuratorProposals(BaseModel):
     unavailable: str = ""
     # Proposals accepted, and rejected, in the last 7 days: one for each decision the
     # audit log holds, whoever made it, except a rejection that was undone (reopened),
-    # whose proposal waits again and counts in `pending`. `decided_7d` is their sum.
+    # whose proposal waits again and counts in `pending`. `decided_7d` is their sum. A
+    # decision on a proposal stored with a label counts only when the caller's label
+    # scope admits the label, as for `pending` and `filed_7d`.
     accepted_7d: int = 0
     rejected_7d: int = 0
     # The same over the last 30 days.
     accepted_30d: int = 0
     rejected_30d: int = 0
+    # `too_large` when the decisions of the last 30 days carry more labels than one count
+    # reads, served to the caller or not: `decided_7d` and the four counts above are then
+    # 0, not computed. The other counts of the section are served. "" otherwise.
+    decided_unavailable: str = ""
     # Decisions a person made against the model's stored opinion, in the last 30 days
     # or since `overridden_since` when that is later: an acceptance of a proposal the
     # model said does not fit the guide, or a rejection of one it said fits that was not
-    # undone.
+    # undone, counted as the decisions above are.
     overridden_30d: int = 0
     # How far back the stored opinions behind `overridden_30d` reach, UTC to the
     # millisecond: a decision before it is not counted. Null when no stored opinion
@@ -603,11 +609,12 @@ class CuratorQuestionCount(BaseModel):
     # the pass took up to draft an
     # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
     # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
-    # `blacklisted`, `key_holds_fact`, `pinned_conflict`, `write_refused` or
-    # `rolling_source`, which hold until the passages change; `model_error`, `timeout`,
-    # `over_cap`, `time_bound`, `store_busy` or `draft_cap`, after which the next pass
-    # takes it up again; `report_closed` for a report that was no longer open when its
-    # draft was to be stored.
+    # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
+    # until the passages change; `rolling_source`, which holds so only when the row's own
+    # stamp or kind decided it, and else is checked again by the next pass; `model_error`,
+    # `timeout`, `over_cap`, `time_bound`, `store_busy` or `draft_cap`, after which the
+    # next pass takes it up again; `report_closed` for a report that was no longer open
+    # when its draft was to be stored.
     code: str
     # The code in words, the same on every surface.
     title: str
@@ -638,6 +645,8 @@ class CuratorCorrectionCount(BaseModel):
 class CuratorLastPass(BaseModel):
     """The namespace's newest scheduled pass, from its row of the run ledger."""
 
+    # The scheduled rule counted these matches, changes and skipped actions.
+    maintenance: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
     # The pass row's id, the one `run.get` and `run.list` serve it under.
     run_id: str
     # When the pass started, as the run ledger serves it.
@@ -708,7 +717,8 @@ class CuratorStatusOutput(AudienceEcho):
     mirrored_source_note: str = ""
 
     # The proposal queue in counts: how many wait, how long the oldest has waited, and how
-    # many were filed and decided in the last 7 days.
+    # many were filed and decided in the last 7 days, of the proposals the caller's label
+    # scope admits.
     proposals: CuratorProposals | None = None
     # Accepted facts with an open `incorrect` or `outdated` report, most open reports
     # first, then those with a harm report, most reports first, then those that runs

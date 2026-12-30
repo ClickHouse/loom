@@ -35,7 +35,7 @@ from tests.integration._authority_reports import (
     timeless,
 )
 from tests.integration._deliveries import published as _published
-from tests.integration._eventually import eventually
+from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import from_outside, past_rate_limit, unique_org
@@ -5238,6 +5238,64 @@ async def test_a_copy_of_a_version_redacted_since_its_read_answers_contended(
     assert "9183" not in str((await _head_row(pg_conn, org, ns)).get("value"))
 
 
+@pytest.mark.parametrize("change", ["text", "scope"])
+@pytest.mark.usefixtures("process_ch")
+async def test_a_summary_refuses_a_changed_source_even_when_the_versions_tie(
+    call: Any, pg_conn: Any, org: str, change: str
+) -> None:
+    """Two ordinary writes to the other key can share a version. A summary
+    checked by ID and version alone would still contain the first write."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.core.hashing import sha256_value
+    from server.embedding import get_embedder
+    from server.memory.api.models_admin import MemoryConsolidateInput
+    from server.memory.app import consolidate
+    from server.memory.store import rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    facts = {"site": "the pump is in the north hall", "color": "the pump is blue"}
+    for key, value in facts.items():
+        saved = await call("memory.set", _set(ns, key, value))
+        assert saved.status_code == 200, saved.text
+    cluster = [await _head_row(pg_conn, org, ns, key) for key in facts]
+    read = rows._hydrate(cluster[1])
+    value = "the pump is red" if change == "text" else facts["color"]
+    files = ["east.txt"] if change == "scope" else []
+    tied = rows.build_memory_version_row(
+        read,
+        value=json.dumps(value),
+        content_sha256=sha256_value(value),
+        files=files,
+        version=read.version,
+    )
+    try:
+        await _commit(tied)
+        current = rows._hydrate(await _head_row(pg_conn, org, ns, "color"))
+        assert (current.memory_id, current.version) == (read.memory_id, read.version)
+        assert (current.value, list(current.files or ())) == (value, files)
+        with pytest.raises(consolidate._HeldSince):
+            await consolidate._write_canonical(
+                get_client(),
+                MemoryConsolidateInput(org=org, namespace=ns, agent="a"),
+                get_embedder(),
+                cluster,
+                canonical_key="pump",
+                canonical_value="the blue pump is in the north hall",
+                now_naive=datetime.now(UTC).replace(tzinfo=None),
+                claimed=set(),
+            )
+        assert not await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND memory_key = 'pump'",
+            org,
+            ns,
+        )
+        assert rows._hydrate(await _head_row(pg_conn, org, ns, "color")) == current
+    finally:
+        await pg.close_pool()
+
+
 @pytest.mark.parametrize("since", ["deleted", "rewritten"])
 @pytest.mark.usefixtures("process_ch")
 async def test_a_summary_over_a_source_moved_since_its_read_answers_contended(
@@ -5267,7 +5325,7 @@ async def test_a_summary_over_a_source_moved_since_its_read_answers_contended(
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
             await lifecycle.insert_versions_over_heads(
-                [summary], [None], sources=sources, live_sources=True
+                [summary], [None], sources=sources, live_source_matches=lambda _row: True
             )
         assert not await pg_conn.fetchval(
             "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
@@ -5840,10 +5898,10 @@ async def test_a_status_flip_read_before_a_lock_answers_contended(
     )
     assert locked.json()["locked"] is True, locked.text
 
-    async def _stale_by_id(*_: Any, **__: Any) -> Any:
-        return stale
+    async def _stale_heads(*_: Any, **__: Any) -> Any:
+        return {str(stale.memory_id): stale}
 
-    monkeypatch.setattr(dedup, "get_by_id", _stale_by_id)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _stale_heads)
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
             await dedup.clear_duplicate_tag(
@@ -7579,7 +7637,7 @@ async def test_a_summary_over_a_merged_key_commits_over_its_own_source(
             [summary],
             [head],
             sources=[(w["memory_id"], int(w["version"])) for w in written],
-            live_sources=True,
+            live_source_matches=lambda _row: True,
         )
     finally:
         await pg.close_pool()
@@ -8728,11 +8786,11 @@ async def test_a_stored_answer_is_filed_under_the_org_its_call_acted_in(
     call: Any, pg_conn: Any, org: str, control_plane_url: str, mint_test_token: Any
 ) -> None:
     """Fails when the `done` row of a keyed `memory.set` a platform admin of another org
-    made in `org` is filed under another org than `org`, or its repeat is not answered
-    from that row; when the same key sent by that caller in a second org is refused as
-    a conflict or answered from the first org's row, where it runs and stores a row of
-    its own; or when an erasure in `org` leaves the row filed under `org` or removes the
-    second org's."""
+    made in `org`, through the platform grant the org gave it, is filed under another org
+    than `org`, or its repeat is not answered from that row; when the same key sent by that
+    caller in a second org is refused as a conflict or answered from the first org's row,
+    where it runs and stores a row of its own; or when an erasure in `org` leaves the row
+    filed under `org` or removes the second org's."""
     second = unique_org("pgauth-second")
     subject = f"operator-{uuid.uuid4().hex[:8]}"
     token = mint_test_token(
@@ -8740,6 +8798,25 @@ async def test_a_stored_answer_is_filed_under_the_org_its_call_acted_in(
     )
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": uuid.uuid4().hex}
+    # A platform grant on `ns` in each org, the only way the caller acts in another org.
+    grant = {
+        "namespace": ns,
+        "subject": f"platform:{subject}",
+        "role": "writer",
+        "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        "reason": "support ticket 42",
+    }
+    made = await call("grants.create", grant)
+    assert made.status_code == 200, made.text
+    boss = mint_test_token(org=second, namespaces=["*"], roles=["org_admin"], subject="boss")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        made = await c.post(
+            "/v1/grants.create",
+            json={"org": second, **grant},
+            headers={"Authorization": f"Bearer {boss}"},
+        )
+    assert made.status_code == 200, made.text
+    await acl_change_adopted_async()
 
     async def _set_in(acted_in: str) -> httpx.Response:
         body = {"org": acted_in, **_set(ns, "k", "a fact an operator wrote", labels=[])}

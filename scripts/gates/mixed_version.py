@@ -477,8 +477,9 @@ Then it writes from each build and reads from the other, and checks:
   a removal of the collection, which each build serves to a reader of the place alone;
   once N revokes `everyone`, each build withholds the row from that reader within a
   grant poll and still serves it to a reader of the collection;
-- a grant of a collection to `public` is refused by a base build without its write path
-  as a grant to the reserved subject, 422 `public_reserved`, and its dry run with a 422;
+- in an org whose public grants N turned on, a grant of a collection to `public` is
+  refused by a base build without its write path as a grant to the reserved subject,
+  422 `public_reserved`, and its dry run with a 422;
   while a base build without the audience gate serves, N refuses the dry run with a 503
   `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
   N grants the collection after its dry run, and the base build serves it, and never its
@@ -898,23 +899,43 @@ def wait_clickhouse(port: int) -> None:
     raise RuntimeError("ClickHouse did not start")
 
 
+def run_docker(*args: str) -> None:
+    """`docker *args`; a failure carries docker's own message, which `CalledProcessError`
+    leaves out of its text."""
+    try:
+        subprocess.run(["docker", *args], check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as e:
+        if said := (e.stderr or "").strip():
+            e.add_note(said)
+        raise
+
+
+@contextlib.contextmanager
+def container(name: str, create_args: list[str], keep: bool) -> Iterator[None]:
+    """Create a container from `create_args`, start it, and remove it by `name` when the
+    block exits, unless `keep`.
+
+    Created, then started: a name another container holds fails the create and leaves that
+    container alone, and a failed start (a host port taken since `_free_port`) removes this
+    one. `-v`: the images declare their data directory as an anonymous volume.
+    """
+    run_docker("create", *create_args)
+    try:
+        run_docker("start", name)
+        yield
+    finally:
+        if not keep:
+            # Unchecked: a failed removal must not hide the error that ended the block.
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+
+
 @contextlib.contextmanager
 def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
     name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
-    cmd = ["docker", "create", *clickhouse_options(name, port), *run_options, CH_IMAGE]
-    # Created, then started: a name another container holds fails the create and leaves that
-    # container alone, and a failed start (a port taken since `_free_port`) leaves this one
-    # for the `finally` to remove.
-    subprocess.run(cmd, check=True, capture_output=True)
-    try:
-        subprocess.run(["docker", "start", name], check=True, capture_output=True)
+    with container(name, [*clickhouse_options(name, port), *run_options, CH_IMAGE], keep):
         wait_clickhouse(port)
         yield port
-    finally:
-        if not keep:
-            # `-v`: the image declares its data directory as an anonymous volume.
-            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def sql(
@@ -8583,18 +8604,20 @@ class Scenario:
             )
 
     def public_grant_across(self) -> None:
-        """A grant of the collection `p` to `public`. A base build without its write path
-        refuses it as a grant to the reserved subject, 422 `public_reserved`, and its dry
-        run with a 422, and writes no grant; one that answers the dry run itself is
-        printed, not judged. While a base build without the audience gate serves, N refuses
-        the dry run 503 `rollout_incomplete` with a 30-second retry: that build would serve
-        a child of a collection granted to `public` under it. Beside a base build that
+        """A grant of the collection `p` to `public`, in an org whose public grants N
+        turned on first (rule 1079). A base build without its write path refuses it as a
+        grant to the reserved subject, 422 `public_reserved`, and its dry run with a
+        422, and writes no grant; one that answers the dry run itself is printed, not
+        judged. While a base build without the audience gate serves, N refuses the dry
+        run 503 `rollout_incomplete` with a 30-second retry: that build would serve a
+        child of a collection granted to `public` under it. Beside a base build that
         carries the gate, N grants `p` after its dry run, and a read for the audience
         `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
-        `c`. The base build answers every reader of `p` the dry run's record as stored, so
-        its `audit.list` of it holds no place and no count the caller's reach, read scope
-        or removal entries decide, and not the hash N answered, which covers the removal
-        entries of the caller's places (rule 867 of `docs/architecture/rolling-upgrades.md`)."""
+        `c`. The base build answers every reader of `p` the dry run's record as stored,
+        so its `audit.list` of it holds no place and no count the caller's reach, read
+        scope or removal entries decide, and not the hash N answered, which covers the
+        removal entries of the caller's places (rule 867 of
+        `docs/architecture/rolling-upgrades.md`)."""
         tag = uuid.uuid4().hex[:6]
         p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
         owner = mint(
@@ -8621,6 +8644,8 @@ class Scenario:
             return detail if isinstance(detail, dict) else {}
 
         try:
+            switch = {"org": self.org, "enabled": True, "reason": "mixed-version gate"}
+            self.call("N", "org.set_public_grants", switch, owner)
             self.call("N", "collection.create", {"org": self.org, "namespace": p}, owner)
             child = {"org": self.org, "namespace": c, "parent": p}
             self.call("N", "collection.create", child, owner)
@@ -8630,7 +8655,11 @@ class Scenario:
                 self.call("N", "knowledge.upsert", {**document, "content": text}, owner)
         except AssertionError as e:
             print(f"  {e}")
-            self.check(False, "N makes a collection and its child, each with a document")
+            self.check(
+                False,
+                "N turns public grants on and makes a collection and its child, each with a "
+                "document",
+            )
             return
         status, answer = post("N-1", "grants.create", grant)
         if status == 200 and answer.get("granted") is False:

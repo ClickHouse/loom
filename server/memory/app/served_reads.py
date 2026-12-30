@@ -71,8 +71,11 @@ def _counted_agent(agent: str) -> bool:
 
 def schedule_served(org: str, agent: str, keys: Iterable[tuple[str, str]]) -> None:
     """One served row per (namespace, key), in the background, on the newest live row of
-    the key inside the request's read scope: a token narrowed to one user records on its
-    own copy, where its reads are read."""
+    the key inside the request's read scope and label condition
+    (`recall_credit.reader_label`): a token narrowed to one user records on its own copy,
+    where its reads are read, and a reader of a labelled copy on a copy its labels admit,
+    never on one only another reader's labels admit. The task keeps the request's
+    context, so its condition is the request's."""
     ns_keys: dict[str, list[str]] = {}
     for ns, key in dict.fromkeys(keys):
         ns_keys.setdefault(ns, []).append(key)
@@ -82,7 +85,8 @@ def schedule_served(org: str, agent: str, keys: Iterable[tuple[str, str]]) -> No
 
     async def _write() -> None:
         try:
-            await served.record_served(org, ns_keys, agent=agent, scope=scope)
+            label = await recall_credit.reader_label(org, ns_keys)
+            await served.record_served(org, ns_keys, agent=agent, scope=scope, label=label)
         except Exception as e:  # noqa: BLE001 — a served row must not fail the read
             log.warning("served-read log failed (non-fatal): %s", e)
 

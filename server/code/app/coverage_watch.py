@@ -20,7 +20,7 @@ from server.code.api.models_status import CodeCommitCoverage
 from server.code.app import watches as svc
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.store import coverage_watches as repo
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.listed_names import quoted_name
 
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -29,14 +29,12 @@ _SHORT_SHA = re.compile(r"^[0-9a-f]{7,39}$")
 
 async def _authorize(org: str, ns: str, inbox: str) -> dict[str, Any]:
     """The inbox row, after both sides' checks."""
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
     from server.operations.base import Role
     from server.tasks.app.inboxes import fetch_inbox
 
     if not await row_in_scope(org, ns, Role.VIEWER):
-        raise await scope_refusal(
-            f"not a viewer of code namespace {quoted_name(ns)}", Role.VIEWER, org, ns
-        )
+        raise AuthInsufficientError(f"not a viewer of code namespace {quoted_name(ns)}")
     row = await fetch_inbox(org, inbox)
     # Someone who cannot even read the owner namespace gets the unknown-inbox answer,
     # so the refusal does not confirm the inbox exists; a reader short of writer
@@ -45,9 +43,7 @@ async def _authorize(org: str, ns: str, inbox: str) -> dict[str, Any]:
         raise NotFoundError(f"inbox {inbox!r} is not registered")
     owner = str(row["owner_namespace"])
     if not await row_in_scope(org, owner, Role.WRITER):
-        raise await scope_refusal(
-            "not a writer on the inbox's owner namespace", Role.WRITER, org, owner
-        )
+        raise AuthInsufficientError("not a writer on the inbox's owner namespace")
     return row
 
 
@@ -88,15 +84,9 @@ async def _full_sha(cfg: Any, commit: str) -> str:
     return full
 
 
-def _caller_subject() -> str:
-    from server.auth.context import current_auth
-
-    auth = current_auth()
-    return str(auth.subject) if auth is not None and auth.subject else ""
-
-
 async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCoverageWatchOutput:
     """Ask for a task-inbox message when the index covers a commit, instead of polling for it."""
+    from server.auth.context import caller_in
     from server.code.store.index import CodeRepo
 
     require_code_intel()
@@ -104,7 +94,7 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
     await _authorize(org, ns, input.inbox)
     cfg = _repo_cfg(org, ns)
     sha = await _full_sha(cfg, input.commit)
-    watch = await svc.watch(org, ns, sha, input.inbox, _caller_subject())
+    watch = await svc.watch(org, ns, sha, input.inbox, caller_in(org))
     states = await svc.read_states(CodeRepo(), [(org, ns)], [cfg])
     coverage = await svc.coverage_for(cfg, sha, states.get((org, ns)) or {})
     emitted = False

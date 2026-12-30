@@ -6,8 +6,10 @@ and writes between steps do not keep a switch open, the flip names the new model
 deletes the old model's space of that namespace only, a step follows the row and never this
 process's content model, a boot points every switching row at the configured model, each
 step that frees a switch starts the next, a `metering` count that drifted holds no switch
-open, two steps at once write the flip's count once, and a deployment with no content
-namespace reads nothing.
+open, two steps at once write the flip's count once, a chunk outside its org's embedding cap
+is never queued and holds no flip, a chunk queued under a serving model this process cannot
+embed is queued under the new one at the step's time, each drain pass steps every switching
+namespace, and a deployment with no content namespace reads nothing.
 tests/integration/test_content_vectors_shard.py runs the statements on Postgres and a
 shard."""
 
@@ -21,11 +23,13 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, governance_journal, pg
+from server.core import content_directory, governance_journal, leases, org_registry, pg
 from server.core.content_directory import Entry, NamespaceNotPlaced
-from server.knowledge.app import model_switch
+from server.knowledge.app import embed_drain, model_switch, org_lists
 from server.knowledge.store import content_vectors as store
+from server.knowledge.workers import content_embed_drain
 from server.settings import settings
+from server.workers import pass_context
 
 MODEL = "fake-ngram-3072"
 OLD = f"prefix:512:{MODEL}"
@@ -101,12 +105,13 @@ class _Shard:
         assert "/* content:chunks_without_vector */" in sql
         missing = self._missing(ns_id, params["model"])
         unserved = self._missing(ns_id, params["serving"])
+        serving = self.queued.get(params["serving"], set())
         return [
             {
                 "behind": len(set(missing) - set(unserved)),
                 "unserved": len(unserved),
                 "unembedded": len(missing),
-                "unqueued": len(set(missing) - queued),
+                "unqueued": len(set(missing) - (set(unserved) - serving) - queued),
                 "counted_unserved": self.metering.get((ns_id, params["serving_metric"]), 0),
                 "counted_unembedded": self.metering.get((ns_id, params["metric"]), 0),
             }
@@ -126,9 +131,11 @@ class _Shard:
         self.statements.append((sql, params, settings))
         ns_id, model = params["ns_id"], params["model"]
         if "/* content:requeue_chunks */" in sql:
-            assert dedup is False and "serving" not in params
+            assert dedup is False
             queued = self.queued.setdefault(model, set())
-            new = set(self._missing(ns_id, model)) - queued
+            serving = params["serving"]
+            waiting = set(self._missing(ns_id, serving)) - self.queued.get(serving, set())
+            new = set(self._missing(ns_id, model)) - waiting - queued
             queued |= new
             return len(new)
         assert "/* content:model_space_delete */" in sql
@@ -272,6 +279,31 @@ def shard() -> _Shard:
     return _Shard()
 
 
+class _OrgSpaces:
+    """The org's lists as a retirement sees them: the (namespace, model) spaces a set still
+    holds (`org_lists.holds`) and those it deleted the org rows of
+    (`org_lists.space_deleted`), whose own cases are in test_org_lists.py."""
+
+    def __init__(self) -> None:
+        self.held: set[tuple[str, str]] = set()
+        self.deleted: list[tuple[str, str]] = []
+
+
+@pytest.fixture(autouse=True)
+def org_spaces(monkeypatch: pytest.MonkeyPatch) -> _OrgSpaces:
+    found = _OrgSpaces()
+
+    async def holds(entry: Entry, model: str) -> bool:
+        return (entry.namespace, model) in found.held
+
+    async def space_deleted(entry: Entry, model: str) -> None:
+        found.deleted.append((entry.namespace, model))
+
+    monkeypatch.setattr(org_lists, "holds", holds)
+    monkeypatch.setattr(org_lists, "space_deleted", space_deleted)
+    return found
+
+
 @pytest.fixture
 def directory(configured: pytest.MonkeyPatch, shard: _Shard) -> _Directory:
     found = _Directory({1: shard})
@@ -307,10 +339,12 @@ async def test_a_switch_names_both_models_until_the_new_one_covers_every_live_ch
     assert model_switch.serving_model(team) == OLD
     assert model_switch.queued_models(team) == (OLD, NEW)
 
-    # `metering` counts nothing yet: the exact read finds the three chunks and queues them.
+    # `metering` counts nothing yet: the exact read finds the three chunks and queues them,
+    # beside a row under OLD where one is queued, as the drain embeds OLD.
     assert await model_switch.advance(team) == team
     assert shard.queued[NEW] == {(1, 1, 1, c) for c in range(3)}
     assert shard.counted(1, NEW) == 3
+    assert [s[1]["beside"] for s in shard.sent("/* content:requeue_chunks */")] == [True]
     # While a chunk is queued under NEW and not under OLD, a step reads the queue alone, in
     # key order.
     shard.statements.clear()
@@ -362,6 +396,143 @@ async def test_a_chunk_the_serving_space_has_and_the_new_one_lacks_holds_the_fli
     assert (await model_switch.advance(team)).models == (OLD, NEW)
     shard.embed(NEW)
     assert (await model_switch.advance(team)).models == (NEW,)
+
+
+async def test_a_chunk_outside_the_embedding_cap_is_never_queued_and_holds_no_flip(
+    directory: _Directory, shard: _Shard
+) -> None:
+    """A chunk its org's embedding cap left out has no vector under the serving model: the
+    switch queues none for it, and flips once the chunks the serving space holds are
+    covered. Its count under each model stays the writer's."""
+    directory.place("team", 1, OLD)
+    shard.put(1, 2, OLD)
+    capped = (1, 2, 1, 0)
+    shard.live.add(capped)
+    shard.count(1, OLD, 1)
+    (team,) = await model_switch.start_at_boot()
+    await model_switch.advance(team)
+    assert shard.queued[NEW] == {(1, 1, 1, 0), (1, 1, 1, 1)}
+    shard.embed(NEW)
+    done = await model_switch.advance(team)
+    assert done.models == (NEW,)
+    assert capped not in shard.queued.get(NEW, set()) | shard.vectors[NEW]
+    assert shard.counted(1, NEW) == 1
+
+
+class _Lease:
+    def __init__(self) -> None:
+        self.busy = False
+        self.taken: list[str] = []
+        self.ttls: list[float] = []
+
+    @contextlib.asynccontextmanager
+    async def take(self, name: str, *, ttl_s: float) -> AsyncIterator[object]:
+        if self.busy:
+            raise leases.LeaseBusy(name)
+        self.taken.append(name)
+        self.ttls.append(ttl_s)
+        yield object()
+
+
+async def test_each_drain_pass_steps_every_switching_namespace_of_an_org_that_takes_work(
+    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch
+) -> None:
+    """A namespace no write reaches still steps, under one lease for the cell: its backfill
+    is queued, and once the drain filled it, it flips. An org that takes no work waits, and
+    a pass that finds the lease held steps nothing."""
+    directory.place("team", 1, OLD)
+    directory.place("wiki", 2, OLD)
+    shard.put(1, 2, OLD)
+    shard.put(2, 1, OLD)
+    configured.setattr(settings, "content_model_switches", 2)
+    await model_switch.start_at_boot()
+    lease = _Lease()
+    configured.setattr(leases, "cluster_lease", lease.take)
+    configured.setattr(
+        content_directory,
+        "switching",
+        lambda: _async([e for e in directory.rows.values() if _switching(e)]),
+    )
+    refused = ["acme"]
+    configured.setattr(org_registry, "work_refused", lambda: _async(refused))
+    assert await model_switch.step_all() == 0
+    assert NEW not in shard.queued
+
+    refused.clear()
+    assert await model_switch.step_all() == 2
+    assert lease.taken == [model_switch.STEP_LEASE, model_switch.STEP_LEASE]
+    assert {r[0] for r in shard.queued[NEW]} == {1, 2}
+    shard.embed(NEW)
+    assert await model_switch.step_all() == 2
+    assert directory.models("team") == directory.models("wiki") == (NEW,)
+
+    lease.busy = True
+    assert await model_switch.step_all() == 0
+
+
+async def test_a_step_that_fails_is_noted_and_the_other_namespaces_step(
+    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch
+) -> None:
+    """One namespace's step failing, its shard unreachable say, holds back no other's."""
+    directory.place("team", 1, OLD)
+    directory.place("wiki", 2, OLD)
+    shard.put(1, 1, OLD)
+    shard.put(2, 1, OLD)
+    configured.setattr(settings, "content_model_switches", 2)
+    await model_switch.start_at_boot()
+    configured.setattr(leases, "cluster_lease", _Lease().take)
+    configured.setattr(
+        content_directory,
+        "switching",
+        lambda: _async([e for e in directory.rows.values() if _switching(e)]),
+    )
+    configured.setattr(org_registry, "work_refused", lambda: _async([]))
+    real = model_switch.advance
+
+    async def advance(entry: Entry) -> Entry:
+        if entry.namespace == "team":
+            raise OSError("shard 1 did not answer")
+        return await real(entry)
+
+    noted: list[str] = []
+    configured.setattr(model_switch, "advance", advance)
+    configured.setattr(pass_context, "note_failure", lambda _e, what="": noted.append(what))
+    assert await model_switch.step_all() == 1
+    assert noted == ["content model switch"]
+    assert {r[0] for r in shard.queued[NEW]} == {2}
+
+
+async def test_the_steps_lease_lives_the_drain_leases_configured_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The steps' lease takes `content_embed_drain_lease_ttl_seconds` as its time to live."""
+    lease = _Lease()
+    monkeypatch.setattr(settings, "content_embed_drain_lease_ttl_seconds", 45)
+    monkeypatch.setattr(leases, "cluster_lease", lease.take)
+    monkeypatch.setattr(content_directory, "switching", lambda: _async([]))
+    monkeypatch.setattr(org_registry, "work_refused", lambda: _async([]))
+    assert await model_switch.step_all() == 0
+    assert (lease.taken, lease.ttls) == ([model_switch.STEP_LEASE], [45])
+
+
+async def test_a_drain_pass_drains_when_the_steps_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fails() -> int:
+        raise OSError("Postgres did not answer")
+
+    async def drain() -> embed_drain.Result:
+        return embed_drain.Result(batches=1, embedded=3)
+
+    noted: list[str] = []
+    monkeypatch.setattr(model_switch, "step_all", fails)
+    monkeypatch.setattr(embed_drain, "drain", drain)
+    monkeypatch.setattr(pass_context, "note_failure", lambda _e, what="": noted.append(what))
+    outcome = await content_embed_drain.run_pass()
+    assert (outcome["batches"], outcome["embedded"], outcome["switch_steps"]) == (1, 3, 0)
+    assert noted == ["content model switch"]
+
+
+async def _async[T](value: T) -> T:
+    return value
 
 
 async def test_a_count_drifted_down_neither_flips_early_nor_stays_wrong(
@@ -550,7 +721,7 @@ async def test_a_step_follows_the_row_and_not_this_processs_content_model(
 
 
 async def test_a_step_on_a_row_read_before_another_step_changed_it_deletes_nothing(
-    directory: _Directory, shard: _Shard
+    directory: _Directory, shard: _Shard, org_spaces: _OrgSpaces
 ) -> None:
     directory.place("team", 1, OLD)
     shard.put(1, 1, OLD)
@@ -562,6 +733,7 @@ async def test_a_step_on_a_row_read_before_another_step_changed_it_deletes_nothi
     assert await model_switch.advance(team) == team
     assert not shard.sent("/* content:model_space_delete */")
     assert shard.vectors[OLD] == {(1, 1, 1, 0)}
+    assert org_spaces.deleted == []
 
 
 @pytest.mark.parametrize(
@@ -626,7 +798,10 @@ async def test_a_boot_that_changes_the_model_points_each_switching_row_at_it(
 
 
 async def test_a_boot_that_sets_the_serving_model_back_retires_the_switch_and_frees_it(
-    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch
+    directory: _Directory,
+    shard: _Shard,
+    configured: pytest.MonkeyPatch,
+    org_spaces: _OrgSpaces,
 ) -> None:
     """A boot configured with OLD again while team switches to NEW and wiki already serves
     NEW: team serves OLD alone and retires NEW, holding its switch until a step deletes
@@ -645,6 +820,8 @@ async def test_a_boot_that_sets_the_serving_model_back_retires_the_switch_and_fr
     assert {r[0] for r in shard.vectors[NEW]} == {2}
     assert {r[0] for r in shard.vectors[OLD]} == {1}
     assert directory.models("wiki") == (NEW, OLD)
+    # The org's lists lose team's rows of NEW with its space.
+    assert org_spaces.deleted == [("team", NEW)]
 
 
 async def test_a_flip_a_step_did_not_finish_is_finished_and_starts_the_next(
@@ -662,6 +839,23 @@ async def test_a_flip_a_step_did_not_finish_is_finished_and_starts_the_next(
     assert {r[0] for r in shard.vectors[NEW]} == {1}
     assert directory.models("wiki") == (OLD, NEW)
     assert not shard.sent("/* content:chunks_without_vector */")
+
+
+async def test_a_retired_space_waits_while_an_org_set_holds_its_members(
+    directory: _Directory, shard: _Shard, org_spaces: _OrgSpaces
+) -> None:
+    """The masking pass takes a retired space's members out of the org's sums before its
+    vectors go: until no set holds them, a step deletes nothing and keeps the row."""
+    team = directory.place("team", 1, NEW, retired=(OLD,))
+    shard.put(1, 1, OLD, NEW)
+    org_spaces.held.add(("team", OLD))
+    assert await model_switch.advance(team) == team
+    assert not shard.sent("/* content:model_space_delete */")
+    assert {r[0] for r in shard.vectors[OLD]} == {1} and org_spaces.deleted == []
+    org_spaces.held.clear()
+    done = await model_switch.advance(team)
+    assert (done.models, done.retired) == ((NEW,), ())
+    assert shard.vectors[OLD] == set() and org_spaces.deleted == [("team", OLD)]
 
 
 async def test_a_model_retired_and_switched_to_is_built_once_its_old_space_is_gone(
@@ -737,20 +931,26 @@ async def test_a_cell_with_content_namespaces_refuses_a_content_model_it_cannot_
 @pytest.mark.parametrize("old", ["prefix:1024:text-embedding-3-large", "org/embed-1024@rev1"])
 async def test_a_boot_switches_a_namespace_serving_a_model_it_cannot_embed_with(
     directory: _Directory,
+    shard: _Shard,
     configured: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     old: str,
 ) -> None:
     """A change of `embedding_model`, or a move off the endpoint's model, leaves a namespace
     serving a model no embedder of this process can embed a query or a queued chunk with:
-    the boot logs it and starts its switch to the configured model, and the process
-    boots."""
+    the boot logs it and starts its switch to the configured model, and the process boots.
+    A chunk queued under that model, whose row the drain never takes, is queued under the
+    new one at the step's time, not beside that row."""
     directory.place("team", 1, old)
+    shard.write((1, 1, 1, 0), old)
     with caplog.at_level("WARNING", logger=model_switch.__name__):
         (team,) = await model_switch.start_at_boot()
     assert team.models == (old, NEW) and directory.models("team") == (old, NEW)
     (record,) = caplog.records
     assert old in record.getMessage() and "no vector leg" in record.getMessage()
+    await model_switch.advance(team)
+    assert shard.queued[NEW] == {(1, 1, 1, 0)}
+    assert [s[1]["beside"] for s in shard.sent("/* content:requeue_chunks */")] == [False]
 
 
 async def test_a_namespace_serving_the_previous_model_switches_and_logs_nothing(

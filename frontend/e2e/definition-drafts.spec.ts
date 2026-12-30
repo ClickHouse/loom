@@ -1,8 +1,9 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { installApi } from "./fixtures";
 
 // With the connect form open there is no Connect button to take the focus.
-test("disconnecting with the connect form open returns focus to the disclosure", async ({ page }) => {
+async function disconnectWithFormOpen(page: Page, collapseTools: boolean) {
+  if (collapseTools) await page.setViewportSize({ width: 375, height: 900 });
   await installApi(page, { knowledgeRows: 2 });
   let connected = true;
   await page.route("**/v1/knowledge.query_history.list", (route) =>
@@ -20,14 +21,29 @@ test("disconnecting with the connect form open returns focus to the disclosure",
     await route.fulfill({ json: { removed: true } });
   });
   await page.goto("/documents");
+  const tools = page.getByRole("button", { name: "Tools", exact: true });
+  if (collapseTools) await tools.click();
   const disclosure = page.getByRole("button", { name: "Query history", exact: true });
   await disclosure.click();
   await page.getByRole("button", { name: "Connect query history", exact: true }).click();
   await expect(page.getByLabel("Source name")).toBeVisible();
+  if (collapseTools) {
+    await tools.click();
+    await expect(disclosure).toBeHidden();
+  }
   await page.getByRole("button", { name: "Actions for metrics" }).click();
   await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
   await expect(page.getByText("metrics", { exact: true })).toHaveCount(0);
-  await expect(disclosure).toBeFocused();
+  const target = collapseTools ? page.getByRole("heading", { name: "Query history", exact: true }) : disclosure;
+  await expect(target).toBeFocused();
+}
+
+test("disconnecting with the connect form open returns focus to the disclosure", async ({ page }) => {
+  await disconnectWithFormOpen(page, false);
+});
+
+test("disconnecting with Tools collapsed returns focus to the query history heading", async ({ page }) => {
+  await disconnectWithFormOpen(page, true);
 });
 
 for (const width of [1400, 375]) {
@@ -87,7 +103,10 @@ for (const width of [1400, 375]) {
     await expect(page.getByRole("button", { name: "Draft definition for How is revenue measured?" })).toBeDisabled();
     await expect(page.getByRole("status").filter({ hasText: "Review the draft" })).toBeVisible();
     expect(draftCalls).toBe(1);
-    await page.getByRole("button", { name: "Query history", exact: true }).click();
+    const tools = page.getByRole("button", { name: "Tools", exact: true });
+    if (width === 375) await tools.click();
+    const history = page.getByRole("button", { name: "Query history", exact: true });
+    await history.click();
     const connect = page.getByRole("button", { name: "Connect query history", exact: true });
     await connect.focus();
     await page.keyboard.press("Enter");
@@ -104,6 +123,19 @@ for (const width of [1400, 375]) {
       ["Databases (comma separated)", "analytics"],
     ]) {
       await page.getByLabel(label, { exact: true }).fill(value);
+    }
+    // Tools keeps its own state while the form and the focused input stay mounted.
+    for (const next of [width === 375 ? 1400 : 375, width]) {
+      await page.setViewportSize({ width: next, height: 900 });
+      if (next === 375) {
+        await expect(tools).toHaveAttribute("aria-expanded", String(width === 375));
+      } else {
+        await expect(tools).toHaveCount(0);
+      }
+      if (next === 375 && width !== 375) await expect(history).toBeHidden();
+      else await expect(history).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByLabel("Source name", { exact: true })).toHaveValue(source.name);
+      await expect(page.getByLabel("Databases (comma separated)", { exact: true })).toBeFocused();
     }
     await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("type", "password");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

@@ -1,5 +1,6 @@
-# Access lists on worker uploads (docs/architecture/access-lists.md), and the org identity
-# source that group entries resolve through (docs/architecture/document-sources.md). No
+# Access lists on worker uploads (docs/architecture/access-lists.md), the org identity
+# source that group entries resolve through (docs/architecture/document-sources.md), and
+# the sources every reader of a namespace reads that are due an acknowledgement. No
 # counter names an org, source or address. The knowledge_source_retire pass's copy age
 # scan counts the mirrored sources holding a copy whose list is past the source's bound, a
 # page of sources a pass, every 15 to 30 minutes; each web process counts the uploads sent
@@ -38,3 +39,18 @@ groups:
           summary: "An org identity source has no complete identity turn within its bound"
           description: "The retirement pass found a source designated its org's identity source whose last complete identity turn started longer ago than its permission_lag_bound_s, or that ran none in that long since it was designated, so the group entries that resolve through the org's directory admit nobody once their memberships pass the bound. org.identity_source names the source and its last complete turn to an org admin."
           runbook_url: __RUNBOOK_URL__#loomorgidentitystale
+      # A source every reader of its namespace reads is due an acknowledgement or an
+      # upstream_rights declaration within knowledge_collection_wide_ack_alert_days of its
+      # deadline. A source past it is left to loom doctor and the worklist: an admin may
+      # leave it withheld, which serves nothing, so it would keep the alert firing.
+      - alert: LoomCollectionWideAckDue
+        expr: |
+          sum(increase(loom_knowledge_collection_wide_ack_due_total{job="__JOB__",state="due_soon"}[1h])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A source read by every reader of its namespace is near its acknowledgement deadline"
+          description: "The retirement pass found sources read by every reader of their namespace that are due an acknowledgement or an upstream_rights declaration within knowledge_collection_wide_ack_alert_days of their deadline, from which they serve nothing until a person acknowledges or declares. The worklist's acknowledgement_due and declaration_due entries name each source to its namespace admins."
+          runbook_url: __RUNBOOK_URL__#loomcollectionwideackdue

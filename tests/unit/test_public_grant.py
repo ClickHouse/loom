@@ -17,7 +17,7 @@ from pydantic import ValidationError as ModelInvalid
 
 from server.auth import authz, machines, namespace_labels
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
-from server.core import grant_cache
+from server.core import grant_cache, public_grants
 from server.core.ch import decision_reads_var, sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
@@ -73,6 +73,8 @@ class World:
         # The collection's classification as its directory row stores it.
         self.classification = "standard"
         self.fleet = True
+        # The org's public grants switch: on, off, or None where its read fails.
+        self.public_on: bool | None = True
         self.items, self.memories, self.records, self.shadow = 3, 2, 1, 0
         # The collection's documents that carry no removal entry, of `items`.
         self.bare = 2
@@ -104,6 +106,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         return w.fleet
+
+    async def switch(org: str) -> bool:
+        if w.public_on is None:
+            raise RuntimeError("ClickHouse client not connected")
+        return w.public_on
 
     async def check_authorized(
         auth: Any, role: Role, org: str, namespace: str, **flags: Any
@@ -199,9 +206,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(public_grant, "current_auth", lambda: object())
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.org_admin)
     monkeypatch.setattr(authz, "check_authorized", check_authorized)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(public_grants, "_enabled", switch)
     monkeypatch.setattr(public_grant, "get_client", lambda: None)
     monkeypatch.setattr(public_grant, "writer_actor", lambda: w.actor)
     monkeypatch.setattr(public_grant, "account_change", account_change)
@@ -423,6 +431,8 @@ async def test_a_record_that_does_not_read_as_counts_is_no_dry_run(world: World)
         ({"field_classes": ["contact"]}, ValidationError, 422, "public_grant_field_classes"),
         ({"restricted": True}, ValidationError, 422, "public_grant_restricted"),
         ({"org_admin": False}, AuthInsufficientError, 403, "public_grant_admin"),
+        ({"public_on": False}, AuthInsufficientError, 403, "public_grants_off"),
+        ({"public_on": None}, BackendUnavailableError, 503, None),
         ({"fleet": False}, OverloadedError, 503, "rollout_incomplete"),
     ],
 )
@@ -430,9 +440,10 @@ async def test_a_grant_the_caller_may_not_make_is_refused_before_its_dry_run(
     world: World, change: dict[str, Any], error: type[LoomServerError], status: int, reason: str
 ) -> None:
     """Fails when a grant to public of more than viewer, one that lists a field class, one
-    of a restricted collection, by an admin of the collection who is not an org admin, or
-    while a live replica does not read public grants answers anything but its refusal, or
-    records a dry run."""
+    of a restricted collection, by an admin of the collection who is not an org admin,
+    while the org's public grants are off or their switch cannot be read, or while a live
+    replica does not read public grants answers anything but its refusal, or records a dry
+    run."""
     role = change.pop("role", "viewer")
     classes = change.pop("field_classes", None)
     for name, value in change.items():
@@ -446,6 +457,55 @@ async def test_a_grant_the_caller_may_not_make_is_refused_before_its_dry_run(
     if reason == "rollout_incomplete":
         assert e.value.to_detail()["retry_after_s"] == 30
     assert (world.audit, world.stored) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("change", "error", "status", "reason"),
+    [
+        ({"collection_admin": False}, AuthInsufficientError, 403, None),
+        ({"restricted": True}, ValidationError, 422, "public_grant_restricted"),
+        ({"org_admin": False}, AuthInsufficientError, 403, "public_grant_admin"),
+        ({"role": "writer"}, ValidationError, 422, "public_grant_role"),
+        ({"field_classes": ["contact"]}, ValidationError, 422, "public_grant_field_classes"),
+    ],
+)
+async def test_the_switch_is_asked_only_of_an_admin_who_may_open_the_collection(
+    world: World, change: dict[str, Any], error: type[LoomServerError], status: int, reason: str
+) -> None:
+    """Fails when a caller who is not the collection's admin, a restricted collection, an
+    admin who is not an org admin, or a grant of more than viewer or with a field class is
+    answered `public_grants_off` while the org's public grants are off: that would tell a
+    caller answered as for a missing collection the org's switch, and hide the refusal
+    that stands whatever the switch says."""
+    world.public_on = False
+    fields = {
+        "role": change.pop("role", "viewer"),
+        "field_classes": change.pop("field_classes", None),
+    }
+    for name, value in change.items():
+        setattr(world, name, value)
+    for step in ({"dry_run": True}, {"preview_sha256": "a" * 64}):
+        asked = GrantsCreateInput(org=ORG, namespace=COL, subject="public", **fields, **step)
+        with pytest.raises(error) as e:
+            await grants.handle_grants_create(asked)
+        assert (e.value.status_code, _reason(e)) == (status, reason)
+    assert (world.audit, world.stored, world.lapse_reads) == ([], [], 0)
+
+
+async def test_a_dry_run_taken_while_on_confirms_only_while_on(world: World) -> None:
+    """Fails when a confirm grants while the org's public grants are off, though its dry
+    run was taken while they were on, or when turning them on again does not let it
+    grant."""
+    h = await _dry_run()
+    world.public_on = False
+    with pytest.raises(AuthInsufficientError) as e:
+        await grants.handle_grants_create(_ask(preview_sha256=h))
+    assert _reason(e) == "public_grants_off"
+    assert world.stored == []
+    world.public_on = True
+    out = await grants.handle_grants_create(_ask(preview_sha256=h))
+    assert out.granted
+    assert [(i.subject, flag) for i, flag in world.stored] == [("public", True)]
 
 
 async def test_an_org_admin_without_its_own_admin_grant_is_refused_before_any_read(

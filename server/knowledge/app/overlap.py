@@ -158,20 +158,19 @@ async def _keep_tenant(src: KnowledgeSource, tenant: str) -> None:
 
 
 async def shown(
-    src: KnowledgeSource, detail: Mapping[str, Any], *, figures: bool
+    src: KnowledgeSource, detail: Mapping[str, Any]
 ) -> list[KnowledgeSourceOverlap] | None:
     """`src`'s overlaps as its sync-state `detail` holds them, the most first, each other
     registration that is still active named where the caller reads its namespace and
     unnamed elsewhere; None before a turn counted them. A count against a registration
-    whose copies are read per item (`counts_shown`) describes copies only some readers of
-    its namespace read, so it goes only to a caller shown such figures (`figures`,
-    `sources.mirror_figures_shown`)."""
+    whose copies are read per item (not `counts_shown`) describes copies only some readers
+    of its namespace read, so it goes to no caller."""
     stored = detail.get(OVERLAPS_KEY)
     if not isinstance(stored, dict):
         return None
     counts = {str(k): v for k, v in stored.items() if type(v) is int and v >= 0}
     rows = await source_store.latest_by_id(src.org, sorted(counts))
-    live = [r for r in rows if r.active and r.source_id in counts and (figures or counts_shown(r))]
+    live = [r for r in rows if r.active and r.source_id in counts and counts_shown(r)]
     readable = set(
         await authz.readable_among(
             src.org, [r.namespace for r in live], unverified="source_overlaps_unverified"

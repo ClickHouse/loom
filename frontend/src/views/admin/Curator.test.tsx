@@ -368,6 +368,41 @@ describe("CuratorPanel", () => {
     expect(within(card("Proposals")).queryByText(/model's opinion/)).toBeNull();
   });
 
+  // Fails when decisions the server did not count show as zeros, or take the queue's figures,
+  // the decisions against the model's opinion or the Proposals entry of What to review with
+  // them; or when an answer that counted them, or a server that sends no such field, loses
+  // the counts.
+  it("says when the decisions were not counted and keeps the queue's figures", async () => {
+    const notCounted = {
+      ...DECIDED,
+      decided_7d: 0,
+      accepted_7d: 0,
+      rejected_7d: 0,
+      accepted_30d: 0,
+      rejected_30d: 0,
+      decided_unavailable: "too_large",
+    };
+    await show({ ...FULL, proposals: notCounted }, "overview");
+    expect(screen.getByRole("button", { name: "Proposals (3)" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    const body = within(card("Proposals"));
+    expect(body.getByText("Pending").parentElement).toHaveTextContent("3");
+    expect(body.getByText("Filed in 7 days").parentElement).toHaveTextContent("5");
+    expect(body.getByText("Decided in 7 days").parentElement).toHaveTextContent("—");
+    expect(body.queryByText(/Last 7 days/)).toBeNull();
+    expect(body.getByText(/^Decisions of the last 30 days/).textContent).toBe(
+      "Decisions of the last 30 days are not counted: they carry too many labels to read. People decided against the model's opinion 1 time.",
+    );
+    expect(await axeViolations(document.body)).toEqual([]);
+    await showNext({ proposals: { ...notCounted, decided_unavailable: "later" } });
+    expect(within(card("Proposals")).getByText(/^Decisions of the last 30 days/).textContent).toMatch(
+      /^Decisions of the last 30 days are not available\./,
+    );
+    expect(await decidedLine({ decided_unavailable: "" })).toBe(
+      `${COUNTS} People decided against the model's opinion 1 time.`,
+    );
+  });
+
   const OVER_CAP = "More proposals are pending than the Proposals tab lists at once.";
   const queue = (over: Partial<CuratorProposals>): CuratorStatus => ({
     ...FULL,
@@ -814,7 +849,7 @@ describe("CuratorPanel", () => {
 
   // Fails when the tab asks for fewer findings than the report lists, when a card draws
   // every row at once, or when a folded card does not say how many it holds back.
-  it("asks each section for 50 findings and draws the first 10", async () => {
+  it("requests a limit of 50 and shows the first 10 memories in each list", async () => {
     await show({
       ...FULL,
       flagged: { items: many(37), unavailable: "" },
@@ -1266,7 +1301,7 @@ const lastPass = (over: Partial<CuratorLastPass> = {}): CuratorLastPass => ({
   ...over,
 });
 
-const passCard = () => within(card("Scheduled pass"));
+const passCard = () => within(card("Scheduled reviews"));
 
 describe("CuratorPanel's scheduled pass", () => {
   it("keeps the startup budget warning when there are too many pins to measure", async () => {
@@ -1330,13 +1365,13 @@ describe("CuratorPanel's scheduled pass", () => {
   // opens anything but the curator's runs.
   it("shows the state line and links to the pass history", async () => {
     await show({ ...FULL, mode: "findings", state: "ok", next_due_at: at(22.5), last_pass: lastPass() });
-    expect(cards()).toEqual(["Scheduled pass", ...CARDS]);
+    expect(cards()).toEqual(["Scheduled reviews", ...CARDS]);
     expect(passCard().getByText("On")).toBeInTheDocument();
-    expect(passCard().getByText(/^The next pass is due in 22h \(.+ UTC\)\.$/)).toBeInTheDocument();
-    expect(passCard().getByText(/^Last pass/)).toHaveTextContent(/^Last pass 1h ago: counted every section$/);
+    expect(passCard().getByText(/^The next run is due in 22h \(.+ UTC\)\.$/)).toBeInTheDocument();
+    expect(passCard().getByText(/^Last run/)).toHaveTextContent(/^Last run 1h ago: counted every section$/);
     // One link, to the passes on the Runs page; no link to a single pass.
     expect(passCard().getAllByRole("button")).toHaveLength(1);
-    await userEvent.click(passCard().getByRole("button", { name: "Pass history" }));
+    await userEvent.click(passCard().getByRole("button", { name: "Curator run history" }));
     expect(useStore.getState().view).toBe("runs");
     expect(new URLSearchParams(window.location.search).get("agent")).toBe("loom-curator");
     expect(window.location.pathname).toBe("/runs");
@@ -1350,31 +1385,31 @@ describe("CuratorPanel's scheduled pass", () => {
     {
       state: "off",
       badge: "Schedule off",
-      says: /^Only scheduled reviews are off\. The findings on this page refresh whenever you open it\./,
+      says: /^Findings refresh when you open this page\. Only shared memory namespaces can schedule reviews\..*resumes any saved publication rule\.$/,
       due: null,
       pass: null,
     },
     {
       state: "deployment_off",
       badge: "Not running",
-      says: /^Scheduled reviews cannot run on this deployment yet\./,
+      says: /^Scheduled reviews cannot run in this namespace yet\./,
       due: null,
       pass: null,
     },
-    { state: "waiting", badge: "On", says: /^The first pass is due now\.$/, due: 0, pass: null },
+    { state: "waiting", badge: "On", says: /^The first run is due now\.$/, due: 0, pass: null },
     {
       state: "overdue",
       badge: "Overdue",
-      says: /^A pass was due 2h ago \(.+ UTC\)\. The worker is behind or stopped\.$/,
+      says: /^A run was due 2h ago \(.+ UTC\)\. The worker is behind or stopped\.$/,
       due: -2.5,
-      pass: /^Last pass 1h ago: still running$/,
+      pass: /^Last run 1h ago: still running$/,
     },
     {
       state: "failed",
       badge: "Failed",
-      says: /^The last pass failed\. The next is due in 22h \(.+ UTC\)\.$/,
+      says: /^The last run failed\. The next is due in 22h \(.+ UTC\)\.$/,
       due: 22.5,
-      pass: /^Last pass 1h ago: failed: it never finished$/,
+      pass: /^Last run 1h ago: failed: it never finished$/,
     },
   ])("says the $state state in its own words", async ({ state, badge, says, due, pass }) => {
     await show({
@@ -1391,21 +1426,21 @@ describe("CuratorPanel's scheduled pass", () => {
     });
     expect(passCard().getByText(badge)).toBeInTheDocument();
     expect(passCard().getByText(says)).toBeInTheDocument();
-    if (pass) expect(passCard().getByText(/^Last pass/)).toHaveTextContent(pass);
-    else expect(passCard().queryByText(/^Last pass/)).toBeNull();
+    if (pass) expect(passCard().getByText(/^Last run/)).toHaveTextContent(pass);
+    else expect(passCard().queryByText(/^Last run/)).toBeNull();
     // The findings are computed whatever the state: every card is under the line.
-    expect(cards()).toEqual(["Scheduled pass", ...CARDS]);
-    expect(passCard().getByRole("button", { name: "Pass history" })).toBeVisible();
+    expect(cards()).toEqual(["Scheduled reviews", ...CARDS]);
+    expect(passCard().getByRole("button", { name: "Curator run history" })).toBeVisible();
   });
 
   // Fails when a due time already reached is said as a time ago: until a pass is two ticks
   // late the state is not `overdue`, and the worker's next tick takes it.
   it.each([
-    { state: "ok", pass: lastPass(), says: /^The next pass is due now\.$/ },
+    { state: "ok", pass: lastPass(), says: /^The next run is due now\.$/ },
     {
       state: "failed",
       pass: lastPass({ status: "failed", outcome: "error" }),
-      says: /^The last pass failed\. The next is due now\.$/,
+      says: /^The last run failed\. The next is due now\.$/,
     },
   ])("says a due time the $state state has reached as now", async ({ state, pass, says }) => {
     await show({ ...FULL, mode: "findings", state, next_due_at: at(-0.05), last_pass: pass });
@@ -1458,7 +1493,7 @@ describe("CuratorPanel's scheduled pass", () => {
       next_due_at: at(22.5),
       last_pass: lastPass({ status: "active", outcome: "", duration_ms: 0 }),
     });
-    expect(passCard().getByText(/^Last pass/)).toHaveTextContent("still running");
+    expect(passCard().getByText(/^Last run/)).toHaveTextContent("still running");
     expect(passCard().queryByText(/^Took/)).toBeNull();
   });
 
@@ -1488,9 +1523,9 @@ describe("CuratorPanel's scheduled pass", () => {
   it("shows a state and an outcome it has no words for without guessing", async () => {
     await show({ ...FULL, mode: "assist", state: "paused", last_pass: lastPass({ outcome: "budget_spent" }) });
     expect(passCard().queryByText("On")).toBeNull();
-    expect(passCard().getByText(/^Last pass/)).toHaveTextContent(/^Last pass 1h ago: budget_spent$/);
-    expect(passCard().getByRole("button", { name: "Pass history" })).toBeVisible();
-    expect(cards()).toEqual(["Scheduled pass", ...CARDS]);
+    expect(passCard().getByText(/^Last run/)).toHaveTextContent(/^Last run 1h ago: budget_spent$/);
+    expect(passCard().getByRole("button", { name: "Curator run history" })).toBeVisible();
+    expect(cards()).toEqual(["Scheduled reviews", ...CARDS]);
   });
 
   // Fails when a server on a build without the state gets a state line, a link or a card
@@ -1498,13 +1533,13 @@ describe("CuratorPanel's scheduled pass", () => {
   it("omits the state line for a server that does not send it", async () => {
     await show(FULL);
     expect(cards()).toEqual(CARDS);
-    expect(screen.queryByRole("region", { name: "Scheduled pass" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Pass history" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Scheduled reviews" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Curator run history" })).toBeNull();
     cleanup();
     // The same for a state sent as null.
     await show({ ...FULL, state: null, last_pass: lastPass() });
     expect(cards()).toEqual(CARDS);
-    expect(screen.queryByText(/^Last pass/)).toBeNull();
+    expect(screen.queryByText(/^Last run/)).toBeNull();
   });
 
   const need = (code: string, needed_for: string, changed_by: string, met: boolean): CuratorSetup => ({
@@ -1533,14 +1568,58 @@ describe("CuratorPanel's scheduled pass", () => {
       .queryAllByRole("listitem")
       .map((item) => item.textContent);
 
+  it("explains a disabled schedule on the overview and the full report", async () => {
+    const setup = [
+      { ...need("deployment_on", "pass", "operator", false), title: "The curator is turned on for this deployment" },
+      need("guide", "opinions", "namespace_admin", false),
+    ];
+    await show({ ...FULL, mode: "assist", state: "deployment_off", setup }, "overview");
+    expect(screen.getByText(/Scheduled reviews are disabled for this deployment/)).toHaveTextContent(
+      /Ask a deployment operator to check LOOM_CURATOR_ENABLED/,
+    );
+    expect(screen.queryByText(/The curator is turned on/)).toBeNull();
+    expect(screen.queryByText(/Curator needs a team guide in this namespace/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(passCard().getByText(/Scheduled reviews are disabled for this deployment/)).toBeVisible();
+    expect(passCard().getByText(/Curator needs a team guide in this namespace/)).toBeVisible();
+    expect(screen.queryByText(/The curator is turned on/)).toBeNull();
+  });
+
+  it.each(["waiting", "ok"])("shows a blocked pass even when its schedule says %s", async (state) => {
+    const setup = [
+      need("restricted_serve", "pass", "operator", false),
+      need("under_cap", "opinions", "namespace_admin", false),
+    ];
+    await show(
+      {
+        ...FULL,
+        state,
+        mode: "assist",
+        setup,
+        budget: { cap_usd: 5, spent_24h_usd: 5, curator_cap_usd: 1.25, curator_spent_24h_usd: 0, unavailable: "" },
+      },
+      "overview",
+    );
+    expect(screen.getByText("Not running")).toBeVisible();
+    expect(screen.getByText(/Workers need permission to read this namespace/)).toBeVisible();
+    expect(screen.queryByText("On")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(passCard().getByText("Not running")).toBeVisible();
+    expect(passCard().queryByText(/run is due/)).toBeNull();
+    expect(passCard().getByText(/Workers need permission to read this namespace/)).toHaveTextContent(
+      /Ask a deployment operator to check worker access/,
+    );
+    expect(passCard().getByText(/Check the namespace’s daily limit and Curator’s share/)).toBeVisible();
+  });
+
   it("shows the unmet requirement when scheduling is enabled but replicas are not ready", async () => {
     const setup = [need("deployment_on", "pass", "operator", true), need("fleet_ready", "pass", "operator", false)];
     await show({ ...FULL, mode: "findings", state: "deployment_off", setup }, "overview");
     expect(screen.getByText("Not running")).toBeVisible();
-    expect(screen.queryByText(/operator must enable/)).toBeNull();
+    expect(screen.queryByText(/LOOM_CURATOR_ENABLED/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Full report" }));
     expect(unmet()).toEqual([
-      "Title of fleet_ready. Needed for a pass. An operator of this deployment can change this.",
+      "Loom cannot confirm that all servers support scheduled reviews. Ask a deployment operator to check the rollout.",
     ]);
     expect(passCard().queryByText(/operator has not turned/)).toBeNull();
   });
@@ -1550,20 +1629,20 @@ describe("CuratorPanel's scheduled pass", () => {
   // the opinions or a draftable question need.
   it("lists unmet setup entries with what each is needed for and who can change it", async () => {
     await show({ ...FULL, mode: "assist", state: "deployment_off", next_due_at: null, setup: SETUP });
-    expect(passCard().getByText("Not met yet:")).toBeInTheDocument();
+    expect(passCard().getByText("What’s missing")).toBeInTheDocument();
     expect(unmet()).toEqual([
-      "Title of deployment_on. Needed for a pass. An operator of this deployment can change this.",
-      "Title of model_on. Needed for model opinions. An org admin can change this.",
-      "Title of guide. Needed for model opinions. A namespace admin can change this.",
-      "Title of gaps_on. Needed for a draftable question. An operator of this deployment can change this.",
-      "Title of reports_on. Needed for reports. reviewer can change this.",
+      "Scheduled reviews are disabled for this deployment. Ask a deployment operator to check LOOM_CURATOR_ENABLED.",
+      "The organization must allow model calls. Needed for model opinions. An org admin can change this.",
+      "Curator needs a team guide in this namespace. Needed for model opinions. A namespace admin can change this.",
+      "Knowledge gaps are off for this deployment. Needed for a draftable question. An operator of this deployment can change this.",
+      "The requirement “Title of reports_on” is unmet. Needed for reports. reviewer can change this.",
     ]);
     expect(passCard().queryByText(/Title of mode\./)).toBeNull();
     again();
     // A mode that asks no model needs what a pass needs, and nothing more.
     await show({ ...FULL, mode: "findings", state: "deployment_off", next_due_at: null, setup: SETUP });
     expect(unmet()).toEqual([
-      "Title of deployment_on. Needed for a pass. An operator of this deployment can change this.",
+      "Scheduled reviews are disabled for this deployment. Ask a deployment operator to check LOOM_CURATOR_ENABLED.",
     ]);
     again();
     // Off asks for no pass, and a list with every entry met is not drawn.
@@ -1573,7 +1652,7 @@ describe("CuratorPanel's scheduled pass", () => {
     const met = SETUP.map((entry) => ({ ...entry, met: true }));
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), setup: met });
     expect(unmet()).toEqual([]);
-    expect(passCard().queryByText("Not met yet:")).toBeNull();
+    expect(passCard().queryByText("What’s missing")).toBeNull();
   });
 
   // Fails when `needed_for: "repeated_questions"` is shown as the code: an admin would read
@@ -1586,9 +1665,9 @@ describe("CuratorPanel's scheduled pass", () => {
     ];
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), setup });
     expect(unmet()).toEqual([
-      "Title of gaps_on. Needed for a draft from a repeated question. An operator of this deployment can change this.",
-      "Title of capture_on. Needed for a draft from a repeated question. A namespace admin can change this.",
-      "Title of shared_documents. Needed for a draftable question. A namespace admin can change this.",
+      "Knowledge gaps are off for this deployment. Needed for a draft from a repeated question. An operator of this deployment can change this.",
+      "This namespace must allow saving search text. Needed for a draft from a repeated question. A namespace admin can change this.",
+      "Curator needs a shared document in this namespace. Needed for a draftable question. A namespace admin can change this.",
     ]);
     expect(passCard().queryByText(/repeated_questions/)).toBeNull();
   });
@@ -1600,8 +1679,8 @@ describe("CuratorPanel's scheduled pass", () => {
     const assist = lastPass({ mode: "assist", model: "over_cap", llm_calls: 3, spend_usd: 0.12 });
     const budget = { cap_usd: 0.4, spent_24h_usd: 0.5, curator_cap_usd: 0.1, curator_spent_24h_usd: 0.12 };
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: assist, budget });
-    expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
-      "Model work of the last pass: the curator's share of the daily cost cap was spent; 3 calls, $0.1200. " +
+    expect(passCard().getByText(/^Model work of the last run/)).toHaveTextContent(
+      "Model work of the last run: the spending check blocked model calls; 3 calls, $0.1200. " +
         "The curator spent $0.1200 of its $0.1000 share of the daily cost cap over the current hour and the 24 before it.",
     );
     again();
@@ -1609,14 +1688,14 @@ describe("CuratorPanel's scheduled pass", () => {
     const later = lastPass({ mode: "assist", model: "queued", llm_calls: 1, spend_usd: 0 });
     const uncapped = { ...budget, cap_usd: 0, curator_cap_usd: 0 };
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: later, budget: uncapped });
-    expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
-      "Model work of the last pass: queued; 1 call, $0.0000. " +
+    expect(passCard().getByText(/^Model work of the last run/)).toHaveTextContent(
+      "Model work of the last run: queued; 1 call, $0.0000. " +
         "The curator spent $0.1200 over the current hour and the 24 before it. This namespace has no daily cost cap.",
     );
     again();
     const unread = { ...budget, unavailable: "unreadable" };
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: assist, budget: unread });
-    expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
+    expect(passCard().getByText(/^Model work of the last run/)).toHaveTextContent(
       /3 calls, \$0\.1200\. The curator's spend could not be read\.$/,
     );
     again();
@@ -1643,13 +1722,13 @@ describe("CuratorPanel's scheduled pass", () => {
     vi.mocked(listRunsPage).mockResolvedValue({ runs: [run("cur-1800000000", "time_bound")], total: 1, paged: true });
     seed("viewer");
     const { container } = render(<CuratorPanel />);
-    expect(await screen.findByText(/^Last pass/)).toHaveTextContent(
-      /^Last pass 1h ago: reached its time limit and counted part of the sections$/,
+    expect(await screen.findByText(/^Last run/)).toHaveTextContent(
+      /^Last run 1h ago: reached its time limit and counted part of the sections$/,
     );
     expect(screen.getByText("Needs admin on team. An admin of it can grant that.")).toBeVisible();
     // The pass line and the role line are the whole tab.
     expect(container).toHaveTextContent(
-      /^Last pass 1h ago: .*sections\s*Needs admin on team\. An admin of it can grant that\.$/,
+      /^Last run 1h ago: .*sections\s*Needs admin on team\. An admin of it can grant that\.$/,
     );
     expect(cards()).toEqual([]);
     expect(screen.queryByRole("button")).toBeNull();
@@ -1731,7 +1810,11 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(stewardCard().queryByText("Nobody to act")).toBeNull();
     cleanup();
     await show({ stewardship: stewardship({ by_state: {}, nobody_to_act: 0, reminder_inbox: "", inbox_ok: false }) });
-    expect(stewardCard().getByText("Nothing under stewardship needs attention.")).toBeInTheDocument();
+    expect(
+      stewardCard().getByText(
+        "No shared memories or documents you can see are scheduled for review. Open Owners & review dates and choose Add for review.",
+      ),
+    ).toBeInTheDocument();
     // No inbox is named: the reminder is off, which is not an inbox that fails.
     expect(stewardCard().getByText("Reminders: off")).toBeInTheDocument();
     expect(stewardCard().queryByText(/not posted/)).toBeNull();
@@ -1743,11 +1826,16 @@ describe("CuratorPanel's Stewardship card", () => {
     const shown = stewardCard();
     expect(
       shown.getByText(
-        "Counts are not available: the namespace holds more items under stewardship than one read counts.",
+        "This namespace has too many items to count or list in one check. Open a memory or document to check its review settings.",
       ),
     ).toBeInTheDocument();
-    expect(shown.queryByText("Nothing under stewardship needs attention.")).toBeNull();
+    expect(
+      shown.queryByText(
+        "No shared memories or documents you can see are scheduled for review. Open Owners & review dates and choose Add for review.",
+      ),
+    ).toBeNull();
     expect(shown.getByText("Reminders: inbox ops")).toBeInTheDocument();
+    expect(shown.queryByRole("button", { name: "Open Owners & review dates" })).toBeNull();
     cleanup();
     // A reason this build has no words for still says the counts are missing.
     await show({ stewardship: stewardship({ by_state: {}, unavailable: "another_reason" }) });
@@ -1759,9 +1847,13 @@ describe("CuratorPanel's Stewardship card", () => {
   it("an unreadable section says nothing of the inbox", async () => {
     await show({ stewardship: { unavailable: "unreadable" } });
     const shown = stewardCard();
-    expect(shown.getByText("The stewardship counts and the reminder could not be read just now.")).toBeInTheDocument();
+    expect(shown.getByText("Couldn’t load review counts or the weekly reminder.")).toBeInTheDocument();
     expect(shown.queryByText(/Reminders/)).toBeNull();
-    expect(shown.queryByText("Nothing under stewardship needs attention.")).toBeNull();
+    expect(
+      shown.queryByText(
+        "No shared memories or documents you can see are scheduled for review. Open Owners & review dates and choose Add for review.",
+      ),
+    ).toBeNull();
   });
 
   // Fails when an inbox the namespace no longer owns reads as one that gets reminders, or
@@ -1776,6 +1868,7 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(stewardCard().getByText(NOT_POSTED)).toBeInTheDocument();
     expect(stewardCard().queryByText("Reminders: inbox ops")).toBeNull();
     expect(stewardCard().getByText(/Last reminder: week 2027-W02/)).toBeInTheDocument();
+    expect(stewardCard().getByText(/Last reminder: week 2027-W02/)).toHaveTextContent("waiting for a person");
     expect(stewardCard().queryByRole("button", { name: "Open the task" })).toBeNull();
   });
 
@@ -1833,6 +1926,27 @@ describe("CuratorPanel's Drafted answers card", () => {
     evidence: { verdict: "found", passage: "The refund window is thirty days.", quote_spans: [[4, 17]] },
   });
   const draftsCard = () => within(card("Drafted answers"));
+
+  it("folds long memory lists while keeping reported documents and drafts visible", async () => {
+    const docs = Array.from({ length: 12 }, (_, i) => ({ source_uri: `policy/${i}.md`, count: 1, ref: `r-${i}` }));
+    await show({
+      ...FULL,
+      flagged: {
+        items: many(12),
+        reports: { ...NO_REPORTS, outdated: 12, documents: docs },
+        unavailable: "",
+      },
+      drafts: { open: 12, cap: 20, items: Array.from({ length: 12 }, (_, i) => draft(i)), unavailable: "" },
+    });
+    const title = "Needs a second look";
+    const look = within(card(title));
+    const reported = within(look.getByRole("table", { name: "Reported documents" }));
+    expect(keysOf(title)).toHaveLength(10);
+    expect(reported.getAllByRole("link", { name: /open report on policy/ })).toHaveLength(12);
+    expect(draftsCard().getAllByRole("button", { name: /Review the draft/ })).toHaveLength(12);
+    await userEvent.click(look.getByRole("button", { name: "Show the other 2" }));
+    expect(keysOf(title)).toHaveLength(12);
+  });
 
   // Fails when the open drafts are not counted against the cap, when a draft has no link to
   // its review, when the link opens another tab or names no candidate, or when the card

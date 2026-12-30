@@ -438,6 +438,12 @@ WHERE platform = :platform AND workspace = :workspace AND requester = :requester
   AND kind = :kind AND target = :target AND sent_at > :cutoff
 """
 
+_RELEASE_PROMPT = """
+DELETE FROM chat_prompts
+WHERE platform = :platform AND workspace = :workspace AND requester = :requester
+  AND kind = :kind AND target = :target AND sent_at = :now
+"""
+
 
 def iso(t: datetime) -> str:
     """A time as the store keeps it."""
@@ -1128,6 +1134,18 @@ class EmbeddedStore:
     ) -> bool:
         line = _line(platform, workspace, requester, kind, target, interval, now)
         return await self._found(_CLAIM_PROMPT, line)
+
+    async def release_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        sent_at: datetime,
+    ) -> None:
+        line = _line(platform, workspace, requester, kind, target, timedelta(0), sent_at)
+        await self._found(_RELEASE_PROMPT, line)
 
     async def prompt_live(
         self,

@@ -6,9 +6,10 @@ wrote a version at in either store, and purges the rest by key with no lineage, 
 mutations tagged; a key left unconfirmed is purged again once the step's own mutations
 finish, or with none of those, once another writer's do; a mutation still running once
 the step's one wait ran out fails it with its attempt counted, and a key still left with
-nothing running fails it; the census counts the records left from the step's own read,
-once and with its own client, so it leaves the keys the step leaves, and reopens the
-step; an evidence census files a failed read under the store that failed."""
+nothing running fails it with a reason that counts the records left, which the ledger
+keeps; the census counts the records left from the step's own read, once and with its
+own client, so it leaves the keys the step leaves, and reopens the step; an evidence
+census files a failed read under the store that failed."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.core import pg
+from server.core.errors import BackendUnavailableError
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
 from server.erasure.store import census, pg_spellings, steps_pg, steps_proven
@@ -561,11 +563,19 @@ def test_a_run_purges_again_only_until_its_wait_runs_out(purge: _Purge) -> None:
 def test_a_key_still_left_with_nothing_running_fails_the_step_after_one_more_purge(
     purge: _Purge,
 ) -> None:
-    with pytest.raises(RuntimeError, match="2 of 2 proven-query records") as raised:
+    """Fails when the step reports done with records left, or when the ledger keeps the
+    error's kind alone: the reason counts the records left, for the reader of the
+    erasure's status."""
+    with pytest.raises(BackendUnavailableError) as raised:
         _run()
     assert len(purge.calls) == 2
     assert not isinstance(raised.value, MutationsAhead)
-    assert not saga._gives_back_attempt(ErasureStepError(steps_proven.PROVEN_STEP, raised.value))
+    failed = ErasureStepError(steps_proven.PROVEN_STEP, raised.value)
+    assert str(failed) == (
+        f"{steps_proven.PROVEN_STEP}: BACKEND_UNAVAILABLE: "
+        "2 of 2 proven-query records are not confirmed purged"
+    )
+    assert not saga._gives_back_attempt(failed)
 
 
 def test_outside_a_saga_no_mutation_is_the_step_s(purge: _Purge) -> None:

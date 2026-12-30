@@ -475,7 +475,8 @@ def test_an_org_a_released_source_took_on_comes_once_it_holds_none_of_those_it_g
     monkeypatch.setattr(ia, "_preflight", lambda *args, **kwargs: {})
     keys: list[str] = []
 
-    def landing(checked: Any, orgs: list[str], absorb_id: str, *args: Any) -> None:
+    def landing(checked: Any, orgs: list[str], absorb_id: str, *args: Any, source_org: str) -> None:
+        assert not source_org
         keys.append(absorb_id)
         raise _Planned
 
@@ -661,7 +662,8 @@ def test_every_pass_refuses_a_person_the_source_revoked_outright(
         def revocation_refusal(self, orgs: list[str]) -> str:
             return "revoked on the source's Postgres"
 
-    def ch_refusal(*args: Any) -> str:
+    def ch_refusal(*args: Any, new_org: str) -> str:
+        assert not new_org
         assert not postgres, "read the two Postgres"
         return "revoked on the source's ClickHouse"
 
@@ -1593,7 +1595,7 @@ def _resumed_preflight(
     monkeypatch.setattr(ia, "_landed", lambda dst, database, key: key in moved)
     monkeypatch.setattr(ia, "_move_row", lambda client, database, key, role: None)
     for name in ("_refuse_custom_retention", "_refuse_unrevoked", "_check_bucket_objects"):
-        monkeypatch.setattr(ia, name, lambda *args: None)
+        monkeypatch.setattr(ia, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(ia, "_bucket_objects", lambda *args, **kwargs: {})
     monkeypatch.setattr(ia, "_serving", lambda src, database: [])
     monkeypatch.setattr(ia, "_plan", lambda *args, **kw: None)
@@ -1610,10 +1612,11 @@ def test_a_resumed_pass_checks_an_org_the_source_took_on_since_as_new_here(
     done = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)}
     request = ia.Request(clickhouse="http://source:8123", live=True)
     asked = _resumed_preflight(monkeypatch, {"sandbox"}, {"absorb:d:*": ["acme"]})
-    with pytest.raises(ia.AbsorbRefused, match="this deployment already holds sandbox"):
+    with pytest.raises(ia.AbsorbRefused, match="this deployment already holds sandbox") as refused:
         ia._preflight(
             request, _checked(), ["acme", "sandbox"], done, False, lambda line: None, own=""
         )
+    assert "memory history, conversations and tasks stay on the source" in str(refused.value)
     assert asked == [["sandbox"]]
     asked.clear()
     assert (
@@ -2402,3 +2405,151 @@ async def test_an_absorb_announces_every_cached_kind(monkeypatch: pytest.MonkeyP
     kinds = _cached_kinds()
     assert {grant_cache.PUBLICATION_REQUESTS, grant_cache.GROUPS} < kinds
     assert sorted(told) == sorted((org, kind) for org in ("acme", "globex") for kind in kinds)
+
+
+def test_rename_binds_the_two_names_and_refuses_a_different_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked = _checked()
+    claims: dict[str, list[str]] = {}
+    monkeypatch.setattr(cc, "begun_absorbs", lambda *args: claims)
+    monkeypatch.setattr(cc, "recorded", lambda *args: {})
+    monkeypatch.setattr(ia, "_orgs_key", lambda *args: "absorb:d:*")
+    key = ia._pass_key(checked, ["acme"], "west")
+    claims[key] = ["west"]
+    assert ia._pass_key(checked, ["acme"], "west") == key
+    for target in ("east", None):
+        with pytest.raises(ia.AbsorbRefused, match="--org acme --as-org west"):
+            ia._pass_key(checked, ["acme"], target)
+    with pytest.raises(ia.AbsorbRefused, match="--org west --as-org <free-name>") as refusal:
+        ia._pass_key(_checked(held=("acme", "west")), ["west"], None)
+    assert "--org acme" not in str(refusal.value)
+    chain = _checked(held=("acme", "west"))
+    second = ia._pass_key(chain, ["west"], "north")
+    claims[second] = ["north"]
+    for first in (key, second):
+        claims[first] = claims.pop(first)
+        with pytest.raises(ia.AbsorbRefused, match="--org west --as-org north"):
+            ia._pass_key(chain, ["west"], None)
+        assert ia._pass_key(chain, ["west"], "north") == second
+
+
+def test_rename_requires_one_clickhouse_org_and_a_distinct_name() -> None:
+    for checked, names, target in [
+        (_checked(object()), ["acme"], "west"),
+        (_checked(), ["acme", "other"], "west"),
+        (_checked(), ["acme"], "acme"),
+        (_checked(), ["acme"], "a/b"),
+        (_checked(), ["a=b"], "west"),
+        (_checked(), ["acme"], ""),
+    ]:
+        with pytest.raises(ia.AbsorbRefused, match="--as-org"):
+            ia._pass_key(checked, names, target)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "speaker_suppressions",
+        "memory_suggestions",
+        "memory_suggestion_rejections",
+        "learnings_queue",
+        "corrections",
+        "memory_user_corrections",
+    ],
+)
+def test_rename_refuses_org_salted_records_before_landing(table: str) -> None:
+    class Source:
+        def query(self, sql: str, parameters: dict[str, Any], settings: dict[str, Any]) -> Any:
+            assert settings["select_sequential_consistency"] == 1
+            if "learnings_queue" in sql:
+                assert {"query_history", "assistant_turn"} <= set(parameters["draft_kinds"])
+            assert parameters["org"] == "acme"
+            return type("Result", (), {"result_rows": [(1,)] if table in sql else []})
+
+    with pytest.raises(ia.AbsorbRefused, match=table):
+        ia._check_rename(Source(), "loom", "acme")
+
+
+def test_rename_cannot_take_the_only_new_org_during_a_whole_absorb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A live pass took east. Only acme remains when the operator tries a separate rename.
+    whole = "absorb:d:*"
+    record = {cc.ORGS_RECORD: cc.Done(json.dumps(["east"]), 1, 0)}
+    monkeypatch.setattr(ia, "_checked", lambda *args: _checked(held=("acme",)))
+    monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {whole: ["east"]})
+    monkeypatch.setattr(cc, "recorded", lambda client, db, key: record if key == whole else {})
+    monkeypatch.setattr(cc, "abandon_begun", lambda *args: False)
+    monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", lambda *args: None)
+    monkeypatch.setattr(ia, "_move_row", lambda *args: None)
+    request = ia.Request(clickhouse="http://source:8123", orgs=("acme",), as_org="west")
+    with pytest.raises(ia.AbsorbRefused, match="an absorb of every org"):
+        ia.absorb(request)
+
+
+def test_a_renamed_org_does_not_claim_a_second_source_with_its_new_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked = _checked(held=("acme", "west"))
+    monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {"absorb:d:*=acme=west": ["west"]})
+    key = ia._pass_key(checked, ["west"], "other")
+    ia._refuse_beside_named(checked, ["west"], own=key, originals_only=True)
+    ia._refuse_beside_named(checked, ["other"], own=key)
+
+
+def test_rename_recovery_compares_source_orgs_and_names_the_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = "absorb:d:*=acme=west"
+    checked = _checked(held=("acme", "west"))
+    landed = {"move_id": key, "updated_at": datetime(2029, 1, 1)}
+    monkeypatch.setattr(ia, "_landed_rows", lambda *args: [landed])
+    monkeypatch.setattr(ia, "_move_row", lambda *args: None)
+    monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {})
+    for source in ("acme", "west"):
+        refusal = ia._Taken(
+            f"another deployment took {source}", "use its stores", orgs=[source], at=_TAKEN_AT
+        )
+        advice = str(ia._taken_elsewhere(checked, key, refusal))
+        assert ("acme as west here as well" in advice) == (source == "acme")
+        assert "org.delete" not in advice
+
+
+@pytest.mark.parametrize("orgs", [None, ["acme"]])
+def test_another_deployments_rename_names_the_org_to_bring(
+    monkeypatch: pytest.MonkeyPatch, orgs: list[str] | None
+) -> None:
+    monkeypatch.setattr(ia, "_landed_rows", lambda *args: [])
+    monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {})
+    refusal = ia._Taken(
+        "another deployment took acme",
+        "use its stores",
+        orgs=orgs,
+        at=_TAKEN_AT,
+        rename=("acme", "west"),
+    )
+    advice = str(ia._taken_elsewhere(_checked(), "absorb:d:acme", refusal))
+    assert "acme as west" in advice
+    assert "--org west" in advice
+    assert "--org acme" not in advice
+
+
+def test_a_last_fence_does_not_send_the_operator_to_the_wrong_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ia, "_landed_rows", lambda *args: [])
+    monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {})
+    checked = _checked(held=("acme", "later"))
+    refusal = ia._Taken(
+        "another deployment took every org",
+        "use its stores",
+        at=_TAKEN_AT,
+        rename=("later", "east"),
+    )
+    for selected in (["acme"], ["acme", "later"]):
+        advice = str(ia._taken_elsewhere(checked, "absorb:d:*", refusal, selected=selected))
+        assert "each selected org" in advice
+        assert "--org east" not in advice
+    advice = str(ia._taken_elsewhere(checked, "absorb:d:later", refusal, selected=["later"]))
+    assert "--org east" in advice

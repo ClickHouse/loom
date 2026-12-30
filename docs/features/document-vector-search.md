@@ -321,7 +321,7 @@ slot, builds, verifies, backfills, clusters or loads, and a screen reader hears 
 whose phase changed.
 
 An admin of the namespace, or of the collection, gets **Change** on each row a set reaches
-(not on the `chunks` memory scope, the memory derived shadow or mirrored sources). The
+(not on the `chunks` memory scope or mirrored sources). The
 dialog lists the four methods with what each does and, while the scope has a method of its
 own, the default that clears it: **Class default** with the class default's method, or on
 a derived shadow **Default (the shadow's scan)**, which names no method. It opens on the
@@ -917,9 +917,12 @@ the exact-scan threshold on an install whose `loom.chunks` column carries no cod
 is not told the copy's `codes_first`, which a shadow does not read, nor a graph, which
 the scope refuses. It is told `ivf` once one of the shadow's label sets holds the scan
 threshold, since each set clusters on its own rows alone, priced on those sets' clusters
-beside the sets read whole. Memory's `derived` scope takes no set, so its entry
-recommends nothing. A graph that is not helping and whose threshold is clear is told that
-scan, since most of its reads scan already. A namespace whose `hnsw` or `ivf` is the
+beside the sets read whole. A memory `derived` entry is judged by its target's rows of
+the scope, which hold the method of both the shadow's memory scopes, and is told `ivf`
+the same way, priced on the rows each label set takes once its build copies them, a
+value row and a key row of each live memory. A graph that is not helping and whose
+threshold is clear is told that scan, since most of its reads scan already. A namespace
+whose `hnsw` or `ivf` is the
 class default serves the scan until that graph or those clusters are built, so it is
 measured on the scan, and its entry recommends that method while a set of it would
 queue their build: no build reads a default `ivf`, and a document namespace's default
@@ -972,6 +975,10 @@ Where to read it:
   namespace section of the same page;
 - `loom knowledge vector-search report` (`--every-org` for a platform admin, `--all` for
   every page, `--json`);
+- every org's list, for a platform admin, on `POST /v1/admin/vector_search.report`, which
+  takes the op's body and leaves out the orgs that refuse the caller and each restricted
+  namespace it cannot read; the op answers one org's, refuses a call that names none, and
+  names this route in its role refusal;
 - `loom doctor --capacity --check` (`--capacity-org <org>` for one org's scopes), which
   fails while a scope reads `over`, while the watch's state cannot be read or its stores
   are not the deployment's (checked as the capacity read checks them), or when the watch

@@ -69,13 +69,47 @@ DECISION_REMOVALS_MIGRATION: Final = 464
 PR_SOURCE_TAG: Final = "source-kind:pr_description"
 # A decision's stage: chosen, or put forward and not yet chosen or built.
 Stage = Literal["decided", "proposed"]
-# A decision's memory key: `record_identity.canonical_record_key` over category and scenario.
-DECISION_KEY: Final = re.compile(rf"{SCHEMA_NAME}:[0-9a-f]{{{KEY_HEX}}}")
+# The hex digits of a list origin's digest a per-item decision's key adds, and of a
+# scope's digest a disambiguated key adds (`decision_scope.item_key`, `disambiguated`).
+ITEM_KEY_HEX: Final = 16
+SCOPE_KEY_HEX: Final = 8
+# A decision's memory key: `record_identity.canonical_record_key` over category and scenario,
+# with a per-item decision's list origin digest and a disambiguated key's scope digest.
+DECISION_KEY: Final = re.compile(
+    rf"{SCHEMA_NAME}:[0-9a-f]{{{KEY_HEX}}}(?:~[0-9a-f]{{{ITEM_KEY_HEX}}})?"
+    rf"(?:~s[0-9a-f]{{{SCOPE_KEY_HEX}}})?"
+)
 
 
 def is_decision_key(text: str) -> bool:
     """Whether `text` is a decision key exactly, lower-case hex."""
     return DECISION_KEY.fullmatch(text) is not None
+
+
+# A per-item decision's key carries its list origin's digest after the namespace key.
+_ITEM_KEY: Final = re.compile(rf"~[0-9a-f]{{{ITEM_KEY_HEX}}}(?:~|$)")
+
+
+def is_item_key(text: str) -> bool:
+    """Whether `text` is a per-item decision's key: a decision key with a list origin's
+    digest (`decision_scope.item_key`)."""
+    return is_decision_key(text) and _ITEM_KEY.search(text) is not None
+
+
+# A per-item decision's key where a text holds it, its `:` and `~` as written or
+# percent-encoded: `addresses.decision_address` writes the key's `:` as `%3A`.
+_ITEM_KEY_WITHIN: Final = re.compile(
+    rf"{SCHEMA_NAME}(?::|%3[Aa])[0-9a-f]{{{KEY_HEX}}}(?:~|%7[Ee])[0-9a-f]{{{ITEM_KEY_HEX}}}"
+)
+
+
+def names_item_key(text: str) -> bool:
+    """Whether `text` holds a per-item decision's key (`is_item_key`), whole or within it:
+    the key, a decision's address (`decision:<collection>/decision%3A<hex>~<hex>`), a
+    citation (`memory:<collection>/<key>`) or a text that quotes one. Each carries the
+    digest of the key's list origin. A key spelled in upper case is no key the server
+    writes or reads."""
+    return _ITEM_KEY_WITHIN.search(text) is not None
 
 
 def may_retire(user_id: str, session_id: str, writer_user_id: str, writer_session_id: str) -> bool:

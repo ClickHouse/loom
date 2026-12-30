@@ -3,6 +3,7 @@
 // repository card's Sources facet and its dialogs call these.
 import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import type { AudienceAdmission, AudienceEnrolmentSent } from "../lib/audienceAdmission";
 import type {
   AccessRule,
   CapabilityKey,
@@ -64,10 +65,12 @@ export interface KnowledgeSourceParsedLink {
 
 export interface KnowledgeSourceUpdateChanges {
   /** Sent alone: answer the acknowledgement the source takes now (`exposure`,
-   *  `reader_count`, `ack_hash`) and change nothing. */
+   *  `reader_count`, `ack_hash`) and change nothing; beside a github source's
+   *  `private_repositories_attested` and its item changes, the one that update takes. */
   dry_run?: boolean;
   /** Sent alone: the `ack_hash` of the caller's own dry run, which renews the source's
-   *  acknowledgement at the reader count its collection has now. */
+   *  acknowledgement at the reader count its collection has now; beside a github source's
+   *  `private_repositories_attested` and its item changes, the hash of that update's. */
   collection_wide_ack?: string;
   add_items?: Record<string, unknown>[];
   add_links?: string[];
@@ -153,6 +156,13 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
    *  connected source whose copies are read per item; 0 turns it off. */
   recheck_after_s?: number;
+  /** A namespace admin's own act, sent with no other change but `dry_run` and
+   *  `preview_sha256`: every bot enrolled on a source read per item, each with the teams it
+   *  answers; it replaces the stored list and [] clears it. */
+  audience_admission?: AudienceEnrolmentSent[];
+  /** With `audience_admission`: the hash its dry run answered, which a binding the source
+   *  does not hold needs. */
+  preview_sha256?: string;
   /** A namespace admin's environment tier for the source, "" for the deployment's, and the
    *  override reason that lets one of another tier sync; sent with no other change. */
   tier?: string;
@@ -219,6 +229,9 @@ export interface KnowledgeSourceUpdateResult {
    *  its repository items; absent from an older server. */
   boards_added?: string[];
   boards_removed?: string[];
+  /** A call that sent `audience_admission`: the list as stored, or with `dry_run` as it
+   *  would be stored with what each binding admits; absent otherwise. */
+  audience_admission?: AudienceAdmission;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -510,6 +523,10 @@ export interface ConsolidateAnswer {
   losing_reach_count: number;
   offers: ConsolidateOffer[];
   preview_sha256: string;
+  /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
+   *  check a namespace for the caller lists none of its sources under an offer and notes
+   *  `identity: source_opens_unverified`. */
+  degraded?: string[];
 }
 
 /** Consolidate registrations of one upstream into `survivor`: an org admin's act, a dry run
@@ -540,11 +557,13 @@ export async function explainAccess(
   id: Ns,
   item: string,
   principal: string,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { audience?: string } = {},
 ): Promise<AccessExplanation> {
+  // A group audience is sent only when one was typed: the principal is then a bot.
+  const audience = opts.audience ? { audience: opts.audience } : {};
   return post<AccessExplanation>(
     "/v1/knowledge.access.explain",
-    { org: id.org, namespace: id.namespace, item, principal },
+    { org: id.org, namespace: id.namespace, item, principal, ...audience },
     opts.signal,
   );
 }
@@ -918,6 +937,25 @@ export interface SourceAssignment {
   /** The review's `ack_hash`: acknowledges what the source exposes to every reader of the
    *  namespace and how many read it. A review never sends one. */
   collection_wide_ack?: string;
+  /** A mail source's senders outside the organization: `include`, `omit_bodies` (each
+   *  turn without its body) or `exclude`. Left out, the source keeps its own. */
+  external_senders?: ExternalSenders;
+  /** Addresses or `@domain`s whose messages a mail source leaves out; replaces the list. */
+  sender_exclusions?: string[];
+  /** Whether a mail source keeps automated mail; left out, the source keeps its own. */
+  automated_senders?: "include" | "exclude";
+  /** Whether each message's turn lists its attachments' names and sizes. */
+  attachment_names?: "on" | "off";
+}
+
+export type ExternalSenders = "include" | "omit_bodies" | "exclude";
+
+/** A mail source's terms as the server words them: `mail_terms_line`, the line its card
+ *  shows, and `external_senders_effective`, the rule its outside senders are kept under.
+ *  Absent for any other source and from an older server. */
+export interface MailTerms {
+  mail_terms_line?: string;
+  external_senders_effective?: ExternalSenders;
 }
 
 export type MailboxAttestation =
@@ -939,11 +977,34 @@ export interface MailboxVerdict {
   owner: string;
 }
 
+/** A kept decision a narrowing splits that has a version that moves or is stated again:
+ *  its versions that move to decisions only each document's readers see, those that
+ *  stay, and those of them re-derived from the collection's other sources. */
+export interface AffectedDecision {
+  memory_key: string;
+  /** "" for a sensitive decision, and for one whose row the caller does not read. */
+  scenario: string;
+  moving: string[];
+  staying: string[];
+  rederive: string[];
+}
+
+/** The decisions mined from a source's copies that a switch of its access concerns: those
+ *  people confirmed, pinned or edited (`move`) and the unreviewed ones (`retire`). */
+export interface DecisionSwitchPreview {
+  move: number;
+  retire: number;
+  /** With a narrowing: the kept decisions with a version that moves or is stated again,
+   *  at most 100, and how many there are. Absent from an older server. */
+  affected?: AffectedDecision[];
+  affected_total?: number;
+}
+
 /** What an assignment would do: whether it makes or changes the source, who reads the
  *  copies, whether a copy is stored, whether later matches are included and how many
  *  items it names. A mirrored plan also answers the deployment's limits on its bound,
  *  0 otherwise and from a server that does not send them. */
-export interface AssignmentPreview {
+export interface AssignmentPreview extends MailTerms {
   name: string;
   source_id: string;
   created: boolean;
@@ -969,8 +1030,11 @@ export interface AssignmentPreview {
   losing_reach?: string[];
   /** More lose reach than `losing_reach` lists. */
   losing_reach_truncated?: boolean;
-  /** The decisions mined from the copies that people stand behind, which the switch keeps. */
-  decisions?: { move: number } | null;
+  /** With a switch: the decisions mined from the copies that people confirmed, pinned or
+   *  edited (`move`), which a widening moves and a narrowing keeps, and the unreviewed ones
+   *  (`retire`), which a widening mines again; outside the hash. Absent or null from an
+   *  older server. */
+  decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the
    *  assignment would answer it. Absent from a server a release behind, which names the
    *  mail fields in `ignored_args`. */
@@ -985,7 +1049,7 @@ export interface AssignmentPreview {
   ignored_args?: string[];
 }
 
-export interface AssignmentSaved {
+export interface AssignmentSaved extends MailTerms {
   name: string;
   source_id: string;
   created: boolean;

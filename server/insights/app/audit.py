@@ -3,7 +3,6 @@ audit trace other domains read (`audit_rows_for_request`)."""
 
 from __future__ import annotations
 
-import base64
 from collections.abc import AsyncGenerator, Sequence
 from datetime import datetime
 from functools import partial
@@ -12,75 +11,63 @@ from typing import Any
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.audit_names import listed_namespaces
-from server.core import audit_label
-from server.core.ch import get_client, sequential_reads
-from server.core.cursors import decode_cursor as _decode_cursor
-from server.core.cursors import encode_cursor as _encode_cursor
+from server.core import audit_label, request_work
+from server.core.ch import get_client, op_named, sequential_reads
+from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app.policy_gate import gate_row
-from server.identity.app.restricted_access import administered_namespaces
+from server.identity.app.restricted_access import administered_namespaces, note_named_namespace
 from server.identity.domain.label_settings_audit import names_an_admin
-from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
+from server.insights.api.models_audit import (
+    AuditListInput,
+    AuditListOutput,
+    AuditListRow,
+    AuditMirrorPurgesInput,
+)
+from server.insights.app import audit_pages
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, sources
-from server.knowledge.app.removal_audit import PURGED, address_sha256
-from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
-from server.knowledge.domain.sources import normalize_name
-from server.memory.app.copy_rule_audit import readable_names
+from server.knowledge.app.removal_audit import PURGED, address_sha256, sha256_hmac
+from server.knowledge.domain.source_links import (
+    document_addresses,
+    is_slack_message_link,
+    link_kind,
+    web_link,
+)
+from server.knowledge.domain.sources import (
+    json_object,
+    mirror_source_id,
+    mirror_uri,
+    mirror_uri_suffix,
+    normalize_name,
+)
+from server.memory.app.copy_rule_audit import audit_names, readable_names
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
+from server.operations.reply_shape import ReplyResume
 
 
 async def audit_rows_for_request(
     org: str, namespace: str, request_id: str, *, limit: int = 100
 ) -> list[audit_repo.AuditRow]:
-    """The audit events of request `request_id` in `namespace` of `org`, oldest first:
-    those of the first `limit` the caller's label scope admits, as `audit.list` lists
-    them (`audit_label.served`). The caller names the namespace it already reads: the id
-    alone names no tenant."""
-    rows = await audit_repo.list_by_request_id(org, namespace, request_id, limit=limit)
-    shown = await audit_label.served(org, [r.subject for r in rows])
-    return [r for r, kept in zip(rows, shown, strict=True) if kept]
+    """The audit events of request `request_id` in `namespace` of `org`, oldest first: the
+    first `limit` the caller's label scope admits (`audit_label.served`), as `audit.list`
+    lists them. The read takes every row of the request up to `WRITE_ROWS` before the
+    labels leave any out, so how many it answers tells nothing of those, and the read and
+    the label filter run as a page's do (`audit_pages.decided`). The caller names the
+    namespace it already reads: the id alone names no tenant."""
 
+    async def decide() -> list[audit_repo.AuditRow]:
+        rows = await audit_repo.list_by_request_id(
+            org, namespace, request_id, limit=audit_pages.WRITE_ROWS
+        )
+        return (await audit_pages.served(org, rows))[:limit]
 
-# A page cursor comes in two formats. The previous build reads only the first,
-# `<ts>|<request_id>` (everything after the first bar is the id), so this build
-# still writes it, and keeps a page from ending inside one write's rows instead
-# (`_finish_the_write`). The second, `v2|<ts>|<row_hash>|<request_id>`, adds the row
-# hash; no first-format cursor starts with `v` (it starts with the year), and the
-# request id goes last so a `|` in it is kept. This build reads both; the next
-# release may write v2 (docs/architecture/rolling-upgrades.md, rule 4).
-# `record_cursor` writes v2 already: its op is one the previous build does not serve.
-_V2 = "v2|"
-
-
-def record_cursor(row: AuditListRow) -> str:
-    """A cursor whose page starts strictly after `row`."""
-    raw = f"{_V2}{row.ts.isoformat()}|{row.row_hash}|{row.request_id}"
-    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii")
-
-
-def _decode_page_cursor(cursor: str) -> tuple[datetime, str, str | None]:
-    """A page cursor's keyset: (ts, request_id, row_hash), the hash None for a
-    first-format cursor."""
-    try:
-        raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
-    except ValueError:
-        raise ValidationError("cursor is not one this op issued") from None
-    if not raw.startswith(_V2):
-        ts, request_id = _decode_cursor(cursor)
-        return ts, request_id, None
-    try:
-        ts_str, row_hash, request_id = raw[len(_V2) :].split("|", 2)
-        ts = datetime.fromisoformat(ts_str)
-    except ValueError:
-        raise ValidationError("cursor is not one this op issued") from None
-    # The hash binds as FixedString(64): a SHA-256 hex, or empty for a legacy row.
-    if len(row_hash.encode("utf-8")) not in (0, 64):
-        raise ValidationError("cursor is not one this op issued")
-    return ts, request_id, row_hash
+    rows = await audit_pages.decided(decide())
+    await audit_label.answered(org, (r.subject for r in rows))
+    return rows
 
 
 async def namespace_events(
@@ -89,57 +76,86 @@ async def namespace_events(
     event_type: str,
     *,
     since: datetime | None,
-    cursor: str | None,
     limit: int,
     reasons: Sequence[str] = (),
 ) -> list[AuditListRow]:
-    """Up to `limit` of one namespace's `event_type` rows, newest first, after `cursor`
-    (one `record_cursor` or `audit.list` issued), with `reasons` only those whose subject
-    states one of them. The caller authorizes the namespace."""
+    """Up to `limit` of one namespace's `event_type` rows, newest first, with `reasons`
+    only those whose subject states one of them, as stored: a worker's read, which serves
+    no caller. The caller authorizes the namespace."""
     page = await audit_repo.list_page(
         org,
         scope_where=" AND namespace = {ns:String}",
         scope_params={"ns": namespace},
         event_type=event_type,
         since=since,
-        before=_decode_page_cursor(cursor) if cursor else None,
         reasons=reasons,
         limit=limit,
     )
     return [AuditListRow(**r.model_dump()) for r in page]
 
 
-def _same_write(a: audit_repo.AuditRow, b: audit_repo.AuditRow) -> bool:
-    return (a.ts, a.request_id) == (b.ts, b.request_id)
+async def served_events(
+    org: str,
+    namespace: str,
+    event_type: str,
+    *,
+    since: datetime | None,
+    after: audit_pages.Position | None,
+    size: int,
+    keep: audit_pages.Keep,
+    cut: audit_pages.Cut,
+) -> tuple[list[AuditListRow], audit_pages.Position | None]:
+    """A page of one namespace's `event_type` rows, newest first, after `after`: the page
+    `cut` makes of the rows the caller's label scope admits and `keep` keeps, read on past
+    the rows left out (`audit_pages.filled`), and where the next page starts. The caller
+    authorizes the namespace and seals the position it answers."""
+    read = partial(
+        audit_repo.list_page,
+        org,
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": namespace},
+        event_type=event_type,
+        since=since,
+    )
+
+    async def kept(rows: list[audit_repo.AuditRow]) -> list[audit_repo.AuditRow]:
+        return await keep(await audit_pages.served(org, rows))
+
+    page, nxt = await audit_pages.filled(org, read, kept, cut, after, size=size)
+    return [AuditListRow(**r.model_dump()) for r in page], nxt
 
 
-# One write's audit rows, read whole: a request writes far fewer.
-_WRITE_ROWS = 10_000  # not a setting: a read cap far above one request's rows
+async def namespace_tail(org: str, namespace: str, n: int, *, ch: Any) -> list[audit_repo.AuditRow]:
+    """The newest `n` rows of `namespace` the caller's label scope admits, newest first,
+    read on past the rows it leaves out (`audit_pages.filled`): fewer only when the
+    namespace holds fewer or the read reached its bound, so how many it answers tells
+    nothing of those left out."""
+    read = partial(
+        audit_repo.list_page,
+        org,
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": namespace},
+        ch=ch,
+    )
 
+    def first(rows: list[audit_repo.AuditRow]) -> tuple[list[audit_repo.AuditRow], bool]:
+        return rows[:n], len(rows) > n
 
-async def _finish_the_write(
-    page: list[audit_repo.AuditRow], limit: int, read_page: Any
-) -> tuple[list[audit_repo.AuditRow], bool]:
-    """Cut `page` (up to `limit` + 1 rows) to `limit`. When the cut falls inside
-    one write (rows of the same millisecond and request id), the page ends with
-    every row of that write, read again whole: their hashes need not differ (a
-    legacy row has none), so they cannot be read "after the last hash". The
-    cursor names only (ts, request_id), so the next page starts after all of
-    them; a page can then hold more than `limit` rows. Returns (rows, has_more)."""
-    rows, rest = page[:limit], page[limit:]
-    if not (rows and rest and _same_write(rest[0], rows[-1])):
-        return rows, bool(rest)
-    last = rows[-1]
-    write = await read_page(write=(last.ts, last.request_id), limit=_WRITE_ROWS)
-    rows = [r for r in rows if not _same_write(r, last)] + write
-    older = await read_page(before=(last.ts, last.request_id, None), limit=1)
-    return rows, bool(older)
+    page, _ = await audit_pages.filled(
+        org, read, partial(audit_pages.served, org), first, None, size=n
+    )
+    return page
 
 
 # The documents one day's deletion check reads: a recording source holds a few dozen
 # meetings a day at most.
 # not a setting: CheckDocument.tsx and cli_audit.py hold the same cap to say a check reached it
 MAX_DAY_DOCUMENTS = 100
+# The source ids one mirror check reads to hash a value's stored forms with: the namespace's
+# sources of the link's kind, worker sources left out, or every source for a value of no
+# source kind's link form; active and retired. More is refused.
+# not a setting: bounds the keyed hashes one check computes and sends
+MAX_MIRROR_SOURCES = 1000
 
 
 async def _require_admin(org: str, namespace: str | None, field: str, refusal: str) -> str:
@@ -186,24 +202,121 @@ async def _document_check(input: AuditListInput) -> str | None:
     )
 
 
-async def _document_match(input: AuditListInput, ns: str) -> tuple[list[str], list[str]]:
-    """The (address hashes, addresses) the document check of namespace `ns` matches rows
-    on, for a call `_document_check` admitted. `document` takes every address the value
-    may name a stored document by; `document_source` with `document_day` the hashes of
-    that source's documents the day's `.removed` and `.deferred` rows name, ([], [])
-    when there are none."""
+async def _addresses_of(org: str, namespace: str, value: str) -> list[str]:
+    """Every address `value` may name a stored document of `namespace` by
+    (`document_addresses`), a Slack link's in each workspace the namespace's sources read."""
+    slack = is_slack_message_link(value)
+    teams = await sources.slack_team_ids(org, namespace) if slack else ()
+    return document_addresses(value, slack_team_ids=teams)
+
+
+def _match_of(
+    org: str, stored: Sequence[str], keyed_in: Sequence[str], addresses: list[str]
+) -> audit_repo.DocumentMatch:
+    """The rows naming one of the `stored` addresses: by its keyed hash in each namespace of
+    `keyed_in` (a row binds the namespace it is filed under) and by its sha256, which rows
+    of an earlier build hold, each keyed hash paired with its sha256; and by one of
+    `addresses` itself."""
+    sha256s = list(dict.fromkeys(address_sha256(a) for a in stored))
+    pairs = {sha256_hmac(org, n, h): h for n in keyed_in for h in sha256s}
+    return audit_repo.DocumentMatch(list(pairs), sha256s, addresses, pairs)
+
+
+async def _mirror_match(
+    org: str, namespace: str, value: str, mirrors_held: Sequence[str]
+) -> audit_repo.DocumentMatch:
+    """The purge rows of `mirrors_held` about the document `value` names. A mirror stores a
+    copy at `mirror_uri(address, source_id)`. A value that ends in a source's id (a `#` and
+    a lower-case dashed UUID) is such an address: each address it may name is taken with
+    that id alone, and no registry is read. Any other value's addresses are taken with the
+    id of each source of the namespace of the link's kind, no worker source among them, or,
+    for a value of no source kind's link form (an address, or a link on another host), with
+    the id of every source; active or retired, whatever its access now: a purge can follow a
+    retirement or an access change. A worker source stores its copies at addresses the
+    server builds (`assigned_source.copy_uri`), never at a link's, so no link finds its
+    copy; its stored address does, with its suffix by that id alone, and without it as a
+    value of no source kind's link form, which takes every source. Its cost: one registry
+    statement, and the hashes of (addresses x (ids + 1)) forms, keyed in each mirror; past
+    MAX_MIRROR_SOURCES ids the check is refused rather than answered in part, and the stored
+    address still answers."""
+    given = mirror_source_id(value)
+    # A stored address is read as the address before its source's id, with that id alone.
+    bare = value.strip().removesuffix(mirror_uri_suffix(given)) if given else value
+    forms = await _addresses_of(org, namespace, bare)
+    ids = [given]
+    if not given:
+        kind = link_kind(web_link(value))
+        ids = await sources.registered_source_ids(
+            org, namespace, kind, limit=MAX_MIRROR_SOURCES + 1
+        )
+    if len(ids) > MAX_MIRROR_SOURCES:
+        raise ValidationError(
+            f"document: this namespace has had more than {MAX_MIRROR_SOURCES} sources that"
+            " may hold a copy of it, more than one check reads; give the address the mirror"
+            " stores, `<address>#<source id>`"
+        )
+    stored = [*forms, *(mirror_uri(a, sid) for sid in ids for a in forms)]
+    return _match_of(org, stored, mirrors_held, [])
+
+
+async def _document_match(input: AuditListInput, ns: str) -> audit_repo.DocumentMatch:
+    """What the document check of namespace `ns`, admitted by `_document_check`, matches
+    rows on. `document` takes each address the value may name (`_addresses_of`). A day
+    takes the hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS
+    documents at most, with the keyed hash this computes from each sha256 among them
+    (`sha256_hmac`), paired with it."""
     if input.document is not None:
-        slack = is_slack_message_link(input.document)
-        teams = await sources.slack_team_ids(input.org, ns) if slack else ()
-        addresses = document_addresses(input.document, slack_team_ids=teams)
-        return [address_sha256(a) for a in addresses], addresses
+        addresses = await _addresses_of(input.org, ns, input.document)
+        return _match_of(input.org, addresses, (ns,), addresses)
     assert input.document_source is not None and input.document_day is not None
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
-    hashes = await audit_repo.removed_on_day(
-        input.org, ns, source, input.document_day, limit=MAX_DAY_DOCUMENTS
+    # A document's rows name it in two forms at most, so twice the cap in hashes holds the
+    # cap in documents whenever the day has that many.
+    hmacs, sha256s = await audit_repo.removed_on_day(
+        input.org, ns, source, input.document_day, limit=2 * MAX_DAY_DOCUMENTS
     )
-    return hashes, []
+    pairs = {sha256_hmac(input.org, ns, h): h for h in sha256s}
+    # The day's documents in the read's order, an earlier build's by sha256 and then this
+    # build's alone by keyed hash: the cap keeps their first ones, which the read holds
+    # whole whatever its limit cut, since it reads every sha256 before any keyed hash.
+    ordered = [*pairs, *(k for k in hmacs if k not in pairs)]
+    kept = ordered[:MAX_DAY_DOCUMENTS]
+    sha256_of = {k: pairs[k] for k in kept if k in pairs}
+    return audit_repo.DocumentMatch(sorted(kept), sorted(sha256_of.values()), [], sha256_of)
+
+
+def _matched(document: audit_repo.DocumentMatch) -> dict[str, Any]:
+    """The output fields that say what a document check matched rows on, with each keyed
+    hash's sha256, so a client pairs a document's rows of the two forms."""
+    return {
+        "document_hmacs": document.hmacs,
+        "document_sha256s": document.sha256s,
+        "document_sha256_of": dict(document.sha256_of),
+    }
+
+
+def _matched_on(
+    document: audit_repo.DocumentMatch, page: Sequence[audit_repo.AuditRow]
+) -> dict[str, Any]:
+    """`_matched` cut to the hashes `page`'s purge rows hold: a mirror check's candidates
+    run to forms x sources x mirrors, too many to answer on every page, and their count
+    would tell how many sources and mirrors the namespace has had."""
+    keyed: set[str] = set()
+    earlier: set[str] = set()
+    sha256s = set(document.sha256s)
+    for row in page:
+        subject = json_object(row.subject)
+        if (k := subject.get("address_hmac")) in document.sha256_of:
+            keyed.add(k)
+        if (h := subject.get("address_sha256")) in sha256s:
+            earlier.add(h)
+    sha256_of = {k: document.sha256_of[k] for k in sorted(keyed)}
+    return _matched(
+        audit_repo.DocumentMatch(
+            sorted(keyed), sorted(earlier | set(sha256_of.values())), [], sha256_of
+        )
+    )
 
 
 async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
@@ -234,12 +347,42 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     reads them, the namespaces an account's, a token's or a consent's row lists as held
     only as the caller's read of the whole org shows them, beside the namespace the row
     is filed under, and a repository group edit's members, or a trunk access change's
-    branches, only to one `code.repos` lists them to."""
-    shown = await audit_label.served(org, [r.subject for r in page])
-    page = [r for r, kept in zip(page, shown, strict=True) if kept]
+    branches, only to one `code.repos` lists them to.
+
+    A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
+    share one depends on the rows left out: the label filter runs as a page's does
+    (`audit_pages.decided`), and the answer as private work (`audit_pages.unseen`), whose
+    checks leave no restricted-access row (`notes=False`), which `org_wide_pages` leaves
+    once for each namespace its pages name (`_note_named`). The answer's checks, of served
+    rows alone, keep their platform-access rows and handler checks. A check that could not
+    be made still marks the request."""
+    served = await audit_pages.decided(audit_pages.served(org, page))
+    await audit_label.answered(org, (r.subject for r in served))
+    return await audit_pages.unseen(_answered(org, served, notes=False))
+
+
+async def _note_named(org: str, rows: list[AuditListRow], noted: set[str]) -> None:
+    """Leave the restricted-access row of each namespace the answered `rows` name
+    (`audit_names`) that is not in `noted`, the namespaces earlier pages of the read named
+    (`note_named_namespace`), counted: at most one row a namespace, however the served rows
+    fall into pages. An answer names only the namespaces its viewer checks admitted
+    (`_answered`) and the one a row is filed under, which the caller reads it as a reader
+    of, so no check is made again."""
+    named = sorted({n for r in rows for n in audit_names(r.event_type, r.subject, org)} - noted)
+    noted.update(named)
+    for namespace in named:
+        await note_named_namespace(org, namespace, op="audit.list", transport="op")
+
+
+async def _answered(
+    org: str, page: list[audit_repo.AuditRow], *, notes: bool = True
+) -> list[AuditListRow]:
+    """The rows of `page`, each one the caller is served, as `_caller_rows` answers them;
+    with `notes` false the checks of the names they hold leave no restricted-access row
+    (`readable_names`)."""
     events = [(r.event_type, r.subject) for r in page]
     readable = await readable_names(
-        org, events, op="audit.list", filed_under=[r.namespace for r in page]
+        org, events, op="audit.list", filed_under=[r.namespace for r in page], notes=notes
     )
     listed = await listed_namespaces(org, events)
     # The admins a label settings change names, only to an admin of the row's namespace.
@@ -280,31 +423,38 @@ async def org_wide_pages(
     until: datetime,
     limit: int,
 ) -> AsyncGenerator[list[AuditListRow], None]:
-    """The pages an `audit.list` that names no namespace answers over [since, until),
-    newest first, under `scope` (`org_wide_scope`, resolved once by the caller): each page
-    read after the last one's keyset, and never ended inside one write, as the op pages.
-    A page reads every row of the window older than its keyset to find its newest
-    `limit`, since the table is not sorted by time: a window of n rows costs about
+    """The rows an `audit.list` that names no namespace answers over [since, until),
+    newest first, under `scope` (`org_wide_scope`, resolved once by the caller), in pages of
+    `limit` rows read: each page read after the last one's keyset and never ended inside
+    one write (`audit_pages.whole_writes`), then cut to the rows the caller is served
+    (`_caller_rows`). The reads and the answers run as private work, as a page's do
+    (`audit_pages.filled`), and each namespace the answered rows name leaves its
+    restricted-access row once, before the first page that names it goes out
+    (`_note_named`): neither the work counted nor those rows depend on the rows left out.
+    A page reads every row of the window older than its keyset to find its newest `limit`,
+    since the table is not sorted by time: a window of n rows costs about
     n**2 / (2 * limit) rows read."""
     where, params = scope
-    read_page = partial(
+    read = partial(
         audit_repo.list_page,
         org,
         scope_where=where,
         scope_params=params,
         since=since,
         until=until,
-        limit=limit + 1,  # +1 to detect "more"
         ch=get_client(),
     )
-    before: tuple[datetime, str, str | None] | None = None
+    before: audit_pages.Position | None = None
+    noted: set[str] = set()
     while True:
-        page = await read_page(before=before)
-        page, has_more = await _finish_the_write(page, limit, partial(read_page, before=before))
-        yield await _caller_rows(org, page)
+        with private_work(), op_named():
+            page, has_more = await audit_pages.whole_writes(read, before, limit)
+        rows = await _caller_rows(org, page)
+        await _note_named(org, rows, noted)
+        yield rows
         if not has_more:
             return
-        before = (page[-1].ts, page[-1].request_id, None)
+        before = audit_pages.position(page[-1])
 
 
 def _term(input: AuditListInput) -> tuple[str, str | None] | None:
@@ -331,24 +481,6 @@ def _term(input: AuditListInput) -> tuple[str, str | None] | None:
     return input.term_kind, input.term_name
 
 
-def _check_mirror_purges(input: AuditListInput) -> None:
-    """Refuse `mirror_purges` before any read unless the call names a namespace and comes
-    from a platform admin, with auth on: a mirror's counts and the documents purged there
-    are a platform admin's alone (docs/architecture/document-sources.md, Threat model). The
-    refusal is the same for every namespace, so it tells nothing of the one named."""
-    if not input.mirror_purges:
-        return
-    if not input.namespace:
-        raise ValidationError(
-            "audit.list: mirror_purges reads the mirrors of one namespace; name it",
-            reason="mirror_purges_without_namespace",
-            field="mirror_purges",
-        )
-    authz.require_platform_admin(
-        "Reading the purges in a namespace's mirrors needs a platform admin."
-    )
-
-
 async def _mirrors_of(org: str, namespace: str) -> list[str]:
     """Every mirror `namespace` has had, a forgotten one included, read from every replica's
     writes: a purge in one stays in the audit trail after the mirror is forgotten."""
@@ -364,14 +496,33 @@ def _under_namespace(rows: list[AuditListRow], held: list[str], namespace: str) 
             row.namespace, row.mirror = namespace, True
 
 
+# The input fields that decide no row, which a page cursor is not bound to: the page's size
+# and position, the projection and the reply's shape (`ReplyResume`).
+_NOT_FILTERS = frozenset({"org", "limit", "cursor", "fields", *ReplyResume.model_fields})
+
+
+def list_scope(input: AuditListInput | AuditMirrorPurgesInput, op: str) -> list[str]:
+    """What the cursor of a page of `op` is bound to (`audit_pages.scope`): the caller and
+    every argument that decides the rows, so it pages no other listing."""
+    filters = input.model_dump(mode="json", exclude=set(_NOT_FILTERS))
+    return audit_pages.scope(op, input.org, filters)
+
+
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     ontology_term = _term(input)
-    _check_mirror_purges(input)
     checked = await _document_check(input)
+    # Rows left out count in no part (private work); this keeps the header alike whether or
+    # not the page serves a sensitive read. Decided from the filters before any row is read.
+    if (
+        input.event_type in (None, "memory.sensitive_read")
+        and input.resolver_memory_ids is None
+        and checked is None
+        and ontology_term is None
+    ):
+        request_work.withhold_store_parts()
     ch = get_client()
     scope_where = ""
     params: dict[str, Any] = {}
-    held: list[str] = []
     if input.namespace:
         # The op sets skip_namespace_authz so the org-wide read reaches the
         # handler; a named namespace takes the gate here, as a read of it would
@@ -392,16 +543,6 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             inherited = audit_repo.ORG_ONTOLOGY_MATCH
             params["org_ontology_events"] = list(audit_repo.ORG_ONTOLOGY_EVENTS)
         scope_where = f" AND (namespace = {{ns:String}}{inherited})"
-        if input.mirror_purges:
-            held = await _mirrors_of(input.org, input.namespace)
-        if held:
-            # The mirrors' purge rows beside the namespace's own, in the sort key's ranges
-            # of (org, mirror, event_type).
-            scope_where = (
-                " AND (namespace = {ns:String} OR (namespace IN {mirrors:Array(String)}"
-                f" AND event_type = {{mirror_event:String}}){inherited})"
-            )
-            params.update(mirrors=held, mirror_event=PURGED)
         if input.namespace == "-":
             # The org's own rows, and the erasures that span namespaces (`erasure_rows_shown`)
             # but those naming a namespace an org-wide read leaves out, as the org scope below.
@@ -422,11 +563,13 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
     document = await _document_match(input, checked) if checked is not None else None
-    matched = document[0] if document is not None else None
-    if document == ([], []):
-        # No document the day names; after the scope gate, which notes the read.
-        return AuditListOutput(rows=[], next_cursor=None, document_sha256s=[])
-    read_page = partial(
+    matched: dict[str, Any] = {}
+    if document is not None:
+        matched = _matched(document)
+        if document.empty():
+            # No document the day names; after the scope gate, which notes the read.
+            return AuditListOutput(rows=[], next_cursor=None, **matched)
+    read = partial(
         audit_repo.list_page,
         input.org,
         scope_where=scope_where,
@@ -438,22 +581,75 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         until=input.until,
         document=document,
         term=ontology_term,
-        limit=input.limit + 1,  # +1 to detect "more"
         ch=ch,
     )
-    before = _decode_page_cursor(input.cursor) if input.cursor else None
-    page = await read_page(before=before)
-    # The page's last write is read again under the same cursor.
-    page, has_more = await _finish_the_write(page, input.limit, partial(read_page, before=before))
+    listing = list_scope(input, "audit.list")
+    before = audit_pages.opened(listing, input.cursor) if input.cursor else None
+    # Filled past the rows the caller is not served, so neither the page nor its cursor
+    # tells of them.
+    page, after = await audit_pages.filled(
+        input.org,
+        read,
+        partial(audit_pages.served, input.org),
+        audit_pages.first_writes(input.limit),
+        before,
+        size=input.limit,
+    )
     # Decided before the field projection, so a call that asks for `subject` alone gets the
     # same.
-    rows = await _caller_rows(input.org, page)
-    if input.namespace and held:
-        _under_namespace(rows, held, input.namespace)
-    # Paged by the rows read: a page whose rows the caller is served none of still has a
-    # next one.
-    next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if page and has_more else None
-    # A page that may hold a mirror's rows says which they are whatever the projection.
-    always = frozenset({"ts", "mirror"} if input.mirror_purges else {"ts"})
-    project_rows(rows, AuditListRow, input.fields, always=always)
-    return AuditListOutput(rows=rows, next_cursor=next_cursor, document_sha256s=matched)
+    rows = await _answered(input.org, page)
+    next_cursor = audit_pages.seal(listing, after) if after is not None else None
+    project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts"}))
+    return AuditListOutput(rows=rows, next_cursor=next_cursor, **matched)
+
+
+async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditListOutput:
+    """The `knowledge.document.purged` rows of every mirror `input.namespace` has had, each
+    under the namespace with `mirror: true`: a platform admin's alone, with auth on, as the
+    op's role says (docs/architecture/document-sources.md, Threat model). It reads none of
+    the namespace's own rows, so no namespace gate decides it. With `document`, only the
+    rows about that document (`_mirror_match`); a blank one is refused, as `audit.list`
+    refuses it, and the answer names the hashes its rows matched on (`_matched_on`)."""
+    authz.require_platform_admin(
+        "Reading the purges in a namespace's mirrors needs a platform admin."
+    )
+    if input.document is not None and not input.document.strip():
+        raise ValidationError("document: give the document's address or a link to it")
+    held = await _mirrors_of(input.org, input.namespace)
+    if not held:
+        nothing = audit_repo.DocumentMatch([], [], [], {})
+        matched = _matched(nothing) if input.document is not None else {}
+        return AuditListOutput(rows=[], next_cursor=None, **matched)
+    document = None
+    if input.document is not None:
+        document = await _mirror_match(input.org, input.namespace, input.document, held)
+    read = partial(
+        audit_repo.list_page,
+        input.org,
+        # In the sort key's ranges of (org, mirror, event_type).
+        scope_where=" AND namespace IN {mirrors:Array(String)}",
+        scope_params={"mirrors": held},
+        event_type=PURGED,
+        since=input.since,
+        until=input.until,
+        purged=document,
+        ch=get_client(),
+    )
+    # Filled past the rows the caller is not served and sealed, as `handle_audit_list` pages.
+    listing = list_scope(input, "audit.mirror_purges")
+    before = audit_pages.opened(listing, input.cursor) if input.cursor else None
+    page, after = await audit_pages.filled(
+        input.org,
+        read,
+        partial(audit_pages.served, input.org),
+        audit_pages.first_writes(input.limit),
+        before,
+        size=input.limit,
+    )
+    matched = _matched_on(document, page) if document is not None else {}
+    rows = await _answered(input.org, page)
+    _under_namespace(rows, held, input.namespace)
+    next_cursor = audit_pages.seal(listing, after) if after is not None else None
+    # Every row is a mirror's, whatever the projection.
+    project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts", "mirror"}))
+    return AuditListOutput(rows=rows, next_cursor=next_cursor, **matched)

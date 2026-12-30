@@ -19,8 +19,16 @@ export interface InspectedOwner {
   session_id: string;
 }
 
+/** The original named beside a duplicate when the reader opened the copy. */
+export interface ListedOriginal {
+  memoryId: string;
+  memoryKey: string;
+  agent: string;
+}
+
 export interface InspectedScope {
   memoryId?: string;
+  listedOriginal?: ListedOriginal;
   namespace?: string;
   exact: boolean;
 }
@@ -111,9 +119,13 @@ const text = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 function inspectionScope(v: unknown): InspectedScope | null {
   const o = (v ?? {}) as Partial<InspectedScope>;
-  return typeof o.exact === "boolean"
-    ? { namespace: text(o.namespace), exact: o.exact, memoryId: text(o.memoryId) }
-    : null;
+  if (typeof o.exact !== "boolean") return null;
+  const scope: InspectedScope = { namespace: text(o.namespace), exact: o.exact, memoryId: text(o.memoryId) };
+  const { memoryId, memoryKey, agent } = o.listedOriginal ?? {};
+  if (typeof memoryId === "string" && typeof memoryKey === "string" && typeof agent === "string") {
+    scope.listedOriginal = { memoryId, memoryKey, agent };
+  }
+  return scope;
 }
 
 function owner(v: unknown): InspectedOwner | null {
@@ -251,6 +263,7 @@ function focusHeading(h1: HTMLElement): void {
  *  out. Where the focus is held, the element is only scrolled into view. */
 export function arriveAt(note?: string | null, focusKey?: string | null): void {
   cancelPending?.();
+  const initialFocus = document.activeElement;
   const toHeading = (h1: HTMLElement) => {
     if (!focusHeldByDialog()) focusHeading(h1);
     announce(note || h1.textContent || "");
@@ -262,8 +275,13 @@ export function arriveAt(note?: string | null, focusKey?: string | null): void {
       if (focusKey) {
         const target = keyedTarget(focusKey);
         if (target) {
-          target.scrollIntoView({ block: "nearest" });
-          if (!focusHeldByDialog()) target.focus({ preventScroll: true });
+          // A toggle can already have focus. Let a user who tabbed into its panel stay there.
+          const current = document.activeElement;
+          const movedOn = initialFocus === target && current !== target && current !== document.body;
+          if (!movedOn) {
+            target.scrollIntoView({ block: "nearest" });
+            if (!focusHeldByDialog()) target.focus({ preventScroll: true });
+          }
           announce(note || h1.textContent || "");
           return true;
         }

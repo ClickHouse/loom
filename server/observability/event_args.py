@@ -8,11 +8,17 @@ history-aware question
 for replaying a run.
 
 This module is the single place that decides which argument fields an event
-keeps. Three classes, by field NAME, independent of operation:
+keeps. Three classes, by field NAME:
 
 * **identifiers** — copied verbatim, capped at `_MAX_IDENT_CHARS`. Keys,
   ids, types, paths, symbol ids, small numeric knobs. These are the fields a
-  later predicate correlates on (`args['memory_key'] = ...`).
+  later predicate correlates on (`args['memory_key'] = ...`). Under the name
+  of a measurement, a count, a flag, a mode or a fixed word
+  (`UNPLACED_ROW_KEYS`) an argument is copied only where its op declares the
+  field and the field takes the value sent, never a map; under `rerank` the
+  entry is a flag or a reranker's name in the form `_RERANKER_NAME`;
+  `consumer` and `traffic_class` hold what the server reads of the call;
+  `source_id` is the source the request proved (`_copied`).
 * **free text** — never stored; replaced by `sha256:<16 hex>/<length>` so
   "the same query" or "the same value" is answerable (and exact repeats
   countable) without persisting the text. `value`, `query`, `content`, …
@@ -34,8 +40,9 @@ when its mark withholds the text sent there, text a secret's screen or the
 of any call, and of an answer only `skill.get`'s `content_sha256` is kept
 (`project_result`): such a hash of a stored text confirms a guess of the text.
 
-Pure: no I/O, never raises on odd input (a projection failure must not drop
-the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
+Pure: no store or network read, never raises on odd input (a projection
+failure must not drop the event). Bounded: at most `_MAX_ENTRIES` keys, each
+value bounded.
 """
 
 from __future__ import annotations
@@ -48,7 +55,7 @@ from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final, get_args
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from pydantic.fields import FieldInfo
 
 from server.auth.directory import DirectoryNotWired, directory
@@ -60,6 +67,8 @@ from server.core.operation_privacy import PRIVATE_STATUSES
 from server.core.request_work import IDEMPOTENT_ANSWERS
 from server.core.vectors.index.classes import VECTOR_CLASSES, Method
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
+from server.observability.consumer import explicit_consumer
+from server.observability.traffic_class import normalize_class
 from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
@@ -106,7 +115,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "definitions_partial",
         "source_uri",
         "source",
-        # The registered source a request proved or a sync turn ran for: an id.
+        # The registered source a request proved or a sync turn ran for: an id the ledger
+        # writes itself, never an argument of the call (`_STAMPED_KEYS`).
         "source_id",
         # The privacy removal a worker's call answers (a decision's re-derivation): an id.
         "removal_id",
@@ -149,9 +159,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "fresh",
         # A search's hit text window, a bounded number, and any op's `format`: the name
         # of a reply's or a rendering's form (`table`, `csv`, `patch`, `markdown`) or of
-        # the format a file was extracted as. Most ops take one of a closed set;
-        # `profile.render` takes a plain string and refuses any but its two, so its row
-        # may hold other text a caller sent there, clipped as every identifier is.
+        # the format a file was extracted as. Every op that takes one declares a closed
+        # set of words, so the row of a call holds one of them under `format` or no
+        # entry; an answer's stands under `out_format` as the answer states it.
         "snippet_chars",
         "format",
         # The answer fields a read keeps (`fields`), by name: words of the op's own
@@ -197,6 +207,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "weight",
         "confidence",
         "pinned",
+        # A flag, or a reranker's name in the form a row holds one (`_RERANKER_NAME`): a
+        # name its field takes in another form leaves no entry.
         "rerank",
         "classify",
         "observation_date",
@@ -409,7 +421,10 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
 # stored row states, a digest of stored content, or a word its writer chose, and is left
 # out there with every text key. A test lists the keys left out, so a new identifier key
 # is classified when it is added. An answer's list under one of these keys is a list of
-# names and is left out of such a row too (`project_result`).
+# names and is left out of such a row too (`project_result`). Under one of these keys a row
+# copies an argument only where the op's input model declares the field and the field
+# takes the value sent, and never a map; under the two the transports read of every call
+# it holds what they read there (`_copied`).
 UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
     {
         # The dashboard's paint telemetry.
@@ -820,6 +835,65 @@ def _field_keys(info: FieldInfo, name: str) -> tuple[str, ...]:
     return (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
 
 
+# The keys the transports read of every call, whatever its op declares, among the keys of
+# `UNPLACED_ROW_KEYS`: an entry under one holds what the transport reads there.
+_TRANSPORT_READ: Final[Mapping[str, Callable[[Any], str]]] = {
+    "consumer": lambda value: explicit_consumer({"consumer": value}),
+    "traffic_class": normalize_class,
+}
+# The entry the ledger writes itself, the source the request proved (`ledger._add_source`).
+_STAMPED_KEYS: Final = frozenset({"source_id"})
+# A reranker's name as a row holds one, under `rerank` and `out_rerank_endpoint`: the
+# characters of a builtin with a model's or an alias's name and of a configured
+# endpoint's name, `_MAX_IDENT_CHARS` of them at most, so the entry is the name whole.
+_RERANKER_NAME: Final = re.compile(rf"[A-Za-z0-9._:/-]{{0,{_MAX_IDENT_CHARS}}}")
+
+
+@functools.cache  # by the model class: its fields are fixed once it is defined
+def _unplaced_fields(model: type[BaseModel]) -> Mapping[str, TypeAdapter[Any]]:
+    """The reader of each field `model` declares under a key of `UNPLACED_ROW_KEYS`: the
+    field's type with its constraints and the validators its annotation carries, which a
+    read runs."""
+    return {
+        key: TypeAdapter(info.rebuild_annotation())
+        for name, info in model.model_fields.items()
+        for key in _field_keys(info, name)
+        if key in UNPLACED_ROW_KEYS
+    }
+
+
+def _takes(model: type[BaseModel] | None, key: str, value: Any) -> bool:
+    """Whether `model` declares a field under `key` that reads `value`."""
+    reader = _unplaced_fields(model).get(key) if model is not None else None
+    if reader is None:
+        return False
+    try:
+        reader.validate_python(value)
+    except Exception:  # noqa: BLE001 — a value its field does not read is not copied
+        return False
+    return True
+
+
+def _copied(key: str, value: Any, model: type[BaseModel] | None) -> str | None:
+    """The entry of an argument under an identifier key, None for one a row does not copy:
+    under a key of `UNPLACED_ROW_KEYS`, a map, an argument `model` does not declare or
+    whose field does not take `value`, under a key of `_TRANSPORT_READ` what the
+    transport does not read, and under `rerank` a text of another form than
+    `_RERANKER_NAME`; under a key of `_STAMPED_KEYS`, any argument."""
+    if key in _STAMPED_KEYS:
+        return None
+    if key in UNPLACED_ROW_KEYS:
+        if isinstance(value, dict):
+            return None
+        if key in _TRANSPORT_READ:
+            return _TRANSPORT_READ[key](value) or None
+        if not _takes(model, key, value):
+            return None
+        if key == "rerank" and isinstance(value, str) and not _RERANKER_NAME.fullmatch(value):
+            return None
+    return _identifier_of(key, value)
+
+
 @functools.cache  # by the model class: its fields are fixed once it is defined
 def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
     """The keys of the fields of `model` marked `LEDGER_HIDDEN`: each under its name and
@@ -1040,7 +1114,7 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
             elif key in IDENTIFIER_KEYS and (
                 key not in _VOCABULARY_KEYS or key in _vocabulary_fields(model)
             ):
-                rendered = _identifier_of(key, value)
+                rendered = _copied(key, value, model)
             elif key in TEXT_KEYS or (key in _VOCABULARY_KEYS and isinstance(value, str)):
                 rendered = _text(value)
             elif key in COUNTED_KEYS:
@@ -1557,8 +1631,9 @@ _RERANK_OPS: frozenset[str] = frozenset({"search.query", "knowledge.search"})
 
 def _rerank_columns(result: Mapping[str, Any]) -> dict[str, str]:
     """The knowledge leg's reranker on the ledger: `out_rerank_endpoint` (its configured
-    name or a builtin, never a URL), `out_rerank_state` (`applied` or `skipped`) and, for a
-    skip, `out_rerank_reason`. {} when the leg names none."""
+    name or a builtin, never a URL) where the name is of the form `_RERANKER_NAME`, so the
+    entry is the name whole, `out_rerank_state` (`applied` or `skipped`) and, for a skip,
+    `out_rerank_reason`. {} when the leg names none."""
     coverage = result.get("coverage")
     legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
     for leg in legs or ():
@@ -1567,10 +1642,11 @@ def _rerank_columns(result: Mapping[str, Any]) -> dict[str, str]:
         rerank = leg.get("rerank")
         if not isinstance(rerank, Mapping) or not rerank.get("state"):
             return {}
-        out = {
-            RESULT_PREFIX + "rerank_endpoint": str(rerank.get("endpoint") or "")[:_MAX_MAP_CHARS],
-            RESULT_PREFIX + "rerank_state": str(rerank["state"]),
-        }
+        endpoint = str(rerank.get("endpoint") or "")
+        out: dict[str, str] = {}
+        if _RERANKER_NAME.fullmatch(endpoint):
+            out[RESULT_PREFIX + "rerank_endpoint"] = endpoint
+        out[RESULT_PREFIX + "rerank_state"] = str(rerank["state"])
         if rerank.get("reason"):
             out[RESULT_PREFIX + "rerank_reason"] = str(rerank["reason"])
         return out
@@ -2095,6 +2171,47 @@ _ANSWER_COLUMNS: Mapping[str, Callable[[dict[str, Any]], dict[str, str]]] = Mapp
 )
 
 
+def _copied_result_field(key: Any, value: Any, names: bool) -> bool:
+    """Whether `project_result` copies the answer's top-level field `key`, valued `value`,
+    into the row: a field of `IDENTIFIER_KEYS` that is no identity key, and with `names`
+    False only one of `UNPLACED_ROW_KEYS` that holds no list."""
+    if key in IDENTITY_KEYS or key not in IDENTIFIER_KEYS:
+        return False
+    return names or (key in UNPLACED_ROW_KEYS and not isinstance(value, (list, tuple)))
+
+
+# The answer fields `project_result` may copy, as `model_dump` takes a selection.
+_COPIED_RESULT_FIELDS: Final[set[str]] = set(IDENTIFIER_KEYS - IDENTITY_KEYS)
+
+
+def result_identifier_texts(result: Any, *, names: bool = True) -> list[str]:
+    """The texts of a handler's `result` its row's answer entries hold (`project_result`
+    with `names`): of each top-level field the row copies (`_copied_result_field`), a
+    string, the strings among as many of a list's first items as the row keeps, and the
+    keys of a map of numbers (`_numeric_map`), each read whole, even where the row cuts a
+    long one or its entry cap drops the field. A nested field, or a top-level field of
+    another name, leaves the row a count at most. The other entries `project_result` writes
+    hold counts, flags, timings, closed words and a reranker's or a document set's name,
+    whose forms take no `~` and no `%`, so no per-item decision's key
+    (`server.transport._common.ledger_withholds_arguments`). Raises what dumping a model
+    raises: the caller decides what an answer it cannot read means."""
+    if hasattr(result, "model_dump"):
+        result = result.model_dump(include=_COPIED_RESULT_FIELDS)
+    if not isinstance(result, dict):
+        return []
+    texts: list[str] = []
+    for key, value in result.items():
+        if not _copied_result_field(key, value, names) or _identifier_of(key, value) is None:
+            continue
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, (list, tuple)):
+            texts.extend(v for v in list(value)[:_MAX_LIST_ITEMS] if isinstance(v, str))
+        elif isinstance(value, dict):
+            texts.extend(str(k) for k in value)
+    return texts
+
+
 def project_result(
     result: Any,
     *,
@@ -2167,11 +2284,7 @@ def project_result(
                 }
             )
         for key in sorted(result):
-            if key in IDENTITY_KEYS or key not in IDENTIFIER_KEYS:
-                continue
-            if not names and (
-                key not in UNPLACED_ROW_KEYS or isinstance(result[key], (list, tuple))
-            ):
+            if not _copied_result_field(key, result[key], names):
                 continue
             rendered = _identifier_of(key, result[key])
             if rendered is not None:
@@ -2321,6 +2434,7 @@ __all__ = [
     "read_args",
     "request_work_columns",
     "request_work_stage_columns",
+    "result_identifier_texts",
     "stored_identifier",
     "withholds_text",
 ]

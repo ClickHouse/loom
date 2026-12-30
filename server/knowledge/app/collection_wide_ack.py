@@ -17,24 +17,45 @@ again after it (`stamp_written`) when the first check found it adds someone, cou
 added only the people that check found, so a crash or a concurrent grant leaves no
 widened source unstamped and a grant to someone who reads already stamps nothing.
 Before every live process keeps acknowledgements (`COLLECTION_WIDE_ACK_MIGRATION`), adds
-and assignments are stored due and grants are neither checked nor stamped; while which
-builds serve cannot be read, a call that would ask is refused (`keeping`).
+and assignments are stored due with no deadline and grants are neither checked nor
+stamped; while which builds serve cannot be read, a call that would ask is refused
+(`keeping`).
+
+A due source serves until its stored deadline (`ack_due_at`) and is withheld from it
+(`state`, `withheld`): it serves nothing, and syncs and mines nothing new, while
+deletions still apply: its sync turns list it and retire what its upstream dropped, and
+fetch and write nothing (`source_sync.sync_item`, `source_sync.write_document`); an
+acknowledgement that ends it asks for the full sync that takes what changed meanwhile.
+`fleet_at` keeps no time, so the grace deadline is stored once: each pass of the
+always-on retirement worker, once every live process keeps acknowledgements, stamps
+every source due with no deadline at now plus
+`knowledge_collection_wide_ack_grace_days` (`stamp_due`), so a source stored before the
+upgrade serves for the grace period from the first pass after the mark, on every replica
+and across restarts. Every other stamp (`stored_due`) stores now once every live process
+keeps acknowledgements, which withholds at once: a bot's, a service token's or an MCP
+call's registration, a grant's, and an update that outgrows the acknowledgement. Before
+that it stores the source due with no deadline, so no replica withholds a source an older
+one serves.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+import time
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from types import MappingProxyType
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from server.auth import machines
 from server.auth.aliases import canonical_subject
 from server.auth.bot_flags import is_person_subject
-from server.core import instances
-from server.core.ch import get_client, sequential_reads
+from server.code.app.index.pass_budget import PassBudget
+from server.core import instances, leases, org_registry
+from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import utc_now
 from server.core.errors import (
     BackendUnavailableError,
@@ -54,14 +75,27 @@ from server.knowledge.api.models_exposure import (
     KnowledgeSourceExposureRoot,
     KnowledgeSourcePathOffer,
 )
-from server.knowledge.app import document_rules, mirror_readiness, source_gates, source_probes
+from server.knowledge.app import (
+    copy_freshness,
+    document_rules,
+    mail_access,
+    mail_guard,
+    mirror_readiness,
+    source_gates,
+    source_probes,
+)
 from server.knowledge.domain import exposure, kinds
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.assigned_source import runs_mapped_spec
 from server.knowledge.domain.exposure import COLLECTION_WIDE_ACK_MIGRATION
-from server.knowledge.domain.kinds import Exposure, PathOffer, Support
-from server.knowledge.domain.source_contract import Word
+from server.knowledge.domain.kinds import Exposure, PathOffer
+from server.knowledge.domain.mail_guard import MailConfig, named_mailboxes
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as store
+from server.memory.domain.provenance import pipeline_actor
+from server.settings import settings
+from server.workers.status import set_worker_identity
 
 log = logging.getLogger(__name__)
 
@@ -233,12 +267,6 @@ async def ready_paths(
     return ready
 
 
-def caps_of(kind: str) -> Mapping[Word, Support]:
-    """The capability cells of `kind`; none for a kind the registry does not declare."""
-    spec = kinds.spec(kind)
-    return spec.capabilities if spec is not None else {}
-
-
 async def add_paths(src: KnowledgeSource) -> list[PathOffer]:
     """The Who reads offers of the shared source `src` an add would store: its kind's own
     (`KindSpec.permission_paths`), else `namespace`, needing the acknowledgement when
@@ -250,7 +278,7 @@ async def add_paths(src: KnowledgeSource) -> list[PathOffer]:
     if spec is not None and spec.permission_paths is not None:
         offers = list(spec.permission_paths(collection, mirrors_on=mirrors_on))
     else:
-        needs = exposure.needs_ack(collection, caps_of(src.kind))
+        needs = exposure.needs_ack(collection, exposure.caps_of(src.kind))
         offers = [PathOffer("namespace", needs_ack=needs)]
     if (
         mirrors_on
@@ -261,12 +289,13 @@ async def add_paths(src: KnowledgeSource) -> list[PathOffer]:
     return await ready_paths(offers, ADD_PATH_GATES)
 
 
-async def assign_paths(row: KnowledgeSource, *, mail: bool, mirrors_on: bool) -> list[PathOffer]:
+async def assign_paths(row: KnowledgeSource, *, by_card: bool, mirrors_on: bool) -> list[PathOffer]:
     """The Who reads offers of the assignment `row`: `namespace`, needing the
-    acknowledgement when its declaration or its mail says so, and `mirrored` while
-    mirrored sources are on (`mirrors_on`), once every live process stores access lists."""
+    acknowledgement when its declaration or its card says so (`by_card`: it names mail or
+    ignored access columns), and `mirrored` while mirrored sources are on (`mirrors_on`),
+    once every live process stores access lists."""
     collection = replace(row, access=domain.NAMESPACE_ACCESS)
-    offers = [PathOffer("namespace", exposure.needs_ack(collection, {}, mail=mail))]
+    offers = [PathOffer("namespace", exposure.needs_ack(collection, {}, by_card=by_card))]
     if mirrors_on:
         offers.append(PathOffer("mirrored", needs_ack=False))
     return await ready_paths(offers, ASSIGN_PATH_GATES)
@@ -286,7 +315,9 @@ def wire_exposure(found: Exposure) -> KnowledgeSourceExposure:
     """`found` as a dry run answers it."""
     return KnowledgeSourceExposure(
         roots=[
-            KnowledgeSourceExposureRoot(id=r.id, title=r.title, kind=r.kind, items=r.items)
+            KnowledgeSourceExposureRoot(
+                id=r.id, title=r.title, kind=r.kind, items=r.items, members=r.members
+            )
             for r in found.roots
         ],
         more_roots=found.more_roots,
@@ -326,11 +357,17 @@ _EXPOSURE_READERS: Final[Mapping[str, _ExposureReader]] = MappingProxyType(
 )
 
 
-async def exposure_of(src: KnowledgeSource, *, credential: str = "", adding: bool) -> Exposure:
-    """What `src` exposes. A shared source of a kind in `_EXPOSURE_READERS` reads it
-    through its credential, refused as the op refuses a probe. Any other is its items as
-    roots (`exposure.source_roots`, a source assigned to a worker's from its history row),
-    with the copies a stored assignment holds counted (`exposure.stored_exposure`)."""
+async def exposure_of(
+    src: KnowledgeSource, *, credential: str = "", adding: bool, mailboxes: Sequence[str] = ()
+) -> Exposure:
+    """What `src` exposes. A mail source's is the `mailboxes` its card names, with their
+    members and threads (`mail_access.exposure`). A shared source of a kind in
+    `_EXPOSURE_READERS` reads it through its credential, refused as the op refuses a
+    probe. Any other is its items as roots (`exposure.source_roots`, a source assigned to
+    a worker's from its history row), with the copies a stored assignment holds counted
+    (`exposure.stored_exposure`)."""
+    if mailboxes:
+        return await mail_access.exposure(src, mailboxes, adding=adding)
     read = _exposure_reader(src)
     if read is not None and credential:
         from server.knowledge.app import sources as source_ops  # it imports this module
@@ -350,11 +387,20 @@ def _exposure_reader(src: KnowledgeSource) -> _ExposureReader | None:
     return _EXPOSURE_READERS.get(src.kind) if src.credential_mode == "shared" else None
 
 
-async def preview(src: KnowledgeSource, *, credential: str = "", adding: bool) -> Preview:
-    """The acknowledgement `src` would take now: what it exposes, its collection's readers
-    and the hash over both."""
-    found = await exposure_of(src, credential=credential, adding=adding)
-    readers = await collection_readers.readers(src.org, src.namespace)
+async def preview(
+    src: KnowledgeSource,
+    *,
+    credential: str = "",
+    adding: bool,
+    mailboxes: Sequence[str] = (),
+    readers: collection_readers.Readers | None = None,
+) -> Preview:
+    """The acknowledgement `src` would take now: what it exposes (`exposure_of`, a mail
+    source's `mailboxes`), its collection's readers, read here unless the caller read them
+    (`readers`), and the hash over both."""
+    found = await exposure_of(src, credential=credential, adding=adding, mailboxes=mailboxes)
+    if readers is None:
+        readers = await collection_readers.readers(src.org, src.namespace)
     return Preview(found, readers, exposure.ack_hash(found, readers.count))
 
 
@@ -377,19 +423,24 @@ async def register(
     needs: bool,
     declaration_missing: bool = False,
     credential: str = "",
+    mailboxes: Sequence[str] = (),
 ) -> Registered:
     """`src` as a registration that `needs` the acknowledgement stores it. A person's call
-    over HTTP with the hash the source takes now stores the acknowledgement. Once every
-    live process keeps acknowledgements, a person's call over HTTP is refused without a
-    needed declaration (422 upstream_rights_missing) or acknowledgement (422
-    acknowledgement_required), and with another hash (409 preview_changed). Any other
-    call, and before that any call without that hash, stores the source due
-    (`ack_due_at`), which `applied` names."""
+    over HTTP with the hash the source takes now (a mail source's over the `mailboxes` it
+    names) stores the acknowledgement. Once every live process keeps acknowledgements, a
+    person's call over HTTP is refused without a needed declaration (422
+    upstream_rights_missing) or acknowledgement (422 acknowledgement_required), and with
+    another hash (409 preview_changed), and any other call stores the source withheld at
+    once. Before that, any call without that hash stores the source due with no deadline;
+    the first stamp pass after the mark sets one (`stored_due`). `applied` names it due.
+    Only a call refused or stored due reads which builds serve (`keeping`), so a person's
+    call with the valid hash never waits on it."""
     if not needs and not declaration_missing:
         return Registered(src, [])
     person = document_rules.person_over_http()
     if declaration_missing:
-        if person and await keeping():
+        kept = await keeping()
+        if person and kept:
             raise ValidationError(
                 "upstream_rights: declare whether this source's upstream restricts items per "
                 "reader (`per_item`) or not (`none`) before every reader of the namespace "
@@ -397,26 +448,39 @@ async def register(
                 reason="upstream_rights_missing",
                 field="upstream_rights",
             )
-        return _due(src, "upstream_rights", None, "declaration_due")
+        return _due(src, "upstream_rights", None, "declaration_due", kept=kept)
     if sent is None or not person:
-        if person and await keeping():
+        kept = await keeping()
+        if person and kept:
             raise _acknowledgement_required()
-        return _due(src, "collection_wide_ack", sent, "acknowledgement_due")
-    now = await preview(src, credential=credential, adding=True)
+        return _due(src, "collection_wide_ack", sent, "acknowledgement_due", kept=kept)
+    now = await preview(src, credential=credential, adding=True, mailboxes=mailboxes)
     try:
         widening.require_preview(sent, now.ack_hash, needs="")
     except PreconditionFailedError:
         if await keeping():
             raise
-        return _due(src, "collection_wide_ack", sent, "acknowledgement_due")
+        return _due(src, "collection_wide_ack", sent, "acknowledgement_due", kept=False)
     record = exposure.ack_record(_now(), now.readers.count, sent, now.exposure)
     return Registered(exposure.with_ack(src, ack=record, due=""), [], acknowledged=True)
 
 
-def _due(src: KnowledgeSource, field: str, sent: str | None, reason: str) -> Registered:
-    """`src` stored with its acknowledgement due, `applied` naming `field` for `reason`."""
+def _due(
+    src: KnowledgeSource, field: str, sent: str | None, reason: str, *, kept: bool
+) -> Registered:
+    """`src` stored due (`stored_due`), `applied` naming `field` for `reason`."""
     applied = Applied(field=field, requested=sent, served=None, reason=reason)
-    return Registered(exposure.with_ack(src, due=_now()), [applied])
+    return Registered(stored_due(src, kept=kept), [applied])
+
+
+def stored_due(src: KnowledgeSource, *, kept: bool) -> KnowledgeSource:
+    """`src` stored due. Once every live process keeps acknowledgements (`kept`), withheld
+    from now. Before that, due with no deadline, which the first stamp pass after the mark
+    sets (`stamp_due`): the acknowledgement it holds is dropped, since one held with no
+    deadline reads `ok`, and a deadline it holds already is kept."""
+    if kept:
+        return exposure.with_ack(src, due=_now())
+    return exposure.with_ack(src, ack={}, due=None)
 
 
 def _acknowledgement_required() -> ValidationError:
@@ -458,17 +522,30 @@ async def update_answer(src: KnowledgeSource, *, rights: str | None) -> dict[str
     """An update's dry run sent alone: the acknowledgement `src` would take now, with the
     declaration `rights` when sent; None when it needs none."""
     row = declared(src, rights)
-    if not await _needs_now(row):
+    says = await stored_says(row)
+    if not needs(row, by_card=says.needs):
         return None
-    return (await preview(row, credential=_credential(row), adding=False)).answer()
+    found = await preview(
+        row, credential=_credential(row), adding=False, mailboxes=named_mailboxes(says.mail)
+    )
+    return found.answer()
 
 
 def require_rights_target(src: KnowledgeSource, rights: str | None) -> None:
-    """422 unless `rights`, when sent, declares a source assigned to a worker: a native
-    kind's rights come from its capability record."""
-    if rights is not None and not domain.is_assigned(src):
+    """422 unless `rights`, when sent, declares a source assigned to a worker that runs no
+    mapped spec: a native kind's rights come from its capability record, and a mapped
+    spec's upstream keeps per-item rights, so its source needs the acknowledgement."""
+    if rights is None:
+        return
+    if not domain.is_assigned(src):
         raise BadConfigError(
             "upstream_rights applies to a source assigned to a worker", reason="upstream_rights"
+        )
+    if runs_mapped_spec(src):
+        raise BadConfigError(
+            "upstream_rights: a source that runs a mapped spec takes no declaration; it needs "
+            "the acknowledgement",
+            reason="upstream_rights",
         )
 
 
@@ -481,20 +558,30 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
     the readers read under the lease. A declaration that leaves the source needing none
     clears its acknowledgement and due stamp; one sent without a hash that leaves it
     needing an acknowledgement it does not hold is refused once every live process keeps
-    acknowledgements (422 acknowledgement_required), and before that stores it due."""
+    acknowledgements (422 acknowledgement_required), and before that leaves it due with
+    the deadline it holds, none until the first stamp pass after the mark. A source it
+    ends withholding is asked for a full sync first (`resume`). A mail source's card is
+    read again under the lease too, since its mailboxes are what it exposes."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
-    document_rules.require_person("collection_wide_ack")
+    document_rules.require_person("collection_wide_ack" if sent is not None else "upstream_rights")
     seen = declared(src, rights)
+    seen_mail = (await stored_says(seen)).mail if sent is not None else None
     found = (
-        await exposure_of(seen, credential=_credential(seen), adding=False)
+        await exposure_of(
+            seen,
+            credential=_credential(seen),
+            adding=False,
+            mailboxes=named_mailboxes(seen_mail),
+        )
         if sent is not None
         else None
     )
     async with source_ops.sources_lease(src.org, src.namespace):
         fresh = await source_ops.fresh_under_lease(src, "knowledge.source.update")
         row = declared(fresh, rights)
-        need = await _needs_now(row)
+        says = await stored_says(row)
+        mail, need = says.mail, needs(row, by_card=says.needs)
         if sent is not None and found is not None:
             if not need:
                 raise BadConfigError(
@@ -502,95 +589,219 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
                     "upstream could restrict, so it takes no acknowledgement",
                     reason="nothing_to_acknowledge",
                 )
-            if fresh != src:
-                found = await exposure_of(row, credential=_credential(row), adding=False)
+            if fresh != src or mail != seen_mail:
+                found = await exposure_of(
+                    row,
+                    credential=_credential(row),
+                    adding=False,
+                    mailboxes=named_mailboxes(mail),
+                )
             readers = await collection_readers.readers(row.org, row.namespace)
             widening.require_preview(sent, exposure.ack_hash(found, readers.count), needs="")
             record = exposure.ack_record(_now(), readers.count, sent, found)
             row = exposure.with_ack(row, ack=record, due="")
         elif not need:
             row = exposure.with_ack(row, ack={}, due="")
-        elif not row.collection_wide_ack.get("at"):
-            if await keeping():
-                raise _acknowledgement_required()
-            row = row if row.ack_due_at else exposure.with_ack(row, due=_now())
+        elif not row.collection_wide_ack.get("at") and await keeping():
+            raise _acknowledgement_required()
         if ack_fields(row) != ack_fields(fresh):
+            await resume(fresh, row)
             await _write(row)
     await recheck(row)
 
 
-def outgrown(held: KnowledgeSource, row: KnowledgeSource) -> bool:
+async def resume(held: KnowledgeSource, row: KnowledgeSource) -> None:
+    """Before `row`, a write of `held` under the sources lease its caller holds, is
+    stored: when the write ends the withhold `held` is under, ask for the full sync that
+    takes what changed upstream meanwhile, which only a turn started after it answers
+    (`sources.request_turn_after`). The turns of a withheld source store nothing new
+    while its cursor moves on: a native one fetches nothing (`source_sync.sync_item`), and
+    a worker's uploads are answered as kept (`source_worker_turns.kept_by_controls`).
+    Asked first, so a request that fails fails the write before it lands."""
+    if not withheld(held) or withheld(row):
+        return
+    from server.knowledge.app import sources as source_ops  # it imports this module
+
+    await source_ops.request_turn_after(row)
+
+
+def outgrown(
+    held: KnowledgeSource,
+    row: KnowledgeSource,
+    *,
+    held_mailboxes: Sequence[str] = (),
+    mailboxes: Sequence[str] = (),
+) -> bool:
     """Whether `row`, a change of `held`, holds an acknowledgement given before it named a
-    root `held` did not (`exposure.adds_root`): one that covers less than the source then
-    exposes, as the hash it confirmed binds the roots. Removing roots keeps it."""
-    return bool(row.collection_wide_ack.get("at")) and exposure.adds_root(held, row)
+    root `held` did not (`exposure.adds_root`, a mail source's mailboxes before and after
+    the change): one that covers less than the source then exposes, as the hash it
+    confirmed binds the roots. Removing roots keeps it."""
+    return bool(row.collection_wide_ack.get("at")) and exposure.adds_root(
+        held, row, held_mailboxes=held_mailboxes, mailboxes=mailboxes
+    )
 
 
-def regrown(held: KnowledgeSource, row: KnowledgeSource) -> KnowledgeSource:
-    """`row`, an update of `held`, stamped due when it outgrew its acknowledgement
-    (`outgrown`) and is not due already: an update takes no acknowledgement beside another
-    change, so the source card's Renew acknowledges what it exposes now."""
-    if row.ack_due_at or not outgrown(held, row):
+async def regrown(
+    held: KnowledgeSource,
+    row: KnowledgeSource,
+    *,
+    held_mailboxes: Sequence[str] = (),
+    mailboxes: Sequence[str] = (),
+) -> KnowledgeSource:
+    """`row`, an update of `held`, stored due (`stored_due`) when it outgrew its
+    acknowledgement (`outgrown`, a mail source's `held_mailboxes` before the update and
+    `mailboxes` after) and holds no deadline: withheld until a person renews it once every
+    live process keeps acknowledgements, due with no deadline before that. An update takes
+    no acknowledgement beside another change, so the source card's Renew acknowledges what
+    it exposes now. While which builds serve cannot be read, such an update is refused
+    (`keeping`)."""
+    if row.ack_due_at or not outgrown(
+        held, row, held_mailboxes=held_mailboxes, mailboxes=mailboxes
+    ):
         return row
-    return exposure.with_ack(row, due=_now())
+    return stored_due(row, kept=await keeping())
+
+
+async def stamp_mailboxes(
+    src: KnowledgeSource, before: MailConfig | None, after: MailConfig
+) -> list[Applied]:
+    """Before a card write that changes the mail fields of `src` from `before` to `after`,
+    under the sources lease its caller holds: store it due when the write names a mailbox
+    its acknowledgement does not cover (`regrown`), which withholds it from every reader
+    until a person renews the acknowledgement once every live process keeps
+    acknowledgements. First, as an assignment stores its due row before its card: a card
+    write that fails after the stamp leaves the source due, never one whose card names a
+    mailbox no acknowledgement covers. Answers the update's `applied` entry for it,
+    `collection_wide_ack` with reason `acknowledgement_due` as an add left due names it;
+    [] when it writes nothing."""
+    row = await regrown(src, src, held_mailboxes=named_mailboxes(before), mailboxes=after.mailboxes)
+    if row is src:
+        return []
+    await _write(row)
+    return [
+        Applied(
+            field="collection_wide_ack", requested=None, served=None, reason="acknowledgement_due"
+        )
+    ]
 
 
 def declared(src: KnowledgeSource, rights: str | None) -> KnowledgeSource:
     """`src` with the upstream rights declaration `rights` made now; as it stands when none
-    was sent or it holds that one already."""
-    if rights is None or src.upstream_rights.get("value") == rights:
+    was sent, it holds that one already, or it runs a mapped spec, which takes none."""
+    if rights is None or src.upstream_rights.get("value") == rights or runs_mapped_spec(src):
         return src
     return exposure.with_ack(src, rights={"value": rights, "at": _now()})
 
 
-def needs(src: KnowledgeSource, *, mail: bool = False) -> bool:
+def needs(src: KnowledgeSource, *, by_card: bool = False) -> bool:
     """Whether `src` as it stands needs the acknowledgement (`exposure.needs_ack`); a
-    source assigned to a worker with `mail` when its card names mail."""
-    return exposure.needs_ack(src, caps_of(src.kind), mail=mail)
+    source assigned to a worker with `by_card` when its card says it needs one
+    (`CardSays.needs`: it names mail or ignored access columns)."""
+    return exposure.needs_ack(src, exposure.caps_of(src.kind), by_card=by_card)
 
 
-async def _needs_now(src: KnowledgeSource) -> bool:
-    """`needs` of `src`, a source assigned to a worker counted with the mail its stored
-    card names."""
-    return needs(src, mail=await stored_mail(src))
+class CardSays(NamedTuple):
+    """What the stored card of a source assigned to a worker read collection-wide says the
+    acknowledgement counts: the mail fields it names (`mail_guard.stored_config`), whose
+    mailboxes are the roots it exposes, and whether the table profile its worker last
+    reported reads none of the table's access columns (`exposure.ignores_acl`)."""
+
+    mail: MailConfig | None = None
+    ignores_acl: bool = False
+
+    @property
+    def needs(self) -> bool:
+        """Whether the card says the source needs the acknowledgement, whatever it
+        declares (`exposure.needs_ack`'s `by_card`)."""
+        return self.mail is not None or self.ignores_acl
 
 
-async def stored_mail(src: KnowledgeSource) -> bool:
-    """Whether the stored card of `src`, a source assigned to a worker read
-    collection-wide, names mail; False for any other source."""
+def card_says(card: Mapping[str, Any] | None) -> CardSays:
+    """What `card`, a stored card row, says (`CardSays`); nothing for no card. 503 for a
+    `mail` column a later build wrote (`mail_guard.stored_config`)."""
+    if card is None:
+        return CardSays()
+    return CardSays(
+        mail_guard.stored_config(card["mail"]), exposure.ignores_acl(card.get("acl_columns"))
+    )
+
+
+async def stored_says(src: KnowledgeSource) -> CardSays:
+    """What the stored card of `src`, a source assigned to a worker read collection-wide,
+    says (`card_says`); nothing for any other source. A card that cannot be read raises,
+    so no decision is made without it."""
+    return card_says(await _assigned_card(src))
+
+
+async def _assigned_card(src: KnowledgeSource) -> catalog_store.CardRow | None:
+    """The stored card of `src` when it is a source assigned to a worker read
+    collection-wide; None for any other source, or when it has no card. A card that
+    cannot be read raises."""
     if not domain.is_assigned(src) or src.access != domain.NAMESPACE_ACCESS:
-        return False
+        return None
+    from server.knowledge.app import catalog_admin  # it imports the sources module
+
+    return await catalog_admin.stored_card(src)
+
+
+async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) -> None:
+    """Record what a commit of a turn of `src`, a source assigned to a worker, reports of
+    its table profile's access columns (`acl_columns`), under the namespace's sources lease
+    its caller holds, before the commit writes anything else. A report that ignores them
+    (`exposure.ignores_acl`), of a source read collection-wide that holds no
+    acknowledgement and no deadline that has come, first stores the source due
+    (`stored_due`), as a bot's registration that needs one is stored: once every live
+    process keeps acknowledgements, withheld from every reader from now until a person
+    acknowledges it, with no grace period, since every reader would read every row
+    whatever access its upstream gives it; before that, due with no deadline, so no
+    process withholds a source an older one serves. Builds that cannot be read refuse the
+    commit (`keeping`, 503 fleet_unread) with nothing written. Then the card records the
+    value where its need differs from the one stored (`write_changes`), so every later
+    decision counts it (`stored_says`): the turn's last commit (`done`) records it, and so
+    does one that stamped. A progress commit of a source that needs no stamp reads
+    nothing. A report of '' says nothing, so the card keeps what it records: an `ignore`
+    there still makes the source need the acknowledgement. A card that cannot be read
+    raises, refusing the commit with nothing written."""
+    if src.access != domain.NAMESPACE_ACCESS or not acl_columns:
+        return
+    stamp = exposure.ignores_acl(acl_columns) and _unacknowledged(src)
+    if not done and not stamp:
+        return
     from server.knowledge.app import catalog_admin  # it imports the sources module
 
     card = await catalog_admin.stored_card(src)
-    return card is not None and exposure.names_mail(card["mail"])
+    if stamp:
+        row = stored_due(src, kept=await keeping())
+        if ack_fields(row) != ack_fields(src):
+            await _write(row)
+            copy_freshness.forget_due(src.org, src.namespace)
+            log.info("table source stamped due for its ignored access columns")
+    held = None if card is None else card.get("acl_columns")
+    if exposure.ignores_acl(held) != exposure.ignores_acl(acl_columns):
+        await catalog_admin.write_changes(src, card, {"acl_columns": acl_columns})
 
 
-def takes_ack(src: KnowledgeSource, *, mail: bool = False) -> bool:
-    """Whether `src`, as its stored row says, takes the acknowledgement: read
-    collection-wide, a native source while its kind and options need one (`needs`), a
-    source assigned to a worker while it declares per-item rights, its card names `mail`,
-    or it holds an acknowledgement or a due stamp. A caller that did not read the card
-    still finds a source a registration stored due for its mail, and an assignment or a
-    declaration that ends its need clears what it holds."""
-    if src.access != domain.NAMESPACE_ACCESS:
+def _unacknowledged(src: KnowledgeSource) -> bool:
+    """Whether `src` holds no acknowledgement and no deadline that has come: what a report
+    that makes it need one stamps due from now."""
+    if src.collection_wide_ack.get("at"):
         return False
-    if domain.is_assigned(src):
-        return needs(src, mail=mail) or bool(src.collection_wide_ack) or bool(src.ack_due_at)
-    return needs(src)
+    return not (src.ack_due_at and exposure.past_due(src.ack_due_at, utc_now()))
 
 
-def card_state(src: KnowledgeSource, *, mail: bool = False) -> exposure.State | None:
-    """The acknowledgement state `access_rule` answers for `src`, a source assigned to a
-    worker counted with its card's `mail`: `declaration_due` while such a source lacks its
-    declaration; `ok` while it holds the acknowledgement it takes and no grant stamped it
-    due since; `ack_due` while it takes one it lacks or a grant stamped; None for a source
-    that takes none."""
-    if exposure.needs_declaration(src):
-        return "declaration_due"
-    if not takes_ack(src, mail=mail):
-        return None
-    return "ok" if src.collection_wide_ack.get("at") and not src.ack_due_at else "ack_due"
+def state(src: KnowledgeSource, *, by_card: bool = False) -> exposure.State | None:
+    """The acknowledgement state of `src` now, as `access_rule` answers it, a source
+    assigned to a worker counted with what its card says (`by_card`, `exposure.ack_state`):
+    `ok`, `ack_due` or `declaration_due` before its deadline, `withheld` from it; None for
+    a source that takes neither."""
+    return exposure.ack_state(src, exposure.caps_of(src.kind), by_card=by_card, now=utc_now())
+
+
+def withheld(src: KnowledgeSource) -> bool:
+    """Whether `src` is withheld now for an acknowledgement or a declaration it lacks: it
+    serves nothing, and syncs and mines nothing new. A withheld source holds a deadline,
+    so what its card says decides nothing."""
+    return bool(src.ack_due_at) and state(src) == "withheld"
 
 
 def _credential(src: KnowledgeSource) -> str:
@@ -672,7 +883,11 @@ async def _acknowledged(org: str, namespaces: Sequence[str]) -> dict[str, list[K
     below = {ns: frozenset(await collection_readers.below(org, ns)) for ns in namespaces}
     with sequential_reads():
         held = await store.acknowledged_in(org, sorted({p for ps in below.values() for p in ps}))
-    kept = [s for s in held if s.collection_wide_ack.get("at") and takes_ack(s)]
+    kept = [
+        s
+        for s in held
+        if s.collection_wide_ack.get("at") and exposure.takes_ack(s, exposure.caps_of(s.kind))
+    ]
     return {ns: [s for s in kept if s.namespace in places] for ns, places in below.items()}
 
 
@@ -807,8 +1022,9 @@ async def _renew(stale: Sequence[Stale]) -> list[Stale]:
     sources lease, and answer those renewed: a source removed or replaced since holds
     nothing to renew, and one whose acknowledgement, declaration or due stamp changed
     since, or that no longer takes one, is not the source the person confirmed, so the
-    grant's own stamp finds it instead. The journal's record of the write names the
-    person who confirmed the grant."""
+    grant's own stamp finds it instead. A renewal that ends a source's withhold asks for
+    its full sync (`resume`). The journal's record of the write names the person who
+    confirmed the grant."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     at = _now()
@@ -817,7 +1033,11 @@ async def _renew(stale: Sequence[Stale]) -> list[Stale]:
         async with source_ops.sources_lease(org, ns):
             for s in listed:
                 fresh = await _held_now(s.src)
-                if fresh is None or ack_fields(fresh) != ack_fields(s.src) or not takes_ack(fresh):
+                if (
+                    fresh is None
+                    or ack_fields(fresh) != ack_fields(s.src)
+                    or not exposure.takes_ack(fresh, exposure.caps_of(fresh.kind))
+                ):
                     continue
                 record = {
                     **fresh.collection_wide_ack,
@@ -826,6 +1046,7 @@ async def _renew(stale: Sequence[Stale]) -> list[Stale]:
                     "preview_sha256": renewal_hash(s),
                 }
                 row = exposure.with_ack(fresh, ack=record, due="")
+                await resume(fresh, row)
                 await _write(row)
                 renewed.append(s)
                 written.append(row)
@@ -898,10 +1119,22 @@ async def stamp_by_namespace(org: str, rows: Iterable[Mapping[str, Any]]) -> lis
 
 
 async def _stamp(stale: Sequence[Stale]) -> list[AckDue]:
-    """Stamp each of `stale` due under its namespace's sources lease, and answer them: a
-    source removed or replaced since holds nothing to stamp."""
+    """Stamp each of `stale` due (`stored_due`) under its namespace's sources lease, and
+    answer them: a source removed or replaced since holds nothing to stamp, and one that
+    holds a deadline keeps it. The write that widened the source has landed and can no
+    longer be refused, so builds that cannot be read stamp as after the mark: withheld,
+    the narrower answer. This process reads each stamp it writes at once
+    (`copy_freshness.forget_due`), every other within `copy_freshness.WITHHOLD_FRESH_S`,
+    or, while its withhold read of the namespace fails, once the last good answer that
+    judges a native source expires (`copy_freshness.WITHHOLD_CARDS_STALE_S`)."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
+    if not stale:
+        return []
+    try:
+        kept = await keeping()
+    except BackendUnavailableError:
+        kept = True
     due = []
     for ns, org, listed in _by_namespace(stale):
         async with source_ops.sources_lease(org, ns):
@@ -909,30 +1142,275 @@ async def _stamp(stale: Sequence[Stale]) -> list[AckDue]:
                 fresh = await _held_now(s.src)
                 if fresh is None:
                     continue
-                if not fresh.ack_due_at:
-                    await _write(exposure.with_ack(fresh, due=_now()))
+                row = fresh if fresh.ack_due_at else stored_due(fresh, kept=kept)
+                if ack_fields(row) != ack_fields(fresh):
+                    await _write(row)
+                    copy_freshness.forget_due(org, ns)
                 due.append(AckDue(ns, s.src.name, s.reader_count, s.reader_count_after))
     if due:
         log.info("collection-wide sources stamped due: %d", len(due))
     return due
 
 
+# -- the grace deadline
+
+# The lease one stamp pass holds, so two replicas' passes never stamp one source twice.
+STAMP_LEASE: Final = "collection-wide-ack-stamp"
+STAMP_LEASE_TTL_S: Final = 300.0  # not a setting: renewed while the pass holds it
+STAMP_PAGE: Final = 500  # not a setting: the sources one read of the stamp pass returns
+# not a setting: the count of the sources holding a deadline, a share of each pass of its
+# own, so every pass counts however long its stamps ran
+COUNT_SECONDS: Final = 2.0
+# The query tag of a stamp pass's statements.
+STAMP_TAG: Final = "knowledge.collection_wide_ack.stamp"
+
+
+@dataclass
+class StampPass:
+    """What one stamp pass did: the sources it stamped, the stamps and reads that failed
+    (one source's stamp, a namespace's cards, the page read that stops the stamps, or the
+    count), whether it stopped short of the registry's end (`cut`: its budget, or a read
+    that failed), of the sources holding a deadline those due within
+    `knowledge_collection_wide_ack_alert_days` of it (`due_soon`) and those past it
+    (`withheld`), in the orgs it takes, and where the next pass reads on among the sources
+    holding no deadline (`after`), the start once a page ended them."""
+
+    stamped: int = 0
+    failed: int = 0
+    cut: bool = False
+    due_soon: int = 0
+    withheld: int = 0
+    after: tuple[str, str, str] = store.PAGE_START
+
+
+@dataclass
+class DueCount:
+    """Of the sources holding a deadline, those due within the alert days of it and those
+    past it (`count_due`), and whether a bound stopped the count before the registry's
+    end (`more`)."""
+
+    due_soon: int = 0
+    withheld: int = 0
+    more: bool = False
+
+
+async def stamp_due(
+    budget: PassBudget,
+    *,
+    after: tuple[str, str, str] = store.PAGE_START,
+    worker: str,
+    actor: str,
+) -> StampPass:
+    """Stamp the grace deadline, now plus `knowledge_collection_wide_ack_grace_days`, on
+    every active source read collection-wide that is due an acknowledgement or a
+    declaration with no deadline yet, through the source-options write, under its
+    sources lease and journalled as a restrictive record whose actor is `actor`; then
+    count the sources holding a deadline (`count_due`) within `COUNT_SECONDS` of its own.
+    A failure of either leaves the other's outcome: a read that fails stops the stamps
+    where they got to (`StampPass.cut`) and the count runs all the same, so a read that
+    fails every pass does not silence the alert. The caller runs it once every live
+    process keeps acknowledgements. One replica's pass at a time (`STAMP_LEASE`; a busy
+    lease stamps and counts nothing). It writes source rows, so it takes only the orgs the
+    registry admits: `org_registry.work_refused()` once, nothing at all while that is
+    None, and `org_registry.takes_work` for each namespace's sources. The stamps read on
+    from `after`, where the last pass stopped, and `budget` cuts them where the next pass
+    goes on (`StampPass.after`), which the caller keeps in the worker's cursor, so a
+    registry one pass cannot read whole is read over several."""
+    result = StampPass(after=after)
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return result
+    try:
+        async with leases.cluster_lease(STAMP_LEASE, ttl_s=STAMP_LEASE_TTL_S):
+            try:
+                with pipeline_actor(actor):
+                    await _stamp_unstamped(budget, refused, result, worker=worker)
+            except Exception as e:  # noqa: BLE001 — a failed read stops the stamps; the count runs
+                log.warning("collection-wide sources' stamps stopped: %s", type(e).__name__)
+                result.cut = True
+                result.failed += 1
+            started = time.monotonic()
+            try:
+                counted = await count_due(
+                    refused,
+                    alert_days=int(settings.knowledge_collection_wide_ack_alert_days),
+                    budget=PassBudget(started, started + COUNT_SECONDS),
+                )
+            except Exception as e:  # noqa: BLE001 — a failed count keeps the stamps' outcome
+                log.warning("collection-wide sources due not counted: %s", type(e).__name__)
+                result.failed += 1
+            else:
+                result.due_soon, result.withheld = counted.due_soon, counted.withheld
+    except leases.LeaseBusy:
+        pass  # another replica's pass stamps
+    if result.stamped:
+        log.info("collection-wide sources given their grace deadline: %d", result.stamped)
+    return result
+
+
+async def _stamp_unstamped(
+    budget: PassBudget, refused: Sequence[str], result: StampPass, *, worker: str
+) -> None:
+    """`stamp_due`'s stamps, page by page of the sources holding no deadline from
+    `result.after`, one namespace at a time. Every source read moves `result.after` past
+    it, whether it was stamped, failed, not due, of an org the registry refuses or of a
+    namespace whose cards could not be read (counted as one failure), so a failed stamp is
+    read again on the next round of the registry. `budget` is checked before each page
+    read, each namespace's card read and each stamp once the pass has moved past one
+    source, so every pass moves on, however slow its reads; where it stops the pass,
+    `result.cut` is set. A page read that fails raises, `result.after` as far as it got."""
+    grace = timedelta(days=int(settings.knowledge_collection_wide_ack_grace_days))
+    start = result.after
+
+    def spent() -> bool:
+        """Whether `budget` stops the stamps here, once they moved past one source."""
+        return result.after != start and budget.exhausted()
+
+    while not spent():
+        rows = await store.collection_wide_page(stamped=False, after=result.after, limit=STAMP_PAGE)
+        for (org, namespace), group in itertools.groupby(rows, key=lambda s: (s.org, s.namespace)):
+            if spent():
+                result.cut = True
+                return
+            listed = list(group)
+            taken = org_registry.takes_work(org, refused)
+            carded = await _carded(org, namespace, listed, result) if taken else set()
+            for src in listed:
+                if taken and carded is not None and _due_unstamped(src, by_card=src.name in carded):
+                    if spent():
+                        result.cut = True
+                        return
+                    await _stamp_grace(src, grace, result, worker=worker)
+                result.after = (src.org, src.namespace, src.name)
+        if len(rows) < STAMP_PAGE:
+            result.after = store.PAGE_START
+            return
+    result.cut = True
+
+
+async def _carded(
+    org: str, namespace: str, rows: Sequence[KnowledgeSource], result: StampPass
+) -> set[str] | None:
+    """The names of the sources assigned to a worker of `rows`, all of `namespace`, that
+    hold no deadline and take no acknowledgement but for what their card may say, and
+    whose card says they need one, naming mail or ignored access columns
+    (`exposure.card_needs_ack`): one card read, none when no such source is there. None,
+    counted as a failure into `result`, when the cards cannot be read: the namespace's
+    sources are left for the next round of the registry."""
+    asked = [
+        src for src in rows if domain.is_assigned(src) and not src.ack_due_at and not state(src)
+    ]
+    if not asked:
+        return set()
+    try:
+        cards = await catalog_store.read_ack_fields(
+            org, namespace, [(s.name, s.source_id) for s in asked]
+        )
+    except Exception as e:  # noqa: BLE001 — one namespace's cards must not stop the others
+        log.warning("collection-wide sources' cards not read: %s", type(e).__name__)
+        result.failed += 1
+        return None
+    return {s.name for s in asked if exposure.card_needs_ack(cards.get((s.name, s.source_id)))}
+
+
+async def _card_needs(src: KnowledgeSource) -> bool:
+    """Whether the stored card of `src`, a source assigned to a worker read
+    collection-wide, says it needs the acknowledgement, decided as `_carded` decides it
+    (`exposure.card_needs_ack`: it names mail or ignored access columns). A card a later
+    build wrote names mail here, where `stored_says` refuses it 503, so the stamp pass
+    stamps that source rather than count it failed on every pass."""
+    return exposure.card_needs_ack(await _assigned_card(src))
+
+
+def _due_unstamped(src: KnowledgeSource, *, by_card: bool) -> bool:
+    """Whether `src` is due an acknowledgement or a declaration with no deadline: a source
+    assigned to a worker counted with what its card says (`by_card`,
+    `exposure.card_needs_ack`)."""
+    return not src.ack_due_at and state(src, by_card=by_card) in exposure.DUE_STATES
+
+
+async def _stamp_grace(
+    src: KnowledgeSource, grace: timedelta, result: StampPass, *, worker: str
+) -> None:
+    """Stamp `src` with its grace deadline under its namespace's sources lease, once read
+    again there and found still due with no deadline, counted into `result` as stamped,
+    or as failed when the stamp fails; one removed, replaced, stamped or acknowledged
+    since is left as it is."""
+    from server.knowledge.app import sources as source_ops  # it imports this module
+
+    set_worker_identity(worker, org=src.org, namespace=src.namespace)
+    # The worker's identity retags what follows; the stamps keep their own tag.
+    set_query_tag(STAMP_TAG)
+    try:
+        async with source_ops.sources_lease(src.org, src.namespace):
+            fresh = await _held_now(src)
+            if fresh is None:
+                return
+            if not _due_unstamped(fresh, by_card=await _card_needs(fresh)):
+                return
+            due = (utc_now() + grace).isoformat(timespec="microseconds")
+            await _write(exposure.with_ack(fresh, due=due))
+    except Exception as e:  # noqa: BLE001 — one source's stamp must not stop the others
+        log.warning("collection-wide source not stamped: %s", type(e).__name__)
+        result.failed += 1
+        return
+    result.stamped += 1
+
+
+async def count_due(
+    refused: Collection[str],
+    *,
+    alert_days: int,
+    budget: PassBudget | None = None,
+    pages: int | None = None,
+    ch: Any = None,
+) -> DueCount:
+    """Of the sources holding a deadline, in the orgs `refused` leaves in
+    (`org_registry.takes_work`), those due within `alert_days` of it and those past it
+    (`exposure.due_counts`), read a page at a time until the registry ends, `budget` is
+    spent or `pages` were read (`DueCount.more` when a bound stopped it). The stamp pass's
+    metric and `loom doctor`, on its own client `ch`, count the same way."""
+    now = utc_now()
+    soon = now + timedelta(days=alert_days)
+    found = DueCount()
+    after, read = store.PAGE_START, 0
+    while True:
+        rows = await store.collection_wide_page(stamped=True, after=after, limit=STAMP_PAGE, ch=ch)
+        read += 1
+        taken = (src for src in rows if org_registry.takes_work(src.org, refused))
+        due_soon, withheld = exposure.due_counts(taken, now=now, soon=soon)
+        found.due_soon += due_soon
+        found.withheld += withheld
+        if len(rows) < STAMP_PAGE:
+            return found
+        if read == pages or (budget is not None and budget.exhausted()):
+            found.more = True
+            return found
+        after = (rows[-1].org, rows[-1].namespace, rows[-1].name)
+
+
 __all__ = [
     "ADD_PATH_GATES",
     "ASSIGN_PATH_GATES",
+    "COUNT_SECONDS",
     "FLEET_UNREAD",
+    "STAMP_LEASE",
+    "STAMP_TAG",
     "AckDue",
+    "CardSays",
+    "DueCount",
     "GrantRenewal",
     "Preview",
     "Registered",
     "Stale",
+    "StampPass",
     "Widening",
     "ack_fields",
     "acknowledge",
     "add_paths",
     "assign_paths",
-    "caps_of",
-    "card_state",
+    "card_says",
+    "count_due",
     "countable",
     "declared",
     "exposure_of",
@@ -949,12 +1427,17 @@ __all__ = [
     "renewal_hash",
     "require_rights_target",
     "stamp_by_namespace",
+    "stamp_due",
+    "stamp_mailboxes",
     "stamp_widened",
     "stamp_written",
-    "stored_mail",
-    "takes_ack",
+    "state",
+    "stored_due",
+    "stored_says",
+    "table_reported",
     "update_answer",
     "widened_by",
     "wire_exposure",
     "wire_paths",
+    "withheld",
 ]

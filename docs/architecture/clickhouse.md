@@ -481,32 +481,40 @@ sort key. Every reader of `loom.chunks` takes the test from
   chunks of named namespaces uses this form: the search legs, `knowledge.list`,
   `knowledge.get`, `knowledge.inspect`, `knowledge.restore`, the lexical statistics, the
   source reads and the writes that retire an ingestion. The parameters are the ones the
-  statement already binds for its own `org`, namespace and model terms. A statement that
-  computes its namespaces names that set instead (`namespace_set`, a `WITH` name): the
-  integrity census (`server/observability/integrity_census.py`, handed the builder by
-  `server/wiring.py`) reads the chunks of the candidate namespaces of one slice of an
-  org's memory keys a step.
+  statement already binds for its own `org`, namespace and model terms. A labelled row is
+  stored in its target's derived shadow, and so are its chunks' retirements, which carry
+  no label column: a statement whose label condition reads the shadow names every
+  namespace that condition reads (`label_scope.read_names`), so a retired ingestion of a
+  labelled document is not read as live. The search legs, `knowledge.inspect`'s chunk
+  counts, `knowledge.dedup_list`'s chunk clusters, a document's chunks and the
+  near-duplicate rule bind them. A statement that computes its namespaces names that set
+  instead (`namespace_set`, a `WITH` name): the integrity census
+  (`server/observability/integrity_census.py`, handed the builder by `server/wiring.py`)
+  reads the chunks of the candidate namespaces of one slice of an org's memory keys a
+  step.
 
   The tuple compares the columns of the ingestion key that the scope leaves free.
   ClickHouse hashes the tuple for every chunk the statement reads, and a column that
   the statement's own `WHERE` and the subquery's hold to the same bound value is equal
   on both sides, so it is left out:
 
-  | Scope of the statement          | Tuple                                                   | Readers                                                                   |
-  | ------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------- |
-  | One namespace, one model        | `(source_uri, doc_version)`                             | A search at a past time, the vector index build, a document's chunks      |
-  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs, the lexical statistics, the postings report              |
-  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.inspect`, `knowledge.restore`, the counts, the retiring writes |
-  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, the integrity census                                    |
+  | Scope of the statement          | Tuple                                                   | Readers                                                                                                                                      |
+  | ------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+  | One namespace, one model        | `(source_uri, doc_version)`                             | The vector index build, a write's live versions, a source copy's chunks                                                                      |
+  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs now and at a past time, the lexical statistics, the postings report, a document's chunks, the near-duplicate rule            |
+  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.restore`, the counts, the retiring writes                                                                                         |
+  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, `knowledge.inspect`, `knowledge.dedup_list`, the near-duplicate rule, a document read at a past time, the integrity census |
 
   A statement names several namespaces when it binds them as a list or computes them,
-  whatever the list holds. A read at a past time (`live_chunk_at_sql`) follows the same
-  rule; one that names its documents narrows the subquery by address and still compares
-  the address. `tests/unit/test_live_chunk_scope.py` examines the statements of the
-  request paths it drives and those of the index build, the postings report and the
-  integrity census, and fails when one of them leaves out a column that its chunk read
-  and its subquery do not hold to one value. It examines no other statement: a new
-  reader of live chunks is added to it.
+  whatever the list holds. A read at a past time (`live_chunk_at_sql`) binds as a list
+  the names its chunk read covers, the namespace and each derived shadow its reader may
+  read (`label_scope.read_names`), since an ingestion's retirement is filed under the
+  name it is stored under; one that names its documents narrows the subquery by address
+  and still compares the address. `tests/unit/test_live_chunk_scope.py` examines the
+  statements of the request paths it drives and those of the index build, the postings
+  report and the integrity census, and fails when one of them leaves out a column that
+  its chunk read and its subquery do not hold to one value. It examines no other
+  statement: a new reader of live chunks is added to it.
 
 - **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the tuple is the whole key and the subquery reads
   every retired ingestion. One statement uses it, which reads every namespace at once:
@@ -2984,7 +2992,8 @@ under one class, whose writes read the band from the cached state's values, whic
 no detail, so each memory copy keeps a `band` row whose value is the band. A namespace
 below the scan threshold never trains and keeps its shared bucket. A write reads the
 band from its org's cached state (`copy_writes.ivf_bands`) and files its fresh-tier rows
-under it, and so does the build's fill. The rewrite and the moves of the fresh tier take
+under it, and so does the build's fill; a derived shadow has no `band` row, so its rows
+are filed in the shared bucket, band 0. The rewrite and the moves of the fresh tier take
 every row of the namespace into the band, and read a row of another band as a row of no
 cluster: one filed before the band, by a writer whose cached state is older, or by a
 build that writes `band` 0, is inserted again in the band, and its former row is deleted
@@ -3002,7 +3011,11 @@ again. A band no row names is taken again once its partitions hold no active par
 **Only `ivf` namespaces have copy rows.** The document copy holds the rows of every
 namespace, a derived shadow's by label set; a memory copy holds those of the namespaces
 where a memory scope's method, its own row or with none the namespace-wide one, is
-`ivf` (`domain.asks_clusters`), and the chunk copy those whose chunk method is `ivf`.
+`ivf` (`domain.asks_clusters`), and `memory_ivf` also the derived shadow's of each
+namespace whose `method/memory/derived` row says `ivf`, each row in its memory's label
+set (`set_id`), which its own build clusters within each set
+([the shadow's memory clusters](vector-index-methods.md#the-shadows-memory-clusters)),
+every other row in set 0; the chunk copy holds those whose chunk method is `ivf`.
 A write sends the copy rows of a batch first, before its index rows and the batch, at
 the same sites (`vector_index.write_index_rows`, `chunk_vector_index.write_index_rows`),
 whatever the memory budget, always into the fresh tier, so no write files a row under a
@@ -3064,14 +3077,21 @@ passes from a cursor the build row keeps
   namespaces' builds and every clustered read of them. After `SEARCH_HOLD_SECONDS` and a
   second wait for the fills, it deletes every copy row and memory centroid of those
   namespaces, then writes the second reset, which begins each build again from the rows
-  the erasure left. The namespace step waits out the fills and deletes the namespace's
+  the erasure left. A derived shadow is erased with its target: the resets and the
+  waits are the target's, which holds the shadow's build, the copy rows of both go, and
+  so does the target's `build/memory/derived` row before the second reset, whose recall
+  reference and cursor are keys of the shadow's memories.
+  The namespace step waits out the fills and deletes the namespace's
   copy rows and memory centroids before `memory_chunk_vectors.drop` and
   `memory_vectors.drop`.
 - A redaction, a decision purge and a label erasure write the memory index's or the
   chunk index's `purge` row after their delete, as for the graphs, and for an `ivf`
   namespace with every index turned off too, since its copies keep taking rows at a
-  budget of `0`: its build answers the row once the budget returns. The `ivf` build that
-  reads one newer than its start empties its `generation` row, deletes its centroids,
+  budget of `0`: its build answers the row once the budget returns. A derived shadow's
+  is its target's `purge/memory/derived` row, or `purge_due/memory/derived` for a
+  windowed request, while the target's derived method is `ivf`. The `ivf` build that
+  reads one newer than its start, a windowed one once its window closed, empties its
+  `generation` row, deletes its centroids,
   since a mean may hold a removed vector, and begins again; its fill deletes the dead
   rows before it trains, and reads scan the base table until it is `ready` again. It
   clusters the whole copy again rather than re-centring the clusters the purge touched,
@@ -3081,7 +3101,9 @@ passes from a cursor the build row keeps
   replaced, and empties its `band` row. It walks in order the namespaces that hold the
   copy's rows or a band of it inside the pass's budget, so a band whose rows went
   another way is freed too, and a sweep the budget cut goes on at the next pass from the
-  namespace it stopped at.
+  namespace it stopped at. A derived shadow's copy is its build's to retire while its
+  target holds a `build/memory/derived` row, and swept so, with the target's centroids
+  of the scope `derived`, once none is left.
 - A provider rebuild publishes both copies empty (`derive_copy`), empties the memory
   `generation` rows and resets every `ivf` namespace, whose builds fill the copies again
   from the new vectors.
@@ -4893,10 +4915,10 @@ ClickHouse Cloud replicas may lag and the HTTP pool spreads requests over replic
 adds `select_sequential_consistency = 1` where it matters:
 
 - **Point reads after the caller's own write** (working memory, a document, a memory by
-  key, a profile section, a namespace's settings through `namespace.get`) run inside
-  `own_write_reads()`. A document read that takes
-  `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
-  under the Postgres authority the head answers for the write
+  key, a profile section, a namespace's settings through `namespace.get`, the ids of a
+  source's datasets before a delete of its snapshots) run inside `own_write_reads()`. A
+  document read that takes `own_write` (`knowledge.citations.check`) does so only under
+  the ClickHouse authority: under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
 - **A read of a namespace setting** that `namespace.register` drops from a process's
   cache (the capture switches, the capture consent, the coverage sweep switch, the proposal
@@ -4926,6 +4948,11 @@ adds `select_sequential_consistency = 1` where it matters:
   window run under `sequential_reads()`
   ([conversation state](storage-layout.md#conversation-state)); `conversation.compact`
   reads its window that way always.
+- **A list of a namespace's sources** (`knowledge.source.list`) reads the source rows and
+  their sync states under `sequential_reads()` on ClickHouse alone (under the Postgres
+  authority both are read from Postgres): the dashboard reads a list right after each change
+  of a source's items or channels and draws what it answers, so a replica behind that change
+  would show it undone.
 
 The scope is a context variable, so spawned tasks inherit it.
 
@@ -4938,18 +4965,20 @@ another replica acknowledged a moment ago. Guarantees built on it include the si
 attempt recounts and the single signing-key retire (both ClickHouse-only), `task.create`'s
 idempotency key (a retry finds the task the first call stored), the retirement of a
 deleted memory's vector by whichever of the deletion and the vector's insert lands last
-([lifecycle](memory-architecture.md#lifecycle)), the single
-`code.coverage.ready` event, the document bucket's walk and user erasure, a skill save's
-compare-and-set and per-namespace bounds ([skill packages](skills.md#a-save)), the archive
-gate of a skill fetch (an archive or a newer publish another replica acknowledged decides
-what `skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
-namespace's vector index resets and the state read of a write an erasure overtook
-([the state table](#the-index-row-is-written-first); under the Postgres authority that
-state is Postgres's, and the boot's copy is the one sequential read of the ClickHouse
-table left), the audit verifier's walk (a window it closes holds every row Postgres
-published before the pass;
-[audit](../features/observability/audit.md#the-verifier-worker)), the facet read of a
-`knowledge.get` that explains its facets or may leave text out (the item's derivation
+([lifecycle](memory-architecture.md#lifecycle)), the single `code.coverage.ready` event,
+the one decision that rejects of a change request sent together record (the reject that
+waited reads the other's decision row; [change
+requests](memory-architecture.md#change-requests)), the document bucket's walk and user
+erasure, a skill save's compare-and-set and per-namespace bounds ([skill
+packages](skills.md#a-save)), the archive gate of a skill fetch (an archive or a newer
+publish another replica acknowledged decides what `skill.get` serves; [skill
+packages](skills.md#reading-team-skills)), the order of a namespace's vector index resets
+and the state read of a write an erasure overtook ([the state
+table](#the-index-row-is-written-first); under the Postgres authority that state is
+Postgres's, and the boot's copy is the one sequential read of the ClickHouse table left),
+the audit verifier's walk (a window it closes holds every row Postgres published before
+the pass; [audit](../features/observability/audit.md#the-verifier-worker)), the facet read
+of a `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
 [links](links.md#facets)), a knowledge delete's read after a restore and, under the
 Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
@@ -4965,12 +4994,28 @@ read-your-writes window
 Cloud and a single server. A self-hosted replicated cluster must send every Loom
 process to one replica, which covers each of them, the facet read included;
 `loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
-`loom.audit_log`, under the ClickHouse authority
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
+`loom.memory_change_requests` or `loom.audit_log`, under the ClickHouse authority
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
 when one does not answer.
+
+**A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
+last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
+sequentially consistent read needs that part, or one that covers it. An erasure, an org's
+deletion or a TTL can take every row of it. ClickHouse then removes the empty part by
+default while Keeper still names it, and every such read of the table fails on every
+replica with code 289 (`REPLICA_IS_NOT_IN_QUORUM`) until the next quorum insert into the
+partition. So `loom migrate` turns `remove_empty_parts` off on the replicated tables that
+take these inserts (`server/core/schema/quorum_parts.py`): the empty part stays until a
+merge takes it in. A table partitioned by org keeps the default, since its empty part would
+hold a deleted org's name. That is `loom.namespaces` where the ClickHouse authority's
+migrations made it, and it takes no such insert under that authority. A deployment that
+changed to the Postgres authority over that table takes them: there the deletion of an org
+whose rows were written since leaves the table's sequentially consistent reads failing, and
+an operator repairs it as [troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
+says. SharedMergeTree and a single server need no change and get none.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own
@@ -5151,13 +5196,19 @@ hold left covers, each a decision statement at sequential consistency in the sto
 that sends it, and the row of each source those records name, read in the app's
 `legal_holds._runnable`, which says whether this build runs them, a Postgres statement
 under the Postgres authority), whose answers say whether the change needs its confirm, the
-directory read of a person's spellings, the revocation snapshot and the keyed and outright
-revocation reads, the grant load, the namespace rules that decide a shared write
-(`review_gate._read_or_refuse`), the reads of the restricted or closed directory rows of
-one org and of several, the read of an org's namespace kinds and soft-deleted
-namespaces, which an op addressed by a memory id alone leaves out of the holders of the
-id (a Postgres statement under the Postgres authority), the provisioning decision of a
-cell that requires SCIM
+reads a hold release judges a group of its free records by (the namespace a mirror serves
+and the row of the group's source, read in the leg's `hold_release.run_namespace` and, the
+row a second time, in `hold_release._judged_again`, at sequential consistency, each a
+Postgres statement under the Postgres authority, and every ClickHouse statement the group's
+evaluator sends, at the consistency the evaluator asks for), whose answers give each record
+its verdict of remove, cancel or keep, the
+directory reads of a person's spellings and of the stored handles that are a name in
+another case, the revocation snapshot and the keyed and outright revocation reads, the
+grant load, the namespace rules that decide a shared write (`review_gate._read_or_refuse`),
+the reads of the restricted or closed directory rows of one org and of several, the read of
+an org's namespace kinds and soft-deleted namespaces, which an op addressed by a memory id
+alone leaves out of the holders of the id (a Postgres statement under the Postgres
+authority), the provisioning decision of a cell that requires SCIM
 provisioning (under the Postgres authority its reads of the tables that moved are Postgres
 statements), the SCIM deactivation check (a Postgres statement under the Postgres
 authority), the provisioning census of `loom cell attach` and `loom cell update` with
@@ -5167,8 +5218,17 @@ commands require, its reads are Postgres statements), a mirror's per-row permiss
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
 the source retirement listing, the reads that decide which namespaces' vector indexes a
 user or session erasure drops and the listing of the partitions it drops, a document
-source's reads of its stored copies, every read
-of an admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
+source's reads of its stored copies, the governance pass's active sources (read once a
+pass at sequential consistency in `source_governance.PassReads.active_sources` for the
+sources, rolling, catalogue and advice legs), the rolling leg's reads that pick the
+sources it sweeps, the copies it removes and the decisions it stamps (the sources' sync
+states, which each sweep reads again at sequential consistency, the removed sources, the
+live mirrors its sources' copies are in, the older builds' heartbeats, the edges
+`decision_lineage.mark_source` stamps with each stamp's read back, the heads of the
+addresses it removes or purges versions below, their removal records and the copies a
+legal hold deferred; the source, sync-state, mirror and heartbeat reads are Postgres
+statements under the Postgres authority), every read of an
+admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
 tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
 addresses a read holds while a native source is withheld, every statement a task sends
@@ -5190,9 +5250,12 @@ row, which decides its create, update, delete and claim (`local_orgs`), the list
 idle bench namespaces, whose names the collector erases without a recheck
 (`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
 lookup of a memory update resend, the read of the instance transfers' org index a
-reconcile after a Postgres restore ends a transfer by, and the byte step of a user's
-erasure (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the
-user's own originals and whose counts decide which originals and rows are deleted
+reconcile after a Postgres restore ends a transfer by, the byte step of a user's erasure
+(`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the user's
+own originals and whose counts decide which originals and rows are deleted, and the reads
+of the keys by which four steps of a user's erasure delete the cached answers and
+precedents that list their rows (`scope_reads.user_hit_keys`,
+`steps_memory.user_copy_keys`), which no census counts again
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the

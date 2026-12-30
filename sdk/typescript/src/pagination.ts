@@ -1,14 +1,15 @@
-/** Cursor pagination over the wire's two page shapes (`rows` or `results`, with `next_cursor`). */
+/** Cursor pagination over documents, collections and other operations that return `next_cursor`. */
 
 export interface CursorPage<T> {
   rows?: T[];
   results?: T[];
+  collections?: T[];
   next_cursor?: string | null;
   has_more?: boolean;
 }
 
 /**
- * Walk a cursor-paginated op (`knowledge.list`, `conversation.list`,
+ * Walk a cursor-paginated op (`collection.list`, `knowledge.list`, `conversation.list`,
  * `audit.list`, `code.search`) until the server stops returning `next_cursor`.
  * `fetchPage` receives the cursor to send.
  */
@@ -20,7 +21,7 @@ export async function* paginate<T>(
   const maxPages = opts.maxPages ?? Infinity;
   for (let page = 0; page < maxPages; page++) {
     const out = await fetchPage(cursor);
-    for (const row of out.rows ?? out.results ?? []) yield row;
+    for (const row of out.rows ?? out.results ?? out.collections ?? []) yield row;
     const next = out.next_cursor ?? undefined;
     if (!next || next === cursor) return;
     cursor = next;

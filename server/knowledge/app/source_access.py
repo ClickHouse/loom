@@ -2,7 +2,9 @@
 
 A copy past its source's recheck age is asked of its source before any read serves it
 (`ReadPlan.confirm`), and an item another source holds is then served from that copy, so
-search, fetch and listing agree."""
+search, fetch and listing agree. A bot's read under a group audience reads only the
+sources that bind the bot to that audience, each copy admitted for every person its
+bindings name (`audience_admission`), never for one reader."""
 
 from __future__ import annotations
 
@@ -13,9 +15,9 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.auth.aliases import canonical_subject
 from server.auth.answer_tokens import is_answer_token
 from server.auth.authz import check_authorized
@@ -27,6 +29,7 @@ from server.auth.reader_identity import (
     bot_reader,
     live_accounts_subject,
     persons_among,
+    reader_in,
     reader_subject,
     resolve_reader,
 )
@@ -39,7 +42,7 @@ from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.principals import SERVICE_ACCOUNT
 from server.identity.app import per_item_limits
 from server.knowledge.app import coverage_tally, permission_recheck
-from server.knowledge.domain import access_list, group_cap, observed
+from server.knowledge.domain import access_list, group_cap, observed, permission_feeds
 from server.knowledge.domain.access_list import (
     UNREAD,
     AccessList,
@@ -59,6 +62,7 @@ from server.knowledge.domain.org_identity import (
     as_declared,
     evidence_routes,
 )
+from server.knowledge.domain.permission_feeds import FeedRow, declares_feed
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -77,11 +81,15 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import org_identity as org_store
+from server.knowledge.store import permission_feeds as feed_store
 from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import source_access as store
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.knowledge.app.audience_admission import AudienceRead, Bound, ListKey
 
 
 def now() -> datetime:
@@ -235,6 +243,11 @@ class ReadPlan:
     # assigned source's memberships: any other assigned source's groups admit nobody,
     # and none of its memberships is read.
     identity_streams: frozenset[tuple[str, str]] = frozenset()
+    # The (mirror, source id) of each source in a content namespace whose kind keeps its
+    # permission evidence in a feed (`permission_feeds.declares_feed`), to its feed row
+    # (None for none), read uncached beside the listings: its copies are judged by that row
+    # alone (`feed_holds`), and no listing is read for it.
+    feeds: dict[tuple[str, str], FeedRow | None] = field(default_factory=dict)
     # The (mirror, source id) of each bound source that declares `group_evidence: org`,
     # whose group entries read the org identity source's memberships instead of its own.
     org_evidence: dict[tuple[str, str], GroupEvidence] = field(default_factory=dict)
@@ -282,6 +295,16 @@ class ReadPlan:
     # presenting with a complete listing within the bound (`_presents`); only those
     # sources join `sources`.
     observed: dict[tuple[str, str], ObservedSource] = field(default_factory=dict)
+    # For a bot's read under a group audience (`audience_admission.audience_read`), the
+    # bindings of each source the plan reads, by (mirror, source id): it reads as no
+    # reader, and a copy is admitted only while its source's bindings hold and its list
+    # admits every person they name (`audience_admission.admit`). None for any other read.
+    admission: dict[tuple[str, str], Bound] | None = None
+    # What `audience_admission.admit` answered of each list the plan judged, and the
+    # people resolved for them: the accountable people when the plan is bound, whose
+    # coarse keys find every copy it may admit (`discovery_keys`), then those it judged.
+    audience_lists: dict[ListKey, bool] = field(default_factory=dict, repr=False)
+    audience_identities: dict[str, ReaderIdentity | None] = field(default_factory=dict, repr=False)
     marked: bool = False
     unread: bool = False
     failed: bool = False
@@ -339,8 +362,12 @@ class ReadPlan:
         """The coarse `access_keys` a discovery statement keeps: those the reader's
         identity matches (`candidate_keys`); for a bot reading through mappings,
         `anyone`, any list with a group when a source maps a group, and each mapped email
-        with the Unicode bucket; else `anyone` alone. The strict check per source still
-        decides, so an email one source maps never admits a copy of another."""
+        with the Unicode bucket; under a bound group audience, those of each accountable
+        person of a source whose bindings hold, whom every copy it admits admits; else
+        `anyone` alone. The strict check per source still decides, so an email one source
+        maps never admits a copy of another."""
+        if self.admission is not None:
+            return self._audience_keys()
         reader = self.discovery_reader
         if reader is not None or not self.mappings:
             return candidate_keys(
@@ -353,6 +380,21 @@ class ReadPlan:
             keys.append("group")
         emails = sorted({e for m in self.mappings.values() for e in m.emails})
         return keys + (["email_unicode", *("e:" + e for e in emails)] if emails else [])
+
+    def _audience_keys(self) -> list[str]:
+        """`discovery_keys` under a bound group audience: `audience_admission.admit`
+        serves a copy only when its list admits each accountable person of its source, so
+        the keys their identities match (`candidate_keys`, resolved when the plan was
+        bound) find every copy it may serve."""
+        keys = dict.fromkeys(["anyone"])
+        people = {
+            p for b in (self.admission or {}).values() if b.code is None for p in b.accountable
+        }
+        for person in sorted(people):
+            if (r := self.audience_identities.get(person)) is not None:
+                found = candidate_keys(subject=r.subject, emails=r.emails, domains=r.domains)
+                keys.update(dict.fromkeys(found))
+        return list(keys)
 
     def discovery_tags(self) -> list[str]:
         """The copy tags a discovery statement keeps beside `discovery_keys`: those of the
@@ -387,6 +429,8 @@ class ReadPlan:
     def listing_current(self, namespace: str, source: str, *, at: datetime | None = None) -> bool:
         if (namespace, source) in self.document_bounds:
             return True  # each copy's own list is judged (`current_evidence`)
+        if (namespace, source) in self.feeds:
+            return self.feed_holds(namespace, source, at=at)
         if (namespace, source) in self.observed:
             return self._presenter_fresh(source, at or now())  # the reader's own listing
         return fresh(
@@ -394,6 +438,17 @@ class ReadPlan:
             at or now(),
             settings.knowledge_source_acl_stale_seconds,
         )
+
+    def feed_holds(self, namespace: str, source: str, *, at: datetime | None = None) -> bool:
+        """Whether the feed row of the feed source registered as (`namespace`, `source`)
+        holds its permission evidence at `at` (now by default, `permission_feeds.holds`);
+        False with no row."""
+        row = self.feeds.get((namespace, source))
+        if row is None:
+            return False
+        bound = int(settings.knowledge_source_acl_stale_seconds)
+        max_age = int(settings.knowledge_source_feed_listing_max_age_seconds)
+        return permission_feeds.holds(row, at or now(), bound_s=bound, max_age_s=max_age)
 
     def current(self, item: Admitted) -> bool:
         """Recheck retained time bounds without discarding independent permission arms."""
@@ -405,8 +460,11 @@ class ReadPlan:
         was read within its source's bound."""
         at = at or now()
         key = (item.namespace, item.source_id)
+        if key in self.feeds:
+            if not self.feed_holds(*key, at=at):
+                return False
         # An observed copy is current while the reader's own listing is (`_presents`).
-        if key not in self.observed and not copy_current(
+        elif key not in self.observed and not copy_current(
             item.access,
             listing_started=self.listing_starts.get(key),
             bound_s=self.document_bounds.get(key),
@@ -442,6 +500,16 @@ class ReadPlan:
         evidence = AccessEvidence.from_admitted(item)
         return self._admits(evidence, at=None) and self._discoverable(evidence, at=None)
 
+    def trusts_memberships(self, key: tuple[str, str]) -> bool:
+        """Whether the memberships of the source `key` (mirror, source id) count: an
+        assigned source's only while its identity stream or the org's evidence writes
+        them, any other's always."""
+        return (
+            key not in self.document_bounds
+            or key in self.identity_streams
+            or key in self.org_evidence
+        )
+
     def group_bound_s(self, key: tuple[str, str]) -> int:
         """Seconds a membership of the source `key` (mirror, source id) is trusted after it
         was read: an assigned source's own bound, any other's the deployment's."""
@@ -452,7 +520,11 @@ class ReadPlan:
         within its source's bound at `at`, or every group read with `at` None. A bot
         reading through its mappings is admitted as the principals its copy's source maps
         it to: never as the list's owner, a domain or a group its source does not map. A
-        copy of an observed source is admitted only by its presenter set (`_presents`)."""
+        copy of an observed source is admitted only by its presenter set (`_presents`). Under
+        a bound group audience every copy is admitted for the people its source's bindings
+        name (`_audience_admits`)."""
+        if self.admission is not None:
+            return self._audience_admits(item, at=at)
         if (item.namespace, item.source_id) in self.observed or item.access.presenters:
             return self._presents(item, at=at)
         reader = self.reader
@@ -483,6 +555,40 @@ class ReadPlan:
                 and (at is None or fresh(read_at, at, bound))
             ),
         )
+
+    def _audience_admits(self, item: AccessEvidence, *, at: datetime | None) -> bool:
+        """Whether a copy read under a bound group audience is admitted at `at`: its
+        source's bindings hold then (`Bound.current`) and its list admits every person
+        they name, as `audience_admission.admit` judged it. Never with `at` None: no copy
+        is counted for an audience whatever the age of its evidence."""
+        key = (item.namespace, item.source_id)
+        bound = (self.admission or {}).get(key)
+        return (
+            at is not None
+            and bound is not None
+            and bound.current(at)
+            and self.audience_lists.get((*key, item.access), False)
+        )
+
+    async def _admit(self, evidence: Iterable[AccessEvidence]) -> None:
+        """Judge the lists of `evidence` under the plan's bound group audience
+        (`audience_admission.admit`), each list once a plan."""
+        from server.knowledge.app import audience_admission
+
+        self.audience_lists.update(await audience_admission.admit(self, evidence))
+
+    def _note_admitted(self, items: Sequence[Admitted]) -> None:
+        """Note each copy admitted under a bound group audience with the digest of its
+        group's member set, which the copy's read receipt records, and for a caller that
+        checks the reply's labels (`audience_label.watch_admitted_items`)."""
+        from server.memory.app import read_receipts
+
+        for item in items:
+            evidence = AccessEvidence.from_admitted(item)
+            bound = (self.admission or {}).get((evidence.namespace, evidence.source_id))
+            if bound is not None:
+                read_receipts.note_admitted(*_address(item), bound.digest)
+                audience_label.note_admitted_copy(_address(item))
 
     def _presents(self, item: AccessEvidence, *, at: datetime | None) -> bool:
         """Whether an observed copy admits the plan's reader: a person, never a bot on its
@@ -582,7 +688,8 @@ class ReadPlan:
         show the reader (`discoverable`), so no count moves with a copy they leave out. Every
         copy a set stands for carries its one list from its one source, so admission to
         the set, and its class, is each copy's. A failed read fails the whole plan and
-        admits nothing, as one of `check` does."""
+        admits nothing, as one of `check` does. It names no copy, so it notes none
+        (`_note_admitted`): a read that served copies on it alone would have to."""
         async with self._checking:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()
@@ -613,6 +720,11 @@ class ReadPlan:
             for (ns, sid, _), a in lists.items()
             if a.presenters and (ns, sid) in self.observed
         )
+        if self.admission is not None:
+            await self._admit(
+                AccessEvidence(ns, sid, access, "", (), frozenset())
+                for (ns, sid, _), access in lists.items()
+            )
         owners: dict[str, str] = {}
         out: set[AccessSet] = set()
         for (ns, sid, raw), access in lists.items():
@@ -720,7 +832,9 @@ class ReadPlan:
             mappings=self.bot is not None,
             observed=True,
         )
-        snapshot = ReadPlan(self.org, keeps_stale=self.keeps_stale, bot=self.bot)
+        snapshot = ReadPlan(
+            self.org, keeps_stale=self.keeps_stale, bot=self.bot, admission=self.admission
+        )
         snapshot._auth = self._auth
         snapshot._fixed_reader = self._fixed_reader
         snapshot._scope_frozen = True
@@ -747,6 +861,7 @@ class ReadPlan:
         self.document_bounds = {
             key: bound for key, bound in snapshot.document_bounds.items() if key in held
         }
+        self.feeds = {key: row for key, row in snapshot.feeds.items() if key in held}
         self.identity_streams = snapshot.identity_streams
         self.org_evidence = snapshot.org_evidence
         self.stale_sources = {
@@ -763,23 +878,34 @@ class ReadPlan:
 
     async def _check(self, candidates: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
         await self._refresh_scope()
+        items = await self._items(candidates, self.sources, chunks=chunks)
+        if self.admission is not None:
+            await self._admit(AccessEvidence.from_admitted(item) for item in items)
         out = []
-        for item in await self._items(candidates, self.sources, chunks=chunks):
+        for item in items:
             if self.current(item):
                 out.append(item)
             elif self.keeps_stale and self.stale_counted(item):
                 # Refused only for a group read's age, its listing's or its own list's.
                 coverage_tally.add_withheld("acl_stale", [_address(item)])
+        if self.admission is not None:
+            self._note_admitted(out)
         return out
 
     def _due(self, item: Admitted, at: datetime) -> RecheckAge | None:
         """The recheck age of the copy's source when the copy is past it at `at`; None
         while it is within it, or for a source that sets none. A synced copy's list carries
-        no time of its own, so its age is its source's last listing start."""
+        no time of its own, so its age is its source's last listing start, or for a feed
+        source how far its feed is drained."""
         evidence = AccessEvidence.from_admitted(item)
         key = (evidence.namespace, evidence.source_id)
         age = self.recheck_ages.get(key)
-        if age is None or fresh(self.listing_starts.get(key), at, age.seconds):
+        if key in self.feeds:
+            row = self.feeds[key]
+            checked = None if row is None else row.drained_to
+        else:
+            checked = self.listing_starts.get(key)
+        if age is None or fresh(checked, at, age.seconds):
             return None
         return age
 
@@ -982,13 +1108,7 @@ class ReadPlan:
         when it is older, and a source whose over-cap row names the reader, or every
         reader, admits them by none of its groups."""
         reader = self.reader
-        wanted = [
-            w
-            for w in wanted
-            if w[:2] not in self.document_bounds
-            or w[:2] in self.identity_streams
-            or w[:2] in self.org_evidence
-        ]
+        wanted = [w for w in wanted if self.trusts_memberships(w[:2])]
         if reader is None:
             wanted = [w for w in wanted if w[2] in self.mappings.get(w[:2], NO_MAPPING).groups]
         elif not reader.emails:
@@ -1069,23 +1189,34 @@ async def org_groups(
     is an address of (one more statement). A group the directory knows only by its
     display name matches nothing."""
 
-    def rows_of(triples: Iterable[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
-        return group_rows(triples) if capped else sorted(set(triples))
-
-    own = [t for t in wanted if (t[0], t[1]) not in declared]
-    by_org = [t for t in wanted if (t[0], t[1]) in declared]
-    asked = rows_of(own)
-    routes: dict[str, set[tuple[str, str, str]]] = {}
-    if by_org:
-        authoritative = {k for k, e in declared.items() if e.authoritative_directory}
-        addresses = {t[2] for t in by_org if (t[0], t[1]) in authoritative and "@" in t[2]}
-        by_email = await org_store.groups_by_email(org, addresses) if addresses else {}
-        routes = evidence_routes(by_org, authoritative, by_email)
-        asked = sorted({*asked, *rows_of((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)})
+    triples, routes = await evidence_asked(org, wanted, declared)
+    asked = group_rows(triples) if capped else sorted(set(triples))
     read = store.named_group_members if named else store.group_members
     rows = await read(org, asked, emails)
-    declaring = {(t[0], t[1]) for t in by_org}
+    declaring = {(t[0], t[1]) for t in wanted if (t[0], t[1]) in declared}
     return as_declared(rows, routes, declaring), group_rows(wanted)
+
+
+async def evidence_asked(
+    org: str,
+    wanted: Sequence[tuple[str, str, str]],
+    declared: Mapping[tuple[str, str], GroupEvidence],
+) -> tuple[list[tuple[str, str, str]], dict[str, set[tuple[str, str, str]]]]:
+    """The (mirror, source id, group) triples a membership read of `wanted` asks for, and
+    the routes `as_declared` re-keys the org identity source's rows by. A source that
+    `declared` holds as declaring `group_evidence: org` asks for the org identity source's
+    group of each entry's stable id, and, where its directory is declared authoritative,
+    for each group the entry is an address of (one more statement); any other source for
+    its own."""
+    own = [t for t in wanted if (t[0], t[1]) not in declared]
+    by_org = [t for t in wanted if (t[0], t[1]) in declared]
+    if not by_org:
+        return own, {}
+    authoritative = {k for k, e in declared.items() if e.authoritative_directory}
+    addresses = {t[2] for t in by_org if (t[0], t[1]) in authoritative and "@" in t[2]}
+    by_email = await org_store.groups_by_email(org, addresses) if addresses else {}
+    routes = evidence_routes(by_org, authoritative, by_email)
+    return [*own, *((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)], routes
 
 
 def membership_bound_s(src: KnowledgeSource) -> int:
@@ -1310,6 +1441,25 @@ def _reads_mirrors(auth: AuthInfo | None, namespaces: Sequence[str]) -> bool:
     )
 
 
+def serves_copies(namespaces: Sequence[str]) -> bool:
+    """Whether the caller's own read of `namespaces`, under no audience, may be served a
+    mirrored copy at all, decided before any read: a per-item scope that admits items and
+    a read that may plan mirrors (`_plans_mirrors`). `prepare` serves such a read, and
+    one other: a bot's read under a group audience (`audience_admission.audience_read`),
+    for which this is false, is served copies through the bot's bindings alone, and a
+    per-item decision, which a read folds in only where this holds, never."""
+    return per_item_scope.current().items is per_item_scope.Items.ADMITTED and _plans_mirrors(
+        namespaces
+    )
+
+
+def _plans_mirrors(namespaces: Sequence[str]) -> bool:
+    """Whether this request's read of `namespaces` may plan mirrored copies, its per-item
+    scope aside: no audience, and a caller whose own read reads mirrors
+    (`_reads_mirrors`)."""
+    return not reach.narrowed() and _reads_mirrors(current_auth(), namespaces)
+
+
 def audience_mirrors_unasked(namespaces: Sequence[str]) -> list[str]:
     """Of `namespaces`, those a read under the request's audience asks about
     (`note_audience_mirrors`), each once under the open tally (`mirrors_unasked`): none
@@ -1327,8 +1477,9 @@ def audience_mirrors_unasked(namespaces: Sequence[str]) -> list[str]:
 
 async def note_audience_mirrors(org: str, namespaces: Sequence[str]) -> None:
     """Mark the open tally when `namespaces` hold an active mirrored source the caller's
-    own read would search: `prepare` reads no mirrored copy for an audience, so a read of
-    them lost those copies, which no count covers. The namespaces are the caller's, those
+    own read would search: `prepare` reads a mirrored copy for an audience only through
+    the bindings of a bot's group audience, and counts none it leaves out, so a read of
+    them lost copies that no count covers. The namespaces are the caller's, those
     the audience cut included, and the read answers only whether such a source exists. A
     read that fails raises: its caller notes it and marks the tally
     (`coverage_tally.count_beside`)."""
@@ -1369,17 +1520,26 @@ async def prepare(
     mark the request; a read that fails marks it, as any does. A request
     cut to an audience gets the plain plan: a mirrored copy is checked for one reader,
     never for an audience, so none is read (`note_audience_mirrors`), and the per-item
-    scope leaves none out."""
+    scope leaves none out. The one exception is a bot's read under a group audience
+    (`audience_admission.audience_read`): its plan binds only the sources whose bindings
+    name the bot and that group and hold (`_bind_audience`), reads as no reader, and
+    neither counts a stale copy nor what the scope leaves out."""
+    from server.knowledge.app import audience_admission
+
     scope = per_item_scope.current()
     serves = scope.items is per_item_scope.Items.ADMITTED
-    plan = ReadPlan(org, keeps_stale=keeps_stale and serves, counts_left_out=counts_left_out)
+    read = audience_admission.audience_read() if serves else None
+    keeps = keeps_stale and serves and read is None
+    plan = ReadPlan(org, keeps_stale=keeps, counts_left_out=counts_left_out and read is None)
     auth = current_auth()
     plan._auth = auth
-    if (
-        not (serves or (counts_left_out and scope.counts))
-        or auth is None
-        or reach.narrowed()
-        or not _reads_mirrors(auth, namespaces)
+    # The caller's own read (`serves_copies`), or a bot's under a group audience through
+    # its bindings (`read`); a read that counts what the scope leaves out plans the same
+    # mirrors under a scope that counts.
+    if auth is None or not (
+        serves_copies(namespaces)
+        or (read is not None and _reads_mirrors(auth, namespaces))
+        or (counts_left_out and scope.counts and _plans_mirrors(namespaces))
     ):
         return plan
     # The request's query tag stays: a tag set here would outlive this step and take the
@@ -1389,15 +1549,20 @@ async def prepare(
             for namespace in sorted(set(namespaces)):
                 await check_authorized(auth, Role.VIEWER, org, namespace)
             # Only an `sa:` token on its own reads a bot row (`bot_name`), and the registry's
-            # options are read only for a bot whose row declares a label.
-            plan.bot = await bot_reader(auth, org)
+            # options are read only for a bot whose row declares a label, or for a read
+            # under a group audience, which reads the sources' bindings.
+            if read is None:
+                plan.bot = await bot_reader(auth, org)
             sources = await store.active_sources(
                 org,
                 namespaces,
                 workers=_worker_copies(),
-                mappings=plan.bot is not None,
+                mappings=plan.bot is not None or read is not None,
                 observed=True,
             )
+            if read is not None:
+                plan.admission = {}
+                sources = [r for r in sources if audience_admission.row_binds(r, read)]
             if not sources:
                 return plan
             if serves and not scope.checks_rows:
@@ -1406,8 +1571,10 @@ async def prepare(
                     return plan
                 plan.marked = True
             with private_work():
-                plan._reader_subject = reader_subject(auth)
+                plan._reader_subject = reader_in(auth, org) if read is None else ""
                 await _prepare(plan, sources, plan._reader_subject)
+                if read is not None:
+                    await _bind_audience(plan, sources, read)
                 if not serves:
                     plan.left_out_sources, plan.sources = plan.sources, {}
                 elif clamps and scope.clamp:
@@ -1483,6 +1650,35 @@ async def refused_collections(org: str, collections: Sequence[str]) -> dict[str,
     }
 
 
+async def _bind_audience(plan: ReadPlan, rows: list[dict[str, Any]], read: AudienceRead) -> None:
+    """Bind the bindings of each source `_prepare` mapped for a bot's read under a group
+    audience (`audience_admission.bind`), each read from the source's latest registration,
+    the conversations and accountable people its sources share read once, and keep in the
+    plan only the sources whose bindings hold: no copy of another is read. The identities
+    the bindings read of their accountable people go to the plan's discovery keys. A read
+    that fails raises, and `prepare` serves no copy."""
+    from server.knowledge.app import audience_admission
+
+    names = {(r["namespace"], r["source_id"]): str(r["name"]) for r in rows}
+    held = plan.sources | {key: o.namespace for key, o in plan.observed.items()}
+    bound: dict[tuple[str, str], Bound] = {}
+    reads = audience_admission.BindReads()
+    # Decision statements: each binding's evidence decides what the audience reads.
+    with decision_reads():
+        for (mirror, source_id), original in sorted(held.items()):
+            name = names[(original, source_id)]
+            src = await audience_admission.bound_source(plan.org, original, name, source_id)
+            bound[(mirror, source_id)] = (
+                audience_admission.Bound(code="audience_unbound")
+                if src is None
+                else await audience_admission.bind(src, mirror, read, reads)
+            )
+    accountable = {p for b in bound.values() if b.code is None for p in b.accountable}
+    plan.audience_identities.update({p: reads.people.get(p) for p in accountable})
+    plan.admission = bound
+    plan.sources = {key: ns for key, ns in plan.sources.items() if bound[key].code is None}
+
+
 def _bind(plan: ReadPlan) -> None:
     """Bind the sources `_prepare` mapped, and the reader it resolved, to `plan`: what
     each `check` refreshes from."""
@@ -1527,7 +1723,6 @@ async def _eligible_sources(
     """The rows whose copies the plan may read, each crawl's generation, and the bound of
     each source assigned to a worker subject, all by (namespace, source id)."""
     from server.knowledge.app import crawl_authority, mirror_readiness
-    from server.knowledge.store import sources as source_store
 
     eligible = []
     crawl_generations: dict[tuple[str, str], str] = {}
@@ -1560,25 +1755,22 @@ async def _eligible_sources(
         if mode == "crawl":
             if plan._scope_frozen and key not in plan._crawl_pins:
                 continue
+            if plan._auth is None or current_auth() is not plan._auth:
+                continue
             try:
-                source = await source_store.latest_source(plan.org, row["namespace"], row["name"])
-                if (
-                    source is None
-                    or source.source_id != row["source_id"]
-                    or plan._auth is None
-                    or current_auth() is not plan._auth
-                ):
-                    continue
-                pinned = plan._crawl_pins.get(key)
-                if pinned is not None and (
-                    crawl_authority.scope(source) != crawl_authority.scope(pinned)
-                    or source.approval_enc != pinned.approval_enc
-                    or source.registrant_subject != pinned.registrant_subject
-                    or source.secret_enc != pinned.secret_enc
-                ):
-                    continue
                 await check_authorized(plan._auth, Role.VIEWER, plan.org, row["namespace"])
-                await crawl_authority.validate_indexed(source)
+                source = await indexed_crawl(plan.org, row)
+                pinned = plan._crawl_pins.get(key)
+                if source is None or (
+                    pinned is not None
+                    and (
+                        crawl_authority.scope(source) != crawl_authority.scope(pinned)
+                        or source.approval_enc != pinned.approval_enc
+                        or source.registrant_subject != pinned.registrant_subject
+                        or source.secret_enc != pinned.secret_enc
+                    )
+                ):
+                    continue
                 crawl_generations[key] = source.crawl_generation
                 eligible.append(row)
                 if not plan._scope_frozen:
@@ -1589,6 +1781,24 @@ async def _eligible_sources(
         if mode == "connected" and await _connected_eligible(plan, row):
             eligible.append(row)
     return eligible, crawl_generations, bounds
+
+
+async def indexed_crawl(org: str, row: Mapping[str, Any]) -> KnowledgeSource | None:
+    """The registration of the crawl-credential source `row` names (a row of
+    `store.active_sources`), while it is still the one registered under its name and its
+    approval lets a read serve its indexed copies (`crawl_authority.validate_indexed`);
+    None when another registration replaced it. No caller's own authorization is judged:
+    a read plan checks its caller's, and a judgement of other people's reads
+    (`item_check.readers_by_item`) checks none. Raises what a read raises, and when the
+    approval does not hold."""
+    from server.knowledge.app import crawl_authority
+    from server.knowledge.store import sources as source_store
+
+    source = await source_store.latest_source(org, row["namespace"], row["name"])
+    if source is None or source.source_id != row["source_id"]:
+        return None
+    await crawl_authority.validate_indexed(source)
+    return source
 
 
 async def _connected_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
@@ -1757,6 +1967,30 @@ async def _presenter_rows(plan: ReadPlan, source_ids: set[str]) -> None:
     plan._presenting = {s: row for s in source_ids if (row := memo[(*who, s)]) is not None}
 
 
+async def _feeds(
+    org: str, rows_of: Mapping[tuple[str, str], Mapping[str, Any]]
+) -> dict[tuple[str, str], FeedRow | None]:
+    """The feed row of each of `rows_of`'s (mirror, source id) whose source keeps its
+    permission evidence in a feed and whose mirror is a content namespace, read now in one
+    Postgres statement (`permission_feeds.evidence`); none, with no statement, under the
+    ClickHouse authority or with no such source. A mode left empty is `shared`, as the
+    source registry reads it. A read that fails raises, and the plan admits nobody, as
+    after a failed listing read."""
+    if not pg.enabled():
+        return {}
+    wanted = [
+        pair
+        for pair, s in rows_of.items()
+        if declares_feed(
+            str(s.get("source_kind") or s.get("kind") or ""),
+            str(s.get("credential_mode") or "shared"),
+        )
+    ]
+    if not wanted:
+        return {}
+    return await feed_store.evidence(org, wanted)
+
+
 async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) -> None:
     sources, crawl_generations, bounds = await _eligible_sources(plan, sources)
     names = sorted({s["namespace"] for s in sources})
@@ -1790,9 +2024,9 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     # are judged by the reader's own listing: no listing is read for either.
     assigned = {pair for pair, original in pairs.items() if (original, pair[1]) in bounds}
     observed_rows = {pair: s for pair, s in rows_of.items() if s.get("access") == OBSERVED_ACCESS}
-    rows = await store.listings(
-        plan.org, [pair for pair in pairs if pair not in assigned and pair not in observed_rows]
-    )
+    listed_pairs = [pair for pair in pairs if pair not in assigned and pair not in observed_rows]
+    plan.feeds = await _feeds(plan.org, {pair: rows_of[pair] for pair in listed_pairs})
+    rows = await store.listings(plan.org, [pair for pair in listed_pairs if pair not in plan.feeds])
     if plan._fixed_reader is not None:
         plan.reader = plan._fixed_reader
     else:
@@ -1819,6 +2053,7 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         for key, started in listed.items()
         if fresh(started, at, settings.knowledge_source_acl_stale_seconds)
     }
+    held = {pair for pair in plan.feeds if plan.feed_holds(*pair, at=at)}
     plan.document_bounds = {pair: bounds[(pairs[pair], pair[1])] for pair in assigned}
     # Each assigned source's registration was pinned when it was found eligible.
     plan.identity_streams = frozenset(
@@ -1827,12 +2062,19 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     # An observed source joins the scope only for a reader whose own listing admits them
     # now; under `keeps_stale`, one whose last complete listing is past the bound joins
     # the sources whose copies are counted for it.
-    presented = {pair for pair in observed_rows if plan._presenter_fresh(pair[1], at)}
+    # Under a bound group audience each person's own listing is judged per copy
+    # (`audience_admission.admit`), so every observed source joins.
+    presented = {
+        pair
+        for pair in observed_rows
+        if plan.admission is not None or plan._presenter_fresh(pair[1], at)
+    }
     plan.sources = {
-        key: pairs[key] for key in (*plan.listing_starts, *plan.document_bounds, *presented)
+        key: pairs[key] for key in (*plan.listing_starts, *held, *plan.document_bounds, *presented)
     }
     if plan.keeps_stale:
         plan.stale_sources = {key: pairs[key] for key in listed.keys() - plan.listing_starts.keys()}
+        plan.stale_sources |= {pair: pairs[pair] for pair in plan.feeds.keys() - held}
         plan.stale_sources |= {
             pair: pairs[pair]
             for pair in observed_rows.keys() - presented

@@ -31,6 +31,8 @@ from pydantic import (
     TypeAdapter,
 )
 
+from server.knowledge.domain import audience_admission
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Enrolment
 from server.knowledge.domain.sources import (
     ACK_DUE_AT,
     COLLECTION_WIDE_ACK,
@@ -66,12 +68,17 @@ MAX_ITEM_ID_BYTES = 2048  # not a setting: the assign op's wire contract
 MAX_ASSIGNED_DOCUMENTS = 200_000  # not a setting: where those reads stay in a turn's budget
 DEFAULT_MAX_DOCUMENTS = 2000  # not a setting: the assign op's wire contract
 _MAX_CONFIG_BYTES = 4096  # not a setting: bounds a stored assignment
+# The longest `config_json` a stored assignment holds: `json.dumps` writes each byte of its
+# payload as at most six (a raw DEL as `\u007f`).
+MAX_STORED_CONFIG_BYTES: Final = 6 * _MAX_CONFIG_BYTES + len(json.dumps({ASSIGNMENT: ""}))
 # The readers whose sources hold an owner's data: a table the owner keeps, read by the
 # worker, and documents the owner's own service sends on the worker turn protocol. Only
 # their sources take an owner webhook and the `derived` flag, kept on the source's card.
 TABLE_READER: Final = "table"
 PUSH_READER: Final = "push"
 OWNER_READERS: Final = (TABLE_READER, PUSH_READER)
+# The worker readers that read an upstream through an approved mapped spec.
+MAPPED_READERS: Final = frozenset({"mcp_mapped", "http_mapped"})
 # The profile digest every push source is assigned with: the push contract has no spec
 # file, so its version stands for one. A worker that claims push turns lists it.
 PUSH_PROFILE_DIGEST: Final = hashlib.sha256(b"loom push contract 1").hexdigest()
@@ -146,6 +153,7 @@ def withheld_sql(
     params: dict[str, Any],
     *,
     fields: Callable[[_Pairs], Iterable[_Pairs]],
+    name: str = "wh_pairs",
 ) -> str:
     """A WHERE term over the columns `namespace` and `source_uri` that leaves out every
     copy address of the `(namespace, source id)` `pairs` and every copy address of the
@@ -157,9 +165,10 @@ def withheld_sql(
     `fields` cuts the sorted pairs into the lists one parameter each carries. A
     parameter travels as one form field, which ClickHouse bounds, so a caller that
     binds the term for ClickHouse passes `ch_params.chunks`, and the pairs past one
-    field's size take further parameters (`wh_pairs1`, ...). The unread namespaces are
-    among those the statement already binds in one parameter."""
-    held = _held(pairs, unread, params, fields=fields, name="wh_pairs")
+    field's size take further parameters (`wh_pairs1`, ...), or under another `name` for
+    a second set of pairs in one statement. The unread namespaces are among those the
+    statement already binds in one parameter."""
+    held = _held(pairs, unread, params, fields=fields, name=name)
     return f"NOT ({held})" if held else ""
 
 
@@ -374,6 +383,18 @@ def assigned_config(config_json: str) -> AssignedSourceConfig:
         raise AssignedSourceRefused("assigned source unavailable") from None
 
 
+def runs_mapped_spec(source: KnowledgeSource) -> bool:
+    """Whether `source` is assigned to a worker reader that reads its upstream through an
+    approved mapped spec (`MAPPED_READERS`); not one whose config does not decode."""
+    history = source.worker_history
+    if history is None or not is_assigned(source):
+        return False
+    try:
+        return assigned_config(history.config_json).reader in MAPPED_READERS
+    except AssignedSourceRefused:
+        return False
+
+
 def holds_owner_data(source: KnowledgeSource) -> bool:
     """Whether `source`, active or retired, is an assigned source of a reader whose copies
     the owner keeps in its own system (`OWNER_READERS`)."""
@@ -523,6 +544,19 @@ def with_reads_as(row: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> 
     return replace(_with_option(row, READS_AS, mapping), reads_as=mapping, reads_as_unread=False)
 
 
+def with_audience_admission(
+    row: KnowledgeSource, enrolments: tuple[Enrolment, ...]
+) -> KnowledgeSource:
+    """The assigned row `row` with its audience admission set to `enrolments`, in its field
+    and in its stored options, which hold the key only when a bot is enrolled."""
+    stored = audience_admission.stored(enrolments)
+    return replace(
+        _with_option(row, AUDIENCE_ADMISSION, stored),
+        audience_admission=enrolments,
+        audience_admission_unread=False,
+    )
+
+
 def with_ack_options(row: KnowledgeSource) -> KnowledgeSource:
     """The assigned row `row` with its acknowledgement, upstream rights declaration and due
     stamp, as its fields hold them, in its stored options, each key only when set."""
@@ -547,9 +581,11 @@ __all__ = [
     "ASSIGNMENT",
     "COPY_ADDRESSES",
     "DEFAULT_MAX_DOCUMENTS",
+    "MAPPED_READERS",
     "MAX_ASSIGNED_DOCUMENTS",
     "MAX_ASSIGNED_ITEMS",
     "MAX_ITEM_ID_BYTES",
+    "MAX_STORED_CONFIG_BYTES",
     "AssignedItem",
     "AssignedSourceConfig",
     "AssignedSourceRefused",
@@ -568,8 +604,10 @@ __all__ = [
     "holds_owner_data",
     "is_copy_address",
     "outside_copies_sql",
+    "runs_mapped_spec",
     "stated_bound_s",
     "with_ack_options",
+    "with_audience_admission",
     "with_options",
     "with_reads_as",
     "withheld_sql",

@@ -217,7 +217,13 @@ async def _supersede_and_probe(
     """Same-key supersession, exactly as memory.set runs it after its insert: a writer's own
     revision retires the older rows of its key, one nobody asked for retires none. Beside
     it, the restate probe of the value the revision replaced (`restates`), which reads rows
-    of other keys only and flags them after the response."""
+    of other keys only and flags them after the response. A revision of a row of a derived
+    shadow runs neither, as memory.set's row stored there runs neither
+    (`set_commit._SetWrite.stored_apart`, `restates.after_set`)."""
+    if is_shadow(str(memory_row["namespace"])):
+        # The shadow's name reads every row stored there, of any label set, and the
+        # target's rows would retire or be flagged for text their readers may not read.
+        return
     probe = restates.revision_probe(existing, memory_row, retired_vec, op=op, cfg=cfg)
     jobs: list[Awaitable[Any]] = [restates.after_revision(probe, landed)]
     if not pipeline:
@@ -282,7 +288,9 @@ async def handle_memory_update_by_id(
             # it; to anyone else, the id holds no row.
             await share.refuse_unwritten(input.org, input.memory_id)
             return _no_live_row()
-        return MemoryUpdateByIdOutput(updated=False)
+        # A lookup by the id serves no row: its answer is `_no_live_row`'s. A caller in
+        # process named the namespace, and its call keeps its own note and marks.
+        return _no_live_row() if in_namespace is None else MemoryUpdateByIdOutput(updated=False)
     refuse_wildcard_row(namespace)
     existing = await memory_repo.get_by_id(
         input.memory_id,
@@ -344,8 +352,10 @@ def _stated(
 
 def _no_live_row() -> MemoryUpdateByIdOutput:
     """memory.update_by_id's answer for an id whose namespace the caller writes and that
-    names no live row there. It is the answer for an id no namespace holds, so the call's
-    ledger row names no namespace either (`request_work.drop_row_namespace`)."""
+    names no live row there, and for one whose lookup found no namespace the caller writes
+    it in. It is the answer for an id no namespace holds, so the call's ledger row names
+    no namespace either and the answer carries no `mirrored` mark
+    (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryUpdateByIdOutput(updated=False)
 

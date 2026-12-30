@@ -297,11 +297,7 @@ def writer(monkeypatch: pytest.MonkeyPatch) -> None:
     async def writer_only(org: str, namespace: str, role: Role, **_: Any) -> bool:
         return role <= Role.WRITER
 
-    async def refusal(message: str, *_: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     monkeypatch.setattr(app.authz, "row_in_scope", writer_only)
-    monkeypatch.setattr(app.authz, "scope_refusal", refusal)
 
 
 def test_an_update_patches_the_stored_options(
@@ -393,7 +389,8 @@ def test_mining_options_wait_for_every_process(
 def test_a_source_that_never_mines_takes_no_mining_options(
     fake: _Store, governed: _Governed
 ) -> None:
-    mirrored = dataclasses.replace(_native(fake), access=MIRRORED_ACCESS)
+    # A per-item rolling source, which is not mined while a window bounds its copies.
+    mirrored = dataclasses.replace(_native(fake), access=MIRRORED_ACCESS, kind_options={})
     fake.rows[(ORG, NS, mirrored.name)] = mirrored
     with pytest.raises(BadConfigError) as refused:
         _set(mirrored, mining={"daily_budget_usd": 5})
@@ -474,7 +471,10 @@ def test_a_rolling_add_stores_its_mining_options_with_its_mining_off(
     _add(mining={"daily_budget_usd": 2})
     added = fake.rows[(ORG, NS, "design-decks")]
     assert not added.mine_decisions and not added.mining_enabled_at
-    assert json.loads(governed.controls[added.name]["mining_json"]) == {"daily_budget_usd": 2.0}
+    assert json.loads(governed.controls[added.name]["mining_json"]) == {
+        "daily_budget_usd": 2.0,
+        "default_reason": "rolling",
+    }
 
 
 @pytest.mark.parametrize(

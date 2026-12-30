@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, naming, pg, pg_lease
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.hashing import served_row_value
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import WILDCARD_REFUSED
@@ -356,7 +356,7 @@ async def handle_memory_cross_promote(
 
     import server.memory.store as memory_repo
     from server.auth.authz import Role as _Role
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
     from server.core.ch import get_client as _get_client
     from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
@@ -364,7 +364,7 @@ async def handle_memory_cross_promote(
     if input.to_namespace == "*":
         raise ValidationError(WILDCARD_REFUSED)
     ch = _get_client()
-    caller = _resolve_subject_local()
+    caller = _resolve_subject_local(input.from_org)
 
     # ADMIN on both ends, by the canonical check: a scoped token's ns_roles
     # entry is its ceiling there, whatever its flat roles say.
@@ -372,12 +372,9 @@ async def handle_memory_cross_promote(
         if not await row_in_scope(
             input.from_org, ns, _Role.ADMIN, files_row=ns == input.to_namespace
         ):
-            raise await scope_refusal(
+            raise AuthInsufficientError(
                 f"{quoted_name(caller)} is not an admin of "
-                f"{quoted_scope(input.from_org, ns)}; cannot cross-promote",
-                _Role.ADMIN,
-                input.from_org,
-                ns,
+                f"{quoted_scope(input.from_org, ns)}; cannot cross-promote"
             )
     # A copy starts its target as a first write does, judged once the caller may write it.
     await refuse_new_name(input.from_org, input.to_namespace)
@@ -486,7 +483,7 @@ async def handle_memory_copy_to(
 
     import server.memory.store as memory_repo
     from server.auth.authz import Role as _Role
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
     from server.core.ch import get_client as _get_client
     from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
@@ -495,26 +492,20 @@ async def handle_memory_copy_to(
     if input.to_namespace == "*":
         raise ValidationError(WILDCARD_REFUSED)
     ch = _get_client()
-    caller = _resolve_subject_local()
+    caller = _resolve_subject_local(input.from_org)
 
     # READ on the source, WRITE on the target (the guard that keeps a user
     # from injecting into a namespace they can't write), by the canonical
     # check: a scoped token's ns_roles entry is its ceiling there.
     if not await row_in_scope(input.from_org, input.from_namespace, _Role.VIEWER):
-        raise await scope_refusal(
+        raise AuthInsufficientError(
             f"{quoted_name(caller)} cannot read "
-            f"{quoted_scope(input.from_org, input.from_namespace)}; cannot copy from it",
-            _Role.VIEWER,
-            input.from_org,
-            input.from_namespace,
+            f"{quoted_scope(input.from_org, input.from_namespace)}; cannot copy from it"
         )
     if not await row_in_scope(input.from_org, input.to_namespace, _Role.WRITER, files_row=True):
-        raise await scope_refusal(
+        raise AuthInsufficientError(
             f"{quoted_name(caller)} is not a writer of "
-            f"{quoted_scope(input.from_org, input.to_namespace)}; cannot copy into it",
-            _Role.WRITER,
-            input.from_org,
-            input.to_namespace,
+            f"{quoted_scope(input.from_org, input.to_namespace)}; cannot copy into it"
         )
     # A copy starts its target as a first write does, judged once the caller may write it.
     await refuse_new_name(input.from_org, input.to_namespace)
@@ -692,8 +683,8 @@ async def _refuse_held(
     PINNED_CONFLICT, with the request that puts the change in front of a person), naming
     nothing of one the caller is not served, while a version it leaves as it was (a kept
     one beside it) refuses nothing; and a pinned row of another identity in the target
-    refuses a new text beside it (`pin_guard.refuse_beside_pin`, over the target as
-    memory.set reads it, whichever name the copy is stored under)."""
+    refuses a new text beside it (`pin_guard.refuse_beside_pin`, which reads the target
+    as memory.set reads it, whichever name the copy is stored under)."""
     key = str(row["memory_key"])
     for held in touched:
         hidden = any(held is h for h in pair.hidden)
@@ -705,16 +696,15 @@ async def _refuse_held(
                 blocker = str(held.memory_id)
                 change = protection.change_of(held, "text", value, written=row)
             raise await pin_guard.offered_refusal(key, blocker, change)
-    target = naming.target_of(str(row["namespace"]))
-    await pin_guard.refuse_beside_pin({**row, "namespace": target}, ch=ch)
+    await pin_guard.refuse_beside_pin(row, ch=ch)
 
 
-def _resolve_subject_local() -> str:
-    """The caller's subject (`acting_subject`: the token's, or the single user of a
-    single-user server only this machine reaches); refuses a caller with none."""
+def _resolve_subject_local(org: str) -> str:
+    """The caller's subject in `org` (`acting_subject`: the token's, or the single user of
+    a single-user server only this machine reaches); refuses a caller with none."""
     from server.auth.single_user import acting_subject
 
-    subject = acting_subject()
+    subject = acting_subject(org)
     if subject:
         return subject
     raise ValidationError(

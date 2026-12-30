@@ -17,8 +17,17 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence, Set
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Sequence,
+    Set,
+)
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
@@ -69,6 +78,7 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
+from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -77,6 +87,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.provider_process import client_name
+from server.core.repo_base import _CHClient
 from server.core.slots import acquire_slot, enter_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
@@ -154,6 +165,37 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
+# Set only by `op_named`: a statement sent under private work names its op in
+# `log_comment` instead of carrying an empty one.
+_op_named_var: ContextVar[bool] = ContextVar("ch_op_named", default=False)
+
+
+@contextmanager
+def op_named() -> Iterator[None]:
+    """Statements in this block that run under private work carry the op of the query tag
+    (its first word: `audit.list`, `worker.<name>`) as their `log_comment`, where private
+    work sends an empty one. For work that runs private only so that the request's counted
+    work (`Server-Timing`) does not reflect rows its caller is not served, not to keep what
+    it read from the operator, who reads every row of `system.query_log`: its statements
+    still group under the op there. The request id stays off, in `log_comment` and in
+    `query_id`, which private work sends without it (`ch_request_cost.request_query_id`),
+    since it would join the statements to the request's ledger row and count their compute
+    in it (`insights.store.usage_measures`), which the caller's org reads. The block's
+    spans are not recorded, as no span of private work is, so `system.query_log` is where
+    its reads are found."""
+    token = _op_named_var.set(True)
+    try:
+        yield
+    finally:
+        _op_named_var.reset(token)
+
+
+def _private_comment() -> str:
+    """The `log_comment` of a statement under private work: empty, or inside `op_named` the
+    op that issued it, with no request id."""
+    return query_tag_var.get().split(" ", 1)[0] if _op_named_var.get() else ""
+
+
 def step_tag(step: str) -> str:
     """The current tag with `step` after it, so the query log tells a step's statements from
     the rest of its request, and the operation and the request id stay first, where
@@ -165,6 +207,23 @@ def step_tag(step: str) -> str:
 
 def query_step_tag(step: str) -> AbstractContextManager[None]:
     return query_tag(step_tag(step))
+
+
+# The step a content statement's tag names the namespaces it reads by: `ns=<id>,<id>`.
+NAMESPACES_STEP = "ns="
+
+
+def namespaces_tag(ns_ids: Iterable[int]) -> AbstractContextManager[None]:
+    """Name the content namespaces `ns_ids` a block's statements read, a step after the
+    current tag (`NAMESPACES_STEP`), so the content metering worker meters a statement's
+    CPU to them (docs/architecture/content-shards.md#metering). An empty list, or one that
+    does not fit beside the whole current tag, names none: the worker then splits the
+    statement over every namespace of its org on the shard."""
+    named = sorted(set(ns_ids))
+    step = NAMESPACES_STEP + ",".join(str(n) for n in named)
+    if not named or len(current_query_tag()) + 1 + len(step) > _QUERY_TAG_MAX:
+        return nullcontext()
+    return query_step_tag(step)
 
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
@@ -545,12 +604,13 @@ def decision_reads() -> Iterator[None]:
 
 
 # The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
-# insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
-# Keeper's default session timeout (30 s), by when a replica that died without a clean
-# shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
-# with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
-# TIMEOUT_EXCEEDED), the same block under the same deduplication token. Parallel quorum
-# inserts, so concurrent removals into one table do not refuse each other.
+# insert: acknowledged once a majority of the table's replicas hold it, where the table has
+# more than one (`removal_quorum`). Its wait ends past Keeper's default session timeout
+# (30 s), by when a replica that died without a clean shutdown has lost its `is_active` node;
+# a quorum the replicas cannot form is retried once with the active ones
+# (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT, TIMEOUT_EXCEEDED),
+# the same block under the same deduplication token. Parallel quorum inserts, so concurrent
+# removals into one table do not refuse each other.
 # not a setting: it must outlast Keeper's session timeout, which `is_active` follows
 QUORUM_TIMEOUT_MS: Final = 35_000
 QUORUM_SETTINGS: Final[dict[str, Any]] = {
@@ -570,6 +630,41 @@ _MUTATION_RE = re.compile(
     + r"|DELETE\s+FROM\s+(\S+))",
     re.IGNORECASE,
 )
+TOTAL_REPLICAS = (
+    "SELECT max(total_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
+
+
+# table -> when its last failed-count warning was logged (`time.monotonic()`).
+_UNCOUNTED_WARNED: dict[str, float] = {}
+
+
+async def removal_quorum(ch: _CHClient, table: str) -> dict[str, Any]:
+    """The quorum settings of a removal's insert into `table`, by the replicas
+    `system.replicas` counts of it: a stopped one included, none for a table that is not
+    replicated. On one replica, as after a lost one is dropped, `'auto'` can wait for a second
+    acknowledgement until its timeout, so the quorum is 1. A count that fails keeps
+    `'auto'`, the stricter of the two. Unlike `ch_writes.quorum_insert_settings`, this is
+    for parallel quorum inserts: it promises nothing to a sequentially consistent read, and
+    does not look in Keeper for an earlier quorum's state."""
+    db, name = split_table(table)
+    try:
+        row = await ch.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
+    except Exception as e:  # noqa: BLE001 — a removal must not fail for the count alone
+        now = time.monotonic()
+        if now - _UNCOUNTED_WARNED.get(table, -60.0) >= 60.0:
+            _UNCOUNTED_WARNED[table] = now
+            log.warning(
+                "%s: replicas not counted, removals sent with an automatic quorum: %s",
+                table,
+                error_summary(e),
+            )
+        return QUORUM_SETTINGS
+    alone = row is not None and row["n"] == 1
+    return {**QUORUM_SETTINGS, "insert_quorum": 1} if alone else QUORUM_SETTINGS
+
+
 _ACTIVE_REPLICAS = (
     "SELECT max(active_replicas) AS n FROM system.replicas "
     "WHERE database = {db:String} AND table = {table:String}"
@@ -580,8 +675,8 @@ _INACTIVE_WARNED: dict[str, float] = {}
 
 @contextmanager
 def quorum_writes() -> Iterator[None]:
-    """Every insert in this block is a quorum insert, and a mutation every active replica
-    applied answers as done while a replica is down."""
+    """Every insert in this block is a quorum insert (`removal_quorum`), and a mutation
+    every active replica applied answers as done while a replica is down."""
     token = quorum_writes_var.set(True)
     try:
         yield
@@ -1480,7 +1575,7 @@ def query_settings(extra: dict[str, Any] | None = None) -> dict[str, Any]:
     if key:
         out["quota_key"] = key
     if diagnostics.codes_only():
-        out["log_comment"] = ""
+        out["log_comment"] = _private_comment()
     return out
 
 
@@ -2630,13 +2725,13 @@ class CHClient:
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
         block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
-        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum. An insert
+        quorum insert (`removal_quorum`) unless `settings` names its own quorum. An insert
         that names its own quorum raises its quorum error (`QUORUM_RETRY_CODES`) without a
         second attempt."""
         if not rows:
             return
         # A write counts on no search's scan slots, and neither do the reads it sends for
-        # itself: its column types, carried versions, a quorum retry's replica count.
+        # itself: its column types, carried versions, a quorum insert's replica counts.
         account_token = scan_slots.ACCOUNT.set(None)
         try:
             await self._insert(table, rows, settings, frozenset(required_columns))
@@ -2851,7 +2946,7 @@ class CHClient:
         named_quorum = "insert_quorum" in (settings or {})
         quorum = quorum_writes_var.get() and not named_quorum
         if quorum:
-            settings = {**(settings or {}), **QUORUM_SETTINGS}
+            settings = {**(settings or {}), **await removal_quorum(self, table)}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -3276,6 +3371,10 @@ class AnalystCHClient(CHClient):
 _SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
 # What every statement on a content shard sends: what it reads decides what a read serves.
 _SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency": 1}
+# What a delete on a content table of compact parts (`heads`, `vectors`, `chunk_terms`)
+# sends: it writes a patch part, never a rewrite of the parts it deletes from, and fails
+# rather than fall back to one (docs/architecture/content-shards.md#partitions-and-parts).
+SHARD_PATCH_DELETE: Final = {"lightweight_delete_mode": "lightweight_update_force"}
 # What a read by key of a content table on object storage adds: 64 KiB cache segments and
 # reads, one read task a key, and the I/O pool's streams, so a miss reads only its keys'
 # blocks (docs/architecture/content-shards.md#statements). A scan keeps the defaults.
@@ -3290,6 +3389,21 @@ SHARD_KEYED_READ: Final = {
     "filesystem_prefetch_step_marks": 1,
     "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
     "max_streams_for_merge_tree_reading": 256,
+}
+# The server's defaults of the same settings, which a scan inside a statement that reads by
+# key sets again in its own subquery's `SETTINGS`, so its reads take long ranges in few
+# requests while the statement's keyed reads keep `SHARD_KEYED_READ`.
+SHARD_SCAN_READ: Final = {
+    "filesystem_cache_boundary_alignment": 0,
+    "filesystem_cache_prefer_bigger_buffer_size": 1,
+    "max_read_buffer_size_remote_fs": 0,
+    "remote_read_min_bytes_for_seek": 4194304,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 2097152,
+    "merge_tree_min_read_task_size": 8,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 2097152,
+    "filesystem_prefetch_step_marks": 0,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
+    "max_streams_for_merge_tree_reading": 0,
 }
 
 

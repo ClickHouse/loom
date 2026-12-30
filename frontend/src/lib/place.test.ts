@@ -179,6 +179,19 @@ describe("restorePlace and arriveAt", () => {
     expect(document.activeElement).toBe(main.querySelector("[data-row-open]"));
   });
 
+  it("keeps focus inside Sources when the user moves there before the arrival frame", () => {
+    const main = page(
+      '<h1>Documents</h1><button data-focus-key="sources-toggle">Sources</button><button>Add a source</button>',
+    );
+    const [toggle, add] = main.querySelectorAll("button");
+    toggle.focus();
+    arriveAt("Document sources", "sources-toggle");
+    add.focus();
+    vi.advanceTimersByTime(100);
+    expect(document.activeElement).toBe(add);
+    expect(document.getElementById("loom-nav-status")!.textContent).toBe("Document sources");
+  });
+
   it("without a focus key, a changed view focuses its h1", () => {
     const main = page("<h1>Documents</h1>");
     tall(main, 2000);

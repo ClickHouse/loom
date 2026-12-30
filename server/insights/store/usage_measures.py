@@ -14,9 +14,9 @@ from typing import Any, Final
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_names, ch_params, pg_mirrors
+from server.core.replicas import CPU_SQL, on_every_replica
 from server.core.repo_base import _CHClient
 from server.insights.store.cost import MODEL_ENTRY_SQL, scan_source, select_dims
-from server.insights.store.usage import CPU_SQL, on_every_replica
 
 # The schema's tables keyed by org and namespace whose sort key starts with org, so one
 # org's rows are a key range. The others hold no namespace's rows to apportion; the

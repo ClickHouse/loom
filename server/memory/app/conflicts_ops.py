@@ -6,7 +6,8 @@ import asyncio
 import itertools
 import logging
 import time
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -46,6 +47,7 @@ from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.proposal_review import pending_review, row_field
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
 from server.memory.store import protection_gate
@@ -58,6 +60,11 @@ log = logging.getLogger(__name__)
 
 # The statuses of a row whose text an allow can bind: served, or on trial.
 _CLAIM_STATUSES: Final = (*SERVED_STATUSES, PROPOSED_STATUS)
+# The fields every projection of a conflict row keeps: the id a resolve names, which is
+# never empty, so a lean answer that drops an empty `memory_key` still tells the prompt
+# fence the row (`prompt_fence.UNCLASSED_PEOPLE_UNDER`); the key; the tier that explains
+# a null value; and a copied row's class, by which the fence reads its text.
+_ROW_ALWAYS: Final = frozenset({"memory_id", "memory_key", "sensitivity", "source_class"})
 # The key pairs an allow records, each with its two content hashes, or None for an
 # exception by key.
 _Pairs = dict[tuple[str, str], tuple[str, str] | None]
@@ -314,21 +321,21 @@ async def handle_conflicts_list(
             content_sha256=_sha256(r["value"]) if r["value"] else "",
             sensitivity=r["sensitivity"],
             capture_origin=str(r.get("capture_origin") or ""),
+            source_class=copied_of(str(r["source_class"])),
         )
         for r in served
     ]
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
-    # The review queue answers within its budget: a decision's trust read gets 40 ms.
+    # The review queue answers within its budget: a decision's trust read gets 40 ms, and
+    # joins its record's class to the row's (`decision_trust.class_with_people`).
     await apply_page_trust(
         input.org,
         [(o, {**r, "namespace": input.namespace}) for o, r in zip(out_rows, served, strict=True)],
         want=wanted_trust_fields(input.fields),
         timeout_s=0.04,
     )
-    project_rows(
-        out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
-    )
+    project_rows(out_rows, _ConflictRow, input.fields, always=_ROW_ALWAYS)
     return ConflictsListOutput(
         rows=out_rows,
         next_before_version=next_before,
@@ -635,17 +642,30 @@ async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsRes
     return await _resolve_conflict(input)
 
 
-def _hold_for_allow(input: ConflictsResolveInput, target: Any) -> AbstractAsyncContextManager[None]:
-    """Keep a resolver out between accepting a settlement and recording its exception."""
+@asynccontextmanager
+async def _hold_for_allow(
+    input: ConflictsResolveInput, target: Any, peers: dict[str, Any]
+) -> AsyncIterator[None]:
+    """Keep the resolver and any merge out until the exception is visible."""
+    from server.core.ch import get_client
     from server.memory.store import conflict_resolver as resolver_queue
-    from server.memory.store.key_write_lock import key_write_locks
+    from server.memory.store import write_fence
+    from server.memory.store.key_write_lock import KeyBusy, key_write_locks
 
     if input.decision != "allow":
-        return nullcontext()
-    # Every pair includes the target. The resolver takes both keys.
-    return key_write_locks.hold(
-        input.org, input.namespace, *resolver_queue.key_identity(target), for_review=True
-    )
+        yield
+        return
+    # The resolver takes both keys. A merge may see only one of the peers.
+    keys = [str(row.memory_key) for row in (target, *peers.values())]
+    async with (
+        key_write_locks.hold(
+            input.org, input.namespace, *resolver_queue.key_identity(target), for_review=True
+        ),
+        write_fence.merge_keys(input.org, input.namespace, keys, ch=get_client()) as held,
+    ):
+        if not held:
+            raise KeyBusy()
+        yield
 
 
 async def _resolve_conflict(
@@ -722,7 +742,7 @@ async def _resolve_conflict(
         # A new flag after the peer read needs a fresh decision.
         return bool(head.version != heads[str(head.memory_id)].version)
 
-    async with _hold_for_allow(input, target):
+    async with _hold_for_allow(input, target, peers):
         retired = await conflicts_repo.settle(
             input.org,
             namespace=input.namespace,

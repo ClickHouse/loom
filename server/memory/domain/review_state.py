@@ -19,6 +19,7 @@ from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, Field
 
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain import decision_people, decision_statement, trust
@@ -53,12 +54,24 @@ VIAS = ("decision.review", "memory.verify", "stewardship.review", "upgrade")
 # The origins of the decisions the extractor mines from a source's documents.
 MINED_ORIGINS = ("meeting", "chat", "email", "issue", "document")
 # What a reviewer settles on a decision, in the order a row names its first: a pending
-# proposed revision, an unconfirmed mined decision, an owner or decision maker no person
-# confirmed, an open decision whose owner left.
-REVIEW_KINDS = ("proposed_revision", "unconfirmed", "people_lead", "owner_inactive")
-# The kinds the queue lists with no `kind` filter; a decision whose owner left is counted
-# and listed by its owner's own entry.
-DEFAULT_KINDS = REVIEW_KINDS[:3]
+# proposed revision, a version a narrowing stated again from the collection's sources
+# while its kept text moved to a decision of the mirror, an unconfirmed mined decision,
+# an owner or decision maker no person confirmed, an open decision whose owner left, a
+# per-item decision whose owner its item's list no longer admits.
+REVIEW_KINDS = (
+    "proposed_revision",
+    "returned",
+    "unconfirmed",
+    "people_lead",
+    "owner_inactive",
+    "owner_unadmitted",
+)
+# The kinds the queue lists with no `kind` filter; a decision whose owner left, or whose
+# owner its item's list does not admit, is counted and listed by its own entry.
+DEFAULT_KINDS = REVIEW_KINDS[:4]
+# The kinds the queue lists at every date, whatever its window: what they wait for, a
+# version stated again or an owner who left or lost access, has no date.
+UNDATED_KINDS = frozenset({"returned", "owner_inactive", "owner_unadmitted"})
 # The people fields whose basis makes a lead: a due date alone is no person to check.
 LEAD_FIELDS = ("decision_maker", "owner")
 # The `detail.reason` values decision.review answers; their sentences are
@@ -76,11 +89,16 @@ NO_CHANGE = "no_change"
 KEY_CHANGE = "key_change"
 FIELDS = "fields"
 REASON = "reason"
+# dry_run sent with an action other than correct, the one action it previews.
+DRY_RUN = "dry_run"
 # accept: the proposed revision's base is no longer the decision's current version.
 PROPOSED_REVISION_STALE = "proposed_revision_stale"
 # Every action: the decision's remaining sources are stating its version again after a
 # privacy removal stripped it, so there is no text to review until that ends.
 REDERIVING = "rederiving"
+# Every action: no one the list of a per-item decision's item admits may review it
+# (`decision_review_rights`), so no review runs until such a person can.
+NO_REVIEWER = "no_reviewer"
 # accept or decline: the decision holds no pending revision with the id sent.
 NO_PENDING_REVISION = "no_pending_revision"
 # accept or decline without a revision id, or a revision id with another action.
@@ -168,6 +186,9 @@ class RowFacts:
     rejection_reason: str = ""  # a mark's names its review (`reject_reason_text`)
     # Its remaining sources are stating its version again (`decision_rederive`).
     rederiving: bool = False
+    # A per-item decision no one its item's list admits may review
+    # (`decision_review_rights`).
+    no_reviewer: bool = False
 
 
 # Whether a person stands behind a decision at its current content.
@@ -232,7 +253,7 @@ class Projection(NamedTuple):
     @property
     def persons_own(self) -> bool:
         """A person stands behind it by their own call."""
-        return self.actor.startswith(trust.HUMAN_PREFIX) and not self.via
+        return self.actor.startswith(HUMAN_PREFIX) and not self.via
 
 
 def _order(r: ReviewRecord) -> tuple[datetime, str]:
@@ -319,7 +340,7 @@ def live_reviews(records: Sequence[ReviewRecord]) -> list[ReviewRecord]:
 def kind_of(actor: str) -> tuple[str, ...]:
     """The standing actions that confirm for `actor`: a process's check, a person's
     confirm or correct."""
-    return ("process_checked",) if actor.startswith(trust.PROCESS_PREFIX) else PERSON_ACTIONS
+    return ("process_checked",) if actor.startswith(PROCESS_PREFIX) else PERSON_ACTIONS
 
 
 def upgrade_review_id(
@@ -359,7 +380,7 @@ def adopted(records: Sequence[ReviewRecord], row: RowFacts) -> list[ReviewRecord
             return ordered
         if _standing(ordered, recorded, kind_of(actor), row.current_sha256):
             return ordered
-    process = actor.startswith(trust.PROCESS_PREFIX)
+    process = actor.startswith(PROCESS_PREFIX)
     record = ReviewRecord(
         review_id=upgrade_review_id(row.memory_id, row.verified_sha256, actor, verified_at),
         memory_id=row.memory_id,
@@ -469,7 +490,7 @@ def kept_by_another(row: RowFacts, records: Sequence[ReviewRecord], caller: str)
     its current version, or it is pinned (`pinned_by` names no person, so any pin counts)."""
     if row.pinned:
         return True
-    if row.head_actor.startswith(trust.HUMAN_PREFIX) and row.head_actor != caller:
+    if row.head_actor.startswith(HUMAN_PREFIX) and row.head_actor != caller:
         return True
     return any(
         r.actor != caller and r.action in PERSON_ACTIONS and r.sha256_after == row.current_sha256
@@ -547,17 +568,26 @@ def people_lead(people: People | None) -> bool:
 
 
 def row_kinds(
-    *, unconfirmed: bool, lead: bool, proposed: bool, owner_inactive: bool
+    *,
+    unconfirmed: bool,
+    lead: bool,
+    proposed: bool,
+    owner_inactive: bool,
+    owner_unadmitted: bool,
+    returned: bool = False,
 ) -> tuple[str, ...]:
     """The review kinds a decision holds, in REVIEW_KINDS order, the first the one a row
-    names: a pending proposed revision, the unconfirmed state of a mined decision
+    names: a pending proposed revision, an active version a narrowing stated again that
+    no person confirmed since (`returned`), the unconfirmed state of a mined decision
     (`unconfirmed_kind`), a people lead (`people_lead`), an open decision whose owner
-    left."""
+    left, a per-item decision whose owner its item's list does not admit."""
     held = {
         "proposed_revision": proposed,
+        "returned": returned,
         "unconfirmed": unconfirmed,
         "people_lead": lead,
         "owner_inactive": owner_inactive,
+        "owner_unadmitted": owner_unadmitted,
     }
     return tuple(k for k in REVIEW_KINDS if held[k])
 
@@ -597,7 +627,7 @@ def _named(actor: str, process: bool) -> str:
     """An actor as `verified_by` holds it: an erased one keeps its kind."""
     if actor != ERASED:
         return actor
-    return (trust.PROCESS_PREFIX if process else trust.HUMAN_PREFIX) + ERASED
+    return (PROCESS_PREFIX if process else HUMAN_PREFIX) + ERASED
 
 
 _ERASED_NAMES = frozenset(_named(ERASED, process) for process in (False, True))
@@ -733,16 +763,19 @@ def allowed_actions(
     rejected. While the decision holds a pending revision (`proposed`), a writer accepts or
     declines it; one whose base is no longer the current version (`stale`) is only
     declined. Below writer, both are refused whatever the decision's state. While its
-    remaining sources state its version again (`row.rederiving`), every action is
-    refused."""
+    remaining sources state its version again (`row.rederiving`), and on a per-item
+    decision no one its item's list admits may review (`row.no_reviewer`), every action
+    is refused."""
     if row.memory_type != "decision":
         return [], {}
     if row.rederiving:
         return [], dict.fromkeys(REVIEW_ACTIONS if proposed else BASE_ACTIONS, REDERIVING)
+    if row.no_reviewer:
+        return [], dict.fromkeys(REVIEW_ACTIONS if proposed else BASE_ACTIONS, NO_REVIEWER)
     if not caller:
         shown = REVIEW_ACTIONS if proposed else BASE_ACTIONS
         return [], dict.fromkeys(shown, PERSON_REQUIRED)
-    person = caller.startswith(trust.HUMAN_PREFIX)
+    person = caller.startswith(HUMAN_PREFIX)
     actions: list[str] = []
     refused: dict[str, str] = {}
     if row.status == "rejected":
@@ -819,11 +852,13 @@ __all__ = [
     "MINED_ORIGINS",
     "NOTHING_TO_WITHDRAW",
     "NO_CHANGE",
+    "NO_REVIEWER",
     "NO_PENDING_REVISION",
     "NOT_A_DECISION",
     "NOT_PARTICIPANT",
     "NO_PARTICIPANT_EMAILS",
     "PEOPLE_FIELDS",
+    "PERSON_ACTIONS",
     "PERSON_REQUIRED",
     "PROPOSAL_ACTIONS",
     "PROPOSED_REVISION_STALE",
@@ -835,6 +870,7 @@ __all__ = [
     "REVISION_ID",
     "SENSITIVE",
     "TEXT_FIELDS",
+    "UNDATED_KINDS",
     "USE_DECISION_REVIEW",
     "WRITER_REQUIRED",
     "CallerReview",

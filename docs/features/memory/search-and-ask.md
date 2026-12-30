@@ -192,6 +192,16 @@ A `page` call reads the rows the first page's filter kept: one whose hard tag fi
 (`tags` without `tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other
 rows than the first page's answers 422, and one that sends none reads the page as parked.
 
+`user_id`, `session_id` and `session_ids`, and the user and session a `read_scope` binds,
+are conditions of these legs' statements: the fact leg, the chunk leg, records, session
+digests, the current-state observation, a computed date difference and `derived_aggregate`
+each pick only rows of that user, session or set of sessions, and with no user named
+session digests, the observation and the date difference pick among the rows written for
+no user. An entity summary restates memories of every session and an entity vector names a
+memory's key, and neither stores a session to test, so a search bounded to a session or to
+a set of sessions serves no entity summary and adds no entity-vector match to a row's
+entity boost.
+
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
 and to the other spellings of it that the namespace holds (`repo` for `repos`, a stored `toma` for `Tomas`; see
@@ -564,6 +574,21 @@ facts they found to the ones those replaced, one step back and for at most half 
 up. `retrieval_confidence` compares the first hit with the next one that did not move up.
 `memory.ask` serves the replaced facts its own search finds.
 
+Without `include_superseded`, a retired name still leads to what holds now. When the query
+uses a specific name (a flag, a variable, a path, a command, a tool or a product) that no
+memory found mentions, `memory.search` and `loom_search` look for replaced facts that do and
+serve the live fact at the end of each one's chain, up to four links on. Such a hit names the
+replaced key in `matched_via_superseded`, and its `similarity` is at least that of the
+replaced text. The replaced fact itself is not served. At most three facts join a page this
+way, in its free places or else its last ones, up to half of `top_k`; a memory the query
+names itself keeps its place. Both facts must pass the caller's read scope, label checks,
+date window and `reviewed_only` requirement. The result filters `exclude_keys` and
+`min_body_chars` apply to the live fact. A later page checks the replaced fact again.
+A caller who may no longer read it gets the live fact without
+`matched_via_superseded` and without the similarity the replaced text gave it.
+`recipe: "fast"` leaves the step out, and `loom_search` does not take it for the decisions
+it adds from the scoped repository's namespace.
+
 A value its writer rewrote under the same key leaves no such row:
 [`memory.history`](./history-and-provenance.md#versions-memoryhistory) lists each version
 of the key. For what held on a day, send `as_of`, with `include_superseded: true` when the
@@ -889,7 +914,7 @@ With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
 `loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,
 calling op), kept 180 days and read with `memory.search_trace_log`. The query text is
 stored only when the namespace consents to text capture, and a query Loom composed from
-records only when its composer knows that none of them may be a rolling source's copy
+records only when its composer knows that none of them is a rolling source's copy
 ([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
 sees only its own rows, and an empty answer names its reason in `empty_reason`
 (`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
@@ -919,8 +944,13 @@ Superseded rows leave synthesis, and a sentence or line of a chunk or summary th
 restates a retired value is masked unless it also states the current one
 (`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps both as
 former values ([replaced facts](#replaced-facts)). A question whose premise no memory
-records is answered with that fact first (per request `presupposition_rule`). Cited keys
-get a `used_cited` usage event, so ranking follows use.
+records is answered with that fact first (per request `presupposition_rule`). Unless the
+ask sends `reinforce: false` or is a
+[measurement read](../observability/cost-and-usage.md#memory-usage-counters), cited keys
+get a `used_cited` usage event, so ranking follows use, and a `contradicted` consistency
+verdict gives the row it names a `contradicted` event. An ask whose knowledge read marks
+the request as reading a [mirror](../../architecture/document-sources.md#the-mirror) (it
+runs a mirror leg, or its plan could not be read) writes neither, for any row.
 
 When the retrieved memories hold a definition whose name another definition of the
 namespace also holds, the answering model is told to state each definition it is given
@@ -943,9 +973,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage (`bodies: "source"`) whose row is one or stores no class Loom knows under an `external` fact or behind a record that cites an unattested `external` memory, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. Raw conversation turns stored or queued as `external` stay out of synthesis too, and so does a chunk with no live memory row that copies one. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage (`bodies: "source"`) whose row is one or stores no class Loom knows under an `external` fact or behind a record that cites an unattested `external` memory, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. Raw conversation turns stored or queued as `external` stay out of synthesis too, and so does a chunk of a conversation whose row stores `external`, or stores no class and copies such a turn. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a
@@ -956,27 +986,35 @@ completion. No later leg reads a held row for what to fetch next, and the answer
 `identifier_chase_added` and `facet_memories_added` count only the rows that stay.
 `memory.ask` drops a held row from both the answer's `results` and its receipt; a read
 outside `memory.ask` still lists it, and an answer as of a past time keeps it in
-`results`. A chunk a leg added whose parent rows could not be read is held. A chunk that
-no live row of its memory stands behind is read by the session turns it copies: it is
-held when the evidence row of one of them stores `external`, and it stays out of the pool
-when those turns could not be read. The chunk's links name those turns, so a chunk is
-kept while its links are not yet readable, right after its write, and when they name no
-turn, as when its request's turns were not stored or the chunk was imported. A link names
-its chunk by session and index, and each request numbers its chunks from 0, so an
-`external` turn also holds the chunks with no live row that the session's other requests
-wrote at the same index, whichever writer wrote them; that only adds holds. An answer as
-of a past time holds out of synthesis an `external` hit whose version no attestation of
-that version covers; a shared copy at another time names `imported`, so it is never held
-there. The rows the legs add by identifier, complete by facet or key prefix and follow by
-key name the class their row stores and whether an attestation binds their text, as a
-search's fact hits do. A held row still takes one of the slots its leg's read is limited
-to. A stored answer whose window holds a key one of whose rows probation holds is not
-served again, nor one served before retrieval whose window holds a typed record that
-probation holds or that can no longer be classed. A chunk of the window is not classed
-again before retrieval: an answer stored from one is served there until a write to a
-namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An ask
-that shows source passages (`bodies: "source"`) neither serves a stored answer nor stores
-one, whatever the setting, and neither does an ask for an audience that narrows the read
+`results`. A chunk a leg added whose parent rows could not be read is held. A chunk of a
+conversation is read first by the class its own row stores, the class of the request that
+wrote it: one that stores `external` is held, whatever rows its memory has and before its
+links are readable, and one that stores another class is judged by its memory's rows
+alone. A chunk of a long `memory.set` value is judged by its memory's rows, and by the
+class its own row stores only when no live row of its memory is found. A chunk of a
+conversation that stores no class, written before chunks stored one, is read by the turns
+it copies, whatever rows its memory has: it is held when the evidence row of one of them
+stores `external`, and it stays out of the pool when those turns could not be read. Its
+links name those turns, so such a chunk is kept while its links are not yet readable,
+right after its write, and when they name no turn, as when its request's turns were not
+stored. A link names its chunk by session and index, and each request numbers its chunks
+from 0, so an `external` turn also holds the chunks without a class that the session's
+other requests wrote at the same index, whichever writer wrote them; that only adds
+holds. One ask reads the turns of such a chunk once, however many of its legs meet it. An
+answer as of a past time holds out of synthesis an `external` hit whose version no
+attestation of that version covers; a shared copy at another time names `imported`, so it
+is never held there. The rows the legs add by identifier, complete by facet or key prefix
+and follow by key name the class their row stores and whether an attestation binds their
+text, as a search's fact hits do. A held row still takes one of the slots its leg's read
+is limited to. A stored answer whose window holds a key one of whose rows probation holds
+is not served again, nor one served before retrieval whose window holds a typed record
+that probation holds or that can no longer be classed. A chunk of the window is not
+classed again before retrieval: an answer stored from one is served there until a write to
+a namespace it read, a `user_id` or `namespace` erasure in the org, or
+`LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An ask that shows source
+passages (`bodies: "source"`), sends recent turns (`recent_messages`) or names a run that
+has notes neither serves a stored answer nor stores one, whatever the setting, and neither
+does an ask for an audience that narrows the read
 ([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)), with
 `precedents: true` in the request too: a stored answer names no audience. A stored answer
 is served only to an ask made under the setting it was stored under. An `external` turn
@@ -1005,9 +1043,11 @@ with its date, keys, role and markers. The bound on those turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS`) and the bound on one memory's turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY`) count them the same way, so the
 block they form stays inside the first and a memory of many short turns does not fill it.
-The prompt names the role of a source turn or a dated turn as `user`, `assistant` or
-`tool`, and as `turn` for any other role its row stores, `system` included; a dated turn
-that stores no role is named `user`.
+Before those bounds an ask keeps at most 400 source turns of the memories it opens, taken
+one of each memory at a time, so a memory linked to more turns than that leaves the
+others a share. The prompt names the role of a source turn or a dated turn as `user`,
+`assistant` or `tool`, and as `turn` for any other role its row stores, `system`
+included; a dated turn that stores no role is named `user`.
 
 An ask reads raw conversation turns inside what its caller may read. The dated turns are
 `memory.recall`'s, so they lie in the caller's
@@ -1023,7 +1063,40 @@ source turns behind the selected facts are the evidence of memories the caller r
 caller who reads fewer turns gets an answer written from fewer turns, never a refusal;
 when the namespace directory cannot be read, the ask reads none of the turns its reach
 decides and `degraded` names the drop. An ask that read a raw turn on any of these paths
-stores no answer, so its answer is served to no later ask.
+stores no answer, so its answer is served to no later ask. Nor does the ask keep, in the
+LLM response cache, a model response written from one of these turns, from a source
+passage (`bodies: "source"`), from the request's recent turns (`recent_messages`) or from
+the notes of the run it names (the run's working-memory blocks): a user erasure and
+`memory.redact` delete a cached response by the memory keys it lists, and a memory key
+names a memory row, never a raw turn, the evidence row a passage is the text of, a recent
+turn or a run's note. So a model call of the ask whose prompt holds one neither reads nor
+writes the cache: a synthesis whose window holds a turn or a fact shown as its source
+passage, that reads turns beside the window, or whose prompt holds the request's recent
+turns or the run's notes; the choice of the facts whose source turns to open, when a turn
+or a passage is among its candidates; and the consistency check
+(`LOOM_MEMORY_ASK_CONSISTENCY_CHECK`) of the answer once a synthesis of the ask read one.
+The premise check (`LOOM_MEMORY_ASK_PREMISE_CHECK`) reads no passage and no raw turn: it
+leaves out a pinned or verified fact the window shows as its source passage, since the
+pin or the attestation is on the fact's own text, and a turn that joined the window as a
+hit, since its key is made for the hit and a pin on a memory row stored under the same
+key is no pin on the turn; it leaves out a chunk and a current-state observation for the
+same reason, and a governed definition, whose text is the approved shared copy and no
+memory row's. It prints each trusted fact from the window's hit of that same stored row:
+one key holds a row for each writer and session, so when the window holds two rows of one
+key, a pin or an attestation on one marks no other. The other model calls of the ask, the
+premise check among them, are cached under the request's `llm_cache` and the rules of the
+[response cache](../../architecture/llm-architecture.md#response-cache). The ask
+publishes one list of keys when its window is settled, and every model response it caches
+from then on lists it: the keys of each row of the window and of each ranked row the
+window leaves out. A hit is listed under its own key and, where it carries them, under
+the keys of the memories it quotes: a chunk's parent memory (`parent_memory_key`), the
+memories a session digest compressed, and the memory a current-state observation repeats.
+A synthesis prompt stands for the ranked rows the window leaves out with one line (their
+count, a date span and some of their keys), the choice of the facts whose source turns to
+open prints them as candidates, and the consistency check reads an answer written from
+such a prompt. A hit that carries no key of a memory row (an entity summary, a computed
+row, a typed record or a session passage with no parent memory) is listed under its own
+key.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text
@@ -1040,6 +1113,12 @@ document, record, precedent or cached answer, and a `coverage` block
 ([past-time reads](./past-time-reads.md#search-and-ask)).
 
 `recent_messages` (up to 40 turns, never stored) lets a follow-up resolve its referents.
+The synthesis prompt fences each turn's words as a memory's text is, names its role as a
+source turn's is named, and prints its speaker's name and its time by the rule for a fence
+label ([provenance](../provenance.md)), so a turn is read as what was said, never as an
+instruction to the answer. A turn longer than `LOOM_MEMORY_ASK_RECENT_TURN_MAX_CHARS` is
+cut, and the block's bound (`LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS`) counts each turn
+with its head and markers and drops the oldest turns whole.
 `max_answer_chars` bounds the answer. Synthesis needs a real LLM provider; the stock fake
 provider's answer text is not meaningful.
 
@@ -1063,10 +1142,13 @@ there is more.
 number shared (`min_overlap`, default 1). It leaves out the rows a search leaves out by
 default for their status or their time: a superseded, rejected, proposed or duplicate
 row, and one past its `expires_at` or `valid_to`. It depends on entity extraction
-(`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A source row with no entities answers
-`results=[]` with `reason="source_has_no_entities"`. Decisions are among the rows it
-finds: a mined decision holds the names its quotes write, and the `entity_extractor`
-worker tags a recorded one ([entity graph](../entity-graph.md#how-the-graph-is-built)). A
+(`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A missing source, or one whose every row
+the caller reads is past its `expires_at`, answers `results=[]` with
+`reason="source_not_found"`, and a source row with no entities answers `results=[]` with
+`reason="source_has_no_entities"`.
+Decisions are among the rows it finds: a mined decision holds the names its quotes write,
+and the `entity_extractor` worker tags a recorded one
+([entity graph](../entity-graph.md#how-the-graph-is-built)). A
 decision hit carries `origin`, `confirmation` and `check_flags`, as the point reads serve
 them ([where a decision came from](../tasks-and-decisions.md#where-a-decision-came-from)),
 and its people fields ([who decided, who owns it](../tasks-and-decisions.md#who-decided-who-owns-it)).

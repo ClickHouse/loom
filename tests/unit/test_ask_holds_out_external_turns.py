@@ -307,22 +307,19 @@ async def test_a_held_scoped_turn_opens_no_window_turn_in_its_place(
     assert [t.content for t in deep.turns] == ([] if held else [PAGE])
 
 
-@pytest.mark.parametrize("scoped_class", ["external", "extracted"], ids=["held", "kept"])
-async def test_the_scoped_first_rule_reads_the_links_past_the_row_cap(
-    monkeypatch: pytest.MonkeyPatch, scoped_class: str
+async def test_a_held_turn_takes_none_of_the_row_cap(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The rule reads every link before the hold and the row cap: a memory whose links
-    sort past the cap among all links, and inside it among the kept ones, opens none of
-    its window turns, and its scoped turn only when that turn is kept. Fails when the
-    rule reads a capped join, where the memory before it fills the cap."""
+    """The held turns leave before the row cap is read: a memory whose oldest turns, a
+    full cap of them, are held still opens the turn sorted after them. Fails when the
+    cap is taken before the hold, where the held turns fill it."""
     crowd = [
-        _Turn("a", "external", f"vendor page {i}", support="window")
+        _Turn("m1", "external", f"vendor page {i}")
         for i in range(deep_evidence._RAW_EVIDENCE_ROW_CAP)
     ]
-    scoped = _Turn("b", scoped_class, PAGE)
-    ch = _TurnsCH(*crowd, scoped, _Turn("b", "extracted", SAID, support="window"))
-    deep = await _deep(monkeypatch, ch, [_memory("a"), _memory("b")], held=True)
-    assert [t.content for t in deep.turns] == ([] if scoped_class == "external" else [PAGE])
+    ch = _TurnsCH(*crowd, _Turn("m1", "extracted", SAID))
+    deep = await _deep(monkeypatch, ch, [_memory("m1")], held=True)
+    assert [t.content for t in deep.turns] == [SAID]
 
 
 async def test_the_evidence_read_names_no_class_as_a_predicate(
@@ -930,6 +927,7 @@ class _LinkedCH(LocalCH):
             return await super().query_all(sql, params, **kw)
         return [
             {
+                "namespace": "ns",
                 "memory_key": "m1",
                 "memory_id": "id-m1",
                 "own_key": 1,

@@ -348,6 +348,7 @@ SCOPED_OPS = frozenset(
         "memory.list",
         "memory.owner_report",
         "memory.proposals",
+        # A link is kept only beside a key a live row in the scope holds, or a session digest in it.
         "memory.provenance",
         "memory.recall",
         "memory.related",
@@ -565,6 +566,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
         "a write: the items land as the pinned user and a key's state is read inside the "
         "scope; it links no category, since a link has no user axis and "
         "memory.assign_category is refused to such a token"
+    ),
+    "memory.import_evidence": (
+        "a write: chunks and digests land as the pinned user, and digest source proof "
+        "reads only that user's rows"
     ),
     "memory.set_from_messages": (
         "a write: the facts it extracted from the caller's messages; a bot rule it "

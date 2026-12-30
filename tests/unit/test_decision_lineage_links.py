@@ -169,6 +169,17 @@ def test_merged_keeps_one_link_per_decision_the_added_one_winning() -> None:
     ]
 
 
+def test_merged_names_a_moved_decision_at_its_new_address_by_the_same_relation() -> None:
+    """Fails when a link to a decision that moved keeps its old address, which resolves
+    nothing once the move purged it, changes relation, or is dropped."""
+    moved_to = decision_address("docs", KEY)
+    stored = [ScopeLink("restates", OTHER), ScopeLink("revises", _address())]
+    assert links.merged(stored, moved={_address(): moved_to}) == [
+        ScopeLink("restates", OTHER),
+        ScopeLink("revises", moved_to),
+    ]
+
+
 # --- sending the set ------------------------------------------------------------------
 
 M_ROW = "00000000-0000-0000-0000-000000000009"
@@ -191,12 +202,14 @@ def _row(**over: Any) -> SimpleNamespace:
 
 
 class _Lineage:
-    """The decisions' head rows, the edges, versions and stored links every set is read
-    from, the lease, and what the lineage door was sent."""
+    """The decisions' head rows and the keys whose head was read (`head_reads`), the
+    edges, versions and stored links every set is read from, the lease, and what the
+    lineage door was sent."""
 
     def __init__(self, mp: pytest.MonkeyPatch) -> None:
         # (namespace, key) -> the extractor's newest row of the decision
         self.heads: dict[tuple[str, str], SimpleNamespace] = {("team", KEY): _row()}
+        self.head_reads: list[str] = []
         self.edges = [_edge("docs/standup.md", record_ids=("v1",))]
         self.held = [KindRecord(KEY, ("loom", "-", "-"), "v1", "{}", _at(1), valid_at=_at(1))]
         self.scope: list[tuple[str, str, str]] = []  # (relation, owner, other end)
@@ -230,6 +243,7 @@ class _Lineage:
             return world.gates_open
 
         async def head(idents: list[Any], **kw: Any) -> dict[Any, Any]:
+            world.head_reads.extend(i[-1] for i in idents)
             return {i: r for i in idents if (r := world.heads.get((i[1], i[-1]))) is not None}
 
         async def key_edges(org: str, key: Any, memory_id: str | None) -> list[LineageEdge]:
@@ -465,6 +479,80 @@ async def test_a_purged_key_taken_again_since_its_rows_were_read_is_left_for_the
     assert lineage.sent == [] and lineage.leases == ["m-old"]
 
 
+async def test_a_purge_under_the_callers_lease_erases_without_taking_it_again(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a purge whose caller holds the purged decision's review lease (a move)
+    takes that lease again, which would wait for the caller itself, or erases the links of
+    a key taken again since its rows were read."""
+    gone = "decision:" + "c" * 32
+    erased = await app.erase_purged("acme", "team", [gone], {gone: "m-gone"}, leased={"m-gone"})
+    assert erased == [gone]
+    assert lineage.leases == [] and [s for _o, s, _w, _e in lineage.sent] == [[]]
+    lineage.sent.clear()
+    lineage.heads[("team", gone)] = _row(memory_key=gone, memory_id="m-new")
+    assert await app.erase_purged("acme", "team", [gone], {gone: "m-old"}, leased={"m-old"}) == []
+    assert lineage.sent == [] and lineage.leases == []
+
+
+async def test_a_holder_whose_lease_the_caller_holds_drops_its_link_under_it(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a purge sends the set of a decision holding a link to the purged one by
+    taking that decision's lease while its caller holds it (another decision of the same
+    move), which would wait for the caller itself and leave the link, or reads that
+    decision's head more than once; or no longer takes the lease of a holder the caller
+    does not hold."""
+    gone = "decision:" + "c" * 32
+    holder = decision_address("team", KEY)
+    lineage.holders = [("team", holder)]
+    lineage.scope = [("restates", holder, decision_address("team", gone))]
+    erased = await app.erase_purged(
+        "acme", "team", [gone], {gone: "m-gone"}, leased={"m-gone", M_ROW}
+    )
+    assert erased == [gone] and lineage.leases == []
+    assert lineage.head_reads.count(KEY) == 1
+    relinked = lineage.sent[-1]
+    assert relinked[0].owner_uri == holder and relinked[3]
+    assert [link.relation for link in relinked[1]] == ["decided_in"]
+    lineage.sent.clear()
+    lineage.head_reads.clear()
+    lineage.scope = [("restates", holder, decision_address("team", gone))]
+    assert await app.erase_purged("acme", "team", [gone], {gone: "m-gone"}, leased={"m-gone"})
+    # Read once to name the lease, once more under it: no second read before the lease is
+    # taken.
+    assert lineage.leases == [M_ROW] and lineage.head_reads.count(KEY) == 2
+
+
+async def test_a_moves_purge_names_the_moved_decisions_where_they_landed_once_per_holder(
+    lineage: _Lineage,
+) -> None:
+    """Fails when the purge of decisions a move put in another namespace drops the links
+    other decisions hold to them, which live only as those links, or renames a link to
+    one it did not purge; or sends a holder's set once for each purged decision it links
+    to, where the later send, built from links read before the earlier landed, would put
+    back the old address."""
+    first, second = "decision:" + "c" * 32, "decision:" + "d" * 32
+    holder = decision_address("team", KEY)
+    lineage.holders = [("team", holder)]
+    lineage.scope = [
+        ("restates", holder, decision_address("team", first)),
+        ("revises", holder, decision_address("team", second)),
+        ("restates", holder, OTHER),
+    ]
+    erased = await app.erase_purged(
+        "acme", "team", [first, second], {first: "m-1", second: "m-2"}, moved_to="docs"
+    )
+    assert erased == [first, second]
+    (relinked,) = [s for s in lineage.sent if s[0].owner_uri == holder]
+    assert relinked[3] and lineage.leases.count(M_ROW) == 1
+    assert [link for link in relinked[1] if link.relation != "decided_in"] == [
+        LineageLink("restates", holder, decision_address("docs", first)),
+        LineageLink("restates", holder, OTHER),
+        LineageLink("revises", holder, decision_address("docs", second)),
+    ]
+
+
 async def test_a_holders_set_not_sent_is_logged_and_the_purge_goes_on(
     lineage: _Lineage, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -475,7 +563,7 @@ async def test_a_holders_set_not_sent_is_logged_and_the_purge_goes_on(
     with caplog.at_level(logging.WARNING, logger=app.__name__):
         assert await app.erase_purged("acme", "team", [gone], {}) == [gone]
     assert [s for _o, s, _w, _e in lineage.sent] == [[]]
-    assert "left to its holder's next event" in caplog.text
+    assert "left to its next event" in caplog.text
 
 
 async def test_a_purge_before_the_link_writers_ran_has_no_rows_to_delete(

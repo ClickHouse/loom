@@ -18,6 +18,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.repair_walk import KeySlice
+from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.temporal_sql import HOLDS_VALUE_SQL
 from server.memory.store import entity_type_rows
 from server.memory.store.embeddings import retire_copies_under_unembedded_heads
@@ -461,6 +462,7 @@ async def held_entity_spellings(
         params,
         org=org,
         targets=namespaces,
+        table="loom.memory_embeddings",
     )
     rows = await ch.query_all(sql, params=params)
     return {str(r["entity"]) for r in rows}
@@ -481,11 +483,13 @@ async def row_entities(
 ) -> RowEntities:
     """The entities of each live row of `keys` in the namespaces that `scope` reaches, by
     writer, so a narrowed token never reads another user's row, and only of the rows the
-    request's label condition admits. One keyed statement per form field's worth of keys,
-    up to four at once (`query_all_sliced`): a search's pool of long keys passes one field."""
+    request's label condition admits on this table (the reader's own rows of a shadow whose
+    sets it reads on its own rows alone included, as the fact leg reads them). One keyed
+    statement per form field's worth of keys, up to four at once (`query_all_sliced`): a
+    search's pool of long keys passes one field."""
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     scoped = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(params, org=org, targets=namespaces, table=EMBEDDINGS)
     rows = await query_all_sliced(
         ch,
         f"""

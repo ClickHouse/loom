@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
 
@@ -185,6 +186,32 @@ def test_a_rejected_change_is_not_filed_again(team: _Asked) -> None:
     assert late == {"decided": False, "state": "rejected"}
     # Another text is another change.
     assert team.ask(mid, THIRD)["recorded"]
+
+
+def test_two_rejects_sent_together_record_one_decision(team: _Asked) -> None:
+    """Fails when two rejects of one change in flight together are both recorded. The one
+    that waited for the change's claim reads the other one's decision and answers its
+    state, and the audit log holds one `memory.change_request` row for the two."""
+    mid = team.set("ann", pinned=True)["memory_id"]
+    team.ask(mid)
+    [card] = team.cards()["cards"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(lambda _: team.decide("ann", card, "reject"), range(2)))
+    assert [a.status_code for a in answers] == [200, 200], [a.text[:300] for a in answers]
+    said = sorted((a.json()["decided"], a.json()["state"]) for a in answers)
+    assert said == [(False, "rejected"), (True, "rejected")]
+
+    def recorded() -> int:
+        counted = team.ch.query(
+            "SELECT count() FROM loom.audit_log "
+            "WHERE org = {o:String} AND event_type = 'memory.change_request'",
+            settings={"select_sequential_consistency": 1},
+            parameters={"o": team.org},
+        )
+        return int(counted.result_rows[0][0])
+
+    assert wait_until(lambda: recorded() >= 1, max_wait=30)
+    assert recorded() == 1
 
 
 def test_a_rejection_outlives_a_thousand_later_asks(team: _Asked) -> None:

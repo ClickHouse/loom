@@ -287,7 +287,7 @@ def test_a_planted_row_returned_to_another_reader_fails_the_leg(
         return b
 
     monkeypatch.setattr(rm, "measure_model", measure)
-    monkeypatch.setattr(rm, "served_store", lambda run: "")
+    monkeypatch.setattr(rm, "served_store", lambda base_url, env: "")
     monkeypatch.setattr(rm, "index_row", lambda run, workers: {"misses": []})
     monkeypatch.setattr(rm.cf, "stage", lambda ch, spec: 0)
     monkeypatch.setattr(rm.cf, "require_rows", lambda *a: None)
@@ -628,12 +628,14 @@ def test_the_leg_is_not_built_where_its_served_statements_cannot_be_found(
     monkeypatch.setattr(rm.httpx, "get", lambda url, timeout: httpx.Response(200, json=health))
     monkeypatch.setattr(ch_target, "connection_kwargs", lambda: {"host": "localhost", "port": 8123})
     run = _run()
-    assert rm.served_store(run).startswith("the server runs the postgres storage authority")
+    assert rm.served_store(run.base_url, run.env).startswith(
+        "the server runs the postgres storage authority"
+    )
     health["storage_authority"] = "clickhouse"
-    assert rm.served_store(run) == ""
+    assert rm.served_store(run.base_url, run.env) == ""
     # the mirror's source rows go through the server's client: it must reach the run's
     run.env = {"LOOM_CH_PORT": "18123"}
-    assert rm.served_store(run) == (
+    assert rm.served_store(run.base_url, run.env) == (
         "this checkout's settings name ClickHouse localhost:8123, the run's --env localhost:18123"
     )
 

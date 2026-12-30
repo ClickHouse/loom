@@ -21,7 +21,9 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, ValidationError
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.naming import named
+from server.core.principals import in_org, subject_in
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import scope_and
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
 from server.memory.api.models_procedure import (
     ProcedureAddInput,
@@ -61,6 +63,7 @@ from server.memory.domain.procedure_graph import (
     within_stored_bound,
 )
 from server.memory.domain.provenance import fenced_class, is_declarable, strictest_of
+from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
 from server.memory.domain.trust import row_content_sha256
 from server.observability import degradations
@@ -521,38 +524,45 @@ async def handle_procedure_add(input: ProcedureAddInput) -> ProcedureAddOutput:
 async def _load_key_embeddings(
     org: str, keys_by_ns: dict[str, list[str]]
 ) -> dict[tuple[str, str], list[float]]:
-    """Key-axis vectors of the candidate procedure rows (memory.set writes
-    them). One read, bounded by top_k; rows whose key
-    vector is absent are simply missing from the result. The candidates are rows the
-    match already read under the label condition, and a key's vector is read by the
-    namespaces' names."""
+    """Key-axis vectors of the candidate procedure rows (memory.set writes them), by the
+    namespace a hit names (`label_scope.present`: the target of a row stored in its
+    shadow) and key. One read, bounded by top_k, of the rows the request's label
+    condition and read scope admit, as the search that found the candidates read them: a
+    key's vector is its newest such row's, and a row the reader's labels hide, or another
+    user's row under a token bound to one user, answers for none. A key whose rows hold
+    no key vector is missing from the result."""
     from server.core.ch import get_client
 
     keys = sorted({k for ks in keys_by_ns.values() for k in ks})
     params: dict[str, Any] = {"org": org, "keys": keys}
+    # The read scope tests a row's identity, the same for every version of it.
+    scoped = scope_and(request_scope(), params)
     sql = await label_scope.filled(
-        """
+        f"""
         SELECT namespace, memory_key,
-               argMax(memory_key_embedding, version)     AS key_embedding,
-               argMax(memory_key_embedding_dim, version) AS key_dim
-        FROM loom.memory_embeddings
-        WHERE org = {org:String}
-          AND /*key*/
-          AND memory_key IN {keys:Array(String)}
+               memory_key_embedding     AS key_embedding,
+               memory_key_embedding_dim AS key_dim
+        FROM loom.memory_embeddings FINAL
+        PREWHERE org = {{org:String}} AND /*key*/ AND memory_key IN {{keys:Array(String)}}{scoped}
+        WHERE /*label*/
           AND memory_type = 'procedural'
           AND tombstoned_at IS NULL
-        GROUP BY namespace, memory_key
+          AND memory_key_embedding_dim > 0
+        ORDER BY version DESC
+        LIMIT 1 BY namespace, memory_key
         """,
         params,
         org=org,
         targets=keys_by_ns.keys(),
+        table=EMBEDDINGS,
     )
     rows = await get_client().query_all(sql, params)
     out: dict[tuple[str, str], list[float]] = {}
     for r in rows:
         emb = list(r.get("key_embedding") or [])
-        if emb and int(r.get("key_dim") or 0) == len(emb):
-            out[(str(r.get("namespace")), str(r.get("memory_key")))] = [float(x) for x in emb]
+        ident = (label_scope.present(str(r.get("namespace"))), str(r.get("memory_key")))
+        if emb and int(r.get("key_dim") or 0) == len(emb) and ident not in out:
+            out[ident] = [float(x) for x in emb]
     return out
 
 
@@ -838,17 +848,18 @@ def _procedure_owner(m: _ProcedureMatch) -> str:
     return m.actor.removeprefix("human:").removeprefix("process:")
 
 
-def own_procedures(matches: list[_ProcedureMatch]) -> list[_ProcedureMatch]:
-    """The matches the caller wrote. A pack injects procedures as steps to follow, so a
-    teammate's procedure in a shared namespace is never auto-injected; procedure.match
+def own_procedures(matches: list[_ProcedureMatch], org: str) -> list[_ProcedureMatch]:
+    """The matches the caller wrote in `org`. A pack injects procedures as steps to follow,
+    so a teammate's procedure in a shared namespace is never auto-injected; procedure.match
     still finds it on request. Ownership is by principal: the caller's subject or, for a
-    delegated token, its creator. Without an authenticated caller (auth off) all of them."""
+    delegated token, its creator, each as the caller is in `org` (`subject_in`). Without an
+    authenticated caller (auth off) all of them."""
     from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None:
         return matches
-    me = {s for s in (auth.subject, auth.creator) if s}
+    me = {s for s in (subject_in(auth, org), in_org(auth, org, auth.creator)) if s}
     return [m for m in matches if _procedure_owner(m) in me]
 
 

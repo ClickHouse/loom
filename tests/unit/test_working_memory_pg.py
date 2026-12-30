@@ -366,6 +366,92 @@ async def test_text_postgres_cannot_store_is_a_422(store: Store) -> None:
     assert store.rows == {}
 
 
+@pytest.mark.parametrize("option", ["error", "compact"])
+@pytest.mark.parametrize(
+    "text",
+    [{"addition": "y\x00" * 10}, {"addition": "y" * 20, "separator": "\x00"}],
+    ids=["addition", "separator"],
+)
+async def test_an_overflowing_append_of_text_postgres_cannot_store_archives_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch, text: dict[str, str], option: str
+) -> None:
+    """Fails when an append past `char_limit` whose addition or separator holds a NUL
+    character answers the size refusal, which names `on_overflow="compact"`, or, sent
+    with that option, enters the archive's lease or archives the block's oldest text
+    before the store refuses its row: each answers what the store answers an append that
+    fits."""
+    from server.memory.app import offload_heads
+
+    archived: list[str] = []
+    entered = 0
+
+    @asynccontextmanager
+    async def lease(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        nonlocal entered
+        entered += 1
+        yield lambda value: None
+
+    async def fetch(org: str, namespace: str, blob_key: str) -> None:
+        return None
+
+    async def offload(identity: Any, **kwargs: Any) -> None:
+        archived.append(kwargs["text"])
+
+    monkeypatch.setattr(lease_writes, "fenced_many", lease)
+    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    monkeypatch.setattr(offload_heads, "offload", offload)
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="x" * 190, char_limit=200), label=_label()
+    )
+    block = dict(store.rows[KEY])
+    with pytest.raises(ValidationError) as fits:
+        await wm.handle_working_memory_append(
+            _input(WorkingMemoryAppendInput, addition="\x00"), label=_label()
+        )
+
+    with pytest.raises(ValidationError) as refused:
+        await wm.handle_working_memory_append(
+            _input(WorkingMemoryAppendInput, **text, on_overflow=option), label=_label()
+        )
+    assert refused.value.message == fits.value.message
+    assert entered == 0 and archived == [] and store.rows[KEY] == block
+
+
+@pytest.mark.parametrize("option", ["error", "compact"])
+async def test_an_addition_over_the_default_limit_to_a_missing_block_is_refused_for_its_size(
+    store: Store, option: str
+) -> None:
+    """Fails when an addition to a missing block that holds a NUL character and is longer
+    than the default `char_limit` answers what the store answers one that fits, or a size
+    refusal that names `on_overflow="compact"`: a missing block has nothing to archive,
+    whatever the option. Fails too when one of exactly the default limit is refused for
+    its size, or when either writes a row or takes a lease (`store`)."""
+    limit = wm.DEFAULT_CHAR_LIMIT
+    at_limit = "\x00" + "y" * (limit - 1)
+
+    with pytest.raises(ValidationError) as fits:
+        await wm.handle_working_memory_append(
+            _input(WorkingMemoryAppendInput, addition=at_limit, on_overflow=option), label=_label()
+        )
+    with pytest.raises(ValidationError) as stores:
+        pg_working_memory.refuse_unstorable_content(at_limit)
+    assert fits.value.message == stores.value.message
+
+    with pytest.raises(HTTPException) as over:
+        await wm.handle_working_memory_append(
+            _input(WorkingMemoryAppendInput, addition=at_limit + "y", on_overflow=option),
+            label=_label(),
+        )
+    assert over.value.status_code == 422
+    assert over.value.detail == {
+        "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
+        "message": f"working-memory content length {limit + 1} exceeds char_limit {limit}",
+        "value_length": limit + 1,
+        "char_limit": limit,
+    }
+    assert store.rows == {}
+
+
 async def test_get_and_render_read_postgres(store: Store) -> None:
     await wm.handle_working_memory_set(
         _input(WorkingMemorySetInput, content="hello"), label=_label()

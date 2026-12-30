@@ -301,6 +301,29 @@ def _search_legs_worst_case() -> Coverage:
     return _block(legs, sources=_sources_three_not_current())
 
 
+def test_the_summary_view_takes_the_same_cuts_whatever_time_its_legs_took(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound reads each leg's time at its widest, so a block of legs that ran for
+    7 ms and one of legs that ran for 70,000 ms take the same cuts: with the bound at the
+    block as it reads it both keep their legs' hits and times, and one character under,
+    neither does. Fails when the bound reads the time a leg took: the longer run alone
+    then answers bare legs."""
+    from server.core import read_envelope
+
+    def block(ms: int) -> Coverage:
+        legs = [LegCoverage(leg=name, state="searched", hits=3, ms=ms) for name in ("a", "b")]
+        return present_coverage(legs, empty=False, view="summary")
+
+    bound = read_envelope._size(block(7))
+    assert bound == read_envelope._size(block(70_000))
+    monkeypatch.setattr(read_envelope, "SUMMARY_VIEW_MAX_CHARS", bound)
+    assert [[leg.ms for leg in block(ms).legs] for ms in (7, 70_000)] == [[7, 7], [70_000] * 2]
+    assert len(json.dumps(block(999_999).model_dump(mode="json"))) == bound
+    monkeypatch.setattr(read_envelope, "SUMMARY_VIEW_MAX_CHARS", bound - 1)
+    assert [[leg.ms for leg in block(ms).legs] for ms in (7, 70_000)] == [[None] * 2] * 2
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_the_summary_view_fits_its_bound(empty: bool) -> None:
     """The summary view of the bound's case holds `SUMMARY_VIEW_MAX_CHARS` while every

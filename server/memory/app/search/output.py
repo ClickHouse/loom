@@ -35,7 +35,7 @@ from server.memory.app.search import (
     type_check,
 )
 from server.memory.app.search.context import SearchContext, entities_for
-from server.memory.app.search.evidence import _decorate_hits
+from server.memory.app.search.evidence import decorate_hits
 from server.memory.app.search.guidance import (
     attach_search_guidance,
     flag_replaced,
@@ -57,6 +57,7 @@ from server.memory.app.search.payload import (
     _fill_optional_hit_fields,
     _resolve_dates,
 )
+from server.memory.app.search.promoted import recheck_promoted
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.scoring import _score_explanation
@@ -730,6 +731,7 @@ async def _parked_slice(
                 window.append((j, hit))
             j += 1
         window_hits = [h for _, h in window]
+        await recheck_promoted(input, window_hits)  # before a check reads their similarity
         # A source relabelled or gone since page one withholds its definition here too.
         stale, definitions_withheld, refreshed, _ = await asyncio.gather(
             pg_validation.stale_flags(input.org, input.namespace, window_hits),
@@ -935,10 +937,10 @@ def move_stale(hits: list[Any], input: Any) -> list[Any]:
     out = code_change.rank_down(hits, settings.memory_search_code_changed_places, can_rise=can_rise)
     moved = [h for h in out if code_change.moved_places(h)]
     for h in moved:
-        # only fact rows are marked, and their explanation is `_decorate_hits`' own:
+        # only fact rows are marked, and their explanation is `decorate_hits`' own:
         # cleared here, it is written again with the score the row is served with
         h.explanation = ""
-    _decorate_hits(moved, input=input)
+    decorate_hits(moved, input=input)
     return out
 
 
@@ -977,7 +979,7 @@ async def _serving_window(
 ) -> list[_MemorySearchHit]:
     """Apply the requested tiers and body length before checking current versions."""
     input = ctx.input
-    _decorate_hits(final_hits, input=input)
+    decorate_hits(final_hits, input=input)
     recent, stale_recent = await _prepend_recent(
         final_hits, input, ctx.stale_versions, work=ctx.actual_work
     )
@@ -1167,8 +1169,9 @@ async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> 
     """Each served hit's `entity_via`, against its own namespace's identity, when some
     namespace widened an asked name. A hit's `entities` the legs did not select are
     point-read once, within the request's read scope, from the row the hit serves
-    (`_row_identity`), or from its key's one row when the hit does not name its writer;
-    a failed read leaves `entity_via` unset."""
+    (`_row_identity`) in the namespace it is stored in (`stored_namespace`: a labelled
+    row's shadow, while the hit names the target), or from its key's one row there when
+    the hit does not name its writer; a failed read leaves `entity_via` unset."""
     asked = ctx.effective_entity_filter
     widened = {
         ns for ns, identity in ctx.identity_by_ns.items() if any(map(identity.widened, asked))
@@ -1190,7 +1193,7 @@ async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> 
             return
     for h in hits:
         ns = h.namespace or ctx.input.namespace
-        writers = held.get((ns, h.memory_key), {})
+        writers = held.get((stored_namespace(h) or ns, h.memory_key), {})
         if h._row_entities is not None:
             entities = list(h._row_entities)
         elif h.entities:

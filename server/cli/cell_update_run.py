@@ -194,7 +194,9 @@ class Run:
             raise cell_control.refused(reason)
         # Before any publish or local write, the refusal the directory also gives.
         if recorded and not self.row["is_first"]:
-            if reason := fingerprints.org_change_refusal([current, pending, desired, nxt]):
+            if reason := fingerprints.org_change_refusal(
+                [current, pending, desired, nxt], serving=self.row.get("state") == "serving"
+            ):
                 raise cell_control.refused(reason)
         return action, recorded, current, pending, target, desired, nxt
 

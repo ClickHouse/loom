@@ -1,63 +1,55 @@
 """`loom curator status`: what in a namespace needs a person, from `curator.status`.
 
-  loom curator status --namespace support
-  loom curator status --namespace support --section flagged --section stale --limit 50
-  loom curator status --namespace support --json
+A namespace admin can check current findings even when scheduled reviews are off.
+This command reads the report and changes nothing. Start with a few results.
 
-Prints whether the curator's scheduled pass runs in the namespace, what it still needs
-there with who can change each, and how its newest pass ended, then one line per section
-and one per finding: why the fact is listed, its key and the operation that fixes it.
-A fact with an open report that it is incorrect or outdated is listed first, with the
-id of its newest report; after the flagged facts come one line per reported document,
-the namespace's open reports counted by kind with the age of the oldest, and how many
-reported items are not listed. The primer line gives the tokens the guide and the
-pinned facts spend of their startup budgets. A pin candidate's line says the days of
-the last 7 it was served on, then the readers it was served to and their sessions, as
-counts: "served on 5 of 7 days to 4 readers in 9 sessions"; it says the days alone when
-the readers were not counted, and the pin line then says that facts read by many
-readers are not listed. For a namespace
-in `assist` mode it also prints what the model work of the
-newest pass did, how many of its questions (the questions people keep asking and the
-open missing-knowledge reports) it drafted an answer to,
-how many a shared document could answer and why not the others, in a namespace with a
-mirrored document source which searches count there and how many questions wait for
-searches recorded before that rule to expire, what the curator spent
-of its share of the namespace's daily cost cap, and one line per opinion: whether the
-model read the pending proposal as fitting the namespace's guide, why, and the
-proposal's key, then how many proposals need a new opinion with one line each: whether
-the text or the guide changed since the model read them, and the key; one line for the
-namespace's newest request for opinions, in any mode: its id, its state, how many of
-the proposals it names were answered and what its calls cost; and one line per
-drafted answer that waits for review: its id, its key, whether
-its question is still kept, or the id of the missing-knowledge report it answers, and
-whether its quotes stand in the document it cites; `loom learnings show ID` prints a
-draft's text, its hash and the command that accepts it. Under the proposals line it
-prints the proposals accepted and rejected in the last 7 and 30 days and how many decisions
-people made against the model's opinion; with the drafts, those accepted, rejected and
-rewritten in the last 30 days. The
-last lines count the items under stewardship that wait, by state,
-and say which task inbox receives the weekly reminder, or that reminders are off or not
-posted. The newest reminder is a task: its line holds its week, its status, when it
-was posted and its task id. Under it are the command that reads it,
-`loom tasks show`, and, while it waits, the one that closes it,
-`loom tasks dismiss`. No fact's value, no
-question and no passage of a document is printed. `--json` prints the
-operation's answer, which holds each write's arguments and, for a drafted answer, its
-question and the passage it quotes. The caller is a namespace admin.
+  loom curator status --namespace support --section flagged --section stale --limit 5
+  loom curator status --namespace support --section proposals --section opinions
+  loom curator status --namespace support --section stewardship
 
-`--section` computes and prints only the sections named: `proposals`, `flagged`,
-`stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or `drafts`.
-Without it every section is computed. The lines on whether the curator runs, what it
-still needs and its newest pass are printed with every choice; the budget line needs
-the `budget` section.
+Check the schedule first. Each report shows the mode, any missing requirements,
+who can fix them and the latest run when available. If scheduling is disabled
+for the deployment, ask the operator to check `LOOM_CURATOR_ENABLED`. A missing
+model or guide can block opinions while scheduled counts continue.
 
-`--limit` is the most findings, reported documents and opinions a section lists,
-1 to 50, and 20 when it is not given. It does not cut the drafts. A list as long as
-the limit says that it shows the first of them and that there may be more; the
-opinions say how many there are when the answer also holds the `proposals` section.
+Choose a task with `--section`. Repeat it to combine sections. Omit it for all.
 
-What the server did not apply or could not read is printed on standard error, after the
-report.
+  Check reported problems with `flagged`. Start with the newest report on each
+  fact. Look for a correction and check its state. The report also lists
+  affected documents, counts by kind and the age of the oldest open report.
+  Use `stale` to find information to check against its source. Each finding
+  gives a reason, a key and the operation to use when one is available.
+
+  Check `proposals` for pending facts and recent decisions. Add `opinions` to
+  compare each suggestion with the guide, see the model's reasons and find
+  opinions that need a refresh. The report also shows the newest request for
+  opinions. A model opinion does not approve a proposal.
+
+  Check `drafts` for answers awaiting review. Use the full `loom learnings show ID`
+  command printed under the drafts. Replace ID with the draft's ID and keep
+  the namespace and source kind. Check whether the question is still available
+  and whether the quotes still match. In assist mode, check the latest run for
+  questions that could use a shared document and why others went unanswered.
+
+  Check `stewardship` for assigned memories and documents. If there is a
+  reminder, look for the `loom tasks show` command with its task ID and
+  namespace. If the report offers `loom tasks dismiss`, replace TEXT with
+  your reason before running it. Dismissing a reminder does not record a
+  review of the item.
+
+  Check `primer` for the startup cost of the guide and pins. Use `pin` and
+  `unpin` for candidates. A pin candidate shows days served in the last week
+  and, when available, reader and session counts. Use `budget` to check model
+  spending against Curator's share of the namespace's daily limit.
+
+`--limit` sets a maximum of 1 to 50 entries per list. The default is 20.
+It does not limit drafts. With `--limit 1`, you can see one current opinion
+and one withheld opinion. A full list can have more results. Check standard
+error for arguments the server ignored and data it could not read.
+
+The text report leaves out fact values, questions and document passages.
+`--json` includes the full response. Keep it private. It can contain write
+arguments, a draft's question and quoted passages.
 
 `loom curator opinions`: ask the deployment's model about chosen pending proposals.
 
@@ -108,8 +100,7 @@ STATUS_SECTIONS = (
     "stewardship",
     "drafts",
 )
-# The entries a section lists when the call names no limit, and the most a call lists:
-# the operation's bounds.
+# The default and maximum number of entries per list.
 LIMIT_DEFAULT = 20
 LIMIT_MAX = 50
 # The time the curator's spend is counted over: the window of the daily cost cap.
@@ -277,6 +268,11 @@ def _review_parser(actions: Any) -> None:
     )
     files = review.add_mutually_exclusive_group()
     files.add_argument(
+        "--rules",
+        metavar="FILE",
+        help="preview scoped team maintenance rules, or run the selected actions with --apply",
+    )
+    files.add_argument(
         "--choose",
         action="store_true",
         help="read the guide and each change in the terminal and choose which to include",
@@ -329,7 +325,7 @@ def add_parser(sub: Any) -> None:
         type=int,
         dest="limit",
         metavar="N",
-        help="list at most N findings a section, 1 to 50 (default: the operation's 20)",
+        help="show at most N entries per list, from 1 to 50 (default 20), except drafts",
     )
     status.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(status)
@@ -635,19 +631,19 @@ def render_request(
 # What the state line says after each `state` of the answer. `{due}` is the answer's
 # `next_due_at`; a state this build has no words for is printed as its code alone.
 _STATES = {
-    "off": "no scheduled pass reads this namespace, and the findings are computed on every call",
-    "deployment_off": "an operator has not turned the curator on for this deployment",
-    "waiting": "the first pass is due {due}",
-    "overdue": "a pass was due {due} (the worker is behind or stopped)",
-    "failed": "the last pass failed, and the next is due {due}",
-    "ok": "the next pass is due {due}",
+    "off": "scheduled reviews are off, and the findings are computed on every call",
+    "deployment_off": "scheduled reviews cannot run on this deployment yet",
+    "waiting": "the first run is due {due}",
+    "overdue": "a run was due {due} (the worker is behind or stopped)",
+    "failed": "the last run failed, and the next is due {due}",
+    "ok": "the next run is due {due}",
 }
 
 
 # What a prerequisite is needed for and who can change it, by the answer's codes; a code
 # this build has no words for is printed as it is.
 _NEEDED_FOR = {
-    "pass": "a pass",
+    "pass": "scheduled reviews",
     "opinions": "model opinions",
     "drafts": "a draftable question",
     "repeated_questions": "a draft from a repeated question",
@@ -659,30 +655,49 @@ _CHANGED_BY = {
 }
 
 
-def _unmet(answer: Mapping[str, Any]) -> list[str]:
-    """One line for each thing the namespace's mode needs that is not met, with who can
-    change it: what a pass needs in a mode that is on, what the model's opinions and a
-    draftable question need as well while the mode is `assist`. No line for a namespace
-    whose mode is `off`,
-    which asks for no pass, none when each is met, and none from a server that lists
-    none."""
+_SCHEDULE_BLOCKERS = {
+    "deployment_on": (
+        "Scheduled reviews are disabled for this deployment. "
+        "Ask a deployment operator to check LOOM_CURATOR_ENABLED."
+    ),
+    "fleet_ready": (
+        "Loom cannot confirm that all servers support scheduled reviews. "
+        "Ask a deployment operator to check the rollout."
+    ),
+    "restricted_serve": (
+        "Workers need permission to read this namespace. "
+        "Ask a deployment operator to check worker access for scheduled reviews."
+    ),
+}
+
+
+def _unmet(answer: Mapping[str, Any]) -> tuple[bool, list[str]]:
+    """Whether a requirement blocks scheduled reviews and the unmet requirements
+    for this mode. A missing model or guide still allows scheduled counts."""
     setup, mode = answer.get("setup"), answer.get("mode")
     out: list[str] = []
+    blocked = False
     if not mode or mode == "off":
-        return out
+        return blocked, out
     for entry in setup if isinstance(setup, list) else ():
         if not isinstance(entry, Mapping) or entry.get("met") is not False:
             continue
         needed_for = str(entry.get("needed_for") or "")
-        if needed_for != "pass" and mode != "assist":
-            continue
         who = str(entry.get("changed_by") or "")
+        if needed_for == "pass":
+            blocked = True
+            hint = _SCHEDULE_BLOCKERS.get(str(entry.get("code")))
+            if hint and who == "operator":
+                out.append(hint)
+                continue
+        elif mode != "assist":
+            continue
         out.append(
             f"not met: {_line(entry.get('title') or entry.get('code'))} "
             f"(needed for {_line(_NEEDED_FOR.get(needed_for, needed_for))}; "
             f"{_line(_CHANGED_BY.get(who, who))} can change it)"
         )
-    return out
+    return blocked, out
 
 
 def _budget(answer: Mapping[str, Any]) -> list[str]:
@@ -718,9 +733,13 @@ def _state(answer: Mapping[str, Any]) -> list[str]:
     if not state:
         return []
     mode = "" if state == "off" else f", mode {_line(answer.get('mode') or 'unknown')}"
-    words = _STATES.get(str(state), "").format(due=_line(answer.get("next_due_at")))
-    out = [f"curator: {_line(state)}{mode}" + (f"; {words}" if words else "")]
-    out += _unmet(answer)
+    blocked, unmet = _unmet(answer)
+    if blocked:
+        out = [f"curator: scheduled reviews blocked{mode}"]
+    else:
+        words = _STATES.get(str(state), "").format(due=_line(answer.get("next_due_at")))
+        out = [f"curator: {_line(state)}{mode}" + (f"; {words}" if words else "")]
+    out += unmet
     last = answer.get("last_pass")
     if isinstance(last, Mapping):
         outcome = f" ({_line(last['outcome'])})" if last.get("outcome") else ""
@@ -732,7 +751,7 @@ def _state(answer: Mapping[str, Any]) -> list[str]:
             else ""
         )
         out.append(
-            f"last pass: {_line(last.get('run_id'))}, started {_line(last.get('started_at'))}, "
+            f"last run: {_line(last.get('run_id'))}, started {_line(last.get('started_at'))}, "
             f"{_line(last.get('status'))}{outcome}{took}{counted}"
         )
         out += _model(last) + _questions(last) + _corrections(last)
@@ -858,8 +877,8 @@ def _cut(listed: int, asked: int, total: int | None = None, what: str = "") -> l
     else:
         head = f"showing the first {listed}{what} of {total}"
     if asked < LIMIT_MAX:
-        return [f"  {head}; --limit N lists up to {LIMIT_MAX} a section"]
-    return [f"  {head}; {LIMIT_MAX} is the most a call lists"]
+        return [f"  {head}; use --limit N to show more (up to {LIMIT_MAX} per list)"]
+    return [f"  {head}; {LIMIT_MAX} is the maximum per list"]
 
 
 def _opinions(section: Mapping[str, Any], proposals: object, asked: int) -> list[str]:
@@ -985,19 +1004,23 @@ def _drafts(
 
 def _decided(section: Mapping[str, Any], now: datetime) -> list[str]:
     """The line under the proposals line: the proposals accepted and rejected in the
-    last 7 and the last 30 days, then the decisions people made against the model's
-    opinion, with the time they are counted from when the stored opinions reach back
-    less than 30 days before `now`, or why they were not counted. A namespace with no
-    stored opinion gets no clause on them, and a server that sends no such counts no
-    line."""
+    last 7 and the last 30 days, or why they were not counted, then the decisions people
+    made against the model's opinion, with the time they are counted from when the
+    stored opinions reach back less than 30 days before `now`, or why they were not
+    counted. A namespace with no stored opinion gets no clause on them, and a server
+    that sends no such counts no line."""
     if "accepted_30d" not in section:
         return []
-    said = (
-        f"  decided: {_count(section.get('accepted_7d'))} accepted, "
-        f"{_count(section.get('rejected_7d'))} rejected in the last 7 days; "
-        f"{_count(section.get('accepted_30d'))} accepted, "
-        f"{_count(section.get('rejected_30d'))} rejected in the last {DECISION_WINDOW_DAYS} days"
-    )
+    if section.get("decided_unavailable"):
+        said = f"  decided: not computed ({_line(section['decided_unavailable'])})"
+    else:
+        said = (
+            f"  decided: {_count(section.get('accepted_7d'))} accepted, "
+            f"{_count(section.get('rejected_7d'))} rejected in the last 7 days; "
+            f"{_count(section.get('accepted_30d'))} accepted, "
+            f"{_count(section.get('rejected_30d'))} rejected in the last "
+            f"{DECISION_WINDOW_DAYS} days"
+        )
     code, since = section.get("overridden_unavailable"), section.get("overridden_since")
     against = _count(section.get("overridden_30d"))
     if code:
@@ -1011,10 +1034,15 @@ def _decided(section: Mapping[str, Any], now: datetime) -> list[str]:
 
 
 def _proposals(section: Mapping[str, Any], now: datetime) -> list[str]:
+    """The proposals line and the lines under it. Decisions that were not counted print
+    no count of them here: the line under it says why."""
+    decided = (
+        "" if section.get("decided_unavailable") else f" and {section.get('decided_7d', 0)} decided"
+    )
     out = [
         f"proposals: {section.get('pending', 0)} pending, oldest "
-        f"{section.get('oldest_days', 0)} days; {section.get('filed_7d', 0)} filed and "
-        f"{section.get('decided_7d', 0)} decided in the last 7 days"
+        f"{section.get('oldest_days', 0)} days; {section.get('filed_7d', 0)} filed"
+        f"{decided} in the last 7 days"
     ]
     out += _decided(section, now)
     if section.get("over_scan_cap"):

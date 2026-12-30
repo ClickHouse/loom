@@ -1,16 +1,19 @@
 /**
  * A mirrored source's disclosure setting: picking a choice saves it alone, and an answer
  * from a server that did not apply it (`ignored_args`) leaves the choice as it was and
- * says why. A setting the server could not read shows no choice, and the line that says so
- * describes the choices; either pick is sent. A choice saved here shows until a later read
- * of the details reads the setting, and a stored choice is reported, so that the details
- * hold it too, whether or not the setting is still on the page.
+ * says why. A setting the server could not read, or whose stored choice it does not write,
+ * shows no choice, and the line that says so describes the choices and promises no save;
+ * either pick is sent, and the server's refusal of one shows, as it does for a pick on a
+ * setting the server read, which keeps its choice. A choice saved here shows until a later
+ * read of the details reads the setting, and a stored choice is reported, so that the
+ * details hold it too, whether or not the setting is still on the page.
  */
 import { act, cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { updateKnowledgeSource } from "../../api/knowledgeSources";
 import { toast } from "../../components/Toast";
+import { ApiError } from "../../lib/errors";
 import { DisclosureSetting } from "./DisclosureSetting";
 
 vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
@@ -25,6 +28,15 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
 const update = vi.mocked(updateKnowledgeSource);
 const onSaved = vi.fn();
 const UNREAD_LINE = /Loom couldn't read this source's disclosure setting/;
+// A refused change of the setting. The words are this file's own: the dashboard shows the
+// ones the server answers, whatever they are.
+const REFUSAL = "The controls hold a value the server does not read, so the option is unchanged.";
+const REFUSED = new ApiError({
+  status: 409,
+  code: "PRECONDITION_FAILED",
+  message: REFUSAL,
+  detail: { reason: "retention_unreadable" },
+});
 
 /** The setting as read `readNumber` of the details answered it. */
 function setting(answer: { value: "declassify_role" | "off"; unread: boolean }, readNumber = 1) {
@@ -112,12 +124,18 @@ describe("DisclosureSetting", () => {
     expect(screen.queryByText(UNREAD_LINE)).toBeNull();
   });
 
-  // Fails when a refused save of an unread setting reads as a stored choice.
-  it("keeps an unread setting unread when the save fails", async () => {
-    update.mockRejectedValue(new Error("refused"));
+  // Fails when the line of an unread setting says a pick sets it: the server refuses a
+  // change while it cannot read the stored choice, and one over a choice it does not
+  // write, which a later read answers the same way. Fails too when the refusal's words are
+  // not shown, or a refused save reads as a stored choice.
+  it("promises no save of an unread setting, and keeps it unread when the server refuses the pick", async () => {
+    update.mockRejectedValue(REFUSED);
     render(setting({ value: "off", unread: true }));
+    expect(group()).toHaveAccessibleDescription(
+      "Loom couldn't read this source's disclosure setting, or it holds a choice this server does not offer. Open the source again in a minute, or after the upgrade. Until Loom can read it, a choice picked here is not saved.",
+    );
     await userEvent.click(radio(/Holders of the declassify role/));
-    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(await screen.findByRole("alert")).toHaveTextContent(REFUSAL);
     expect(update).toHaveBeenCalledWith({ org: "acme", namespace: "eng" }, "team-drive", {
       disclosure: "declassify_role",
     });
@@ -125,6 +143,28 @@ describe("DisclosureSetting", () => {
     expect(radio(/Holders of the declassify role/)).not.toBeChecked();
     expect(radio(/Nobody/)).not.toBeChecked();
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  // Fails when a pick the server refuses on a setting it read shows as the stored choice,
+  // is reported as saved, or hides the refusal's words: the server refuses to allow
+  // disclosure over a controls row whose other values it cannot read.
+  it("keeps the choice the server read when it refuses the pick, and shows the refusal", async () => {
+    update.mockRejectedValue(REFUSED);
+    render(setting({ value: "off", unread: false }));
+    expect(group()).not.toHaveAccessibleDescription();
+    await userEvent.click(radio(/Holders of the declassify role/));
+    expect(await screen.findByRole("alert")).toHaveTextContent(REFUSAL);
+    expect(update).toHaveBeenCalledWith({ org: "acme", namespace: "eng" }, "team-drive", {
+      disclosure: "declassify_role",
+    });
+    expect(radio(/Nobody/)).toBeChecked();
+    expect(radio(/Holders of the declassify role/)).not.toBeChecked();
+    expect(screen.queryByText(UNREAD_LINE)).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+    // The pick is sent again: a refused one is not held as the choice.
+    await userEvent.click(radio(/Holders of the declassify role/));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
   });
 
   // Fails when the line that says the setting could not be read is not the description of

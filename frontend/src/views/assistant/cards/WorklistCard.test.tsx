@@ -491,7 +491,7 @@ describe("Assistant: the worklist card", () => {
     expect(conflicts).toHaveTextContent("The row contradicts another live row.");
     expect(rowsOf(card, "Conflicts")).toHaveLength(2);
     const proposals = section(card, "Proposals");
-    expect(proposals).toHaveTextContent("1 proposals");
+    expect(proposals).toHaveTextContent("1 item");
     expect(proposals).not.toHaveTextContent(/listed|Showing/);
     expect(within(proposals).queryByRole("button", { name: /^List all/ })).toBeNull();
     expect(proposals).toHaveTextContent("The row was written as a proposal.");
@@ -925,7 +925,7 @@ describe("Assistant: the worklist card", () => {
       .map((h) => h.textContent);
     expect(headings).toEqual(["Conflicts", "Proposals"]);
     expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 2 of 12$/);
-    expect(section(card, "Proposals")).toHaveTextContent("1 proposals");
+    expect(section(card, "Proposals")).toHaveTextContent("1 item");
     expect(rowsOf(card, "Conflicts")[0]).toHaveTextContent("Served 12× to 3 agents in the last 30 days");
     expect(card).not.toHaveTextContent(NOT_LISTED_HERE);
     expect(card).not.toHaveTextContent(
@@ -985,6 +985,19 @@ describe("Assistant: the worklist card", () => {
     expect(within(card).queryByTestId("assistant-card-refused")).toBeNull();
     expect(within(card).queryByRole("alert")).toBeNull();
     expect(card).not.toHaveTextContent(NOT_LISTED_HERE);
+  });
+
+  it("shows one scheduled check with its review owner", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [kind("review", 1, { settle_op: "stewardship.review", settle_role: "writer" })],
+      items: [],
+      entries: [review("glossary/sla", { state: "never_reviewed", steward: "ana", responsible: "ana" })],
+    });
+    const reviews = section(card, "Reviews");
+    expect(reviews).toHaveTextContent("1 item");
+    expect(reviews).not.toHaveTextContent("1 reviews");
+    expect(reviews).toHaveTextContent("Review owner ana");
   });
 
   it("opens a review at its item on the Stewardship tab", async () => {
@@ -1362,6 +1375,118 @@ describe("Assistant: the worklist card", () => {
     });
   });
 
+  // Fails when a collection's orphaned decisions are not counted as one entry, say no count
+  // or a capped count as exact, or open another place than the Decisions tab.
+  it("counts a collection's orphaned decisions on its one entry", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("decision_orphaned", 1, { settle_op: "decision.purge_orphaned" })],
+      entries: [
+        entry({
+          kind: "decision_orphaned",
+          target_kind: "memory",
+          target_key: "",
+          agent: "-",
+          ref: "",
+          revision: null,
+          state: "open",
+          label: "Orphaned decisions",
+          open_count: 5000,
+        }),
+      ],
+    });
+    // One entry for the collection, whatever its count of decisions.
+    const rows = rowsOf(card, "Orphaned decisions to delete");
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row).toHaveTextContent("5,000 decisions · No one can read them · waiting since");
+    await userEvent.click(within(row).getByRole("button", { name: "Open the orphaned decisions in the Review queue" }));
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "meetings_chat" } });
+  });
+
+  // Fails when the private decisions whose owner lost access are not counted as one entry,
+  // name a person or decision, or open another list than the Decisions tab filtered to them.
+  it("counts a collection's decisions whose owner lost access on its one entry", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("decision_owner_unadmitted", 1, { settle_op: "decision.review", settle_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "decision_owner_unadmitted",
+          target_kind: "memory",
+          target_key: "",
+          agent: "-",
+          ref: "",
+          revision: null,
+          state: "open",
+          label: "Decisions whose owner lost access",
+          open_count: 2,
+        }),
+      ],
+    });
+    const rows = rowsOf(card, "Decisions whose owner lost access");
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row).toHaveTextContent("2 decisions · Owner can't read them · waiting since");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Open the decisions whose owner lost access in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "meetings_chat", kind: "owner_unadmitted" },
+    });
+  });
+
+  it("says a capped count of orphaned decisions as a floor", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("decision_orphaned", 1, { settle_op: "decision.purge_orphaned" })],
+      entries: [
+        entry({
+          kind: "decision_orphaned",
+          target_kind: "memory",
+          target_key: "",
+          agent: "-",
+          ref: "",
+          revision: null,
+          state: "capped",
+          label: "Orphaned decisions",
+          open_count: 10_000,
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Orphaned decisions to delete");
+    expect(row).toHaveTextContent("More than 10,000 decisions · No one can read them");
+  });
+
+  it("says a capped count of decisions whose owner lost access as a floor", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("decision_owner_unadmitted", 1, { settle_op: "decision.review" })],
+      entries: [
+        entry({
+          kind: "decision_owner_unadmitted",
+          target_kind: "memory",
+          target_key: "",
+          agent: "-",
+          ref: "",
+          revision: null,
+          state: "capped",
+          label: "Decisions whose owner lost access",
+          open_count: 40,
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Decisions whose owner lost access");
+    expect(row).toHaveTextContent("At least 40 decisions · Owner can't read them");
+  });
+
   // Fails when a memory that reads for nobody opens anything, hides its id, or reads its
   // state as the wire's word, or when a memory kept for a person who left is shown without
   // its id, or its person's first one without the count of the memories kept for them.
@@ -1658,6 +1783,68 @@ describe("Assistant: the worklist card", () => {
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "entity_suggestions" } });
   });
 
+  // Fails when a suggestion or a change agents ask for is headed by its wire name, is named
+  // by anything but the memory it is about, or opens anything but the Suggestions tab.
+  it("opens a link suggestion and a change request on the Suggestions tab", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const suggested = (ref: string, label: string) =>
+      entry({
+        kind: "link_suggestion",
+        target_kind: "memory",
+        target_key: "exp/cache-warm",
+        agent: "-",
+        ref,
+        revision: null,
+        state: "pending",
+        label,
+      });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("link_suggestion", 2, { settle_op: "memory.suggestion_decide", settle_role: "writer" }),
+        kind("change_request", 1, { settle_op: "memory.change_request_decide", settle_role: "writer" }),
+      ],
+      entries: [
+        suggested("s-1", "supports hyp/cache"),
+        suggested("s-2", "experiment (done)"),
+        entry({
+          kind: "change_request",
+          target_kind: "memory",
+          target_key: "deploy/freeze",
+          agent: "docs-agent",
+          ref: "m-7",
+          revision: null,
+          state: "open",
+          label: "An agent asks to change the text",
+        }),
+      ],
+    });
+    const [link, ofKind] = rowsOf(card, "Link suggestions");
+    expect(link).toHaveTextContent("Waiting for review · supports hyp/cache · waiting since");
+    expect(ofKind).toHaveTextContent("Waiting for review · experiment (done) · waiting since");
+    // The memory is the link's text and the entry's key: it shows once.
+    expect(link.textContent?.match(/exp\/cache-warm/g)).toHaveLength(1);
+    const open = within(link).getByRole("button", {
+      name: "Open the suggestions for exp/cache-warm in the Review queue",
+    });
+    expect(open).toHaveTextContent("exp/cache-warm");
+    await userEvent.click(open);
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "suggestions" } });
+
+    navigate.mockClear();
+    const [asked] = rowsOf(card, "Change requests");
+    expect(asked).toHaveTextContent("Waiting for a person · An agent asks to change the text · waiting since");
+    expect(asked).toHaveTextContent("docs-agent");
+    expect(asked.textContent?.match(/deploy\/freeze/g)).toHaveLength(1);
+    await userEvent.click(
+      within(asked).getByRole("button", { name: "Open the change request for deploy/freeze in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "suggestions" } });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails when a suite's row opens another page, another suite or an address that keeps
   // a key of the page it left, when the row repeats the suite's name, or when it leaves
   // out how many drafts wait.
@@ -1758,6 +1945,56 @@ describe("Assistant: the worklist card", () => {
     );
     expect(navigate).toHaveBeenLastCalledWith("knowledge", { query: { sources: "open" } });
     expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when a binding whose accountable person is not active is headed by its wire name,
+  // opens anything but Document sources, or its row leaves out its bot or its source.
+  it("opens Document sources for a binding that needs an accountable person", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("accountable_person_needed", 1, {
+          settle_op: "knowledge.source.update",
+          settle_role: "admin",
+          listing_role: "admin",
+        }),
+      ],
+      entries: [
+        entry({
+          kind: "accountable_person_needed",
+          target_kind: "binding",
+          target_key: "eng-drive",
+          agent: "-",
+          ref: "answers-bot",
+          revision: null,
+          state: "accountable_person_inactive",
+          label: "group:eng-oncall",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Bindings that need an accountable person");
+    expect(row).toHaveTextContent("bot answers-bot on source eng-drive · Accountable person inactive · waiting since");
+    // The team is the link's text and the source is among the row's facts: each shows once.
+    expect(row.textContent?.match(/group:eng-oncall/g)).toHaveLength(1);
+    expect(row.textContent?.match(/eng-drive/g)).toHaveLength(1);
+    await userEvent.click(
+      within(row).getByRole("button", {
+        name: "Open Document sources to name an accountable person for group:eng-oncall on eng-drive",
+      }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("knowledge", { query: { sources: "open" } });
+    expect(await axeViolations(card)).toEqual([]);
+
+    // A role below the kind's is told so, by the section's label.
+    cleanup();
+    resetInsights();
+    const withheldCard = await openWorklist({ ...WORKLIST, not_listed: [withheld("accountable_person_needed")] });
+    expect(
+      within(withheldCard).getByText("Bindings that need an accountable person: not shown to your role (needs admin)."),
+    ).toBeInTheDocument();
   });
 
   // Fails when a caller below admin, or a failed read, is shown a count or a suite, or
@@ -2072,7 +2309,7 @@ describe("Assistant: the worklist card", () => {
     expect(row).not.toHaveTextContent(/passed|readable/);
   });
 
-  // Fails when the problem's words or "falls to" is missing.
+  // An unavailable owner still appears beside the backup.
   it("names the steward and who it falls to", async () => {
     const card = await openWorklist(
       evidence(
@@ -2081,7 +2318,7 @@ describe("Assistant: the worklist card", () => {
       ),
     );
     expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe(
-      "Steward ana@example.com · Steward has no writer grant · falls to bo@example.com",
+      "Review owner ana@example.com · Needs writer access · Backup owner bo@example.com",
     );
     cleanup();
     resetInsights();
@@ -2089,26 +2326,29 @@ describe("Assistant: the worklist card", () => {
     const stuck = await openWorklist(
       evidence({ steward: "group:docs", responsible: "", steward_problem: "group_inactive" }),
     );
-    expect(stewardOf(rowsOf(stuck, "Conflicts")[0])).toBe("Steward group docs · Group inactive · nobody can act");
+    expect(stewardOf(rowsOf(stuck, "Conflicts")[0])).toBe(
+      "Review owner group docs · Group inactive · No available owner",
+    );
     cleanup();
     resetInsights();
     const able = await openWorklist(evidence({ steward: "ana@example.com", responsible: "ana@example.com" }));
-    expect(stewardOf(rowsOf(able, "Conflicts")[0])).toBe("Steward ana@example.com");
+    expect(stewardOf(rowsOf(able, "Conflicts")[0])).toBe("Review owner ana@example.com");
   });
 
-  it("names the fallback steward", async () => {
-    const card = await openWorklist(evidence({}, { fallback_steward: "bo@example.com" }));
-    expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe("No steward; the namespace's fallback is bo@example.com");
-    cleanup();
-    resetInsights();
-    // A fallback that cannot act is not offered.
+  it("names the backup owner responsible for a scheduled item without a review owner", async () => {
+    const card = await openWorklist(evidence({ responsible: "bo@example.com", steward_problem: "unassigned" }));
+    expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe("No review owner · Backup owner bo@example.com");
+  });
+
+  it("never assigns a namespace backup owner to an item with no schedule", async () => {
     for (const answer of [
+      { fallback_steward: "bo@example.com" },
       { fallback_steward: "bo@example.com", fallback_problem: "steward_no_grant" },
       { fallback_steward: "" },
       { fallback_steward: null, fallback_problem: null },
     ]) {
       const none = await openWorklist(evidence({}, answer));
-      expect(stewardOf(rowsOf(none, "Conflicts")[0])).toBe("No steward");
+      expect(stewardOf(rowsOf(none, "Conflicts")[0])).toBe("No review owner");
       cleanup();
       resetInsights();
     }
@@ -2121,7 +2361,7 @@ describe("Assistant: the worklist card", () => {
         { fallback_steward: null, fallback_problem: null },
       ),
     );
-    expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe("Steward: not available");
+    expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe("Review owner unavailable");
   });
 
   it("shows the steward of an entry whose target is a memory or a document", async () => {
@@ -2141,10 +2381,10 @@ describe("Assistant: the worklist card", () => {
       ),
     );
     const [sla, slo] = rowsOf(card, "Reviews");
-    expect(stewardOf(sla)).toBe("Steward ana@example.com");
-    expect(stewardOf(slo)).toBe("Steward: not available");
+    expect(stewardOf(sla)).toBe("Review owner ana@example.com");
+    expect(stewardOf(slo)).toBe("Review owner unavailable");
     // A document with no steward says so; a definition is no target of stewardship.
-    expect(stewardOf(rowsOf(card, "Audit note")[0])).toBe("No steward");
+    expect(stewardOf(rowsOf(card, "Audit note")[0])).toBe("No review owner");
     expect(stewardOf(rowsOf(card, "Disputed definitions")[0])).toBeNull();
     // An entry carries no count.
     expect(sla).not.toHaveTextContent(/Served|runs/);

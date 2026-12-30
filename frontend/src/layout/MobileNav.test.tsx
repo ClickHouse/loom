@@ -13,7 +13,8 @@ import { mobileMoreItems } from "./MobileMore";
 // The phone's "More" sheet is generated from the sidebar's nav arrays, so every route the
 // sidebar offers is reachable on a phone under the same label.
 
-const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["PLATFORM_ADMIN"] };
+// An org admin of the org who is also the deployment's platform admin: every entry.
+const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["ORG_ADMIN", "PLATFORM_ADMIN"] };
 const writer = { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] };
 const NS = "team-a";
 const identity = { org: "dev", namespace: NS, agent: "loom-ui" };
@@ -59,17 +60,21 @@ describe("mobileMoreItems", () => {
     expect(labels.get("code")).toBe("Repositories");
   });
 
-  it("shows operator-only entries to platform admins only", () => {
+  it("shows Users to an org or platform admin and the Deployment pages to a platform admin", () => {
     const ids = (w: typeof writer) =>
       mobileMoreItems(w, [row("admin")], NS, null, "counted").flatMap((g) => g.items.map((i) => i.id));
     expect(ids(admin)).toContain("admin:users");
     expect(ids(writer)).toContain("admin:health");
     expect(ids(writer)).not.toContain("admin:users");
-    // A token of `*` administers no org, whatever role it holds; a platform admin's of `*` does.
+    // A token of `*` administers no org, whatever role it holds. The platform role
+    // administers none either, and keeps Users for its deployment tabs.
     const star = { ...writer, org: "*", roles: ["ORG_ADMIN"] };
     expect(ids(star)).not.toContain("admin:users");
     expect(ids(star)).not.toContain("admin:guardrails");
-    expect(ids({ ...admin, org: "*" })).toContain("admin:users");
+    const platform = { ...writer, roles: ["PLATFORM_ADMIN"] };
+    expect(ids(platform)).toContain("admin:users");
+    expect(ids(platform)).not.toContain("admin:guardrails");
+    expect(ids(platform)).toContain("admin:settings");
     expect(ids({ ...writer, roles: ["ORG_ADMIN"] })).toContain("admin:users");
   });
 
@@ -189,29 +194,15 @@ describe("MobileNav", () => {
     expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("href", "/library");
   });
 
-  // Fails when the bar draws a second Library tab, or the sheet leaves out Document
-  // sources, opens the Library without its Sources panel, or marks it current elsewhere.
-  it("keeps one Library tab and lists Document sources in the sheet", async () => {
+  it("keeps Documents current for source links and out of More", async () => {
     useStore.setState({ whoami: writer, myNamespaces: [row("writer")], view: "knowledge" });
-    history.replaceState(null, "", "/library?namespace=team-a");
+    history.replaceState(null, "", "/library?namespace=team-a&sources=open");
     render(<MobileNav />);
     const nav = screen.getByRole("navigation", { name: "Sections" });
-    expect(
-      within(nav)
-        .getAllByRole("link", { name: /^Document/ })
-        .map((a) => a.textContent?.trim()),
-    ).toEqual(["Documents"]);
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "More" }));
-    const entry = await screen.findByRole("link", { name: "Document sources" });
-    expect(entry).toHaveAttribute("href", "/library?namespace=team-a&sources=open");
-    expect(entry).not.toHaveAttribute("aria-current");
-    await user.click(entry);
-    expect(useStore.getState().view).toBe("knowledge");
-    expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "More" }));
-    expect(await screen.findByRole("link", { name: "Document sources" })).toHaveAttribute("aria-current", "page");
+    expect(within(nav).getByRole("link", { name: "Documents" })).toHaveAttribute("aria-current", "page");
+    await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+    const more = await screen.findByRole("dialog");
+    expect(within(more).queryByRole("link", { name: /^(Documents|Document sources)$/ })).toBeNull();
     history.replaceState(null, "", "/");
   });
 

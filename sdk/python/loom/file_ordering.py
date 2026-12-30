@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom.file_intent import sentences
 
 if TYPE_CHECKING:
-    from loom.file_catalog import _Declaration
+    from loom.file_catalog import FileCatalog, _Declaration
 
 
 class OrderSite(NamedTuple):
@@ -306,6 +306,11 @@ def order_request(
     else:
         operands = _ordering_roles(action, clauses[0] if clauses else "", site.name)
     return (site, operands) if operands is not None else None
+
+
+def requested(query: str, catalog: FileCatalog) -> bool:
+    """A direction the comparison does not support still asks about that comparison."""
+    return reports_tie(query, catalog._owners) or order_request(query, catalog._orders) is not None
 
 
 _USE = re.compile(r"use ((?:\w+::)+)(\w+|\{\w+(?:, \w+)*\});")

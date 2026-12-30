@@ -525,9 +525,11 @@ for your personal one); omitted, the page's own.
 ```
 
 Sending the field replaces the stored list and stores the text as `derived`; omitting it
-keeps the list; `[]` ends every link. A source that is missing, that you cannot read,
-that is named at a revision above its live one, the page itself or one named twice is
-refused with one 422, reason `derived_from_unknown`, whose text names only the entry
+keeps the list; `[]` ends every link. A write that keeps the text of a live document
+stored `imported` or `external`, or with no class, keeps that class whatever list it
+sends ([provenance](provenance.md#fields)). A source that is missing, that you cannot
+read, that is named at a revision above its live one, the page itself or one named twice
+is refused with one 422, reason `derived_from_unknown`, whose text names only the entry
 (`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
 older than the live one is accepted, and the page is marked at once.
 
@@ -1322,6 +1324,8 @@ text when their stored text matches, hidden passages included.
 The full report compares up to 5,000 sections and otherwise skips the rule, saying so;
 `finding: near_duplicate_sections` compares up to 20,000, and past that `skipped` names
 the documents left out. A report of one document lists only that document's sections.
+A person's kept version of a document and the shared one are compared apart, never with
+each other, and a place names their address.
 `skipped` also says when more than 2,000 sections were candidates or more than 10,000
 texts are each in several documents; the count is then a floor.
 
@@ -1820,7 +1824,11 @@ the `loom-code` and `loom-mentor` skills point an agent at them when the user as
 module's document. Each write is a draft by Loom's code drafter at the caller's request,
 whatever the namespace's review policy, the first version included, and counts against
 the caller's drafts caps. Its metadata carries `loom_code_doc`: the digest of the inputs
-it was drafted from, the commit, the hash of the drafted text and the scope it covers.
+it was drafted from, the commit, the hash of the drafted text and the scope it covers,
+with the first sentence of the purpose it prints and, in `purpose_from`, where that
+purpose came from, as the call's row for the document names it: `docstring` or `readme`
+for one quoted from the repository, `model` for one a model wrote from the facts, and
+`none` for a draft that prints none.
 
 A redraft compares the new digest before it asks a model or writes anything:
 

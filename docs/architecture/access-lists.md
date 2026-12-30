@@ -221,19 +221,18 @@ dry run retains renews the read check before the answer is sent, not this filter
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
-`knowledge.source.worker_assign`, where a call that leaves it out keeps the held value).
-It is stored as a key of the source's options (`options_json`), in the history bytes of a
-source assigned to a worker, and only when on; a crawl source's selectors are read
-without it, so its approval's scope is unchanged. On a crawl source the call also needs
-`org_admin` or `platform_admin`, as every change of a crawl source does
-(`crawl_sources.require_operator`). On a source assigned to a worker, only the subject
-that assigned it changes it (`SOURCE_MANAGED_BY_REGISTRANT`), as every other change of the
-assignment. A source worker's own registration refuses it
-(`SOURCE_WORKER_OWNED`): its copies are its owner's. `knowledge.source.list` and
-`knowledge.source.inspect` answer each source's `discover_org_wide`, and the
-[governance journal](governance-journal.md) records turning it on as a widening and off
-as a restriction. The class holds no content, and the key is no row of its own, so
-erasure is unchanged.
+`knowledge.source.worker_assign`, where a call that leaves it out keeps the held value). It
+is stored as a key of the source's options (`options_json`), in the history bytes of a
+source assigned to a worker, and only when on; a crawl source's selectors are read without
+it, so its approval's scope is unchanged. On a crawl source the call also needs an org admin
+of the source's org, as every change of a crawl source does
+(`crawl_sources.require_operator`). On a source assigned to a worker, only the subject that
+assigned it changes it (`SOURCE_MANAGED_BY_REGISTRANT`), as every other change of the
+assignment. A source worker's own registration refuses it (`SOURCE_WORKER_OWNED`): its
+copies are its owner's. `knowledge.source.list` and `knowledge.source.inspect` answer each
+source's `discover_org_wide`, and the [governance journal](governance-journal.md) records
+turning it on as a widening and off as a restriction. The class holds no content, and the
+key is no row of its own, so erasure is unchanged.
 
 A links read finds by address only the items it starts from: the item `knowledge.get`
 served and, through `item_links_read.seed_refs`, the items it names, the item a search's
@@ -633,11 +632,14 @@ row: one at `"own"` serves the caller's own per-item rows alone and one at `fals
 so neither is marked by this rule. A read at `true` that checks a row's per-item entries
 against the mirrors that hold its items is marked by that check, whoever wrote the row;
 this rule ties the mark to the row served, and marks nothing for a principal's own kept
-or labelled rows. A read that serves the caller's own per-item rows alone, at `"own"` or
-as an earlier client's read that serves items and only its own rows, checks the items of
-the label sets holding them without marking its answer (`PerItemScope.checks_rows`); a
-mirrored copy it serves marks it as any read of a mirror does. Each entry of those reads
-carries its row's `label`, as `memory.get` answers it
+or labelled rows. A call addressed by a row's id that answers as for an id no namespace
+holds serves no row, and an answer that serves no row carries no `mirrored` mark: the
+call's mark returns to what it was before its lookup by the id
+(`request_work.drop_row_namespace`). A read that serves the caller's own per-item rows
+alone, at `"own"` or as an earlier client's read that serves items and only its own rows,
+checks the items of the label sets holding them without marking its answer
+(`PerItemScope.checks_rows`); a mirrored copy it serves marks it as any read of a mirror
+does. Each entry of those reads carries its row's `label`, as `memory.get` answers it
 ([labelled outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
@@ -881,10 +883,11 @@ never a narrowing's copies left in the namespace with no entry that withholds th
   `sharing.roles` gives the caller viewer on it, as `grants.list` needs, and
   `losing_reach_truncated` says the cut dropped a subject or a hidden collection grants
   one not listed. `readers`, filled both ways, is the count `collection_readers` gives,
-  the one the source's acknowledgement stores, and
-  `decisions.move` the decisions mined from the copies a person confirmed or pinned, or
-  whose outcome was recorded, which the switch keeps (`decision_lineage.source_decisions`,
-  which reads no edit). None of them is in the hash.
+  the one the source's acknowledgement stores, and `decisions`, filled both ways too, the
+  decisions mined from the copies that only they support, counted from lineage
+  (`decision_moves.dry_run`): `move` those a person confirmed, pinned or edited, `retire`
+  the rest. None of them is in the hash. Once a widening is stored the moves run
+  ([path changes](decision-lineage.md#path-changes)).
 - **Widening** (`mirrored` to `namespace`) shows the copies to every reader of the
   namespace, so the call confirms it with the `preview_sha256` of its preview. The hash
   covers the change (the op, the org, the namespace, the source's name, id and row
@@ -993,8 +996,8 @@ source, a group or a count, writes nothing, and its ledger row keeps neither the
 the person.
 
 The item is the namespace's own document at the address and each copy the namespace's
-mirrored sources keep of it, of any source kind. The person is an email or a sign-in
-subject. Email, domain and group entries match the verified emails and hosted domain of
+mirrored and observed sources keep of it, of any source kind. The person is an email or a
+sign-in subject. Email, domain and group entries match the verified emails and hosted domain of
 the one account the address ties to. The owner entry matches the canonical subject, which
 for an address no account ties to is the address itself. An address that ties to more than
 one account names no one person, so it is answered `identity_ambiguous` alone.
@@ -1008,15 +1011,12 @@ a sign-in of theirs, from what is stored, never from a token's claim:
   everyone's, there or on a collection above it; or the namespace is their personal one.
   On a restricted namespace only a grant held directly counts, never the one a service
   account reads through its creator;
-- else their org admin row in the org, for a namespace that is not restricted, a
-  repository or a shared collection;
-- else the deployment's platform admin list naming their login handle or a verified email,
-  for a namespace that is not restricted or is a configured repository.
+- else their org admin row in the org, for a namespace that is not restricted, a repository
+  or a shared collection.
 
-The platform admin list is the deployment's. A caller who is not a platform admin is told
-that it names a person's login handle only when the person has a verified email in the
-org: an address with no account in the org is answered as one with no admin role, so a
-namespace admin cannot test names against the list.
+The deployment's platform admin list gives no role in an org, so it admits nobody here. An
+operator's platform grants are the org's to list (`org.platform_grants`), not explained
+here.
 
 While restricted reads are switched off (`LOOM_RESTRICTED_SERVE=false`), a restricted
 namespace admits nobody. Two reads the gate allows are not counted, so the answer is
@@ -1032,6 +1032,9 @@ switch to `access: mirrored` left in the namespace while its retirement waits
 ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
 a document of a source set to withhold whose deletion clock is past its bound
 ([a source past its deletion bound](document-sources.md#a-source-past-its-deletion-bound)),
+a copy or a document of a source read by its whole collection past the deadline of an
+acknowledgement or an `upstream_rights` declaration it lacks
+([a source past its acknowledgement deadline](document-sources.md#a-source-past-its-acknowledgement-deadline)),
 any mirrored copy while sign-in is off, or a connected or crawl source's copy while
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, as a read leaves it out whatever its
 list and the source's own authority say
@@ -1042,10 +1045,9 @@ A mirror holds no stamp and no such withhold, so a mirrored copy is judged by it
 alone.
 
 A namespace admin explains the items of the namespace's shared sources, the ones no person
-owns; a platform admin explains any item, a person's connected source included. Which
-sources the caller may explain is decided from the registry before any document row is
-read, so an item of a personal source costs a namespace admin the same reads, and gets the
-same answer, as an item that does not exist: `item_not_found`.
+owns. Which sources the caller may explain is decided from the registry before any document
+row is read, so an item of a personal source costs a namespace admin the same reads, and
+gets the same answer, as an item that does not exist: `item_not_found`.
 
 Since the admin may name any address, an answer tells them some facts beyond the
 access decision:
@@ -1053,43 +1055,82 @@ access decision:
 - that the item exists, by any code but `item_not_found`;
 - whether the address ties to more than one account (`identity_ambiguous`) and, with a
   copy held, whether the person has a verified email (`no_verified_email`);
-- whether the person is an org admin or a platform admin, when no grant admits them
-  (`org_admin`, `platform_admin`), the second for a person with a verified email in the
-  org unless the caller is a platform admin;
+- whether the person is an org admin, when no grant admits them (`org_admin`);
 - whether a group a copy's list names holds the person (`listed_group`,
   `membership_stale`, `group_cap_exceeded`, `group_cap_unknown`), never which group;
 - whether reads withhold the item (`copy_withheld`), whoever the person is: its source's
   state, which `knowledge.source.list` shows a viewer of an assigned source, and the
   catalogue a reader of a source set to withhold, as its deletion clock.
 
-| Code                 | Meaning                                                                                                                                                                     |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `item_not_found`     | No such item in the namespace, or one the caller may not explain                                                                                                            |
-| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                                                                                                        |
-| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                                                                                                          |
-| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it                                                                                                |
-| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace                                                                                                  |
-| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                                                                                                            |
-| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it                                                                                                      |
-| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches                                                                                                |
-| `copy_withheld`      | Reads leave the item out: its source went unverified, switched to mirrored access, is set to withhold past its deletion bound, or is a mirrored copy the deployment stopped |
-| `list_unread`        | The copy has no current access list: nobody reads it                                                                                                                        |
-| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound                                                                                                  |
-| `anyone`             | The list admits anyone                                                                                                                                                      |
-| `listed_owner`       | The person owns the copy                                                                                                                                                    |
-| `listed_email`       | A verified email of the person is on the list                                                                                                                               |
-| `listed_domain`      | The person's verified domain is on the list                                                                                                                                 |
-| `listed_group`       | The person is in a listed group whose membership was read within the bound                                                                                                  |
-| `membership_stale`   | A listed group holds the person, but its membership was read past the bound                                                                                                 |
-| `group_cap_exceeded` | A listed group holds the person, but they are in more of the source's groups than allowed                                                                                   |
-| `group_cap_unknown`  | A listed group holds the person, but the source's over-cap count is not known for them                                                                                      |
-| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone                                                                                        |
-| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them                                                                                              |
+| Code                                | Meaning                                                                                                                                                                                                                                                           |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_not_found`                    | No such item in the namespace, or one the caller may not explain                                                                                                                                                                                                  |
+| `namespace_grant`                   | A grant gives the person viewer on the namespace, or it is their own                                                                                                                                                                                              |
+| `org_admin`                         | No grant, but the person is an org admin, who reads this namespace                                                                                                                                                                                                |
+| `no_namespace_grant`                | Neither a grant nor an admin role gives the person viewer on the namespace                                                                                                                                                                                        |
+| `not_a_person`                      | A bot, an agent or a group: only a list open to anyone admits it                                                                                                                                                                                                  |
+| `identity_ambiguous`                | The address ties to more than one account, so nothing is judged for it                                                                                                                                                                                            |
+| `no_verified_email`                 | The person has no verified email, so no email, domain or group entry matches                                                                                                                                                                                      |
+| `copy_withheld`                     | Reads leave the item out: its source went unverified, switched to mirrored access, is set to withhold past its deletion bound, is past the deadline of an acknowledgement or `upstream_rights` declaration it lacks, or is a mirrored copy the deployment stopped |
+| `list_unread`                       | The copy has no current access list: nobody reads it                                                                                                                                                                                                              |
+| `list_stale`                        | The copy's list, or its source's listing, is older than the source's bound                                                                                                                                                                                        |
+| `not_presenting`                    | An observed copy: the person does not present to its source                                                                                                                                                                                                       |
+| `listing_in_progress`               | An observed copy: the person's first complete listing has not ended yet                                                                                                                                                                                           |
+| `listing_stale`                     | An observed copy: the person's last complete listing is older than the source's bound, or failed                                                                                                                                                                  |
+| `single_presenter_not_opted_in`     | No copy is stored: only the person's own listing holds the item, and they did not opt in                                                                                                                                                                          |
+| `anyone`                            | The list admits anyone                                                                                                                                                                                                                                            |
+| `listed_owner`                      | The person owns the copy                                                                                                                                                                                                                                          |
+| `listed_email`                      | A verified email of the person is on the list                                                                                                                                                                                                                     |
+| `listed_domain`                     | The person's verified domain is on the list                                                                                                                                                                                                                       |
+| `listed_group`                      | The person is in a listed group whose membership was read within the bound                                                                                                                                                                                        |
+| `membership_stale`                  | A listed group holds the person, but its membership was read past the bound                                                                                                                                                                                       |
+| `group_cap_exceeded`                | A listed group holds the person, but they are in more of the source's groups than allowed                                                                                                                                                                         |
+| `group_cap_unknown`                 | A listed group holds the person, but the source's over-cap count is not known for them                                                                                                                                                                            |
+| `not_listed`                        | No entry of the list names the person, or the copy is a worker's for its owner alone                                                                                                                                                                              |
+| `not_discoverable`                  | The list admits the person, but search and listing leave the copy out for them                                                                                                                                                                                    |
+| `audience_no_namespace_grant`       | With `audience`: no grant gives the group viewer on the namespace, so a read under it is cut from the namespace                                                                                                                                                   |
+| `audience_unbound`                  | With `audience`: no binding of the copy's source names the bot and that group                                                                                                                                                                                     |
+| `audience_too_large`                | The group resolves to more members than `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MAX_MEMBERS`                                                                                                                                                                           |
+| `audience_too_small`                | The group resolves to fewer members than `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS`                                                                                                                                                                          |
+| `audience_stale`                    | The group's membership was not read within the source's bound                                                                                                                                                                                                     |
+| `conversation_unverified`           | A binding's conversation has no member list synced within the bound that identifies every member, and the binding is not host-enforced                                                                                                                            |
+| `conversation_member_outside_group` | A binding's conversation's synced member list holds someone outside the group                                                                                                                                                                                     |
+| `accountable_person_inactive`       | A binding's accountable person is not an active person of the org                                                                                                                                                                                                 |
+| `audience_member_not_listed`        | The copy's list leaves out a member of the group, or a member does not present it                                                                                                                                                                                 |
+| `accountable_person_not_listed`     | The copy's list leaves out a binding's accountable person, or they do not present it                                                                                                                                                                              |
 
 `not_discoverable` follows the rule of [who discovers a copy](#who-discovers-a-copy): the
 copy is org-wide or link-shared, its source does not set `discover_org_wide`, and the
 list's owner, email and group entries do not name the person. `reads` is unchanged by it,
 since a fetch by the copy's address serves it.
+
+An observed source's copy is judged as a read judges it, by the person's own presenter
+row and the presenter set the copy's list names: `not_presenting` when they do not
+present to the source, `listing_in_progress` while their first complete listing has not
+ended or waits for the source's listing budget, `listing_stale` when their last complete
+listing ended past the bound (or failed with none within it), and `not_listed` when their
+listing is fresh and the set leaves them out. An admitted observed copy adds no code. When
+the source stores no copy because the person's current listing alone holds the item and
+they did not opt in to storing what only they can open, the answer is
+`single_presenter_not_opted_in`, not `item_not_found`. To tell whether one presenter's
+listing alone holds the item, explain reads the source's presenter rows and their current
+listings of the item, only once the principal names a person, and answers only for that
+person: it never says who else lists an item.
+
+With `audience` (`group:<id>`) the principal is a bot (`sa:<bot>`), and each copy is
+judged as the bot's read under that group audience admits it
+([per-item content under an audience bound to a bot](security.md#per-item-content-under-an-audience-bound-to-a-bot)):
+the copy's source's bindings of that bot and group, each holding, then the copy's own list
+as for any read, then whether it admits every member of the group and every accountable
+person. A read under the group is cut to the namespaces the group reads, so a group with
+no grant on the namespace reads nothing there whatever the bot's own grant
+(`audience_no_namespace_grant`, beside the bot's own grant code). A binding condition that
+fails gives its code (`audience_unbound` to
+`accountable_person_inactive`), a list that leaves out a member
+`audience_member_not_listed`, and one that leaves out an accountable person
+`accountable_person_not_listed`. No code names the member or person, and the answer holds
+nothing of another person's list. An audience that is not a group answers 422
+`audience_not_group`, and a principal that is not a bot `principal_not_bot`.
 
 Each code appears once, in the table's order. A grant, admin role, list, membership,
 directory row, copy stamp, registration or clocks row of a source a card withholds, or a

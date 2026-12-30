@@ -1,0 +1,12 @@
+# Quoted term: wording. The translator loads this without a YAML library.
+"coding agent": "агент для кодинга"
+"memory": "память"
+"self-hosted": "self-hosted"
+"code index": "индекс кодовой базы"
+"code graph": "граф кода"
+"knowledge base": "база знаний"
+"context plane": "context plane"
+"context engineering": "инженерия контекста"
+"ontology": "онтология"
+"team vocabulary": "термины команды"
+"stale memory": "устаревшая память"

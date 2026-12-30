@@ -93,7 +93,7 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  of their text) and Jobs (the backfill a profile change started, which it cancels and
  *  resumes, and a chat source's history imports, which it stops and undoes).
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
- *  subject that assigned it, a platform administrator). A section a caller does not see is
+ *  subject that assigned it, an org admin). A section a caller does not see is
  *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
  *  where its copies are stored. Where the source keeps an exclusion list, the
  *  administrator excludes a listed document, and whoever may change the list lets an
@@ -101,7 +101,9 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  without a second read. A read of the details in flight when the server takes a change
  *  shown in place (an exclusion, a channel removed or read again, the recheck age, the
  *  disclosure choice, a backfill cancelled or resumed) answers what was stored before it:
- *  its answer is dropped and the details are read again. */
+ *  its answer is dropped and the details are read again. A change of the channels reads
+ *  the list for them, and an answer to a read that a later such change overtook is
+ *  dropped too. */
 export function SourceDetailsDialog({
   org,
   namespace,
@@ -148,7 +150,7 @@ export function SourceDetailsDialog({
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   // How many changes the server took are shown in place: a read of the details that
   // started under an earlier count answers what was stored before the last of them.
-  const shownInPlace = useRef(0);
+  const inPlaceChanges = useRef(0);
   // How many reads of the details have answered: Access gives a disclosure choice saved
   // there up to a later one.
   const [reads, setReads] = useState(0);
@@ -175,11 +177,11 @@ export function SourceDetailsDialog({
   const [privacyAt, setPrivacyAt] = useState<{ rule: string } | { setting: "optout_reaction" } | undefined>(undefined);
   useAbortableEffect(
     (signal, live) => {
-      const before = shownInPlace.current;
+      const before = inPlaceChanges.current;
       inspectKnowledgeSource({ org, namespace }, name, { signal })
         .then((d) => {
           if (!live()) return;
-          if (shownInPlace.current !== before) {
+          if (inPlaceChanges.current !== before) {
             // Its answer would undo a change shown in place: the details are read again.
             setNonce((n) => n + 1);
             return;
@@ -194,7 +196,7 @@ export function SourceDetailsDialog({
   );
   /** Shows a change the server took in place, with no read of the details. */
   const showInPlace = (change: (d: KnowledgeSourceDetail) => KnowledgeSourceDetail) => {
-    shownInPlace.current += 1;
+    inPlaceChanges.current += 1;
     setDetail((d) => (d ? change(d) : d));
   };
   const expired = useStore((s) => s.sessionExpired);
@@ -242,12 +244,22 @@ export function SourceDetailsDialog({
     target.focus();
     setChannelFocus(null);
   }, [channelFocus, channelsId, detail]);
+  // How many list reads a change of the channels started: the last one answers every
+  // change before it.
+  const channelReads = useRef(0);
   // The channels as the list answers them now: one list call, in place. The list leaves out
   // the channels waiting for their notice, which neither change touches: the details keep
   // theirs. It holds the read ones waiting for the mining notice.
   const reloadChannels = async (focus: string | null) => {
+    channelReads.current += 1;
+    const read = channelReads.current;
+    // The server took the change: the page hears of it whatever this read answers.
+    onChanged();
     try {
       const listed = await listKnowledgeSources({ org, namespace });
+      // It started before a later change of the channels, whose own read shows both: its
+      // answer would undo that change.
+      if (read !== channelReads.current) return;
       const fresh = listed.sources.find((src) => src.name === name);
       if (fresh) {
         const answered = fresh.channels ?? [];
@@ -259,11 +271,12 @@ export function SourceDetailsDialog({
         }));
       }
     } catch (e) {
+      // The later read draws the channels: this one's failure says nothing of them.
+      if (read !== channelReads.current) return;
       setError(e);
       return;
     }
     setChannelFocus({ row: focus });
-    onChanged();
   };
   const removeChannel = async (c: KnowledgeSourceChannel) => {
     if (removing) return;
@@ -458,6 +471,11 @@ export function SourceDetailsDialog({
                   onDisclosureSaved={(disclosure) => showInPlace((d) => ({ ...d, disclosure }))}
                   onRenewed={() => {
                     // Read again: the rule names the renewed count and time.
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
+                  onAudienceSaved={() => {
+                    // Read again: the stored enrolments replace the draft.
                     setNonce((n) => n + 1);
                     onChanged();
                   }}

@@ -18,10 +18,12 @@ import pytest
 from server.code.app.index import denylist as dl
 from server.code.app.index import dependents, gitrepo, ingest, pass_commit, reconcile
 from server.code.app.index.gitrepo import BlobTooLarge, show_file
-from server.code.app.index.ingest_stats import FileIngestStats
+from server.code.app.index.ingest_stats import SKIPPED, FileIngestStats
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.git_blob import blob_sha
+from server.code.store.index import build_row
 from server.settings import settings
+from tests.unit import code_paths_kit as kit
 from tests.unit.code_fixtures import repo_config
 from tests.unit.test_code_ingest_errors import _StubRepo
 
@@ -179,7 +181,7 @@ async def test_an_unread_oversize_file_gets_the_row_its_bytes_would(monkeypatch)
         == stats.error
         == (f"skipped: {len(_BIG)} bytes > code_ingest_max_file_bytes (100)")
     )
-    assert [t for t, _ in unread.inserts] == ["code_files"]
+    assert [t for t, rows in unread.inserts if rows] == ["code_files"]
     (want,), (row,) = read.file_rows(), unread.file_rows()
     # The bytes were never read: no content hash, no line count. Every other field
     # is the row the read file got, its blob id from git included.
@@ -195,7 +197,7 @@ async def test_an_unread_oversize_file_the_denylist_refuses_is_tombstoned(monkey
     gone: list[str] = []
 
     async def tombstone(
-        repo: Any, org: str, ns: str, *, path: str, embedding_model: str
+        repo: Any, org: str, ns: str, *, path: str, embedding_model: str, **_: Any
     ) -> FileIngestStats:
         gone.append(path)
         return FileIngestStats(path=path)
@@ -251,6 +253,94 @@ def test_a_commit_records_an_oversize_file_without_reading_it(tmp_path, monkeypa
     (row,) = repo.file_rows()
     assert row["path"] == "big.json" and row["blob_sha"] == blob_sha(_BIG)
     assert result.files_errored == 1
+
+
+@pytest.mark.parametrize("lost", ["", "code_test_facets", "code_contract_facets"])
+def test_a_commit_round_writes_an_oversize_files_tombstones_before_its_error_row(
+    monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """The commit pass prefetches a round's sources, and an oversize blob is not one of
+    them, so each read `tombstone_file` makes of its path first writes the rows the round
+    holds for it: its test facet and contract tombstones are written before the error row
+    is buffered, and a failed write of them fails the commit before that row exists. a.py,
+    earlier in the round, wrote its file row first, so in one write with them the error row
+    would go ahead, and a failed write of them would leave them live under it."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 25)
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)
+    store = kit.MemoryStore()
+    path = "src/big.py"
+    held = {
+        "code_files": {},
+        "code_chunks": {"chunk_id": "00000000-0000-0000-0000-000000000001", "embedding_model": "m"},
+        "code_symbols": {"tier": "treesitter", "qualified_name": "big", "symbol_id": "s1"},
+        "code_edges": {"tier": "treesitter", "edge_kind": "calls", "from_symbol_id": "s1"},
+        "code_caller_guards": {"from_symbol_id": "s1"},
+        "code_call_sites_unresolved": {"callee_name": "g", "from_symbol_id": "s1"},
+        "code_test_facets": {"facet_kind": "env_var", "name": "API_TOKEN"},
+        "code_contract_facets": {"facet_kind": "http_call", "name": "GET /v1/orders"},
+        "code_registrations": {"key": "T.run", "role": "table"},
+    }
+    for table, columns in held.items():
+        row = build_row(table, org=kit.ORG, namespace=kit.NS, path=path, **columns)
+        asyncio.run(store.insert_rows(table, [row]))
+
+    async def show(git_dir: str, sha: str, p: str, max_bytes: int = 0) -> bytes:
+        if p == path:
+            raise _oversize(path)
+        return b"x = 1\n"
+
+    async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+        row = build_row("code_files", org=org, namespace=ns, path=path)
+        await reads.insert_rows("code_files", [row])
+        return FileIngestStats(path=path)
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    async def newer_paths(*a: Any, **k: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(pass_commit, "_prefetch_round_models", nothing)
+    monkeypatch.setattr(pass_commit, "newer_paths", newer_paths)
+
+    def commit() -> None:
+        asyncio.run(
+            pass_commit._ingest_commit_files(
+                store,
+                kit.ORG,
+                kit.NS,
+                "repo.git",
+                "c" * 40,
+                [SimpleNamespace(path=p, status="M") for p in ("a.py", path)],
+                embedder=SimpleNamespace(model_name="m"),
+                llm=None,
+                describe=False,
+                embed_reuse_from="",
+                denylist=None,
+                result=CodeIngestResult(),
+                gitrepo=SimpleNamespace(show_file=show, is_ancestor=None),
+                ingest_file=ingest_file,
+                tombstone_file=ingest.tombstone_file,
+            )
+        )
+
+    if lost:
+        store.fail_inserts_into = lost
+        with pytest.raises(ConnectionError):
+            commit()
+        (file,) = store.live("code_files", kit.ORG, kit.NS, path=path)
+        assert file["index_error"] == "" and store.live(lost, kit.ORG, kit.NS, path=path)
+    written = len(store.inserts)  # the next pass ingests the commit again
+    commit()
+    for table in held:
+        if table != "code_files":
+            assert store.live(table, kit.ORG, kit.NS, path=path) == [], table
+    (file,) = store.live("code_files", kit.ORG, kit.NS, path=path)
+    assert file["index_error"].startswith(SKIPPED)
+    tables = [t for t, rows in store.inserts[written:] if any(r["path"] == path for r in rows)]
+    assert tables[-1] == "code_files" and tables.count("code_files") == 1
+    first = next(i for i, (t, _) in enumerate(store.inserts[written:]) if t == "code_files")
+    assert [r["path"] for r in store.inserts[written + first][1]] == ["a.py"]
 
 
 def test_a_dependents_batch_skips_an_oversize_file(tmp_path, monkeypatch) -> None:
@@ -351,7 +441,7 @@ async def test_an_oversize_file_is_refused_by_its_first_bytes_as_before(
     gone: list[str] = []
 
     async def tombstone(
-        repo: Any, org: str, ns: str, *, path: str, embedding_model: str
+        repo: Any, org: str, ns: str, *, path: str, embedding_model: str, **_: Any
     ) -> FileIngestStats:
         gone.append(path)
         return FileIngestStats(path=path)
@@ -377,11 +467,13 @@ async def test_an_oversize_file_is_refused_by_its_first_bytes_as_before(
         want.declared_only,
         want.error,
     )
+    # the earlier content's rows go, both ways
+    assert gone == ["lib/x.go", "lib/x.go"]
     if want.declared_only:  # a generated file keeps its row with the size reason
         assert [r["index_error"] for r in unread.file_rows()] == [want.error]
-        assert [r["index_error"] for r in read.file_rows()] == [want.error] and gone == []
-    else:  # a binary is tombstoned, both ways
-        assert gone == ["lib/x.go", "lib/x.go"] and unread.inserts == read.inserts == []
+        assert [r["index_error"] for r in read.file_rows()] == [want.error]
+    else:  # a binary keeps no row
+        assert unread.inserts == read.inserts == []
 
 
 def test_a_heal_counts_a_failed_oversize_record_and_goes_on(tmp_path, monkeypatch) -> None:

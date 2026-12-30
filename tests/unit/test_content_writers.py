@@ -15,7 +15,8 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,16 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server import boot
-from server.core import ch, content_directory, content_placement, leases, pg, rmt_carry
+from server.core import (
+    ch,
+    content_directory,
+    content_placement,
+    embed_controls,
+    leases,
+    org_quota,
+    pg,
+    rmt_carry,
+)
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import Resolution, ShardRange
 from server.core.errors import (
@@ -37,12 +47,16 @@ from server.core.errors import (
     LoomServerError,
     OverloadedError,
 )
+from server.core.vectors.prefix import CONTENT_DIMS
+from server.erasure.domain.scopes import ERASED
+from server.knowledge.app import content_quotas, org_lists, writer_client, writer_listener
 from server.knowledge.app import content_writer as cw
-from server.knowledge.app import writer_client, writer_listener
 from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_postings as cp
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import (
+    GROUP_ZERO,
     PRINCIPAL_ALL,
     PRINCIPAL_NAMESPACE,
     Group,
@@ -52,8 +66,19 @@ from server.knowledge.domain.access_groups import (
     namespace_group,
 )
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
-from server.knowledge.domain.content_seal import DIRECT, SealBroken, SourceKey, doc_address
+from server.knowledge.domain.content_seal import (
+    DIRECT,
+    DocumentKey,
+    SealBroken,
+    SourceKey,
+    doc_address,
+    place,
+    subkeys,
+    unseal,
+    wrap,
+)
 from server.knowledge.domain.content_vectors import sign_code
+from server.knowledge.domain.hidden_text import HiddenSpan
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HeldSet,
@@ -61,8 +86,9 @@ from server.knowledge.domain.legal_holds import (
     hold_from_row,
 )
 from server.knowledge.domain.segments import Segment
-from server.knowledge.store import batch_logs, shard_writes, source_keys
+from server.knowledge.store import batch_logs, shard_holds, shard_writes, source_keys
 from server.knowledge.store import vector_codes as code_store
+from server.knowledge.store.content_vectors import unembedded_metric
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.claims_fake import FakeLeaseRows
@@ -146,6 +172,21 @@ def _head_row(version: int, state: str) -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
+def org_codes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The org holds no IVF lists and no org check starts, unless a case says so: the org
+    lists' own cases are in test_org_lists.py. The chunks each batch asked org rows for."""
+    asked: list[Any] = []
+
+    async def code_rows(org_id: int, ns_id: int, chunks: Any) -> list[dict[str, Any]]:
+        asked.append(list(chunks))
+        return []
+
+    monkeypatch.setattr(org_lists, "code_rows", code_rows)
+    monkeypatch.setattr(org_lists, "start_check", lambda entry: None)
+    return asked
+
+
+@pytest.fixture(autouse=True)
 def writers(monkeypatch: pytest.MonkeyPatch) -> cw._Writers:
     """This process's writers, fresh for each test, with a listener address."""
     w = cw._Writers(pod_address="10.0.0.1:7001")
@@ -220,6 +261,64 @@ def test_a_head_change_acts_only_on_the_head_it_read() -> None:
     assert cb.check([erase], heads) == [None]
 
 
+def test_a_scrub_is_an_erasure_steps_entry_that_sets_person_columns_alone() -> None:
+    named = {"published_by": ERASED}
+    assert Entry(URI, Op.SCRUB, content_version=100, head=named, erasure=True).erasure
+    bad = [
+        {"op": Op.SCRUB, "head": named},  # not marked as an erasure step's
+        {"op": Op.SCRUB, "erasure": True},  # names no column
+        {"op": Op.SCRUB, "head": {**named, "title": "t"}, "erasure": True},
+        {"op": Op.METADATA, "head": named, "erasure": True},
+    ]
+    for fields in bad:
+        with pytest.raises(ValueError):
+            Entry(URI, content_version=100, **fields)
+
+
+def test_an_erasure_of_an_older_version_leaves_the_head_where_readers_take_it() -> None:
+    live = _head(200, cb.head_version(1, 1), revision=2, content_sha256="h2")
+    erased = _head(100, cb.head_version(2, 1), "erased")
+    assert cb.current([live, erased]) == live
+    over = Read(200, cb.head_version(1, 1))
+    assert cb.check([_write(over=over, revision=3, content_sha256="h3")], [live, erased]) == [None]
+
+
+def test_an_erased_document_has_no_head_and_takes_any_write_but_the_erased_one() -> None:
+    # No read serves the erased head: a write after the erasure reads no head.
+    erased = _head(100, cb.head_version(2, 1), "erased", revision=4, content_sha256="gone")
+    assert cb.current([erased]) is None
+    found = cb.check(
+        [
+            _write(revision=5, content_sha256="new"),
+            _write("doc://b", revision=4, content_sha256="other"),
+        ],
+        [erased],
+    )
+    assert found == [None, None]
+    for same in ({"revision": 4, "content_sha256": "new"}, {"content_sha256": "gone"}):
+        assert cb.check([_write(**same)], [erased]) == [Refusal.ERASED]
+    # A write built on the erased version, read before the erasure or after, is refused.
+    for at in (cb.head_version(1, 1), cb.head_version(2, 1)):
+        assert cb.check([_write(over=Read(100, at), revision=5)], [erased]) == [Refusal.ERASED]
+
+
+def test_a_head_change_of_an_erased_version_is_refused_as_erased() -> None:
+    # Even over the erased head itself, which no read gives.
+    erased = _head(100, cb.head_version(2, 1), "erased", revision=0, content_sha256="")
+    over = Read(100, cb.head_version(2, 1))
+    changes = [
+        Entry(URI, Op.DELETE, over=over, content_version=100),
+        Entry(URI, Op.RESTORE, over=over, content_version=100),
+        Entry(URI, Op.METADATA, over=over, content_version=100, head={"title": "t"}),
+    ]
+    for change in changes:
+        assert cb.check([change], [erased]) == [Refusal.ERASED]
+    # An older erased version under a newer live head: a restore would make it live again.
+    live = _head(200, cb.head_version(3, 1), revision=2, content_sha256="h2")
+    restore = Entry(URI, Op.RESTORE, over=Read(200, cb.head_version(3, 1)), content_version=100)
+    assert cb.check([restore], [erased, live]) == [Refusal.ERASED]
+
+
 def test_a_withdrawn_head_is_never_the_documents_head_nor_a_version_to_act_on() -> None:
     # V2's batch did not land: the take closed it with a `withdrawn` head above V1's.
     live = _head(100, cb.head_version(1, 1), tags=["source:crm"])
@@ -231,7 +330,8 @@ def test_a_withdrawn_head_is_never_the_documents_head_nor_a_version_to_act_on() 
     assert cb.check([_write(over=Read(200, cb.head_version(2, 0)))], heads) == [Refusal.MOVED]
     restore = Entry(URI, Op.RESTORE, over=over, content_version=200)
     erase = Entry(URI, Op.ERASE, content_version=200, erasure=True)
-    assert cb.check([restore, erase], heads) == [Refusal.ABSENT, None]
+    scrub = Entry(URI, Op.SCRUB, content_version=200, head={"published_by": ERASED}, erasure=True)
+    assert cb.check([restore, erase, scrub], heads) == [Refusal.ABSENT, None, None]
     # The hold check reads the acknowledged head's tags, not the withdrawn version's.
     delete = Entry(URI, Op.DELETE, over=over, content_version=100)
     assert cb.held(delete, heads, _holds(("source", "crm"))) is Refusal.HELD
@@ -263,14 +363,12 @@ def test_a_take_back_leaves_its_document_with_no_head() -> None:
     # A write after it heads the document again.
     written = _head(300, cb.head_version(1, 4))
     assert cb.current([*heads, written]) == written
-    # The erasure step's `erased` row is then the newest, and so the document's head, which
-    # takes no write: one of other content that read no head is refused as moved, and one
-    # built on the erased row as erased.
+    # Erased, the version taken back still leaves the document with no head: a write that
+    # read none lands, but for the erased revision or hash.
     erased = _head(200, cb.head_version(1, 4), "erased", revision=2, content_sha256="gone")
-    assert cb.current([superseded, erased]) == erased
-    assert cb.check([_write()], [superseded, erased]) == [Refusal.MOVED]
-    over_erased = _write(over=Read(200, cb.head_version(1, 4)))
-    assert cb.check([over_erased], [superseded, erased]) == [Refusal.ERASED]
+    assert cb.current([superseded, erased]) is None
+    assert cb.check([_write()], [superseded, erased]) == [None]
+    assert cb.check([_write(revision=2)], [superseded, erased]) == [Refusal.ERASED]
 
 
 def _holds(*targets: tuple[str, str], namespace: str = "team") -> HeldSet:
@@ -295,6 +393,25 @@ def _hold_row(*targets: tuple[str, str], namespace: str = "team") -> dict[str, A
         "erased_at": None,
         "version": 1,
     }
+
+
+def test_a_carry_writes_rows_alone_for_a_version_with_any_head_row() -> None:
+    """A carry names a stored version whatever its newest head's state, a withdrawn one
+    included, moves no head and deletes nothing, so neither step refuses it but for a
+    version with no head row; it carries rows, and nothing else."""
+    rows = {"hold_waits": ({"hold": 1},)}
+    carry = Entry(URI, Op.CARRY, content_version=100, rows=rows)
+    withdrawn = [_head(100, cb.head_version(1, 1), cb.WITHDRAWN)]
+    assert cb.check([carry, _write(over=None)], withdrawn) == [None, None]
+    assert cb.check([replace(carry, content_version=99)], withdrawn) == [Refusal.ABSENT]
+    assert cb.held(carry, [_head(100, cb.head_version(1, 1))], None) is None
+    with pytest.raises(ValueError, match="a carry writes rows"):
+        Entry(URI, Op.CARRY, content_version=100)
+    with pytest.raises(ValueError, match="a carry writes rows"):
+        Entry(URI, Op.CARRY, content_version=100, rows=rows, head={"title": "t"})
+    with pytest.raises(ValueError, match="names the content version"):
+        Entry(URI, Op.CARRY, rows=rows)
+    assert cb.entry_from_wire(cb.entry_to_wire(carry)) == carry
 
 
 def test_step_two_refuses_a_held_deletion_a_dropped_held_tag_and_any_deletion_unread() -> None:
@@ -348,6 +465,12 @@ def test_the_payload_and_the_wire_keep_every_value() -> None:
         rows={"hold_waits": ({"hold": 1, "erasure": DIRECT},)},
     )
     assert cb.entry_from_wire(cb.entry_to_wire(entry)) == entry
+    # A forwarded write keeps the hidden passages its segments carry, which a read cuts by.
+    span = HiddenSpan(
+        passage_sha256="a" * 64, reason="markup_comment", place="body", start=0, end=9
+    )
+    hidden = replace(entry, segments=(replace(_segment(), spans=(span,)),))
+    assert cb.entry_from_wire(cb.entry_to_wire(hidden)) == hidden
 
 
 def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head() -> None:
@@ -398,10 +521,14 @@ class _Fakes:
         self.centres: dict[tuple[str, int], vector_lists.Centres] = {}
         # The training checks a batch started, by the trainer's bucket.
         self.trainings: list[Any] = []
+        # Each table's last insert's deduplication token.
+        self.tokens: dict[str, str] = {}
+        # The document keys legal holds keep in `held_keys` rows, by (doc_key, version).
+        self.doc_held: dict[tuple[bytes, int], DocumentKey] = {}
 
 
 @pytest.fixture
-def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
+def fakes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Fakes]:
     f = _Fakes()
 
     async def shard(_b: Any) -> Any:
@@ -459,6 +586,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
             f.fail = None
             raise RuntimeError(f"{table} insert failed")
         f.calls.append((table, list(rows)))
+        f.tokens[table] = token
 
     async def renew(lease: leases.RowLease) -> bool:
         f.calls.append(("recheck", lease.name))
@@ -483,6 +611,10 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         f.calls.append(("newest_below", below))
         return f.newest
 
+    async def held_document_keys(_e: Any, c: Any, versions: Any) -> dict[Any, DocumentKey]:
+        f.calls.append(("held_keys", (c, set(versions))))
+        return {v: f.doc_held[v] for v in versions if v in f.doc_held}
+
     async def training_check(trainer: Any) -> None:
         f.trainings.append(trainer)
 
@@ -500,13 +632,19 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(batch_logs, "newest_below", newest_below)
     monkeypatch.setattr(shard_writes, "insert", insert)
     monkeypatch.setattr(shard_writes, "versions_held", versions_held)
+    monkeypatch.setattr(shard_holds, "held_document_keys", held_document_keys)
     monkeypatch.setattr(leases, "renew_writer_row", renew)
     monkeypatch.setattr(cw, "mark_recount", mark)
     monkeypatch.setattr(cw.content_vectors, "reuse", reuse)
     monkeypatch.setattr(content_directory, "resolve", resolve)
     monkeypatch.setattr(ch, "get_client", lambda: "cell")
     monkeypatch.setattr(cw.vector_training, "run", training_check)
-    return f
+    # The org's usage as this process read it, at its bucket's start: none.
+    content_quotas._orgs.clear()
+    content_quotas.seed("acme", cm.Usage())
+    yield f
+    content_quotas._orgs.clear()
+    org_quota.reset()
 
 
 def _bucket(entry: Directory = DIRECTORY, bucket: int = 0) -> cw.Bucket:
@@ -526,6 +664,11 @@ def _inserted(f: _Fakes) -> dict[str, Any]:
 
 def _tables(f: _Fakes) -> list[str]:
     return [name for name, _ in f.calls if name in _RECORDS]
+
+
+def _metered(f: _Fakes) -> dict[str, int]:
+    """The batch's `metering` rows, by measure."""
+    return {r["metric"]: r["value"] for n, v in f.calls if n == "metering" for r in v}
 
 
 def _logs(f: _Fakes) -> list[batch_logs.Log]:
@@ -549,9 +692,13 @@ async def test_a_batch_logs_first_inserts_before_its_heads_and_its_sync_entries_
     assert order[heads + 1 :] == ["sync_entries"]
     names = [n for n, _ in fakes.calls]
     assert names.index("recheck") > names.index("heads")
-    # The batch's rows name no `ins_time`, and its heads carry its head version.
+    # The batch's rows name no `ins_time` but its queue rows, which hold one time the writer
+    # read, in their key, so a retry or a replay inserts the same rows; its heads carry its
+    # head version.
     inserted = [(n, v) for n, v in fakes.calls if n in cb.INSERT_ORDER]
-    assert all("ins_time" not in r for _, found in inserted for r in found)
+    assert all("ins_time" not in r for n, found in inserted if n != "embed_queue" for r in found)
+    queued = [r for n, found in inserted if n == "embed_queue" for r in found]
+    assert queued and len({r["ins_time"] for r in queued}) == 1
     rows = dict(inserted)
     [head] = rows["heads"]
     assert head["head_version"] == cb.head_version(2, 1) and head["state"] == "live"
@@ -596,6 +743,54 @@ async def test_a_metadata_change_writes_one_head_and_no_segment_vector_or_postin
     assert head["state"] == "live" and head["head_version"] == cb.head_version(2, 1)
 
 
+async def test_a_carry_writes_its_rows_for_its_version_and_logs_them_with_no_head(
+    fakes: _Fakes,
+) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    kept = {"hold_no": 1, "wrapped_key": b"k", "doc_key": b"x" * 16, "content_version": 1}
+    carry = Entry(URI, Op.CARRY, content_version=100, rows={"held_keys": (kept,)})
+    absent = Entry("doc://b", Op.CARRY, content_version=5, rows={"held_keys": (kept,)})
+    assert await cw.run(_bucket(), [carry, absent]) == [None, Refusal.ABSENT]
+    assert _tables(fakes) == ["log", "held_keys"]
+    [row] = _inserted(fakes)["held_keys"]
+    # The writer fills in its namespace and the version the carry names.
+    assert (row["org_id"], row["ns_id"], row["namespace"]) == (7, NS_ID, "team")
+    assert (row["doc_key"], row["content_version"], row["hold_no"]) == (KEY, 100, 1)
+    [log] = _logs(fakes)
+    assert (log.kind, log.head_version) == ("batch", cb.head_version(2, 1))
+    assert cb.rows_of(log.payload) == {"held_keys": [row]}
+
+
+async def test_an_operation_writes_a_batch_in_an_epoch_it_opens_under_its_own_lease(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operation that holds every writer lease, a namespace erasure under a hold, writes
+    its rows as a batch of an epoch above the namespace's, opened as a take opens one, so
+    the next holder's take closes it and a restore replays it. Its bucket is not this
+    process's writer, and starts no training."""
+    _epochs(monkeypatch, own=0, top=4)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    lease = leases.RowLease(cw.lease_name(7, NS_ID, 0), ttl_s=30)
+    lease.renewal_landed(time.monotonic())
+    carry = Entry(URI, Op.CARRY, content_version=100, rows={"held_keys": ({"hold_no": 1},)})
+    absent = Entry("doc://b", Op.CARRY, content_version=5, rows={"held_keys": ({"hold_no": 1},)})
+    assert await cw.write_as_operation(DIRECTORY, [lease], [absent, carry]) == [
+        Refusal.ABSENT,
+        None,
+    ]
+    assert _tables(fakes) == ["writer_epochs", "log", "held_keys"]
+    [log] = _logs(fakes)
+    assert (log.kind, log.head_version) == ("batch", cb.head_version(5, 1))
+    assert ("recheck", lease.name) in fakes.calls
+    assert cw._writers.buckets == {} and fakes.trainings == []
+    # A lease gone stale by the batch writes no log and no row.
+    fakes.calls.clear()
+    _stale(lease)
+    with pytest.raises(cw.WriterStarting):
+        await cw.write_as_operation(DIRECTORY, [lease], [carry])
+    assert "log" not in _tables(fakes) and "held_keys" not in _tables(fakes)
+
+
 async def test_a_sealed_change_whose_key_is_gone_is_refused_alone(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -621,6 +816,121 @@ async def test_a_sealed_change_whose_key_is_gone_is_refused_alone(
     assert await cw.run(b, [sealed, plain]) == [Refusal.ERASED, None]
     [head] = _inserted(fakes)["heads"]
     assert head["source_uri"] == other
+    # The shard was asked for a hold's key of the sealed version only.
+    assert [a for n, a in fakes.calls if n == "held_keys"] == [("shard", {(KEY, 100)})]
+
+
+async def test_a_sealed_change_opens_a_version_a_document_hold_keeps_once_its_key_is_gone(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sealed metadata change of a version whose source key is gone, but which a
+    document hold keeps in a `held_keys` row, seals again under the kept document key."""
+    document = DocumentKey(os.urandom(32))
+    fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=b"w")]
+    fakes.doc_held = {(KEY, 100): document}
+
+    async def keys_without_reads(_c: Any, _org: str, addresses: Any, refs: Any, _ns: str) -> Any:
+        return source_keys.BatchKeys({a: (1, fakes.key) for a in addresses}, {}, [])
+
+    monkeypatch.setattr(source_keys, "batch_keys", keys_without_reads)
+    read = Read(100, cb.head_version(1, 1))
+    sealed = Entry(URI, Op.METADATA, over=read, content_version=100, sealed={"description": "d"})
+    assert await cw.run(_bucket(), [sealed]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert head["content_version"] == 100 and head["state"] == "live"
+    at = place("heads", "enc", 7, NS_ID, KEY, 100)
+    assert unseal(head["enc"], document, at) == {"description": "d"}
+
+
+async def test_a_version_whose_key_was_read_asks_the_shard_for_no_held_key(
+    fakes: _Fakes,
+) -> None:
+    wrap_key, _ = subkeys(fakes.key)
+    wrapped = wrap(wrap_key, DocumentKey(os.urandom(32)))
+    fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=wrapped)]
+    read = Read(100, cb.head_version(1, 1))
+    sealed = Entry(URI, Op.METADATA, over=read, content_version=100, sealed={"description": "d"})
+    assert await cw.run(_bucket(), [sealed]) == [None]
+    assert [n for n, _ in fakes.calls if n == "held_keys"] == []
+
+
+async def test_an_erased_head_keeps_its_evidence_and_no_key_group_or_person(
+    fakes: _Fakes,
+) -> None:
+    named = {
+        "wrapped_key": b"w",
+        "title": "t",
+        "tags": ["source:crm"],
+        "user_id": "ann",
+        "session_id": "s1",
+        "actor": "user:ann",
+        "published_by": "ann",
+        "hidden_visible": [3],
+    }
+    fakes.heads = [_head(100, cb.head_version(1, 1), revision=4, **named)]
+    b = _bucket()
+    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
+    assert await cw.run(b, [erase]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert {c: head[c] for c in cb.ERASED_COLUMNS} == dict(cb.ERASED_COLUMNS)
+    assert head["access_group"] == GROUP_ZERO and head["state"] == "erased"
+    kept = (head["doc_key"], head["content_version"], head["revision"], head["content_sha256"])
+    assert kept == (KEY, 100, 4, "h1") and head["source_uri"] == URI
+    # The live version ended: its terms are counted again.
+    assert "pass_marks" in _tables(fakes)
+
+
+async def test_a_scrub_writes_the_person_columns_it_names_and_keeps_the_rest(
+    fakes: _Fakes,
+) -> None:
+    old = _head(90, cb.head_version(1, 1), "superseded", protected_by="ann", title="old")
+    live = _head(100, cb.head_version(1, 2), published_by="Ann", user_id="bob", title="t")
+    fakes.heads = [old, live]
+    b = _bucket()
+    scrubs = [
+        Entry(URI, Op.SCRUB, content_version=v, head={c: ERASED}, erasure=True)
+        for v, c in ((100, "published_by"), (90, "protected_by"))
+    ]
+    assert await cw.run(b, scrubs) == [None, None]
+    heads = {h["content_version"]: h for h in _inserted(fakes)["heads"]}
+    assert (heads[100]["state"], heads[100]["published_by"]) == ("live", ERASED)
+    assert (heads[100]["user_id"], heads[100]["title"]) == ("bob", "t")
+    assert heads[100]["access_group"] == GROUP.id
+    assert (heads[90]["state"], heads[90]["protected_by"]) == ("superseded", ERASED)
+    # The scrubbed older version does not displace the head; nothing ended.
+    head = cb.current([*fakes.heads, *(cb.stored_head(h) for h in heads.values())])
+    assert head is not None and head.content_version == 100
+    assert "pass_marks" not in _tables(fakes)
+
+
+async def test_a_scrub_of_a_withdrawn_version_keeps_it_withdrawn(fakes: _Fakes) -> None:
+    live = _head(100, cb.head_version(1, 1))
+    # Another writer's batch that did not land named the person.
+    withdrawn = _head(200, cb.head_version(2, 0), "withdrawn", published_by="human:ann")
+    fakes.heads = [live, withdrawn]
+    scrub = Entry(URI, Op.SCRUB, content_version=200, head={"published_by": ERASED}, erasure=True)
+    assert await cw.run(_bucket(), [scrub]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["content_version"], head["state"]) == (200, "withdrawn")
+    assert head["published_by"] == ERASED
+    assert cb.current([live, cb.stored_head(head)]) == live
+
+
+async def test_an_erasure_of_a_withdrawn_version_strips_it_and_keeps_it_withdrawn(
+    fakes: _Fakes,
+) -> None:
+    live = _head(100, cb.head_version(1, 1), user_id="bob")
+    # The user's own batch that did not land, a content version above bob's live one.
+    withdrawn = _head(200, cb.head_version(2, 0), "withdrawn", user_id="ann", title="t")
+    fakes.heads = [live, withdrawn]
+    erase = Entry(URI, Op.ERASE, content_version=200, erasure=True)
+    assert await cw.run(_bucket(), [erase]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["content_version"], head["state"]) == (200, "withdrawn")
+    assert {c: head[c] for c in cb.ERASED_COLUMNS} == dict(cb.ERASED_COLUMNS)
+    # Bob's version stays the document's head, and nothing ended.
+    assert cb.current([live, withdrawn, cb.stored_head(head)]) == live
+    assert "pass_marks" not in _tables(fakes)
 
 
 async def test_a_restore_writes_a_live_head_and_indexes_its_version_again(fakes: _Fakes) -> None:
@@ -639,6 +949,39 @@ async def test_a_restore_writes_a_live_head_and_indexes_its_version_again(fakes:
     order = _tables(fakes)
     assert {"postings", "term_df", "chunk_terms"} <= set(order) and "segments" not in order
     assert _inserted(fakes)["heads"][0]["state"] == "live"
+    # Its marker, naming the deleted head it read, is answered before any row of it goes,
+    # so a masking delete that could take those rows reads it.
+    names = [n for n, _ in fakes.calls]
+    assert names.index("pass_sets") < min(names.index(t) for t in ("postings", "chunk_terms"))
+    assert dict(fakes.calls)["pass_sets"] == [
+        {
+            **b.ids(),
+            **b.names(),
+            "run": cb.RESTORES_RUN,
+            "kind": cb.RESTORING,
+            "doc_key": KEY,
+            "content_version": 100,
+            "head_version": cb.head_version(1, 1),
+        }
+    ]
+
+
+async def test_a_restore_whose_marker_fails_sends_none_of_its_rows(fakes: _Fakes) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1), "deleted")]
+    fakes.stored = [_stored()]
+    fakes.fail = "pass_sets"
+    restore = Entry(
+        URI,
+        Op.RESTORE,
+        over=Read(100, cb.head_version(1, 1)),
+        content_version=100,
+        segments=(_segment(),),
+        contexts=("",),
+        group=GROUP,
+    )
+    with pytest.raises(RuntimeError, match="pass_sets insert failed"):
+        await cw.run(_bucket(VECTORS), [restore])
+    assert _tables(fakes) == ["log"]
 
 
 async def test_a_write_supersedes_the_live_version_and_marks_the_recount(fakes: _Fakes) -> None:
@@ -661,7 +1004,10 @@ async def test_a_take_back_writes_a_taken_back_head_and_marks_the_recount(
     b = _bucket()
     take_back = Entry(URI, Op.TAKE_BACK, over=Read(200, cb.head_version(1, 2)), content_version=200)
     assert await cw.run(b, [take_back]) == [None]
-    assert _tables(fakes) == ["log", "heads", "pass_marks"]
+    assert _tables(fakes) == ["log", "metering", "heads", "pass_marks"]
+    assert "pass_sets" not in dict(fakes.calls)
+    # The document has no live version left.
+    assert _metered(fakes) == {cm.DOCUMENTS: -1}
     [head] = _inserted(fakes)["heads"]
     assert (head["content_version"], head["state"], head["head_version"]) == (
         200,
@@ -687,6 +1033,196 @@ async def test_a_take_back_of_a_version_since_superseded_is_moved_and_writes_not
     assert _tables(fakes) == [] and b.batch == 0
 
 
+async def test_a_batch_meters_its_live_documents_and_the_bytes_it_writes(
+    fakes: _Fakes,
+) -> None:
+    """In the batch, before its heads, under the batch's deduplication token: +1 a new
+    document and its text's bytes, 0 a new version's documents, -1 a deletion, +1 a
+    restore, which writes no new text."""
+    b = _bucket()
+    assert await cw.run(b, [_write()]) == [None]
+    text = len(_segment().text.encode())
+    metered = _metered(fakes)
+    assert (metered[cm.DOCUMENTS], metered[cm.WRITTEN_BYTES]) == (1, text)
+    order = _tables(fakes)
+    assert order.index("metering") < order.index("heads")
+    version = _inserted(fakes)["heads"][0]["head_version"]
+    assert fakes.tokens["metering"] == f"metering:7:{NS_ID}:0:{version}:0"
+    fakes.calls.clear()
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    assert await cw.run(b, [_write(over=Read(100, cb.head_version(1, 1)))]) == [None]
+    assert cm.DOCUMENTS not in _metered(fakes) and _metered(fakes)[cm.WRITTEN_BYTES] == text
+    fakes.calls.clear()
+    delete = Entry(URI, Op.DELETE, over=Read(100, cb.head_version(1, 1)), content_version=100)
+    assert await cw.run(b, [delete]) == [None]
+    assert _metered(fakes) == {cm.DOCUMENTS: -1}
+    fakes.calls.clear()
+    fakes.heads = [_head(100, cb.head_version(1, 1), "deleted")]
+    restore = Entry(URI, Op.RESTORE, over=Read(100, cb.head_version(1, 1)), content_version=100)
+    assert await cw.run(b, [restore]) == [None]
+    assert _metered(fakes) == {cm.DOCUMENTS: 1}
+
+
+async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The documents limit against the org's usage as this process last read it: a new
+    document past it is refused by its unit and nothing is written; a deletion and an
+    erasure step in the same org are admitted; a new version adds no document. The check
+    sends no statement: the batch's Postgres statements stay its key read and its lease
+    re-check, and it counts nothing in `loom.org_usage_counts`."""
+    sent: list[str] = []
+
+    async def pg_statement(sql: str, *args: Any) -> Any:
+        sent.append(sql)
+
+    for name in ("fetch", "fetchrow", "fetchval", "execute", "execute_in_transaction"):
+        monkeypatch.setattr(pg, name, pg_statement)
+
+    async def read(org: str, hour: datetime) -> cm.Usage:
+        sent.append("usage read")
+        return cm.Usage()
+
+    monkeypatch.setattr(content_quotas, "read", read)
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 1)
+    content_quotas.seed("acme", cm.Usage(documents=1))
+    b = _bucket()
+    assert await cw.run(b, [_write()]) == [Refusal.QUOTA_DOCUMENTS]
+    assert _tables(fakes) == [] and b.batch == 0
+    assert [n for n, _ in fakes.calls] == ["heads_of", "keys"]
+    fakes.heads = [_head(100, cb.head_version(1, 1), uri="doc://b")]
+    delete = Entry("doc://b", Op.DELETE, over=Read(100, cb.head_version(1, 1)), content_version=100)
+    assert await cw.run(b, [_write(), delete]) == [Refusal.QUOTA_DOCUMENTS, None]
+    assert [h["state"] for h in _inserted(fakes)["heads"]] == ["deleted"]
+    fakes.calls.clear()
+    fakes.heads = [_head(100, cb.head_version(1, 2))]
+    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
+    assert await cw.run(b, [erase]) == [None]
+    fakes.calls.clear()
+    fakes.heads = [_head(200, cb.head_version(1, 3))]
+    assert await cw.run(b, [_write(over=Read(200, cb.head_version(1, 3)))]) == [None]
+    assert [n for n, _ in fakes.calls if n in ("keys", "recheck")] == ["keys", "recheck"]
+    assert sent == []
+
+
+async def test_a_batch_counts_toward_its_orgs_quota_once_it_commits(
+    fakes: _Fakes,
+) -> None:
+    """A batch whose insert fails counts nothing, so its retry is checked as it was; one
+    that commits counts its document and its bytes until the next read."""
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 10)
+    content_quotas.seed("acme", cm.Usage(documents=9))
+    fakes.fail = "segments"
+    b = _bucket()
+    with pytest.raises(RuntimeError):
+        await cw.run(b, [_write()])
+    assert content_quotas._of("acme").usage == cm.Usage(documents=9)
+    assert await cw.run(b, [_write()]) == [None]
+    size = cm.entry_bytes(_write())
+    assert content_quotas._of("acme").usage == cm.Usage(10, size, size)
+    assert await cw.run(b, [_write("doc://b")]) == [Refusal.QUOTA_DOCUMENTS]
+
+
+_WRITTEN = cm.Usage(documents=10, written_bytes=cm.entry_bytes(_write()))
+_DELETE = Entry("doc://b", Op.DELETE, over=Read(100, cb.head_version(1, 1)), content_version=100)
+
+
+@pytest.mark.parametrize(
+    ("entry", "seeded", "landed", "usage_after", "next_write"),
+    [
+        # The read counts the new document and its bytes already.
+        pytest.param(
+            _write(), cm.Usage(documents=9), _WRITTEN, _WRITTEN, Refusal.QUOTA_DOCUMENTS, id="write"
+        ),
+        # The read still counts the deleted document.
+        pytest.param(
+            _DELETE,
+            cm.Usage(documents=10),
+            cm.Usage(documents=10),
+            cm.Usage(documents=9),
+            None,
+            id="delete",
+        ),
+    ],
+)
+async def test_a_read_that_lands_while_a_batch_commits_gets_only_its_fall_in_documents(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: Entry,
+    seeded: cm.Usage,
+    landed: cm.Usage,
+    usage_after: cm.Usage,
+    next_write: Refusal | None,
+) -> None:
+    """The read due at the batch's check runs beside its commit, so it may count the batch's
+    `metering` rows or not. Once it lands, the batch adds no document or byte to it and a
+    deletion still takes its document off: both err toward admitting, so an org at its
+    documents limit that deletes a document has room for a new one."""
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 10)
+    # The deletion's live head; the write's document is new.
+    fakes.heads = [_head(100, cb.head_version(1, 1), uri="doc://b")]
+    content_quotas.seed("acme", seeded)
+    content_quotas._of("acme").due = 0.0
+    metered = asyncio.Event()
+    insert = shard_writes.insert
+
+    async def read(org: str, hour: datetime) -> cm.Usage:
+        await metered.wait()
+        return landed
+
+    async def heads_after_the_read(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "heads":
+            await content_quotas._of("acme").reading
+        await insert(c, table, rows, token)
+        if table == "metering":
+            metered.set()
+
+    monkeypatch.setattr(content_quotas, "read", read)
+    monkeypatch.setattr(shard_writes, "insert", heads_after_the_read)
+    b = _bucket()
+    assert await cw.run(b, [entry]) == [None]
+    assert content_quotas._of("acme").usage == usage_after
+    assert await cw.run(b, [_write("doc://c")]) == [next_write]
+
+
+async def test_the_byte_quota_refuses_a_write_and_admits_a_deletion(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_org_max_bytes", 10)
+    content_quotas.seed("acme", cm.Usage(stored_bytes=10))
+    fakes.heads = [_head(100, cb.head_version(1, 1), uri="doc://b")]
+    delete = Entry("doc://b", Op.DELETE, over=Read(100, cb.head_version(1, 1)), content_version=100)
+    assert await cw.run(_bucket(), [_write(), delete]) == [Refusal.QUOTA_STORED_BYTES, None]
+
+
+async def test_a_batchs_statements_send_none_of_its_callers_quota_key(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writer's statements are its own work (docs/architecture/content-shards.md#metering):
+    a synchronous write's batch, run in its caller's task, sends no quota key, so a shard
+    whose search service is its writer's meters none of them as the caller's search CPU."""
+    keys: list[tuple[str, str]] = []
+    heads_of, insert = shard_writes.heads_of, shard_writes.insert
+
+    async def read(c: Any, o: int, n: int, k: Any) -> list[StoredHead]:
+        keys.append(("heads_of", ch.query_settings().get("quota_key", "")))
+        return await heads_of(c, o, n, k)
+
+    async def write(c: Any, table: str, rows: Any, token: str = "") -> None:
+        keys.append((table, ch.query_settings().get("quota_key", "")))
+        await insert(c, table, rows, token)
+
+    monkeypatch.setattr(shard_writes, "heads_of", read)
+    monkeypatch.setattr(shard_writes, "insert", write)
+    token = ch.quota_key_var.set("acme:ana")
+    try:
+        assert await cw.run(_bucket(), [_write()]) == [None]
+        assert ch.query_settings()["quota_key"] == "acme:ana"
+    finally:
+        ch.quota_key_var.reset(token)
+    assert "heads" in {t for t, _ in keys} and {k for _, k in keys} == {""}
+
+
 async def test_a_write_queues_its_chunks_under_the_models_of_the_cached_directory_row(
     fakes: _Fakes,
 ) -> None:
@@ -702,6 +1238,56 @@ async def test_a_write_queues_its_chunks_under_the_models_of_the_cached_director
     fakes.cached = {"team": moved}
     await cw.run(b, [_write("doc://b")])
     assert b.entry is switching
+
+
+async def test_a_write_counts_each_chunk_it_inserts_without_a_vector_under_each_model(
+    fakes: _Fakes,
+) -> None:
+    """+1 a chunk and model in the namespace's `metering` count of chunks without a vector,
+    in the batch that queues it, before its head."""
+    switching = Directory(**{**DIRECTORY.__dict__, "models": ("a", "b")})
+    fakes.cached = {"team": switching}
+    two = (_segment(), Segment(chunk=1, chunk_count=2, window_start=0, window_end=4, text="next"))
+    first = Segment(chunk=0, chunk_count=2, window_start=0, window_end=25, text=two[0].text)
+    entry = replace(_write(), segments=(first, two[1]), contexts=("", ""))
+    assert await cw.run(_bucket(switching), [entry]) == [None]
+    rows = _inserted(fakes)
+    assert len(rows["embed_queue"]) == 4
+    counted = {
+        (r["metric"], r["value"], r["ns_id"], r["namespace"])
+        for r in rows["metering"]
+        if r["metric"].startswith(unembedded_metric(""))
+    }
+    assert counted == {
+        (unembedded_metric("a"), 2, NS_ID, "team"),
+        (unembedded_metric("b"), 2, NS_ID, "team"),
+    }
+    order = _tables(fakes)
+    assert order.index("metering") < order.index("heads")
+
+
+async def test_a_write_outside_its_orgs_embedding_cap_queues_nothing_and_still_counts(
+    fakes: _Fakes,
+) -> None:
+    """The cap's window reads when the upstream changed the document; its sources, the
+    write's source (the zero id for a direct write). A chunk outside it is never queued for
+    the embedder, and counts as a chunk without a vector, which a search's coverage names."""
+    old = datetime(2020, 1, 1, tzinfo=UTC)
+    embed_controls.set_controls("acme", embed_controls.Controls(window_days=30))
+    try:
+        assert await cw.run(_bucket(), [_write(changed_at=old)]) == [None]
+        rows = _inserted(fakes)
+        assert "embed_queue" not in rows
+        assert _metered(fakes)[unembedded_metric(DIRECTORY.models[0])] == 1
+        fakes.calls.clear()
+        assert await cw.run(_bucket(), [_write("doc://new")]) == [None]
+        assert len(_inserted(fakes)["embed_queue"]) == 1
+        embed_controls.set_controls("acme", embed_controls.Controls(sources=frozenset()))
+        fakes.calls.clear()
+        assert await cw.run(_bucket(), [_write("doc://other")]) == [None]
+        assert "embed_queue" not in _inserted(fakes)
+    finally:
+        embed_controls.clear_controls("acme")
 
 
 async def test_a_write_under_a_row_that_names_no_model_writes_nothing(fakes: _Fakes) -> None:
@@ -2217,7 +2803,7 @@ def test_a_vector_its_model_cannot_hold_is_refused_where_it_is_made() -> None:
         {"values": (1, -2, 128)},  # past int8
         {"values": (1, -129, 0)},
         {"values": (1, 2)},  # not the model's width
-        {"model": "m"},  # not a content model's label
+        {"model": "m"},  # an endpoint's model, of 1,024 dimensions
         {"scale": float("nan")},
         {"scale": -0.5},
     ]
@@ -2258,6 +2844,37 @@ async def test_returned_vectors_land_before_the_heads_with_their_version_in_the_
     assert len(timed) == 1
 
 
+async def test_a_landed_vector_takes_one_back_from_its_models_count_and_a_dropped_one_none(
+    fakes: _Fakes,
+) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    _, landed = await cw._batch(_bucket(VECTORS), [], [_vector(100), _vector(90)])
+    assert landed == [True, False]
+    [row] = _inserted(fakes)["metering"]
+    assert (row["metric"], row["value"], row["org"], row["namespace"]) == (
+        unembedded_metric(MODEL),
+        -1,
+        "acme",
+        "team",
+    )
+
+
+def test_an_endpoint_models_vector_holds_the_content_width() -> None:
+    wide = (1,) * CONTENT_DIMS
+    v = cb.Embedded(**{**_vector(100).__dict__, "model": "endpoint-model", "values": wide})
+    assert len(v.values) == CONTENT_DIMS
+    with pytest.raises(ValueError):
+        cb.Embedded(**{**_vector(100).__dict__, "model": "endpoint-model"})
+
+
+def test_an_entrys_upstream_change_time_crosses_the_wire_and_names_its_zone() -> None:
+    at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert cb.entry_from_wire(cb.entry_to_wire(_write(changed_at=at))).changed_at == at
+    assert cb.entry_from_wire(cb.entry_to_wire(_write())).changed_at is None
+    with pytest.raises(ValueError):
+        _write(changed_at=datetime(2026, 1, 2))
+
+
 async def test_a_vector_of_a_version_its_own_batch_erases_is_dropped(fakes: _Fakes) -> None:
     fakes.heads = [_head(100, cb.head_version(1, 1))]
     b = _bucket(VECTORS)
@@ -2279,13 +2896,14 @@ async def test_a_batch_of_vectors_alone_writes_no_head_and_rechecks_its_lease(
     fakes.renewed = False
     with pytest.raises(cw.OutcomeUnknown):
         await cw._batch(b, [], [_vector(100)])
-    # Its code row, and its version's group interned again with its bitmap row.
+    # Its code row, its version's group interned again with its bitmap row, and its count.
     assert _tables(fakes) == [
         "log",
         "vectors",
         "vector_codes",
         "access_groups",
         "access_principal_groups",
+        "metering",
     ]
     assert [n for n, _ in fakes.calls][-1] == "recheck"
 
@@ -2520,6 +3138,42 @@ async def test_an_operation_cancelled_inside_its_take_wait_lets_its_row_go(
     assert writers.operations == {} and not cw.operation_holds("acme", "team", 0)
     assert released == ([lease.nonce] if found in (None, RELEASED) else [])
     # The renewer ends once nothing is held.
+    assert writers.renewer is not None
+    await asyncio.wait_for(writers.renewer, 1)
+
+
+@pytest.mark.parametrize(
+    "found",
+    [None, RELEASED, UNHEARD, HANDED],
+    ids=["missing", "released", "unheard", "handed-over"],
+)
+async def test_an_operation_that_waited_out_every_writer_waits_for_none_of_its_take(
+    monkeypatch: pytest.MonkeyPatch, writers: cw._Writers, found: leases.WriterRow | None
+) -> None:
+    """An org deletion past its stop wait takes each lease at once (`waited`). Fails when
+    it still waits the take's wait, a minute here and, by default, the TTL plus the send
+    bound for each namespace, which holds the deletion pass past its deadline."""
+    monkeypatch.setattr(settings, "pg_durability", "local")
+    monkeypatch.setattr(cw, "_ttl", lambda: 0.06)
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 60.0)
+    _rows(monkeypatch, found)
+
+    async def ask_hand_over(_address: str, _lease: Any, _own: str) -> tuple[int, float]:
+        return 41, 60.0
+
+    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+    taking = cw.take_for_operation("acme", "team", 0, waited=True)
+    lease = await asyncio.wait_for(taking, 1)
+    assert writers.operations[("acme", "team", 0)] is lease
+    released: list[str] = []
+
+    async def release_row(held: leases.RowLease) -> bool:
+        released.append(held.name)
+        return True
+
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    await cw.hand_back("acme", "team", 0)
+    assert released == [lease.name] and writers.operations == {}
     assert writers.renewer is not None
     await asyncio.wait_for(writers.renewer, 1)
 
@@ -3324,7 +3978,9 @@ async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_rel
     async def read_for_write(_org: str, _ns: str) -> Directory:
         return TWO
 
-    async def take_for_operation(_org: str, _ns: str, bucket: int) -> leases.RowLease:
+    async def take_for_operation(
+        _org: str, _ns: str, bucket: int, *, entry: object = None, waited: bool = False
+    ) -> leases.RowLease:
         steps.append(("take", bucket))
         if len([s for s in steps if s[0] == "take"]) % 2 == 0:
             both.set()
@@ -3426,7 +4082,9 @@ async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_rele
     async def read_for_write(_org: str, _ns: str) -> Directory:
         return DIRECTORY
 
-    async def take_for_operation(_org: str, _ns: str, bucket: int) -> leases.RowLease:
+    async def take_for_operation(
+        _org: str, _ns: str, bucket: int, *, entry: object = None, waited: bool = False
+    ) -> leases.RowLease:
         return leases.RowLease(cw.lease_name(7, NS_ID, bucket), ttl_s=30)
 
     async def open_epoch(b: cw.Bucket, _shard: Any) -> None:
@@ -3509,6 +4167,31 @@ async def test_a_returned_vectors_code_row_and_bitmap_rows_land_before_the_heads
     # The generations are read after the log, just before the code rows are sent.
     names = [n for n, _ in fakes.calls]
     assert names.index("log") < names.index("generations") < names.index("vector_codes")
+
+
+async def test_a_returned_vectors_org_rows_land_with_its_code_row_before_the_heads(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org holds a set: each coded chunk's rows under its org lists go in the same send
+    as its code row, before the heads, and never in the log."""
+    asked: list[Any] = []
+
+    async def code_rows(org_id: int, ns_id: int, chunks: Any) -> list[dict[str, Any]]:
+        asked.append((org_id, ns_id, [(c.vector.content_version, c.group_index) for c in chunks]))
+        return [{"org_id": org_id, "ns_id": ns_id, "list": 1 << 24, "summed": 0}]
+
+    monkeypatch.setattr(org_lists, "code_rows", code_rows)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    assert await cw._batch(b, [_write("doc://b")], [_vector(100)]) == ([None], [True])
+    assert asked == [(7, NS_ID, [(100, 0)])]
+    order = _tables(fakes)
+    assert order.index("vector_codes_org") < order.index("heads")
+    assert _inserted(fakes)["vector_codes_org"] == [
+        {"org_id": 7, "ns_id": NS_ID, "list": 1 << 24, "summed": 0}
+    ]
+    [log] = _logs(fakes)
+    assert "vector_codes_org" not in cb.rows_of(log.payload)
 
 
 async def test_a_returned_vector_whose_group_the_shard_does_not_hold_gets_no_code_row(

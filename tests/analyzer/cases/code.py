@@ -493,6 +493,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # JVM base method under both member spellings
     await repo.members_of(ORG, NS, ["m::A"])
     await repo.parser_definitions(ORG, NS, qualified_names=["m::A.run", "m::A::run"])
+    await repo.symbol_definitions(ORG, NS, "m.run", file="m.py", limit=20)
     await repo.symbols_fuzzy(ORG, NS, "quo")
     await repo.symbols_fuzzy(ORG, NS, "quo", vote_only=True)
     await repo.symbols_by_ids(ORG, NS, ["s1"])

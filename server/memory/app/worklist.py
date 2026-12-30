@@ -43,12 +43,13 @@ import asyncio
 import functools
 import json
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from server.assistant.app.feedback import answer_reports_waiting
+from server.auth import namespace_labels, reach
 from server.core import label_scope
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
@@ -59,11 +60,15 @@ from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
+    accountable_people_needed,
+    acknowledgements_due,
     channels_proposed,
     channels_waiting,
     corrections_waiting,
+    declarations_due,
     document_drafts_waiting,
     extractors_due,
+    masked_for_request,
     observed_waiting,
     open_reports,
     stale_sections,
@@ -76,7 +81,10 @@ from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import (
     capture_review,
     change_requests,
+    decision_mirror,
+    decision_orphans,
     decision_owners,
+    decision_review_rights,
     definition_disputes,
     items_gone,
     link_suggestions,
@@ -86,27 +94,35 @@ from server.memory.app import (
 from server.memory.app.clean_up import misleading_memories
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
+from server.memory.app.decision_trust import caller_ids
 from server.memory.app.entity_suggestions import EntitySuggestionRead, entity_suggestions_waiting
 from server.memory.app.labelled_list import labelled_outputs_waiting
 from server.memory.app.names_replaced_worklist import list_names_replaced
-from server.memory.app.provenance import acting_actor
-from server.memory.app.review_queue import default_view
+from server.memory.app.provenance import acting_actor, deciding_actor
+from server.memory.app.review_queue import default_view, newest_keys, per_item_leg
 from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
 from server.memory.app.user_corrections_worklist import contradicted_by_users
+from server.memory.domain import trust
 from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
     LIVE_OPERATION_DRAFT_KIND,
     PRIVATE_CANDIDATE_KINDS,
 )
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    ACCOUNTABLE_PERSON_NEEDED,
+    ACKNOWLEDGEMENT_DUE,
     ANSWER_REPORT,
     CHANGE_REQUEST,
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
+    DECISION_ORPHANED,
     DECISION_OWNER_INACTIVE,
+    DECISION_OWNER_UNADMITTED,
+    DECLARATION_DUE,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
     ENTITY_SUGGESTION,
@@ -137,6 +153,7 @@ from server.memory.domain.worklist import (
     Steward,
     Stewards,
     Waiting,
+    holds,
     may_list,
     run_numbers,
     steward_fields,
@@ -238,7 +255,10 @@ async def _definition_disputes(
     both stand, in the order `memory.definitions.disputes` keeps. The read is the op's
     own, whole whatever the limit, and a read that left definitions or names uncompared
     makes the count a floor. An entry names the dispute's names and its state, and waits since
-    its newest definition was written; it holds nothing of a definition."""
+    its newest definition was written; it holds nothing else of a definition. Its label
+    joins names those definitions hold, so the entry names the strictest copied class
+    among them (`provenance.copied_of`), by which a reader fences the label; none when
+    each definition was written in Loom."""
     # The caller's own revision is compared, as the op compares it.
     with own_write_reads():
         read = await definition_disputes.disputes(org, namespace, None)
@@ -261,6 +281,7 @@ async def _definition_disputes(
                 state=d.state,
                 label=label,
                 waiting_since=version_time(max(c.version for c in d.claims)),
+                source_class=copied_of(*(c.source_class for c in d.claims)) or None,
             )
         )
     return len(waits), read.capped or bool(read.unread_names), entries
@@ -392,25 +413,53 @@ async def _discussion_decisions(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The decisions that wait for a reviewer, as `decision.review_queue`'s default view
-    lists them: every one of the last 30 days with a pending proposed revision, mined from
-    any source and confirmed by no person, or holding an owner or decision maker no person
-    confirmed, its key page's count and rows, newest first. The count is the op's `total`,
-    an upper bound: the key page judges a decision by its row's attestation, its records
-    and its proposals as stored, and the op then drops from its page a row its reads find
-    waiting for nothing, or whose head moved, which this count and these entries keep. No
-    caller's items are matched: every caller is answered the same. While a replica runs a
-    build that reads no review record the kind is unavailable, as the op is."""
+    lists them to the caller: every one of the last 30 days with a pending proposed
+    revision, mined from any source and confirmed by no person, or holding an owner or
+    decision maker no person confirmed, and, whatever its date, every one whose version a
+    narrowing stated again (`returned`), its key page's count and rows, newest first, with
+    the collection's per-item decisions the list of their item admits the caller to but
+    those no person it admits may review (`review_queue.per_item_leg`). The count is the
+    op's `total`, an upper bound: the key page judges a decision by its row's attestation,
+    its records and its proposals as stored, and the op then drops from its page a row its
+    reads find waiting for nothing, or whose head moved, which this count and these
+    entries keep. Its per-item part counts the newest `decision_mirror.MIRROR_FETCH_MAX`
+    rows of the mirror, a floor when more follow: the kind is then capped, but only on a
+    count that part added to, since a caller it counted none for would learn of rows their
+    items' lists refuse them. The entries are the newest of the rows both parts read
+    (`review_queue.newest_keys`): a worklist has no next page to leave a row for. While a
+    replica runs a build that reads no review record the kind is unavailable, as the op
+    is."""
     if not await review_fleet_ready():
         raise OverloadedError("not every replica reads decision reviews yet", retry_after_s=30)
     since = utc_now() - timedelta(days=_DISCUSSION_WINDOW_DAYS)
+    view = default_view(since=since)
     page = await decision_queue.queue_keys(
         org,
         namespace,
-        default_view(since=since),
+        view,
         aliases=(),
         after=None,
         limit=limit,
     )
+    mirror = await decision_mirror.item_mirror(org, namespace)
+    leg = None
+    if mirror:
+        # Raises when the directory cannot be read: no count then leaves out what the
+        # caller reviews.
+        ids = await caller_ids(org, deciding_actor())
+        # A count reads the most a leg reads, whatever the entries' limit.
+        leg = await per_item_leg(
+            org,
+            namespace,
+            mirror,
+            view,
+            caller=trust.fold_principal(deciding_actor()),
+            ids=ids,
+            writes=holds(caller, "writer"),
+            size=decision_mirror.MIRROR_FETCH_MAX,
+        )
+    # A count-only read (`limit` 0) lists no entry, so it has no page to merge.
+    keys = newest_keys(page.rows, leg, limit) if limit else []
     entries = [
         Entry(
             kind=DISCUSSION_DECISION,
@@ -421,26 +470,77 @@ async def _discussion_decisions(
             # The row decision.review takes.
             ref=k.memory_id,
             revision=None,
-            # What it waits for first: proposed_revision, unconfirmed or people_lead.
+            # What it waits for first: proposed_revision, returned, unconfirmed or
+            # people_lead.
             state=k.kinds[0] if k.kinds else "",
             label=k.memory_key,
             waiting_since=to_naive_utc(k.item_time),
         )
-        for k in page.rows[:limit]
+        for k in keys
     ]
-    return page.total, False, entries
+    if leg is None:
+        return page.total, False, entries
+    return page.total + len(leg.keys), bool(leg.keys) and leg.bound is not None, entries
+
+
+# The label of the one `decision_owner_unadmitted` entry: it names no person or decision.
+OWNERS_UNADMITTED_LABEL = "Decisions whose owner lost access"
+
+
+async def _owners_unadmitted(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The collection's per-item decisions the caller reviews whose owner the list of
+    their item no longer admits (`decision_review_rights.unadmitted_owners`, the list the
+    queue's `kind=owner_unadmitted` pages through): one entry with their count among the
+    newest `decision_mirror.MIRROR_FETCH_MAX` open owned decisions, a floor with `state`
+    `capped` when more are open, and the oldest counted one's said time, naming no person
+    or decision; none when none of those is. A collection with no live mirror reads
+    nothing more; else a directory read that fails fails the kind."""
+    mirror = await decision_mirror.item_mirror(org, namespace)
+    if not mirror:
+        return 0, False, []
+    ids = await caller_ids(org, deciding_actor())
+    waiting, stop = await decision_review_rights.unadmitted_owners(
+        org,
+        namespace,
+        mirror,
+        writes=holds(caller, "writer"),
+        spellings=ids.spellings,
+        keys=ids.keys,
+    )
+    if not waiting:
+        return 0, False, []
+    entry = Entry(
+        kind=DECISION_OWNER_UNADMITTED,
+        target_kind="memory",
+        target_key="",
+        agent=SENTINEL,
+        ref="",
+        revision=None,
+        state="open" if stop is None else "capped",
+        label=OWNERS_UNADMITTED_LABEL,
+        waiting_since=to_naive_utc(min(w.said for w in waiting)),
+        open_count=len(waiting),
+    )
+    return 1, False, [entry][:limit]
 
 
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    ACCOUNTABLE_PERSON_NEEDED: accountable_people_needed,
+    ACKNOWLEDGEMENT_DUE: acknowledgements_due,
     ANSWER_REPORT: answer_reports_waiting,
     CHANGE_REQUEST: change_requests.waiting_for_worklist,
     CHANNEL_PENDING_NOTICE: channels_waiting,
     CHANNEL_PROPOSED: channels_proposed,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
+    DECISION_ORPHANED: decision_orphans.orphaned_waiting,
     DECISION_OWNER_INACTIVE: decision_owners.owners_inactive,
+    DECISION_OWNER_UNADMITTED: _owners_unadmitted,
+    DECLARATION_DUE: declarations_due,
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
@@ -477,16 +577,21 @@ LISTERS: dict[str, Lister] = {
 # the memories the caller may read, `MISLEADING_MEMORY` lists the rows in the caller's
 # read scope, `NAMES_REPLACED` reads its rows in the caller's label scope,
 # `DECISION_OWNER_INACTIVE` counts and names only the decisions the caller's label
-# condition admits, `LABEL_ITEM_GONE` lists a person the rows kept for them, and
+# condition admits and those of a private item's list they review, `DISCUSSION_DECISION`
+# and `DECISION_OWNER_UNADMITTED` count the private decisions the caller's item lists
+# admit, `LABEL_ITEM_GONE` lists a person the rows kept for them, and
 # `KEPT_PERSON_INACTIVE` answers a bot's token nothing.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        ACCOUNTABLE_PERSON_NEEDED,
+        ACKNOWLEDGEMENT_DUE,
         ANSWER_REPORT,
         CHANNEL_PENDING_NOTICE,
         CHANNEL_PROPOSED,
         CURATOR_DRAFT_KIND,
+        DECISION_ORPHANED,
+        DECLARATION_DUE,
         "definition_dispute",
-        DISCUSSION_DECISION,
         DOCUMENT_DRAFT,
         ENTITY_SUGGESTION,
         EXTRACTOR_AUDIT_DUE,
@@ -563,8 +668,12 @@ async def _rows(
             org, namespace, scope=scope, visible_to=visible_to
         )
     # After the limit: a row whose head the Postgres authority no longer serves at this
-    # version leaves the list and stays in its kind's count.
+    # version leaves the list and stays in its kind's count. Each row is checked under the
+    # namespace it is stored in, a labelled row's derived shadow.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
+    # The target's ledger: an outcome addressed to the namespace (`memory.outcome`,
+    # `run.complete`) records its `used` and `harm` there under the row's id, a row of the
+    # derived shadow too.
     totals_by_id = await usage.usage_totals(org, namespace, [str(r["id"]) for r in kept])
     items: list[Listed] = []
     for r in kept:
@@ -625,12 +734,21 @@ async def _with_runs(
 
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
-# depends on (the caller, with the request's principal, only for a kind outside
-# `ANY_CALLER`, and the upstream key), the request's read scope, its label scope over the
-# namespace (`LabelScope.cache_key`) and whether the request reads sequentially. Two
-# calls with the same key are answered the same.
+# depends on (the caller, with the request's principal and the per-item scope and audience
+# its item checks run under, only for a kind outside `ANY_CALLER`, and the upstream key),
+# the request's read scope, its label scope over the namespace (`LabelScope.cache_key`)
+# and whether the request reads sequentially. Two calls with the same key are answered the
+# same.
 _ReadKey = tuple[
-    str, str, str, int, tuple[Caller, str] | None, str | None, ReadFilters, tuple[Any, ...], bool
+    str,
+    str,
+    str,
+    int,
+    tuple[Caller, str, Hashable, bool] | None,
+    str | None,
+    ReadFilters,
+    tuple[Any, ...],
+    bool,
 ]
 # What one read answers the calls that share it: the lister's answer and the notes the
 # read made.
@@ -721,8 +839,13 @@ async def _entries(
             namespace,
             limit,
             # A lister that reads its caller may read the request's principal: one
-            # subject is two principals under a person's token and an agent's.
-            None if kind.kind in ANY_CALLER else (caller, acting_actor()),
+            # subject is two principals under a person's token and an agent's. It may
+            # check items' lists too (`decision_mirror.admit`), whose answer the request's
+            # per-item scope and audience move: a call without `include_per_item` is
+            # served no item.
+            None
+            if kind.kind in ANY_CALLER
+            else (caller, acting_actor(), namespace_labels.item_view(), reach.narrowed()),
             upstream_key,
             request_scope(),
             # A lister reads the namespace's rows under the request's label scope, which
@@ -824,8 +947,10 @@ async def waiting(
             entries.extend(answer[2])
             if isinstance(answer, _Reviews):
                 stewards = answer.stewards
-    # The shared answer's stale sections, with their documents' drafts for this caller.
+    # The shared answer's stale sections, with their documents' drafts for this caller,
+    # then the headings and notes they spell masked for this request.
     entries = await with_open_drafts(org, namespace, entries, caller)
+    entries = await masked_for_request(org, namespace, entries)
     order = {k.kind: n for n, k in enumerate(KINDS)}
     return Waiting(
         kinds=counted,

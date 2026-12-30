@@ -1,14 +1,13 @@
 """Every statement of the security canary's results, `loom.security_canaries`: one insert
-per round, and the reads of a round, the newest round, the newest round that passed, and
-the evidence pack's pages. Each read is bounded by `window_s` seconds back on `started_at`
-or by the pack's window, so it reads the `(org, started_at)` prefix of the table's key. A
-caller that reads straight after a round was written wraps its reads in
-`own_write_reads()`; Health's reads once a minute need no such consistency."""
+per round, and the reads of a round, the newest round and the newest round that passed.
+Each read is bounded by `window_s` seconds back on `started_at`, so it reads the
+`(org, started_at)` prefix of the table's key. A caller that reads straight after a round
+was written wraps its reads in `own_write_reads()`; Health's reads once a minute need no
+such consistency."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
 from typing import Any, Final
 
 from server.core.ch_writes import sequential_quorum_insert_settings
@@ -77,45 +76,3 @@ async def last_pass(
     if found is None:
         return None
     return {"round_id": found["round_id"], "started_at": found["first_started"]}
-
-
-async def results_between(
-    org: str,
-    since: datetime,
-    until: datetime,
-    *,
-    after: tuple[datetime, str, str] | None,
-    limit: int,
-    ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """The org's rows started in [since, until), in key order, after `after`
-    (`started_at`, `round_id`, `check`): one keyset page of the evidence pack."""
-    ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "since": since, "until": until, "limit": limit}
-    past = ""
-    if after is not None:
-        past = (
-            " AND (started_at, round_id, `check`)"
-            " > ({a_ts:DateTime64(3)}, {a_round:String}, {a_check:String})"
-        )
-        params |= {"a_ts": after[0], "a_round": after[1], "a_check": after[2]}
-    return await ch.query_all(
-        "SELECT round_id, `check`, result, detail, started_at, ended_at"
-        f" FROM {TABLE} WHERE org = {{org:String}}"
-        " AND started_at >= {since:DateTime64(3)} AND started_at < {until:DateTime64(3)}"
-        f"{past} ORDER BY started_at, round_id, `check` LIMIT {{limit:UInt32}}",
-        params=params,
-    )
-
-
-async def count_between(
-    org: str, since: datetime, until: datetime, *, ch: _CHClient | None = None
-) -> int:
-    """How many rows `results_between` pages over [since, until)."""
-    ch = ch or _default_client()
-    found = await ch.query_one(
-        f"SELECT count() AS n FROM {TABLE} WHERE org = {{org:String}}"
-        " AND started_at >= {since:DateTime64(3)} AND started_at < {until:DateTime64(3)}",
-        params={"org": org, "since": since, "until": until},
-    )
-    return int((found or {}).get("n") or 0)

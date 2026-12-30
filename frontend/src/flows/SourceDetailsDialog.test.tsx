@@ -36,7 +36,7 @@ import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
 import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../test/renderAsRoles";
 
 /** A reader of the place: no standing on any source. */
-const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+const READER: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
 /** An administrator of the place: the manager of a source added with a shared credential. */
 const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
 
@@ -874,15 +874,18 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("Bots read as", { selector: "dt" })).toBeNull();
   });
 
-  // Fails when the `off` the server answers for a disclosure setting it could not read
-  // shows as the choice the source stores.
-  it("shows an administrator a disclosure setting the server could not read with no choice", async () => {
+  // Fails when the `off` the server answers for a disclosure setting it could not read, or
+  // for a stored choice it does not write, shows as the choice the source stores.
+  it.each([
+    ["could not read", "BackendUnavailableError"],
+    ["stores as a value it does not write", "a stored value this build does not write"],
+  ])("shows an administrator a disclosure setting the server %s with no choice", async (_state, reason) => {
     const unreadLine = /Loom couldn't read this source's disclosure setting/;
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       access: "mirrored",
       disclosure: "off",
-      degraded: ["knowledge.source: disclosure_unread (BackendUnavailableError)"],
+      degraded: [`knowledge.source: disclosure_unread (${reason})`],
     });
     collection();
     await screen.findByText("Runbook");
@@ -1678,8 +1681,7 @@ describe("a source's exclusion list", () => {
     sync: { ...DETAIL.sync, status: "ok", error: "", last_synced_at: "2026-03-01T12:30:00+00:00" },
     exclusions: [entry(1)],
   };
-  const ONLY =
-    "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+  const ONLY = "Only sa:host-control, who assigned this source, or an org admin can change what it excludes.";
 
   function open(
     detail: KnowledgeSourceDetail,
@@ -1896,11 +1898,11 @@ describe("a source's exclusion list", () => {
   });
 
   // Fails when a caller the server lets change an assigned source's list without
-  // administering the place (a platform admin with a viewer's role, the subject that
-  // assigned it) loses the Excluded list or its Let back in.
+  // administering the place (an org admin with a viewer's role, the subject that assigned
+  // it) loses the Excluded list or its Let back in.
   it("an assigned source's list is shown to whoever may change it", async () => {
     const callers: SourceCaller[] = [
-      { ...READER, platformAdmin: true },
+      { ...READER, orgAdmin: true },
       { ...READER, subject: "sa:host-control" },
     ];
     for (const caller of callers) {
@@ -2679,7 +2681,7 @@ describe("the Jobs section's history import", () => {
     subject: `${role}@example.com`,
     admin: role === "admin",
     writer: role !== "viewer",
-    platformAdmin: false,
+    orgAdmin: false,
     closed: false,
   });
 
@@ -2897,6 +2899,15 @@ describe("a change shown in place across reads of the details", () => {
     exclusions: [],
     archive_imports: [ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport],
   };
+  // The document the exclusion cases exclude, and the entry the server keeps for it.
+  const RUNBOOK = {
+    source_uri: "drive/a.md",
+    title: "Runbook",
+    source_revision: "1",
+    ingested_at: "2000-01-01 00:00:00",
+    document_id: "id:drive/a.md",
+  };
+  const RUNBOOK_EXCLUDED = { source_uri: RUNBOOK.source_uri, document_id: RUNBOOK.document_id, title: RUNBOOK.title };
   /** Opens `stored` as the place's administrator and leaves the dialog's next read of the
    *  details in flight: `answerHeld` answers it with `stored`, what the source held when
    *  that read started, and every read that starts later answers `changed`. */
@@ -2964,19 +2975,8 @@ describe("a change shown in place across reads of the details", () => {
   // answers after it, lists the document again and empties the Excluded list, or is not
   // started again.
   it("keeps an excluded document excluded over a read that started before the exclusion", async () => {
-    const runbook = {
-      source_uri: "drive/a.md",
-      title: "Runbook",
-      source_revision: "1",
-      ingested_at: "2000-01-01 00:00:00",
-      document_id: "id:drive/a.md",
-    };
-    const stored = { ...POLLED, documents: [runbook] };
-    const changed = {
-      ...stored,
-      documents: [],
-      exclusions: [{ source_uri: runbook.source_uri, document_id: runbook.document_id, title: runbook.title }],
-    };
+    const stored = { ...POLLED, documents: [RUNBOOK] };
+    const changed = { ...stored, documents: [], exclusions: [RUNBOOK_EXCLUDED] };
     vi.mocked(api.excludeFromSource).mockResolvedValueOnce({ name: stored.name, excluded: 1, retired: [] });
     const { inspect, user, answerHeld } = await openWithReadInFlight(stored, changed);
     await user.click(screen.getByRole("button", { name: "Exclude Runbook" }));
@@ -2995,13 +2995,6 @@ describe("a change shown in place across reads of the details", () => {
   // excluded, lists the document again, or is not started again: the renewed
   // acknowledgement would never show.
   it("keeps an excluded document excluded over the read a renewed acknowledgement started", async () => {
-    const runbook = {
-      source_uri: "drive/a.md",
-      title: "Runbook",
-      source_revision: "1",
-      ingested_at: "2000-01-01 00:00:00",
-      document_id: "id:drive/a.md",
-    };
     const due: AccessRule = {
       reader_policy: "collection_wide",
       reason: "",
@@ -3009,15 +3002,11 @@ describe("a change shown in place across reads of the details", () => {
       acknowledged_at: "2026-12-01T09:30:00Z",
       acknowledgement: "ack_due",
     };
-    const stored = { ...DETAIL, documents: [runbook], exclusions: [], access_rule: due };
+    const stored = { ...DETAIL, documents: [RUNBOOK], exclusions: [], access_rule: due };
     // What the source stores once the acknowledgement is renewed, then once the document
     // is excluded too.
     const renewed = { ...stored, access_rule: { ...due, reader_count: 14, acknowledgement: "ok" as const } };
-    const both = {
-      ...renewed,
-      documents: [],
-      exclusions: [{ source_uri: runbook.source_uri, document_id: runbook.document_id, title: runbook.title }],
-    };
+    const both = { ...renewed, documents: [], exclusions: [RUNBOOK_EXCLUDED] };
     const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(stored);
     vi.mocked(api.updateKnowledgeSource).mockImplementation(async (_place, _name, changes) =>
       changes.dry_run

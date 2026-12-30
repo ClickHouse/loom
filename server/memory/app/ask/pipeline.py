@@ -392,14 +392,14 @@ async def _generate_answer(
     precedent_shape: str,
 ) -> MemoryAskResult:
     reader = replace(reader, knowledge_block=block.text)
-    # A passage that may be a rolling source's copy: no text derived from it is kept past
-    # the request, so the answer stores no precedent and its calls skip the response cache.
+    # A passage of a rolling source's copy: no text derived from it is kept past the
+    # request, so the answer stores no precedent and its calls skip the response cache.
     try:
         rolling = bool(block.passages) and await any_rolling(
             str(run.search_input.org), block.passages
         )
     except Exception as e:  # noqa: BLE001 — an unread passage counts as rolling; the answer goes on
-        logger.warning("ask: rolling marks unread: %s", type(e).__name__)
+        logger.warning("ask: rolling check unread: %s", type(e).__name__)
         rolling = True
     if rolling:
         precedent_key = ""
@@ -568,11 +568,13 @@ async def ask(
         )
     with prepared_knowledge.scope():
         # Run notes are no part of a precedent's key or evidence, and neither is the
-        # evidence row a source passage is the text of.
+        # evidence row a source passage is the text of. The request's recent turns are
+        # part of the key and of no stored window, so a delete by key would not find an
+        # answer written from them.
         shows_passages = _shows_source_passages(search_input)
-        if prepared_knowledge.plan.marked or scratchpad or shows_passages:
-            precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
+        if prepared_knowledge.plan.marked or scratchpad or shows_passages or recent_block:
+            precedent_key = ""
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)
         presupposition = _presupposition_rule_on(presupposition_rule, question)
         _knowledge_task = _start_knowledge_read(

@@ -103,6 +103,18 @@ async def test_a_source_of_a_mirror_or_with_items_refuses(world: Any) -> None:
         await labels.derive_label(ORG, "t", [_row("t~derived", label_set_id=7)])
 
 
+async def test_a_row_derived_into_a_mirror_from_its_own_documents_names_no_mirror(
+    world: Any,
+) -> None:
+    """Fails when a decision mined from a per-item document into the document's own mirror
+    is refused, or one mined there from another mirror's document is not."""
+    label = await labels.derive_label(ORG, MIRROR, [_row(MIRROR)])
+    assert (label.entries, label.reach_removed, label.stored_apart) == ((), (), False)
+    other = "acl-76543210fedcba9876543210"
+    with pytest.raises(DerivedFromMirrorError):
+        await labels.derive_label(ORG, MIRROR, [_row(MIRROR), _row(other)])
+
+
 async def test_a_label_waits_for_every_build_to_store_it(world: Any) -> None:
     world["ready"] = False
     with pytest.raises(OverloadedError):

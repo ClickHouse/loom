@@ -127,6 +127,9 @@ PER_ITEM_DEFAULT_SETTINGS = ("knowledge_recall_per_item_default", "knowledge_bul
 # `loom doctor`'s count of the sources read at the cap name.
 PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
 
+# The days before an acknowledgement deadline that `loom doctor` counts a source due soon.
+ACK_ALERT_DAYS_SETTING = "knowledge_collection_wide_ack_alert_days"
+
 # The bound on one person's email aliases, which a refusal past it names
 # (`server.auth.alias_rows.refusal`).
 ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
@@ -163,6 +166,9 @@ ENDPOINT_SETTINGS = frozenset(
         "document_extractor_url",
         "document_extractors_json",
         "document_s3_endpoint_url",
+        # the content shards' backup store and the ClickHouse Cloud API
+        "content_backup_destination",
+        "content_cloud_api_url",
         # identity providers
         "jwt_end_user_issuers_json",
         "oidc_backchannel_base_url",
@@ -625,6 +631,7 @@ def log_unknown_env_keys() -> None:
 
 
 __all__ = [
+    "ACK_ALERT_DAYS_SETTING",
     "ALIAS_MAX_SETTING",
     "AUDIT_READS_REQUIRED_SETTING",
     "BUILTIN_COHERE",

@@ -689,7 +689,10 @@ confirmed, as for a public channel.
   The source's listing is recorded once every channel's members were read and every
   copy's list written, with none of its writes still waiting to be published. Once the
   source's last listing is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its
-  copies admit nobody.
+  copies admit nobody. Decisions are mined only when the source mines them: each is
+  stored in the namespace's mirror and read only by the channel's current members. Its
+  switch is the add's, or one a namespace admin sends alone later, and a channel waits
+  for a notice that names mining as below ([Turning mining on](#turning-mining-on)).
 
 - **Namespace access.** The copies live in the namespace and every reader of it finds
   them. Decisions are mined only when the source mines them.
@@ -701,19 +704,18 @@ confirmed, as for a public channel.
   copies admit nobody. A followed one stops after two syncs, its copies retired, and is
   read again if the app rejoins. To remove a deleted channel's copies, remove the channel
   from the source.
-- On `knowledge.source.list` and `inspect`, a member of a private channel sees that
-  channel and its item in full, with the copies they may read in `documents`, and a
-  platform admin sees every channel, with every copy counted. A namespace admin sees each
-  other channel's id, name, status, follow state, waiting and confirmation times and
-  access list state, without a document count, so they can confirm a waiting channel,
-  and the items with each channel's id alone. Anyone else sees neither the channel nor
-  its id, and the follow item's counts without its patterns or the names of the channels
-  past the follow limit or read by an older source. With namespace access every reader
-  of the namespace sees the channels it reads, and only an admin sees a followed channel
-  it does not read: one waiting for its notice, past the follow limit before it was read,
-  read by an older source, or stopped
-  ([channels per viewer](../features/knowledge.md#channels-per-viewer)). With sign-in
-  off every caller is that admin, as for confirming a waiting channel.
+- On `knowledge.source.list` and `inspect`, a member of a private channel sees that channel
+  and its item in full, with the copies they may read in `documents`. A namespace admin sees
+  each other channel's id, name, status, follow state, waiting and confirmation times and
+  access list state, without a document count, so they can confirm a waiting channel, and
+  the items with each channel's id alone. Anyone else sees neither the channel nor its id,
+  and the follow item's counts without its patterns or the names of the channels past the
+  follow limit or read by an older source. With namespace access every reader of the
+  namespace sees the channels it reads, and only an admin sees a followed channel it does
+  not read: one waiting for its notice, past the follow limit before it was read, read by an
+  older source, or stopped ([channels per
+  viewer](../features/knowledge.md#channels-per-viewer)). With sign-in off every caller is
+  that admin, as for confirming a waiting channel.
 - The work list names a private source's waiting channels to the namespace's admins, as
   for a public source.
 - The incident for a private channel waiting for its notice names the source and how long

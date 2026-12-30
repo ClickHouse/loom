@@ -141,6 +141,12 @@ OWNED: Mapping[tuple[str, str], str] = {
     ("table", "vector_centres"): "resident-vector-search",
     ("table", "access_principal_groups"): "resident-vector-search",
     ("lease", "content-writer"): "content-writers",
+    ("lease", "content-drain"): "ingest-pipeline-at-scale",
+    ("lease", "content-model-switch"): "ingest-pipeline-at-scale",
+    ("worker", "content_embed_drain"): "ingest-pipeline-at-scale",
+    ("lease", "content-turn-slot"): "ingest-pipeline-at-scale",
+    ("worker", "knowledge_source_sync"): "ingest-pipeline-at-scale",
+    ("worker", "knowledge_source_requests"): "ingest-pipeline-at-scale",
     ("lease", "content-warm"): "resident-vector-search",
     ("worker", "content_warmth"): "resident-vector-search",
     ("worker", "content_recount"): "postings-per-namespace",
@@ -191,6 +197,7 @@ _CHILD_CASES: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "directory": ("content-directory", ("placement",)),  # directory_cases.py
     "access": ("access-groups", ("access_groups", "access_members")),  # access_cases.py
     "recount": ("postings-per-namespace", ("postings", "term_df")),  # recount_cases.py
+    "feed": ("permission-feed-evidence", ("heads", "access_groups")),  # feed_cases.py
 }
 
 
@@ -249,6 +256,29 @@ CASES: Mapping[str, Case] = registry(
             " next pass repeats it and term_df equals the recount from live postings",
             ("process",),
             workers=("content_recount",),
+        ),
+        _child_case(
+            "feed",
+            "feed-gap",
+            "a Drive cursor with no token of a shared drive the source now reads is a gap: the"
+            " source's mirrored reads admit nobody until a permissions listing that started"
+            " after it completes",
+            ("upstream",),
+        ),
+        _child_case(
+            "feed",
+            "feed-cursor-reset",
+            "a cursor the stub upstream no longer honours is a gap: the source's mirrored reads"
+            " admit nobody until a permissions listing completes, and the feed resumes from the"
+            " cursor the listing took before its first page",
+            ("upstream",),
+        ),
+        _child_case(
+            "feed",
+            "lease-lost-during-revocation",
+            "a revocation whose head row the writer did not acknowledge leaves the feed's cursor"
+            " and drained time; the next drain applies it and the revoked reader is refused",
+            ("process",),
         ),
     )
 )

@@ -40,6 +40,7 @@ import pydantic
 import yaml
 
 from server.auth import authz, machines, reach
+from server.auth.context import caller_in
 from server.code.app.repo_scope import Repository
 from server.core import yaml_shape
 from server.core.ch import get_client, query_step_tag, sequential_reads
@@ -1407,13 +1408,6 @@ async def _last_applied(org: str, namespace: str, source: str | None) -> Applied
     return files[0][0] if files and files[0] else None
 
 
-def _actor() -> str:
-    from server.auth.context import current_auth
-
-    auth = current_auth()
-    return auth.subject if auth is not None and auth.subject else ""
-
-
 # ─── The handlers ──────────────────────────────────────────────────────────────
 
 
@@ -1432,7 +1426,7 @@ async def plan_with_candidates(
     input = _check_input(input)
     read = await _read(input)
     planned, last = await asyncio.gather(
-        _plan(input, read, _actor()),
+        _plan(input, read, caller_in(input.org)),
         _last_applied(input.org, input.namespace, input.source),
     )
     answer = _answer(input, planned, await _counts(input, planned.rows))
@@ -1493,7 +1487,7 @@ async def apply(
     input = _check_input(input)
     # Every row stores `source` and `parent_type`: an older build's write would drop them.
     await machines.require_fleet(get_client(), type_tree.ONTOLOGY_TYPES_MIGRATION)
-    actor = _actor()
+    actor = caller_in(input.org)
     read = await _read(input)
     expect: dict[Key, str] | None = None
     if input.expect is not None:

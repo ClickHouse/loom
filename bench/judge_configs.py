@@ -466,6 +466,12 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "its counts or its abstention; no model grades",
     "bench.baseline_replay": "runs the judged phase through bench/baseline_judged.py",
     "bench.conflict_resolver_scenario": "JUDGE holds the expected verdicts; calls no model",
+    "bench.content_scale:judge": "the content_scale command that prints each gate's verdict; "
+    "calls no model",
+    "bench.content_scale_gates:LEXICAL_JUDGED": "the readable shares at which the lexical "
+    "gate holds recall to its line; calls no model",
+    "bench.content_scale_gates:judge": "judges measured figures against each gate's line; calls "
+    "no model",
     "bench.design_rationale.__main__": "the design_rationale command line: passes "
     "--judge-model to that judge",
     "bench.design_rationale.score:judge_stability": "measures the design_rationale judge's "
@@ -474,6 +480,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "against human labels; calls no model",
     "bench.docparse.downstream": "judges retrieval hits by the answer's words; calls no model",
     "bench.documents_scale": "judges measured rates against fixed bars; calls no model",
+    "bench.documents_scale_admission:judge_admission": "judges the admission arm's calls, added "
+    "latency and served items against fixed bars; calls no model",
     "bench.documents_scale_governance:judge_window": "judges the load mix's reads beside a part "
     "against their targets; calls no model",
     "bench.documents_scale_governance:judged_again": "whether the threshold watch passed again; "
@@ -482,6 +490,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "calls no model",
     "bench.documents_scale_load": "judges each load entry's rates, latencies and errors "
     "against fixed bars; calls no model",
+    "bench.documents_scale_observed:judge_recheck": "judges the recheck arm's calls, added "
+    "latency, clamps and dropped items; calls no model",
     "bench.documents_scale_remedy": "judges each cell's p95, with the served overhead added, "
     "and its recall@10 against fixed bars; calls no model",
     "bench.goal_records": "reads stored run records and their judged labels; calls no model",

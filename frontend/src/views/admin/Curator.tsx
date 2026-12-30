@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -21,6 +22,7 @@ import {
   type CuratorStatus,
   type CuratorStewardship,
 } from "../../api/curator";
+import { CuratorMaintenance } from "../../flows/CuratorMaintenance";
 import { CopyButton } from "../../components/CopyButton";
 import { isOwnPlace } from "../../lib/namespace";
 import { shellWord } from "../../lib/shellWord";
@@ -167,7 +169,7 @@ function LastPass({ pass }: { pass: PassFacts }) {
         : how;
   return (
     <Line>
-      Last pass <ListTime time={pass.startedAt} />
+      Last run <ListTime time={pass.startedAt} />
       {ended && `: ${ended}`}
     </Line>
   );
@@ -180,7 +182,7 @@ const MODEL: Record<string, string> = {
   not_called: "no call was made",
   no_provider: "the deployment has no model provider",
   off: "the org's model calls are switched off, or the switch could not be read",
-  over_cap: "the curator's share of the daily cost cap was spent",
+  over_cap: "the spending check blocked model calls",
   unavailable: "three calls in a row failed",
 };
 
@@ -203,7 +205,7 @@ function ModelWork({ pass, budget }: { pass: CuratorLastPass; budget: CuratorBud
   const calls = pass.llm_calls ?? 0;
   return (
     <Line>
-      Model work of the last pass: {MODEL[pass.model] ?? pass.model}; {fmtInt(calls)} {calls === 1 ? "call" : "calls"},{" "}
+      Model work of the last run: {MODEL[pass.model] ?? pass.model}; {fmtInt(calls)} {calls === 1 ? "call" : "calls"},{" "}
       {usd(pass.spend_usd ?? 0)}. {budget && spent(budget)}
     </Line>
   );
@@ -261,23 +263,31 @@ const STATES: Record<
     badge: "Schedule off",
     tone: "neutral",
     say: () =>
-      "Only scheduled reviews are off. The findings on this page refresh whenever you open it. In namespace settings, Findings only records regular counts without using a model.",
+      "Findings refresh when you open this page. Only shared memory namespaces can schedule reviews. An admin can choose Findings only in namespace settings to save counts without a model. This also resumes any saved publication rule.",
   },
   deployment_off: {
     badge: "Not running",
     tone: "neutral",
     say: () =>
-      "Scheduled reviews cannot run on this deployment yet. The findings on this page refresh whenever you open it.",
+      "Scheduled reviews cannot run in this namespace yet. The findings on this page refresh whenever you open it.",
   },
-  waiting: { badge: "On", tone: "info", say: (at) => `The first pass is due ${at}.` },
+  waiting: { badge: "On", tone: "info", say: (at) => `The first run is due ${at}.` },
   overdue: {
     badge: "Overdue",
     tone: "warning",
-    say: (at) => `A pass was due ${at}. The worker is behind or stopped.`,
+    say: (at) => `A run was due ${at}. The worker is behind or stopped.`,
   },
-  failed: { badge: "Failed", tone: "danger", say: (at) => `The last pass failed. The next is due ${at}.` },
-  ok: { badge: "On", tone: "success", say: (at) => `The next pass is due ${at}.` },
+  failed: { badge: "Failed", tone: "danger", say: (at) => `The last run failed. The next is due ${at}.` },
+  ok: { badge: "On", tone: "success", say: (at) => `The next run is due ${at}.` },
 };
+
+// The schedule can have a due date even when the worker cannot read the namespace.
+function passSchedule(status: CuratorStatus) {
+  const missing = unmetSetup(status.setup, status.mode);
+  const blockers = missing.filter((item) => item.needed_for === "pass");
+  const words = status.state && STATES[blockers.length ? "deployment_off" : status.state];
+  return { words, blockers, missing };
+}
 
 /** Whether the scheduled pass runs in the namespace, what the namespace's mode still needs
  *  with who can change each, its newest pass with how long it took, its model work, what it
@@ -287,11 +297,11 @@ const STATES: Record<
 function ScheduledPass({ status }: { status: CuratorStatus }) {
   const navigate = useStore((s) => s.navigate);
   if (!status.state) return null;
-  const words = STATES[status.state];
+  const { words, missing } = passSchedule(status);
   const last = status.last_pass;
   return (
     <Card
-      title="Scheduled pass"
+      title="Scheduled reviews"
       actions={
         <Link
           component="button"
@@ -299,7 +309,7 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
           size="sm"
           onClick={() => navigate("runs", { query: { agent: PASS_AGENT } })}
         >
-          Pass history
+          Curator run history
         </Link>
       }
     >
@@ -312,8 +322,16 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
             </p>
           </div>
         )}
-        <UnmetSetup entries={unmetSetup(status.setup, status.mode)} />
+        <UnmetSetup entries={missing} />
         {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
+        {last?.maintenance?.matched !== undefined && (
+          <Line>
+            {last.maintenance.preview
+              ? `Maintenance preview found ${last.maintenance.matched} matching actions. Nothing changed.`
+              : `Maintenance applied ${last.maintenance.changed} actions and skipped ${last.maintenance.skipped}.`}
+            {last.maintenance.incomplete ? " The scan was incomplete. Try a narrower key prefix." : ""}
+          </Line>
+        )}
         {last && last.duration_ms > 0 && <Line>{took(last.duration_ms)}</Line>}
         {last && <ModelWork pass={last} budget={status.budget} />}
         {last && <PassQuestions pass={last} />}
@@ -343,11 +361,26 @@ function overriddenLine(proposals: CuratorProposals, now: number): string {
   return `${said} since ${utcDay(proposals.overridden_since ?? "")}, as far back as the stored opinions reach.`;
 }
 
-/** Under the queue's figures: what was accepted and rejected over 7 and 30 days, then the
- *  decisions against the model's opinion. Nothing for a server that sends no such counts. */
+/** What the Proposals card says in place of the decided counts when they were not counted. */
+function decidedUnavailableLine(code: string): string {
+  return code === "too_large"
+    ? `Decisions of the last ${DECISION_WINDOW_DAYS} days are not counted: they carry too many labels to read.`
+    : `Decisions of the last ${DECISION_WINDOW_DAYS} days are not available.`;
+}
+
+/** Under the queue's figures: what was accepted and rejected over 7 and 30 days, or why it
+ *  was not counted, then the decisions against the model's opinion. Nothing for a server
+ *  that sends no such counts. */
 function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
   if (typeof proposals.accepted_30d !== "number") return null;
   const against = overriddenLine(proposals, Date.now());
+  if (proposals.decided_unavailable)
+    return (
+      <Line>
+        {decidedUnavailableLine(proposals.decided_unavailable)}
+        {against && ` ${against}`}
+      </Line>
+    );
   return (
     <Line>
       Last 7 days: {fmtInt(proposals.accepted_7d)} accepted, {fmtInt(proposals.rejected_7d)} rejected. Last{" "}
@@ -414,7 +447,10 @@ function ProposalsCard({
             {full && (
               <>
                 <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
-                <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+                <Stat
+                  label="Decided in 7 days"
+                  value={proposals.decided_unavailable ? "—" : fmtInt(proposals.decided_7d)}
+                />
               </>
             )}
           </div>
@@ -516,7 +552,8 @@ function DraftedAnswersCard({
 
 /** Why the stewardship counts are missing, by the server's code. */
 const COUNTS_UNAVAILABLE: Record<string, string> = {
-  too_large: "Counts are not available: the namespace holds more items under stewardship than one read counts.",
+  too_large:
+    "This namespace has too many items to count or list in one check. Open a memory or document to check its review settings.",
 };
 /** The section's code for a failed read, which fills no field: neither a count nor the inbox. */
 const UNREADABLE = "unreadable";
@@ -534,24 +571,29 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
     <Card
       title="Owners & review dates"
       actions={
-        <Link
-          component="button"
-          type="button"
-          size="sm"
-          onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
-        >
-          Open Owners & review dates
-        </Link>
+        section.unavailable !== "too_large" && (
+          <Link
+            component="button"
+            type="button"
+            size="sm"
+            onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
+          >
+            Open Owners & review dates
+          </Link>
+        )
       }
     >
       {section.unavailable === UNREADABLE ? (
-        <Line>The stewardship counts and the reminder could not be read just now.</Line>
+        <Line>Couldn’t load review counts or the weekly reminder.</Line>
       ) : (
         <div className="space-y-2">
           {section.unavailable ? (
             <Line>{COUNTS_UNAVAILABLE[section.unavailable] ?? "Counts are not available."}</Line>
           ) : counts.length === 0 && nobody === 0 ? (
-            <Line>Nothing under stewardship needs attention.</Line>
+            <Line>
+              No shared memories or documents you can see are scheduled for review. Open Owners & review dates and
+              choose Add for review.
+            </Line>
           ) : (
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               {counts.map(([state, n]) => (
@@ -570,8 +612,12 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
           {last && (
             <Line>
               Last reminder: week {last.week},{" "}
-              {isTaskStatus(last.status) ? STATUS_META[last.status].label : last.status},{" "}
-              <ListTime time={last.created_at} />.
+              {last.status === "blocked"
+                ? "waiting for a person"
+                : isTaskStatus(last.status)
+                  ? STATUS_META[last.status].label
+                  : last.status}
+              , <ListTime time={last.created_at} />.
               {/* The Tasks page opens a task of the namespace's own inboxes only. */}
               {section.inbox_ok !== false && (
                 <>
@@ -1051,6 +1097,7 @@ function CurrentFindings({
   onShow: (title: ActionTitle) => void;
 }) {
   const { org, namespace } = useIdentity();
+  const navigate = useStore((s) => s.navigate);
   const command = `loom curator run --org=${shellWord(org)} --namespace=${shellWord(namespace)}`;
   const actions: { title: ActionTitle; count?: string }[] = [];
   const add = (title: ActionTitle, n: number, capped = false) => {
@@ -1092,7 +1139,7 @@ function CurrentFindings({
   if (primer?.over) actions.push({ title: "Startup budget" });
   finding("Worth pinning", pin);
   finding("Pins to remove", unpin);
-  const schedule = status.state && STATES[status.state];
+  const { words: schedule, blockers } = passSchedule(status);
   return (
     <div className="space-y-3">
       <nav aria-label="Current findings">
@@ -1127,28 +1174,61 @@ function CurrentFindings({
           {missing && <Line>Some checks were incomplete or unavailable. Open the full report for details.</Line>}
         </Panel>
       </nav>
+      <div className="space-y-2">
+        {schedule && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm">Scheduled reviews</span>
+            <Badge text={schedule.badge} state={schedule.tone} size="sm" />
+          </div>
+        )}
+        {selected === "overview" && <UnmetSetup entries={blockers} />}
+        <Line>Open Full report for setup requirements, review history and checks with no findings.</Line>
+      </div>
       {!isOwnPlace(namespace) && selected === "overview" && (
         <Panel>
+          <SectionHeading label="Team rules" level={2} />
+          <div className="mb-4 grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold">Choose what I share</h3>
+              <Line>
+                Keep personal notes private. Preview tagged lessons from a source you choose, then schedule proposals.
+              </Line>
+              <Button htmlType="button" type="secondary" onClick={() => navigate("copy-rules")}>
+                Manage contributions
+              </Button>
+            </div>
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold">Decide what goes live</h3>
+              <Line>
+                Admins can require review or publish matching copies after passing grades. Open Automatic publication
+                under General. You can also schedule daily maintenance there.
+              </Line>
+              <Button
+                htmlType="button"
+                type="secondary"
+                onClick={() => navigate("browse", { query: { settings: "open", settings_tab: "general" } })}
+              >
+                Team settings
+              </Button>
+            </div>
+          </div>
           <SectionHeading label="Preview a team review" level={2} />
           <Line>
-            Scheduled reviews suggest changes. To check trial results, expiring memories, frequently used facts and
-            unanswered searches together, run this command in a terminal. The preview leaves the team’s data unchanged.
+            To check trial results, expiring memories, frequently used facts and unanswered searches together, run this
+            command in a terminal. The preview leaves the team’s data unchanged.
           </Line>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <code className="break-all text-sm">{command}</code>
             <CopyButton text={command} label="Copy command" ariaLabel="Copy team review command" className="shrink-0" />
           </div>
+          <CuratorMaintenance
+            key={JSON.stringify([org, namespace])}
+            org={org}
+            namespace={namespace}
+            command={command}
+          />
         </Panel>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {schedule && (
-          <>
-            <span className="text-sm">Scheduled reviews</span>
-            <Badge text={schedule.badge} state={schedule.tone} size="sm" />
-          </>
-        )}
-        <Line>Open Full report for setup requirements, review history and checks with no findings.</Line>
-      </div>
     </div>
   );
 }

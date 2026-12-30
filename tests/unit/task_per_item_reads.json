@@ -2,6 +2,7 @@
   "server/auth/self_signup.py::_CH_TASK_EVENT_POSTED": "asks whether a name ever posted a task event; serves no row",
   "server/auth/self_signup.py::_CH_TASK_POSTED": "asks whether a name ever posted a task; serves no row",
   "server/auth/self_signup.py::_HEADS_HELD": "asks whether a name holds any row; serves no row",
+  "server/cli/cell_move_apply.py::raise_task_seq": "a cell move: takes the highest version and event seq of the org for the task sequence; serves no row",
   "server/cli/doctor_rollback.py::_PG_QUESTION_LINE": "the rollback check: asks whether a question carries items; serves no row",
   "server/cli/doctor_rollback.py::_PG_TASK_LINES": "the rollback check: asks whether a task line, or an unsent event's, carries items; serves no row",
   "server/cli/doctor_rollback.py::_QUESTION_LINES": "the rollback check: counts the questions that carry items or readers; serves no row",

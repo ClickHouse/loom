@@ -1,4 +1,5 @@
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type MutableRefObject, type ReactNode } from "react";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -15,6 +16,7 @@ import { docsText } from "../lib/docsText";
 import { DEFAULT_EVENT_FIELDS } from "../lib/discussion";
 import {
   addedNotMined,
+  addedPerItem,
   addFileType,
   ATTENDEES_NO_RETENTION,
   ATTENDEES_ONLY_TEXT,
@@ -23,6 +25,7 @@ import {
   AUDIENCE_FIXED_TEXT,
   AUDIENCE_GROUPS_HELP,
   allDocumentsOnly,
+  allFileTypesChecked,
   ASSIGN_WORDS,
   credentialLabel,
   DEFAULT_FILE_TYPES,
@@ -47,6 +50,8 @@ import {
   NOTION_WORKSPACE_WORDS,
   notionWorkspace,
   parseFileTypes,
+  PER_ITEM_MINING_LINE,
+  pressAllFileTypes,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
@@ -89,14 +94,30 @@ const FILE_TYPES_HELP =
   "Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
 const FILE_TYPES_EXAMPLE = "*.pdf, *.gdoc";
 const USE_DEFAULT_FILE_TYPES = "Use the default file types";
+/** The checkbox that names every type Loom reads from Drive, and what it says under it.
+ *  What transcribing the audio and video takes is the field's own line, shown once it
+ *  names them: a deployment without a transcriber is flagged by Check, not refused here. */
+const ALL_FILE_TYPES_LABEL = "All file types";
+const ALL_FILE_TYPES_HELP =
+  "Every type Loom reads from Drive, audio and video included. Any other file, such as an image or an archive, is skipped.";
 
-/** A Drive source's file types: patterns typed in one field, each type Loom reads as a chip
- *  that adds its pattern, and the action that puts the default types back. */
-function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
+/** A Drive source's file types: patterns typed in one field, a checkbox that names every
+ *  type or puts back what the field held, each type Loom reads as a chip that adds its
+ *  pattern, and the action that puts the default types back. */
+function SourceFileTypes({
+  form,
+  set,
+  fileTypesAtTick,
+}: {
+  form: SourceForm;
+  set: SetField;
+  fileTypesAtTick: MutableRefObject<string>;
+}) {
   const field = useRef<HTMLInputElement>(null);
   const problem = fileTypesProblem(form.fileTypes);
   const named = parseFileTypes(form.fileTypes).include;
   const media = mediaKindsNotice(named);
+  const all = allFileTypesChecked(form.fileTypes);
   return (
     <div>
       <TextField
@@ -125,6 +146,21 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
           {media}
         </p>
       )}
+      <div className="mt-1.5">
+        <Checkbox
+          id="ksrc-file-types-all"
+          label={ALL_FILE_TYPES_LABEL}
+          checked={all}
+          onCheckedChange={() => {
+            if (all !== true) fileTypesAtTick.current = form.fileTypes;
+            set("fileTypes", pressAllFileTypes(form.fileTypes, fileTypesAtTick.current));
+          }}
+          aria-describedby="ksrc-file-types-all-help"
+        />
+        <p id="ksrc-file-types-all-help" className="mt-1 text-xs text-text-muted">
+          {ALL_FILE_TYPES_HELP}
+        </p>
+      </div>
       {/* A type the field names already is off: adding it again would change nothing. A chip
           pressed turns off with its pattern added, so the focus goes to the field it added to. */}
       <fieldset className="mt-1.5">
@@ -164,6 +200,7 @@ function SourceFields({
   restricted,
   teamMembers,
   onRouteCustomerRequests,
+  fileTypesAtTick,
 }: {
   form: SourceForm;
   set: SetField;
@@ -171,6 +208,7 @@ function SourceFields({
   restricted: boolean;
   teamMembers: boolean;
   onRouteCustomerRequests?: () => void;
+  fileTypesAtTick: MutableRefObject<string>;
 }) {
   const fields = kindFieldsFor(form.kind);
   if (fields) {
@@ -195,7 +233,7 @@ function SourceFields({
             value={form.folders}
             onChange={(v) => set("folders", v)}
           />
-          <SourceFileTypes form={form} set={set} />
+          <SourceFileTypes form={form} set={set} fileTypesAtTick={fileTypesAtTick} />
         </>
       );
     case "recording":
@@ -470,10 +508,18 @@ export function SourceRegistrationFields({
   deploymentTier?: string;
 }) {
   const whoami = useStore((s) => s.whoami);
+  // The File types field as it stood when All file types was ticked, which unticking puts
+  // back; "" once the field stops naming every type, as the tick no longer holds. Held
+  // here, which stays mounted, so a switch between Enter IDs and Paste links keeps it.
+  const fileTypesAtTick = useRef("");
+  const allFileTypes = allFileTypesChecked(form.fileTypes) === true;
+  useEffect(() => {
+    if (!allFileTypes) fileTypesAtTick.current = "";
+  }, [allFileTypes]);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
-  // Why the new shared source is never mined: kept in the namespace's mirror. Any other
-  // rolling one is mined only once its own switch is on.
+  // Why the new shared source is never mined: rolling, with copies that each have their own
+  // readers. Any other rolling one is mined only once its own switch is on.
   const notMined = addedNotMined(form);
   const rolling = isRolling({ kind: form.kind });
   // The tracker kind whose issue history the source reads; null for any other source.
@@ -628,6 +674,8 @@ export function SourceRegistrationFields({
                 />
                 <p id="ksrc-notion-workspace-help" className="mt-1 text-xs text-text-muted">
                   {NOTION_WORKSPACE_WORDS.help}
+                  {form.notionWorkspace &&
+                    " With collection-wide access, every collection reader can read every imported page. Use a separate integration and collection for restricted pages."}
                 </p>
               </div>
             )}
@@ -662,7 +710,7 @@ export function SourceRegistrationFields({
                       ? "Paste up to 20 Notion page or database links."
                       : "Paste up to 20 Linear project links. This imports project documents; issues and comments are not imported."}
                 </p>
-                {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} />}
+                {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} fileTypesAtTick={fileTypesAtTick} />}
               </>
             ) : (
               <SourceFields
@@ -672,14 +720,16 @@ export function SourceRegistrationFields({
                 restricted={restricted}
                 teamMembers={teamMembers}
                 onRouteCustomerRequests={onRouteCustomerRequests}
+                fileTypesAtTick={fileTypesAtTick}
               />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
-            {/* A connected account's copies are mirrored, which are never mined: no control.
-                A shared source never mined, mirrored by its audience or its Who reads pick,
-                shows the reason alone, and any other rolling one has its own switch, off
-                until turned on, since it takes no default. The default sends nothing, as the
-                form cannot know the origin's default before the answer. */}
+            {/* A connected account is never mined: no control. A rolling shared source whose
+                copies each have their own readers shows the reason alone, any other rolling
+                one has its own switch, off until turned on, since it takes no default, and
+                one whose copies each have their own readers (mirrored, observed, or kept for
+                its members or attendees) says who reads its decisions. The default sends
+                nothing, as the form cannot know the origin's default before the answer. */}
             {form.credentialMode === "shared" && (
               <div>
                 {notMined ? (
@@ -709,6 +759,7 @@ export function SourceRegistrationFields({
                     />
                     <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
                       {MINING_CHOICE_HELP}
+                      {addedPerItem(form) && ` ${PER_ITEM_MINING_LINE}`}
                     </p>
                   </>
                 )}

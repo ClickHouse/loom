@@ -7,9 +7,11 @@
  * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
  * the list stored now, which counts what opens and names each place whose rows stay withheld
  * from readers outside the org, then its confirm with the dry run's hash, offered by
- * `publicGrantAllowed`. A save or a confirm that another change had moved the list under
- * names what it put back or took away. A list the deployment's repository configuration sets
- * is read-only.
+ * `publicGrantAllowed`. To a caller who reads the org's public grants switch it is disabled
+ * while the switch is off, which also notes a stored `public` as serving nothing, and not
+ * offered while the switch is read or when its read failed. A save or a confirm that
+ * another change had moved the list under names what it put back or took away. A list the
+ * deployment's repository configuration sets is read-only.
  * A server a release behind refuses the call, and the card says it was not applied. After
  * any refusal, a confirm's and its dry run's included, the card reads the repositories
  * again, as one can rest on a list another change moved.
@@ -27,6 +29,7 @@ import {
 import { toast } from "../components/Toast";
 import { Alert, Unavailable } from "../components/ui";
 import { DryRunConfirm } from "../flows/namespaceSettings/DryRunConfirm";
+import { usePublicGrantsSwitch } from "../flows/PublicGrant";
 import { humanizeError } from "../lib/errorWords";
 import { andList, fmtCount, fmtInt } from "../lib/format";
 import { subjectLabel } from "../lib/subjectLabel";
@@ -36,11 +39,16 @@ import {
   PUBLIC_CHANGED_LINE,
   PUBLIC_DRY_RUN_TITLE,
   PUBLIC_GRANT_ACTION,
+  PUBLIC_OFF_ROW,
+  PUBLIC_OFF_TYPED,
   PUBLIC_RESTRICTED_REASON,
   PUBLIC_SUBJECT,
+  PUBLIC_SWITCH_UNREAD,
   PUBLIC_TYPED,
+  publicLabel,
 } from "../lib/publicGrantWords";
 import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
+import { hasOrgAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
 import { MORE_WITHHELD_LINE, placeTitles, staysWithheldLine } from "../lib/withheldPlaces";
 
@@ -51,7 +59,7 @@ const SENT = ["audience_grants"];
 const APPLIED = { governance: true };
 
 export const STANDARD_WHO_SETS =
-  "Maintainers add and remove groups. Readable outside the org needs a maintainer who is also an org admin, or a platform admin.";
+  "Maintainers add and remove groups. Readable outside the org needs a maintainer who is also an org admin.";
 export const RESTRICTED_GROUP_REASON = "Only an org admin with a direct grant on this repository adds a group.";
 export const RESTRICTED_WHO_SETS = `${RESTRICTED_GROUP_REASON} Its maintainers remove groups. ${PUBLIC_RESTRICTED_REASON}`;
 export const CONFIG_NOTE = "Set in the deployment's repository configuration";
@@ -109,8 +117,11 @@ export function movedLine(read: readonly string[], before: readonly string[], af
 /** A dry run of adding `public` to `from`, the list stored when it ran, with its lines. */
 type Asked = { from: readonly string[]; counts: RepoAudienceCounts; hash: string; lines: string[] };
 
-/** One entry as a person reads it: a group by name with its spelling in code beside it. */
-function EntryName({ entry }: { entry: string }) {
+/** One entry as a person reads it: a group by name with its spelling in code beside it, and
+ *  `public` named readable outside the org outright only when `publicOn`: the org's switch was
+ *  read on. */
+function EntryName({ entry, publicOn }: { entry: string; publicOn: boolean }) {
+  if (entry === PUBLIC_SUBJECT) return <span>{publicLabel(publicOn)}</span>;
   if (!entry.startsWith("group:")) return <span>{subjectLabel(entry)}</span>;
   return (
     <span>
@@ -159,11 +170,20 @@ export function RepoAudienceGrants({
   const maintainer = admin && !config;
   // On a restricted repository a group is added only by an org admin with a grant of their own.
   const addReason = restricted && !(orgWideAdmin(whoami) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
+  // Read by an org admin, the role the read takes; the server refuses a public
+  // grant while the switch is off whoever asks.
+  const publicSwitch = usePublicGrantsSwitch(trunk.org, hasOrgAdminClaim(whoami));
+  const publicOff = publicSwitch === "off";
   const publicReason = restricted
     ? PUBLIC_RESTRICTED_REASON
-    : publicGrantAllowed(whoami, admin)
-      ? null
-      : PUBLIC_REPO_REASON;
+    : !publicGrantAllowed(whoami, admin)
+      ? PUBLIC_REPO_REASON
+      : publicOff
+        ? PUBLIC_OFF_TYPED
+        : null;
+  // To a caller the switch decides for, Public waits for its read and is not offered when the
+  // read failed, as a collection's Share does.
+  const publicUnsettled = publicReason === null && publicSwitch !== "on";
   // An open confirm holds the list it previewed: nothing else changes it meanwhile.
   const locked = busy || saving || preview !== null;
 
@@ -265,7 +285,8 @@ export function RepoAudienceGrants({
   const group = adding.trim();
   const add = () => {
     if (!group || addReason) return;
-    if (group.toLowerCase() === PUBLIC_SUBJECT) setError(PUBLIC_TYPED);
+    if (group.toLowerCase() === PUBLIC_SUBJECT)
+      setError(publicOff ? PUBLIC_OFF_TYPED : publicSwitch === "unread" ? PUBLIC_SWITCH_UNREAD : PUBLIC_TYPED);
     else void save([...grants, group]);
   };
   return (
@@ -277,8 +298,11 @@ export function RepoAudienceGrants({
         <ul className="space-y-1">
           {grants.map((entry) => (
             <li key={entry} className="flex flex-wrap items-center gap-2">
-              <EntryName entry={entry} />
+              <EntryName entry={entry} publicOn={publicSwitch === "on"} />
               <Badge size="sm" state="neutral" text={config ? "Configuration" : "Set here"} />
+              {entry === PUBLIC_SUBJECT && publicOff && (
+                <span className="text-xs text-text-muted">{PUBLIC_OFF_ROW}</span>
+              )}
               {maintainer && (
                 <Button
                   type="empty"
@@ -312,7 +336,7 @@ export function RepoAudienceGrants({
               Add group
             </Button>
           </Unavailable>
-          {!grants.includes(PUBLIC_SUBJECT) && (
+          {!grants.includes(PUBLIC_SUBJECT) && !publicUnsettled && (
             <Unavailable reason={publicReason}>
               <Button
                 type="secondary"

@@ -1,0 +1,13 @@
+{
+  "op": "knowledge.source.inspect",
+  "answer": {
+    "name": "team-spaces",
+    "kind": "notion",
+    "access": "observed",
+    "access_rule": {
+      "reader_policy": "presenters_listed",
+      "limits": ["enumeration_incomplete"]
+    },
+    "duplicate_reason": "second permission path"
+  }
+}

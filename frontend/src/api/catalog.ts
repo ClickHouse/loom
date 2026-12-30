@@ -110,11 +110,13 @@ export interface LagBoundsView {
 }
 
 /** What the upstream's terms let Loom keep: `allowed`, `bounded` (for `bounded_days`) or
- *  `forbidden`. */
+ *  `forbidden`; and whether a mail source stores outside senders' bodies (`allow` or
+ *  `deny`), null when the terms do not say, which stores none. */
 export interface TermsView {
   storage: string;
   bounded_days: number | null;
   note: string;
+  outside_bodies?: "allow" | "deny" | null;
 }
 
 /** The stored qualification report of a worker source's spec, to a namespace admin. */
@@ -265,7 +267,7 @@ export interface ModeMove {
   /** Codes: `reads_high`, `latency_over_share`, `rate_limited`, `repeats`, `reads_low`,
    *  `cost_high`, `capped_by_terms`, `capped_by_capability`. */
   reasons: string[];
-  /** The figures read, by name; null for anyone but a namespace or platform admin. */
+  /** The figures read, by name; null for anyone but a namespace admin. */
   signals: Record<string, number> | null;
   /** Whether the reader may set the data set's mode. */
   applicable: boolean;

@@ -15,14 +15,15 @@ Duplicates lists (`source_covering.duplicable`). The dry run answers, under one
   registration kept or extended stays, and so do its readers. For them the grants it
   offers: each subject granted read where the caller may list it that admits someone
   losing reach, offered on the survivor's own collection, never a child, with the other
-  sources and item counts that grant opens and the acknowledgement renewal grants.create
-  takes with it (`collection_wide_ack.renew_for_grant`). The grants are confirmed apart,
-  through grants.create; a dry run after them lists no one;
+  sources every reader of their namespace reads that the grant opens, in the collections
+  the caller reads, their item counts, and the acknowledgement renewal grants.create takes
+  with it (`collection_wide_ack.renew_for_grant`). The grants are confirmed apart, through
+  grants.create; a dry run after them lists no one;
 - for each retiring registration, the items it and the survivor hold, the items only it
   holds (each named only where its list admits the caller: a per-item copy through the
-  item check, a collection-wide one to its collection's admin), the labelled and kept
-  rows carrying a per-item copy of one of those, which a retirement leaves served to
-  nobody, and the decisions mined from its copies.
+  item check, a collection-wide one to its collection's admin where a read serves it),
+  the labelled and kept rows carrying a per-item copy of one of those, which a retirement
+  leaves served to nobody, and the decisions mined from its copies.
 
 The lineage grants are read once per plan, and the hash covers the registrations with
 the outcome of each, the options and those grants, never a count: a registration whose
@@ -111,6 +112,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     collection_wide_ack,
+    copy_freshness,
     document_rules,
     item_check,
     mirrors,
@@ -120,6 +122,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import modes
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.sources import MIRROR_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents
@@ -137,10 +140,11 @@ _PREVIEW_NEEDED: Final = (
     "a consolidation needs the preview_sha256 of its dry run "
     "(knowledge.source.consolidate with dry_run=true)"
 )
-# Not settings: the readiness a survivor shows before it takes the tenant's copies, how
-# many times its items are stored across the tenant's registrations kept without a
-# reason, and how far past its bound its permission clock runs.
+# not a setting: the most times a survivor's items may be stored across the tenant's
+# registrations kept without a reason, a rule the op's reference states
 COPIES_PER_ITEM_MAX: Final = 1.05
+# not a setting: how far past its bound a survivor's permission clock may run, a rule the
+# op's reference states too
 LAG_MISSED_S: Final = 7 * 86_400
 # not a setting: the copies one page of the confirm's map reads
 _PAGE: Final = 1000
@@ -152,9 +156,10 @@ _DRY_RUN_PAGE: Final = 2000
 _LABELLED_ROWS_MAX: Final = 1000
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _AT_ONCE: Final = 8
-# The lease one tenant's consolidation holds: renewed while it runs, so its TTL bounds
-# only how long a dead holder keeps it.
+# not a setting: the lease one tenant's consolidation holds is renewed while it runs, so
+# its TTL bounds only how long a dead holder keeps it
 _LEASE_TTL_S: Final = 60.0
+# not a setting: how long a confirm waits for another's lease before a retryable refusal
 _LEASE_WAIT_S: Final = 5.0
 
 Outcome = Literal["retire", "extend", "keep"]
@@ -283,7 +288,7 @@ async def _require_admin(input: KnowledgeSourceConsolidateInput) -> None:
     """An org admin's own authority in the org, who administers each namespace named; a
     namespace the caller does not administer answers as a missing source."""
     auth = current_auth()
-    if auth is not None and not authz.org_wide_admin(auth, input.org):
+    if auth is not None and not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             "an org admin consolidates registrations, in their own authority in the org"
         )
@@ -508,9 +513,15 @@ async def _name(
 ) -> None:
     """The items only `src` holds of `only_here`, named where the caller may read each: a
     per-item copy only where its list admits the caller; a collection-wide copy to its
-    collection's admin, which the caller is."""
+    collection's admin, which the caller is, less those a read leaves out, as
+    knowledge.source.inspect names none: a source withheld past its deletion bound
+    (`copy_freshness.served`) and a row the caller's label condition hides
+    (`documents.label_hidden`). `only_here` still counts them."""
     if src.access not in MIRROR_ACCESS:
-        named = only_here[:CONSOLIDATE_NAMED_MAX]
+        stored = [a + copies.suffix for a in only_here[: CONSOLIDATE_NAMED_MAX * 2]]
+        served = await copy_freshness.served(org, copies.namespace, stored)
+        hidden = await documents.label_hidden(org, copies.namespace, served)
+        named = [uri.removesuffix(copies.suffix) for uri in served if uri not in hidden]
     else:
         asked = [
             ItemRef(copies.namespace, a + copies.suffix)
@@ -676,31 +687,36 @@ async def _offers(plan: _Plan, keeps: Mapping[str, int]) -> list[ConsolidateGran
 async def _opened(
     survivor: KnowledgeSource, leaving: set[str]
 ) -> tuple[list[ConsolidateOpened], bool]:
-    """The other active sources a grant on the survivor's namespace opens, at it and in
-    the collections under it, each with the items it holds, at most CONSOLIDATE_OPENS_MAX,
-    counted side by side: never the survivor, nor a registration the consolidation
-    retires (`leaving`)."""
+    """The other active sources a grant on the survivor's namespace opens to each reader
+    it adds: those every reader of their namespace reads (`counts_shown`), at it and in
+    the collections under it that the caller reads (`authz.readable_among`), each with the
+    items it holds, at most CONSOLIDATE_OPENS_MAX, counted side by side: never the
+    survivor, nor a registration the consolidation retires (`leaving`). A source read per
+    item or by its owner alone is none: a grant opens of its copies only those an item's
+    list admits, and their count is a figure no caller is shown."""
     org = survivor.org
     under = await collection_readers.below(org, survivor.namespace)
     skipped = {survivor.source_id, *leaving}
-    found = [s for s in await store.active_sources_in(org, under) if s.source_id not in skipped]
+    found = [
+        s
+        for s in await store.active_sources_in(org, under)
+        if s.source_id not in skipped and counts_shown(s)
+    ]
+    readable = set(
+        await authz.readable_among(
+            org, [s.namespace for s in found], unverified="source_opens_unverified"
+        )
+    )
+    found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]
-    homes = await mirrors.single_live_mirrors(
-        org, (s.namespace for s in shown if s.access in MIRROR_ACCESS)
+    # A source every reader reads keeps its copies in its namespace: no mirror is named.
+    counts = await bounded_gather(
+        _AT_ONCE, [documents.held_items(org, _copies(s, {})) for s in shown]
     )
-    copies = [overlap.copy_set(s, homes.get(s.namespace, "")) for s in shown]
-    with _mirror_reads(shown):
-        counts = iter(
-            await bounded_gather(
-                _AT_ONCE, [documents.held_items(org, c) for c in copies if c is not None]
-            )
-        )
     out = [
-        ConsolidateOpened(
-            namespace=s.namespace, name=s.name, items=next(counts) if c is not None else 0
-        )
-        for s, c in zip(shown, copies, strict=True)
+        ConsolidateOpened(namespace=s.namespace, name=s.name, items=items)
+        for s, items in zip(shown, counts, strict=True)
     ]
     return out, len(found) > CONSOLIDATE_OPENS_MAX
 
@@ -751,7 +767,7 @@ async def _blocked(survivor: KnowledgeSource, own: documents.CopySet, named: set
                         reason="consolidation_blocked",
                         measure="copies_per_item",
                     )
-    lag = await _permission_lag(survivor)
+    lag = await _permission_lag(survivor, own.namespace)
     if lag is not None and lag > LAG_MISSED_S:
         missed = (
             "is not known"
@@ -766,18 +782,15 @@ async def _blocked(survivor: KnowledgeSource, own: documents.CopySet, named: set
         )
 
 
-async def _permission_lag(src: KnowledgeSource) -> float | None:
+async def _permission_lag(src: KnowledgeSource, home: str) -> float | None:
     """How long the source's permission clock, as its newest catalogue clocks row holds
-    it, has been past its bound, in seconds. None for a source read collection-wide, which
+    it, has been past its bound, in seconds. The row is read in `home`, where the source's
+    copies live: its registry row names no mirror. None for a source read collection-wide, which
     keeps no such clock; infinite for a clock not known (no clocks row, a body this build
     cannot read, no listing yet), which fails closed as the clock's state does
     (`modes.clock_state`)."""
     if src.access == NAMESPACE_ACCESS:
         return None
-    try:
-        home, _tag = domain.home(src)
-    except ValueError:
-        return math.inf
     newest = (await catalog_store.newest_clocks_of(src.org, [home], [src.source_id])).get(
         (home, src.source_id)
     )

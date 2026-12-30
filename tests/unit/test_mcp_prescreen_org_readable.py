@@ -120,12 +120,15 @@ def test_the_mcp_screen_refuses_another_orgs_token(wired: None) -> None:
 
 
 def _org_wide() -> AuthInfo:
+    """A trusted caller's `*` token acting for bob: it acts in any org, on bob's grants
+    alone there (`authz._spans_orgs`)."""
     return AuthInfo(
         subject="bob",
         org="*",
         namespaces=("personal-bob",),
         roles=(Role.WRITER,),
         is_service_account=False,
+        impersonated_by="sa:gateway",
     )
 
 
@@ -248,7 +251,7 @@ def test_the_mcp_screen_confirms_no_name_in_a_plane_org_the_token_may_not_act_in
         refused = asyncio.run(_screen_tool_call(req, eve))
         assert refused is not None, name
         # Eve holds no platform_admin, so no refusal of hers carries the note.
-        expected = ar.refusal(eve, plane_org, name, noted=False)
+        expected = ar.refusal(eve, plane_org, name)
         assert refused["result"]["structuredContent"] == expected, name
         assert arguments["namespace"] == name  # nothing was resolved
 

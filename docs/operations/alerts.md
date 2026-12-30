@@ -424,8 +424,14 @@ WHERE org = {org:String} AND ts >= now() - INTERVAL 15 MINUTE
 GROUP BY namespace ORDER BY skip_share DESC LIMIT 20
 ```
 
-A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less
-left, before the call or while it ran, which the alert leaves out.
+A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less left,
+before the call or while it ran, which the alert leaves out. The ledger holds a reranker's
+name only in the form the [telemetry](../features/observability/telemetry.md#the-ledger)
+page states: a search whose reranker is a builtin named with a model or alias in another
+form is counted under the builtin's `endpoint` label, and its row carries `out_rerank_state`
+and no `out_rerank_endpoint`, so the statement above leaves it out;
+`args['out_rerank_state'] != '' AND args['out_rerank_endpoint'] = ''` in place of the two
+endpoint conditions selects those rows.
 
 ## LoomReplicaDown
 
@@ -1728,11 +1734,15 @@ than four hours apart), and the count has held for two hours (gauge
 again before its window ends; a copy they do not reach is privacy-removed at its window
 less 24 hours, cause `rolling_expired`, so its document leaves search until a sync writes
 it again ([rolling sources](../architecture/source-governance.md#rolling-sources)). A strict
-source (`rolling_rederive` off) derives no copy again and is never counted.
+source (`rolling_rederive` off) derives no copy again and is never counted. Nor is a source
+a worker feeds by its copies' age: its worker sends no unchanged item again, so an old copy
+waits for its purge. Such a source counts only while the cards of its org cannot be read,
+which leaves its copies unswept.
 
 Causes: the sync worker cannot fetch the files, through a refused credential, an upstream
-rate limit or outage, or files past `knowledge_source_sync_max_file_bytes`; or the sync
-worker is off or behind.
+rate limit or outage, or files past `knowledge_source_sync_max_file_bytes`; the sync
+worker is off or behind; or, for a source a worker feeds, its org's source cards cannot be
+read (the governance pass logs `rolling sweep cards` failures).
 
 First steps: the alert carries no tenant label, so find the namespaces and sources in the
 WARNING lines `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`, logged
@@ -3083,6 +3093,42 @@ Then, for that source:
 - Designate another source with `org.set_identity_source` only if this one no longer
   reads the directory; the new source's first complete turn replaces the evidence.
 
+## LoomCollectionWideAckDue
+
+For 15 minutes, a source that every reader of its namespace reads was due an
+acknowledgement or an `upstream_rights` declaration within
+`knowledge_collection_wide_ack_alert_days` of its deadline. From the deadline the source
+is withheld: searches leave it out and name it in a `source_withheld` coverage note, its
+sync stores nothing new and decisions are no longer mined from it, while deletions still
+apply. A source stored before the upgrade got its deadline, now plus
+`knowledge_collection_wide_ack_grace_days`, from the first `knowledge_source_retire` pass
+after every live process kept acknowledgements. The counter
+`loom.knowledge.collection_wide_ack.due` says so: each pass adds the sources it found,
+by `state`, with no org, namespace or source. The alert reads `due_soon` alone. A
+`withheld` source does not fire it, since an admin may leave a source withheld on
+purpose; `loom doctor` and the worklist still name it.
+
+First step: as a namespace admin, `loom worklist --kind acknowledgement_due` and
+`loom worklist --kind declaration_due` name each due source, its state and its deadline;
+a source assigned to a worker that has not declared its upstream's rights is listed under
+`declaration_due` alone. Library → Sources shows the same banner on the source's card.
+
+Then, for each source, a person who administers its namespace, signed in over HTTP:
+
+- Acknowledges who reads it: Renew on the source's Acknowledgement row previews the
+  readers and stores the acknowledgement, as `knowledge.source.update` with `dry_run`
+  answers the `ack_hash` that, sent back as `collection_wide_ack`, stores it.
+- Declares, for a source assigned to a worker, whether its upstream restricts items per
+  reader (`upstream_rights` `per_item` or `none`) in its assigner's Edit assignment.
+  Declaring `none` is a person's act; an MCP call is refused.
+- Or narrows who reads it: a mirrored or per-item path, when the source offers one, needs
+  no acknowledgement.
+
+A source acknowledged or declared before its deadline keeps serving. One past it serves
+again within 30 seconds, as each process keeps what it read of a namespace's sources that
+long. The write that ends the withhold asks for a full sync, which takes what changed
+upstream while the source was withheld.
+
 ## LoomAnswerQualityShift
 
 Within a day of a build or live-settings change, the share of assistant answers that are
@@ -3209,6 +3255,15 @@ In the answer of `get` or `report`:
   the origin.
 - `public_default_origins` names the origins Loom's own public stratum passed, for
   comparison.
+
+The stored report counts no item or decision that carries a label and no per-item item,
+so it reads the same whichever admin reported. In a namespace that uses removals its
+recall is a lower bound: a mined decision that took a removal its document lacks pairs
+with no gold there, and the gold it finds reads as missed. Before acting on a recall
+figure, compare it with the answer of `action=report` from an admin whose label holds
+the namespace's removals, which counts those decisions and names how many items and
+decisions it added in `caller_counted` ([items that carry a
+label](../features/memory/decision-strata.md#items-that-carry-a-label)).
 
 Then the admin decides: turn mining of that origin off on the sources that fail
 (`mine_decisions`), keep it on and draw again after the miner changes, or keep it on as

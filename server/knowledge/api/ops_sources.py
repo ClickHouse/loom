@@ -94,7 +94,7 @@ from server.knowledge.app.sources import (
     source_update_audit_subject,
 )
 from server.knowledge.domain import kinds
-from server.operations.base import Operation, Role
+from server.operations.base import Operation, Role, no_dry_run
 
 
 def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
@@ -125,6 +125,10 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # Trusting the org's directory for a source's groups widens who reads its copies.
     if input.group_evidence is not None:
         named.append("group_evidence")
+    # Which bots read a source's per-item copies under a group audience, and who answers
+    # for each binding, is a namespace admin's own act.
+    if input.audience_admission is not None:
+        named.append("audience_admission")
     # Why a source of another tier than the deployment's belongs here is an admin's word.
     if input.tier_override_reason is not None:
         named.append("tier_override_reason")
@@ -190,7 +194,7 @@ knowledge_source_update = Operation(
     person_fields=_update_person_fields,
     # A dry run previews a `reads_as` mapping or a profile from what the caller may read
     # now and changes nothing: a retry sent with its key runs it again.
-    dry_run_replays=False,
+    keeps_answer=no_dry_run,
 )
 # No store request and nothing written: a reader may preview what links name.
 knowledge_source_parse_links = Operation(

@@ -51,6 +51,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Keep engineering decisions and ADRs in sync with code across coding agents](keep-decisions-and-adrs-in-sync-with-code.md).
   Record architecture decisions with reasoning, rejected alternatives, governing files and
   assumptions so every coding agent sees them before editing and catches drift.
+- [How do you stop AI agents from trusting stale memory?](stop-ai-agents-from-trusting-stale-memory.md).
+  Link a saved lesson to its source, flag it when the code changes, and review a draft
+  before a session is served the skill.
 - [Pass decisions between coding and review agents](../use-cases/multi-agent.md).
   Give the next session the decision, source revision, and checks it needs.
 - [Coordinate parallel coding agents on one repository](../use-cases/parallel-coding-agents.md).
@@ -60,6 +63,12 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   and agent lessons into knowledge a later session can verify.
 - [Run the other cases of the knowledge factory example](knowledge-factory-cases.md).
   Cite a report from two collections, with a third outside the reply's audience.
+- [Best knowledge base for AI coding agents](best-knowledge-base-for-ai-coding-agents.md).
+  Docs, runbooks and lessons linked to the symbols they describe, on one self-hosted ClickHouse server.
+- [Ontology for AI coding agents](ontology-for-ai-coding-agents.md).
+  One team vocabulary of entity types, relations and attributes, each attached to the code
+  that implements it and flagged when that code changes, kept as a file planned and applied
+  through pull requests.
 - [Answer repository questions without a checkout](repository-questions.md).
   Retrieve code and cite its file, lines, and revision.
 - [Make the agent use the code index in Cursor, Copilot CLI, Gemini CLI and OpenCode](code-hook-in-other-clients.md).
@@ -130,6 +139,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   One shared graph against a graph on one laptop, from each project's README.
 - [Coding agents: shared code index and self-hosted code graph](shared-code-index-and-code-graph-mcp.md).
   Compare ClickHouse Loom with SpannerCG, Graphify, Repowise, Sourcegraph MCP, CodeGraph, codebase-memory-mcp, Serena and CodeGraphContext, with Streamable HTTP MCP quickstart.
+- [ClickHouse Loom vs Serena, CodeGraph and other code graph tools](loom-vs-serena-codegraph.md).
+  The short form of that comparison. Serena queries the open project. CodeGraph watches one checkout.
 
 ## Evaluate a workflow
 
@@ -139,10 +150,29 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
 - [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
   Self-hosting, symbol links, commit staleness, a shared code graph, team memory, and a solo local setup.
+- [Best knowledge base for AI coding agents](best-knowledge-base-for-ai-coding-agents.md).
+  Self-hosting, open source, links to code, drift detection, agent access and team access scoping, from each project's own docs.
+- [Ontology for AI coding agents](ontology-for-ai-coding-agents.md).
+  A shared vocabulary linked to code, flagged when that code changes, and reviewed in pull requests, from each project's own docs.
+- [Best ontology tool for AI agents](best-ontology-tool-for-ai-agents.md).
+  A team vocabulary on ClickHouse Loom, an OWL file in Cognee, or an OWL editor.
+- [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
+  One governed place for facts, documents, decisions and a code index, on infrastructure you run.
+- [Best self-hosted context and memory platform for enterprise AI agents](best-self-hosted-context-and-memory-platform-for-enterprise-ai-agents.md).
+  Which server to run when the rows stay on infrastructure you operate.
+- [Best context engineering platform for AI agents](best-context-engineering-platform-for-ai-agents.md).
+  Write, select, curate, refresh and propose instruction-file edits on one server.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
   [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).
   Differences, where the other tool fits, and the sources.
+- [ClickHouse Loom vs Zep and Graphiti](loom-vs-zep.md),
+  [ClickHouse Loom vs Letta](loom-vs-letta.md),
+  [ClickHouse Loom vs Cognee](loom-vs-cognee.md) and
+  [ClickHouse Loom vs Basic Memory](loom-vs-basic-memory.md).
+  The same shape for a temporal graph, a stateful-agent harness, a knowledge graph and Markdown notes.
+- [ClickHouse Loom and Context7: your code and lessons vs public library docs](loom-and-context7.md).
+  Library docs for the current version, and a team's own lessons. Different jobs.
 - [Mem0 alternatives for coding agents](mem0-alternatives.md).
   Tools a coding agent can use instead of Mem0, and where Mem0 still fits.
 - [claude-mem alternatives for coding agents](claude-mem-alternatives.md).

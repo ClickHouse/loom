@@ -1,11 +1,12 @@
-"""Content shards of a test's own: databases of the test ClickHouse (LOOM_CH_*) registered
-as shards in the content directory, with the content migrations applied, then closed and
-dropped afterwards. The pooled shards' warehouse has a writer and a search service, the test
-ClickHouse under its two loopback names (`127.0.0.1` and `localhost`), as a warehouse's
+"""Content shards of a test's own: databases of the test ClickHouse (LOOM_CH_*) registered as
+shards in the content directory, with the content migrations applied, then marked replaced
+and dropped afterwards. The pooled shards' warehouse has a writer and a search service, the
+test ClickHouse under its two loopback names (`127.0.0.1` and `localhost`), as a warehouse's
 services share its storage; on any other host, which has no second name, and for the
-dedicated shard, the warehouse has one service in both roles. `shards` registers them in the
-Postgres the process is configured with; `own_shards` first gives the test a Postgres
-database of its own (LOOM_PG_DSN) as the cell's."""
+dedicated shard, the warehouse has one service in both roles. The pooled warehouse's search
+service has 2 to 4 replicas, the dedicated one's 1. `shards` registers them in the Postgres
+the process is configured with; `own_shards` first gives the test a Postgres database of its
+own (LOOM_PG_DSN) as the cell's."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import contextlib
 import os
 import random
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +31,12 @@ from server.core import (
     pg_registry,
 )
 from server.core.schema import content_migrate
+from server.knowledge.app import vector_leg
+from server.knowledge.domain.access_groups import AccessScope
+from server.knowledge.domain.vector_lists import Candidate, Rescored
+from server.knowledge.store import content_search as search_store
+from server.knowledge.store import vector_codes
+from server.knowledge.store.vector_codes import LegQuery
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
@@ -57,6 +64,9 @@ class Shards:
             await conn.close()
 
 
+# The pooled warehouse's search service's least and most replicas.
+SEARCH_REPLICAS = (2, 4)
+
 # The test ClickHouse's other name, the pooled warehouse's search service.
 _LOOPBACK = {"127.0.0.1": "localhost", "localhost": "127.0.0.1"}
 # A namespace's term counts, by term: its chunks, postings and crossings.
@@ -73,10 +83,11 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
     databases = (f"{prefix}_a", f"{prefix}_b", f"{prefix}_c")
     dedicated_org = f"it-cd-dedicated-{uuid.uuid4().hex[:8]}"
     registered: list[int] = []
-    found = None
     try:
         async with content_directory.writing() as w:
-            await content_directory.register_warehouse(w, f"{prefix}-pooled", writer, search)
+            await content_directory.register_warehouse(
+                w, f"{prefix}-pooled", writer, search, search_replicas=SEARCH_REPLICAS
+            )
             await content_directory.register_warehouse(w, f"{prefix}-dedicated", writer, writer)
             for kind, org, warehouse, database in (
                 ("pooled", "", "pooled", databases[0]),
@@ -91,25 +102,25 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
         for shard in registered:
             await content_migrate.apply_shard(shard)
         a, b, c = registered
-        found = Shards(dsn, writer, search, (a, b), c, dedicated_org, databases)
-        yield found
+        yield Shards(dsn, writer, search, (a, b), c, dedicated_org, databases)
     finally:
-        if found is not None:
-            # A shared database keeps the rows: closed, no later placement picks them.
-            await found.fetch(
-                "UPDATE loom.content_shards SET state = 'closed' WHERE shard = ANY($1::bigint[])",
-                registered,
-            )
-        host, _, port = writer.rpartition(":")
-        admin = ch.ContentShardClient(host, int(port), "default")
-        await admin.connect_once()
+        # A shared database keeps the rows, also of a setup that failed: replaced, no later
+        # placement picks them, and no pass, backup or boot looks for their dropped databases.
         try:
-            for database in databases:
-                await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+            async with content_directory.writing() as w:
+                for shard in registered:
+                    await content_directory.set_shard_state(w, shard, content_directory.REPLACED)
         finally:
-            await admin.disconnect()
-        await ch.disconnect_content_shard_clients()
-        content_directory.clear()
+            host, _, port = writer.rpartition(":")
+            admin = ch.ContentShardClient(host, int(port), "default")
+            await admin.connect_once()
+            try:
+                for database in databases:
+                    await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+            finally:
+                await admin.disconnect()
+            await ch.disconnect_content_shard_clients()
+            content_directory.clear()
 
 
 async def _unsent(org: str, seqs: list[int]) -> None:
@@ -253,3 +264,48 @@ async def writer_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards
         finally:
             await cw.shut_down()
             await cell.disconnect()
+
+
+async def vector_leg_search(
+    shard: int,
+    org_id: int,
+    planned: vector_leg.Plan,
+    queries: Mapping[str, LegQuery],
+    scope: AccessScope,
+    *,
+    org_lists: Sequence[int] | None = None,
+) -> tuple[vector_leg.ShardCandidates, list[Rescored]]:
+    """The vector leg of one shard's candidate statement over `planned`'s slices, with no
+    lexical reads, run with the candidate settings, and its rescoring rounds, as a search
+    of one shard sends them on the shard's search service; with `org_lists`, over those
+    lists of the org's set."""
+    client = await content_directory.search_client(shard)
+    keep = vector_leg.keep(1)
+    ns_ids = [s.ns_id for s in planned.slices]
+    sql, params, run_with = search_store.candidate_sql(
+        org_id,
+        ns_ids,
+        planned.slices,
+        queries,
+        scope,
+        [],
+        {},
+        0.0,
+        keep=keep,
+        lexical=0,
+        coarse=planned.coarse,
+        org_lists=org_lists,
+    )
+    found = search_store.candidate_settings(
+        threads=settings.content_candidate_threads, min_rows=0, query_id=""
+    )
+    answer = await search_store.candidates(
+        client, shard, org_id, sql, params, {**found, **run_with}
+    )
+    candidates = vector_leg.shard_candidates(shard, answer.vector, keep, set(ns_ids))
+
+    async def send(_: int, part: Sequence[Candidate]) -> list[Rescored]:
+        return await vector_codes.rescore(client, org_id, part, queries)
+
+    rescoring = await vector_leg.rescore_rounds([candidates], send=send)
+    return candidates, rescoring.rescored

@@ -330,6 +330,21 @@ async def test_a_clear_deletes_only_where_a_read_finds_the_org() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_clear_reads_then_runs_its_guard_then_deletes() -> None:
+    log: list[tuple[str, str]] = []
+    target = _CH(log, found=[0, 1])
+    table = cell_move_copy.ChTarget("dst.t", False)
+
+    async def guard() -> None:
+        log.append(("guard", ""))
+
+    assert not await cell_move_copy.clear_ch(target, table, "x", before=guard)
+    assert log == [("probe", "dst.t")]
+    assert await cell_move_copy.clear_ch(target, table, "x", before=guard)
+    assert log[1:] == [("probe", "dst.t"), ("guard", ""), ("execute", "DELETE FROM dst.t")]
+
+
+@pytest.mark.asyncio
 async def test_a_partition_id_that_is_not_clickhouses_is_refused() -> None:
     with pytest.raises(cell_move_copy.NotCopyable):
         await cell_move_copy.copy_ch_unit(None, None, None, MOVE, TABLE, "x' OR 1", threads=1)
@@ -393,7 +408,10 @@ def test_the_directory_refuses_a_move_of_an_org_that_is_not_active_and_placed_on
         (_found(state="deleting"), "is deleting: only an active org moves"),
         (_found(state=None), "is not in the directory"),
         (_found(move={**move, "to_cell": "eu-3"}), "goes elsewhere"),
-        (_found(move={**move, "state": "aborted"}), "loom cell move abort"),
+        (_found(move={**move, "state": "aborted"}), "run `loom cell move abort` to end it"),
+        (_found(move={**move, "state": "flipping"}), "run `loom cell move abort` to end it"),
+        # `abort` refuses a flipped move: removal ends it.
+        (_found(move={**move, "state": "flipped"}), "run `loom cell move remove` to end it"),
         (_found(cell="eu-3"), "placed on 'eu-3'"),
         # Before the first precopy, what the router's open would refuse.
         (_found(move=None, refusal="cell 'eu-2' is closed to new orgs"), "closed to new"),
@@ -856,3 +874,61 @@ def test_a_cell_answers_the_routers_refusals_of_a_moving_org() -> None:
     with pytest.raises(PreconditionFailedError) as refused:
         tenancy._raise_router_refusal("x", 409, answer, None)
     assert refused.value.extra["reason"] == "org_moving"
+
+
+@pytest.mark.asyncio
+async def test_plan_refuses_an_org_whose_upload_jobs_keep_parts_in_the_bucket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def no_rows(*_args: Any) -> bool:
+        return False
+
+    class _Source:
+        def __init__(self, bucket: bool) -> None:
+            self.bucket = bucket
+
+        async def fetchval(self, sql: str, *args: Any) -> bool:
+            assert "parts_in" in sql and args == ("x",)
+            return self.bucket
+
+    monkeypatch.setattr(cell_move, "_has_rows", no_rows)
+    cells: Any = argparse.Namespace(source_pg=_Source(True))
+    (found,) = await cell_move.blockers(cells, "x")
+    assert found.startswith("postgres jobs:") and "document bucket" in found
+    cells.source_pg = _Source(False)
+    assert await cell_move.blockers(cells, "x") == []
+
+
+def test_a_backup_start_parses_as_an_instant_with_its_offset() -> None:
+    assert cell_move.instant("2026-01-05T13:10:00+02:00").isoformat() == (
+        "2026-01-05T11:10:00+00:00"
+    )
+    for value in ("2026-01-05T13:10:00", "yesterday"):
+        with pytest.raises(argparse.ArgumentTypeError, match="ISO 8601 time with its offset"):
+            cell_move.instant(value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copied", [[{}], ["postgres", "logs"], "postgres"])
+async def test_the_recovered_route_refuses_a_malformed_copied_list(copied: Any) -> None:
+    import json
+
+    from starlette.requests import Request
+
+    from server.router.move_routes import MoveRoutes
+
+    async def receive() -> dict[str, Any]:
+        body = json.dumps({"owner": "o" * 32, "copied": copied}).encode()
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/",
+        "headers": [(b"content-type", b"application/json")],
+        "query_string": b"",
+        "path_params": {"move": "m" * 32},
+    }
+    router: Any = argparse.Namespace(operator_refusal=lambda _request: None)
+    answer = await MoveRoutes(router).recovered(Request(scope, receive))
+    assert answer.status_code == 400

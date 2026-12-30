@@ -282,8 +282,8 @@ async def list_history(
             params[name] = int(bound)
     # A version that reads like the one before it, `entities` aside, is the entity
     # tagger's re-emit: a caller's write stamps `updated_at`, a re-emit carries it
-    # forward. It is left out before the limit, so a run of them cannot hide an
-    # older edit. Every other persisted column counts (_SAME_STATE_COLS).
+    # forward. Compare adjacent versions of the key. A consolidation can put a
+    # different memory id between two identical states of the original id.
     rows = await ch.query_all(
         f"""
         SELECT {cols}, _next
@@ -306,7 +306,7 @@ async def list_history(
                 )
                 LIMIT 1 BY memory_id, version
             )
-            WINDOW w AS (PARTITION BY memory_id ORDER BY version
+            WINDOW w AS (PARTITION BY agent, user_id, session_id ORDER BY version
                          ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
         )
         WHERE NOT (_n > 1 AND content_sha256 != '' AND _state = _prev_state)
@@ -353,9 +353,11 @@ async def versions_by_hashes(
     identity: Identity, memory_key: str, hashes: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, HistoryVersion]:
     """content hash -> the newest version of the key holding it, with its value: the texts
-    a decision's review records name by hash. A hash no version holds any longer
-    (deleted by a purge, an erasure or a mutation), or only versions the namespace's label
-    scope leaves out, is absent."""
+    a decision's review records name by hash. `identity` names the key's target, whose
+    label condition admits the rows of its shadow's sets the request reads: a shadow named
+    as the target holds none of its sets and would read every row of it. A hash no version
+    holds any longer (deleted by a purge, an erasure or a mutation), or only versions the
+    namespace's label scope leaves out, is absent."""
     wanted = sorted({h for h in hashes if h})
     if not wanted:
         return {}

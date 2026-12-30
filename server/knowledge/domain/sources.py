@@ -35,6 +35,7 @@ from server.core.errors import BadConfigError, NotFoundError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import (
+    audience_admission,
     failures,
     recording_scope,
     revalidation,
@@ -42,6 +43,7 @@ from server.knowledge.domain import (
     source_probe_state,
 )
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Enrolment
 from server.knowledge.domain.native_proof import NATIVE_PERSON_LISTING, NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
@@ -577,6 +579,14 @@ class KnowledgeSource:
     # Where a group entry of the source's access lists finds its members
     # (`GroupEvidence`); stored in the row's options only when not the default.
     group_evidence: GroupEvidence = field(default_factory=GroupEvidence)
+    # The bots a collection admin enrolled on the source, each bound to the group audiences
+    # it may read the source's per-item copies under (`audience_admission.Enrolment`); ()
+    # for none. Stored under AUDIENCE_ADMISSION in the row's options, a worker row's in its
+    # history bytes, only when set.
+    audience_admission: tuple[Enrolment, ...] = ()
+    # Whether the row's stored audience admission does not read, so it enrols no bot;
+    # never stored. A value written over it replaces it, `[]` included.
+    audience_admission_unread: bool = False
     # `<kind>:<tenant id>`: the upstream tenant its own credential reads, as the kind
     # reports it (`source_covering.shared_tenant`), '' while unknown; stored under
     # TENANT_KEY in a native row's options only when known. A connected source keeps its
@@ -597,8 +607,9 @@ class KnowledgeSource:
     # per reader (`UPSTREAM_RIGHTS`): {value, at}, naming no person as the acknowledgement
     # names none; {} none. Stored as the acknowledgement is.
     upstream_rights: dict[str, Any] = field(default_factory=dict)
-    # When the source fell due an acknowledgement or a declaration it lacks, ISO time; ''
-    # for none. Stored as the acknowledgement is.
+    # The deadline, ISO time, from which a source due an acknowledgement or a declaration
+    # it lacks is withheld (`exposure.ack_state`); '' while it has none yet. Stored as the
+    # acknowledgement is.
     ack_due_at: str = ""
     created_by: str = ""
     active: bool = True
@@ -681,6 +692,17 @@ def mirror_uri(address: str, source_id: str) -> str:
 def mirror_uri_suffix(source_id: str) -> str:
     """The end of every `source_uri` a mirrored source writes."""
     return f"#{source_id}"
+
+
+# A source id (a UUID, lower-cased as the registry writes it) after the `#` of a copy.
+_SOURCE_SUFFIX_RE = re.compile(r"#([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
+
+
+def mirror_source_id(address: str) -> str:
+    """The source id `address` ends in (`mirror_uri_suffix`), as each copy a mirror stores
+    does; '' for any other address."""
+    found = _SOURCE_SUFFIX_RE.search(address.strip())
+    return found.group(1) if found else ""
 
 
 def same_address_copies(source_uris: Iterable[str], registrations: Iterable[str]) -> list[str]:
@@ -1582,10 +1604,11 @@ def same_registration(row: KnowledgeSource, held: KnowledgeSource) -> KnowledgeS
 
 
 def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
-    """The inactive row a retired source leaves. It holds no credential and no `reads_as`
-    mapping, whose principals name people, and a crawl's selected addresses, approval and
-    registrant go with it: retirement needs none. Its tier stays, and its tier override,
-    an admin's reason, goes."""
+    """The inactive row a retired source leaves. It holds no credential, no `reads_as`
+    mapping, whose principals name people, and no audience admission, whose bindings name
+    their accountable people, and a crawl's selected addresses, approval and registrant go
+    with it: retirement needs none. Its tier stays, and its tier override, an admin's
+    reason, goes."""
     row = replace(
         src,
         active=False,
@@ -1594,14 +1617,39 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
         pending_delete=pending_delete,
         reads_as={},
         reads_as_unread=False,
+        audience_admission=(),
+        audience_admission_unread=False,
         tier_override="",
     )
     history = src.worker_history
-    if history is not None and READS_AS in json_object(history.options_json):
-        options = with_option(history.options_json, READS_AS, {})
-        row = replace(row, worker_history=replace(history, options_json=options))
+    if history is not None:
+        options = history.options_json
+        for key, empty in ((READS_AS, {}), (AUDIENCE_ADMISSION, [])):
+            if key in json_object(options):
+                options = with_option(options, key, empty)
+        if options != history.options_json:
+            row = replace(row, worker_history=replace(history, options_json=options))
     if src.credential_mode == "crawl":
         row = replace(row, crawl_options={}, approval_enc="", registrant_subject="")
+    return row
+
+
+def accountable_forgotten(
+    src: KnowledgeSource, spellings: Collection[str]
+) -> KnowledgeSource | None:
+    """The row a user erasure leaves of `src` whose audience admission names one of the
+    lower-cased `spellings` as a binding's accountable person: `audience_admission.ERASED`
+    in their place, in the field and, for a worker row, in its history options; the
+    bindings stay and admit nothing. None when no binding names them."""
+    if not audience_admission.names_accountable(src.audience_admission, spellings):
+        return None
+    enrolments = audience_admission.accountable_erased(src.audience_admission, spellings)
+    row = replace(src, audience_admission=enrolments)
+    if (history := src.worker_history) is not None:
+        options = with_option(
+            history.options_json, AUDIENCE_ADMISSION, audience_admission.stored(enrolments)
+        )
+        row = replace(row, worker_history=replace(history, options_json=options))
     return row
 
 
@@ -1615,6 +1663,10 @@ def is_assigned(src: KnowledgeSource) -> bool:
         and src.access in (NAMESPACE_ACCESS, MIRRORED_ACCESS)
         and src.worker_subject != ""
     )
+
+
+# The `AccessRefused` reason of a list past the deployment's entry cap.
+TOO_MANY_ENTRIES: Final = "too_many_entries"
 
 
 class AccessRefused(ValueError):
@@ -2194,8 +2246,8 @@ def hidden_words(n: int) -> str:
 
 # The keys of a source's stored options that hold its collection-wide acknowledgement
 # (`KnowledgeSource.collection_wide_ack`), its upstream rights declaration
-# (`KnowledgeSource.upstream_rights`) and when it fell due either
-# (`KnowledgeSource.ack_due_at`), each written only when set. They are written before
+# (`KnowledgeSource.upstream_rights`) and the deadline from which it is withheld while it
+# lacks either (`KnowledgeSource.ack_due_at`), each written only when set. They are written before
 # every live process keeps them too (`exposure.COLLECTION_WIDE_ACK_MIGRATION`): until
 # then an add or an assignment that lacks an acknowledgement is stored due rather than
 # refused, and one a person acknowledges over HTTP stores it.
@@ -2985,6 +3037,7 @@ __all__ = [
     "TENANT_KEY",
     "TERMS_ATTESTATION_MIGRATION",
     "TIER_MIGRATION",
+    "TOO_MANY_ENTRIES",
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
@@ -2999,6 +3052,7 @@ __all__ = [
     "MappedSource",
     "WorkerSourceHistory",
     "access_rule",
+    "accountable_forgotten",
     "backfill_state_at",
     "blocked_reason",
     "changed_alone",
@@ -3048,6 +3102,7 @@ __all__ = [
     "max_items",
     "mining_enabled_option",
     "mirror_capable",
+    "mirror_source_id",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",

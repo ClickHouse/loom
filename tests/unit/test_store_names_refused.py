@@ -151,10 +151,6 @@ async def test_an_id_addressed_check_opens_no_store_with_auth_off() -> None:
     assert await authz.row_in_scope("o", STORE) is False
 
 
-async def test_a_platform_admin_reads_no_store_as_a_repository() -> None:
-    assert not authz._platform_repository_read(_platform_admin(), Role.VIEWER, "o", STORE)
-
-
 async def test_a_call_naming_a_store_is_refused_before_the_auth_off_return() -> None:
     op = OPERATIONS_BY_NAME["knowledge.search"]
     target = gates.authz_target(op, org="o", namespace=STORE, auth=None)
@@ -197,14 +193,14 @@ async def test_an_org_wide_scope_with_auth_off_leaves_out_the_stores() -> None:
     assert scope.accessible and scope.where == f" AND {naming.not_reserved_sql()}"
 
 
-async def test_a_platform_admin_s_org_wide_scope_leaves_out_the_stores(
+async def test_an_org_admin_s_org_wide_scope_leaves_out_the_stores(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _none(org: str) -> list[str]:
         return []
 
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _none)
-    set_current_auth(_platform_admin())
+    set_current_auth(dataclasses.replace(_org_admin(), namespaces=("*",)))
     assert naming.not_reserved_sql() in (await resolve_org_scope("o")).where
 
 
@@ -530,15 +526,15 @@ def test_the_statement_builders_leave_out_both_forms() -> None:
     ("scope_type", "scope_value"),
     [("namespace", STORE), ("namespace_list", json.dumps(["A", STORE]))],
 )
-@pytest.mark.parametrize("auth", [None, _org_admin()])
-async def test_only_a_platform_admin_names_a_store_in_an_erasure(
+@pytest.mark.parametrize("auth", [None, _org_admin(), _platform_admin()])
+async def test_no_erasure_names_a_store(
     scope_type: str, scope_value: str, auth: AuthInfo | None
 ) -> None:
     set_current_auth(auth)
     request = ErasureRequestInput(
         org="o", scope_type=scope_type, scope_value=scope_value, requester="r"
     )
-    with pytest.raises(AuthInsufficientError, match="only a platform admin"):
+    with pytest.raises(AuthInsufficientError, match="reserved for mirrors, code stores"):
         await erasure_handlers.handle_erasure_request(request)
 
 
@@ -748,6 +744,9 @@ _MIRROR_ONLY = {
     # principal, where any other namespace's namespace-wide groups admit its readers: an
     # access list is stored only in a mirror
     "server/knowledge/app/access_scope.py",
+    # a mirrored copy a content shard serves is kept only when its stored list admits the
+    # reader now
+    "server/knowledge/app/content_search.py",
     "server/knowledge/app/field_masking.py",  # a mirrored copy is masked by its mirror's namespace's field classes
     "server/knowledge/app/hold_release.py",  # a mirror's revoked deferral is judged by its namespace's registry row
     "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope
@@ -762,6 +761,7 @@ _MIRROR_ONLY = {
     "server/knowledge/app/mirror_access_sets.py",
     "server/knowledge/app/mirrors.py",  # the mirror registry
     "server/knowledge/app/private_sync.py",  # a mirror's spend is filed under the mirror, booked to its source
+    "server/knowledge/app/shard_reads.py",  # the same check of a mirrored copy got by address
     "server/knowledge/app/source_access.py",  # the registry's own answers
     # a source's upload into a mirror takes no label: the mirror's copies are read through
     # their own access lists; a source's home is its namespace or its mirror, never a store
@@ -784,18 +784,21 @@ _MIRROR_ONLY = {
     "server/knowledge/workers/vector_method_watch.py",
     "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
+    # an act on a decision in a mirror picks again the item that decision is read through;
+    # a code store holds no decision
+    "server/memory/app/decision_cascade.py",
     "server/memory/app/decision_evidence.py",  # a mirrored copy's turns are read as private work, with sequential consistency
-    # a mirror's document is not mined: it is read through its own access list, which no
-    # decision row carries; a code store holds code chunks and no document
+    # a collection's per-item decisions are read from its one live mirror, and a mirror has
+    # none of its own
+    "server/memory/app/decision_mirror.py",
+    # a mirror's document is mined into the mirror, each decision read through its item's
+    # list; a code store holds code chunks and no document
     "server/memory/app/decision_extract.py",
     "server/memory/app/labels.py",  # a write made from a mirror's items is refused: each item has its own readers, which no label holds
     "server/memory/app/read_receipts.py",  # a mirrored document a read holds is noted as a served item, by its mirror and address
     "server/memory/app/run_reads.py",  # a run's read of a mirror is kept with the run that read it, for a write label's item evidence
     "server/observability/events.py",  # `write_private_event`
     "server/observability/otel_probes.py",  # only a recheck files a live leg under a mirror
-    # its docstring names the helper where it states the rule of a leg that leaves out a
-    # mirror's documents; the module reads no name
-    "server/workers/derivation_census.py",
 }
 
 

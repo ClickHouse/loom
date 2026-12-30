@@ -18,10 +18,16 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import reach
 from server.core import audit_label, label_scope, pg, pg_lease, request_work
-from server.core.ch import caller_shaped, get_client
+from server.core.ch import caller_shaped, decision_reads, get_client, own_write_reads
 from server.core.datetimes import naive_utc_now, utc_now
-from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.ifc import copied_class
+from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, target_of
 from server.core.past_time import resolve_instants
 from server.knowledge.app import coverage_tally
@@ -56,6 +62,7 @@ from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
@@ -126,7 +133,7 @@ def _validate_schema_fields(fields: list[SchemaFieldInput]) -> None:
                 status_code=400,
                 detail={
                     "code": "BAD_FIELD_NAME",
-                    "message": f"invalid field name {field.name!r}",
+                    "message": f"invalid field name {quoted_name(field.name)}",
                 },
             )
         if field.name in seen:
@@ -408,8 +415,9 @@ async def handle_memory_schema_propose(
             detail={
                 "code": "SCHEMA_ACTIVE",
                 "message": (
-                    f"record schema {input.name!r} is active in {input.namespace}; propose "
-                    "under another name, or ask an admin to register the change"
+                    f"record schema {quoted_name(input.name)} is active in "
+                    f"{quoted_name(input.namespace)}; propose under another name, or ask an "
+                    "admin to register the change"
                 ),
             },
         )
@@ -497,7 +505,7 @@ def _record_key(
                     "code": "MISSING_IDENTITY_FIELD",
                     "message": (
                         f"identity fields need a concrete value for "
-                        f"{input.schema_name!r}: {missing_identity}"
+                        f"{quoted_name(input.schema_name)}: {missing_identity}"
                     ),
                     "fields": missing_identity,
                 },
@@ -975,6 +983,9 @@ async def _write_in_clickhouse(
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
     version = next_version()
+    # Built before the first statement that changes a row: a value its field refuses
+    # raises here, so a refused write supersedes nothing and stores nothing.
+    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
 
     record_json = _record_json(input)
     fold = _fold_onto_active_record(
@@ -1043,7 +1054,6 @@ async def _write_in_clickhouse(
             ],
         )
     request_work.note_accepted()
-    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     rows = await _carry_folded_fields(
         input, rows, fold, record_id=record_id, version=version, now=now
     )
@@ -1377,7 +1387,7 @@ def _record_row(
         "identity_agent": input.agent,
         "user_id": input.user_id,
         "session_id": input.session_id,
-        "record_json": json.dumps(record_json, sort_keys=True, default=str),
+        "record_json": stored_record_json(record_json),
         "status": status,
         "valid_at": input.valid_at,
         "valid_to": input.valid_to if ttl is None else now + timedelta(seconds=ttl),
@@ -1415,9 +1425,11 @@ async def write_closed_record(input: MemoryRecordWriteInput, removals: Sequence[
         now=now,
         source_class=_record_class(input),
     )
+    # Built before the record's insert: a value its field refuses raises here, so a
+    # refused version stores nothing.
+    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     removed = {"reach_removed": list(removals)} if removals else {}
     await get_client().insert("loom.memory_records", [row | removed])
-    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     return record_id
 
@@ -1431,7 +1443,10 @@ async def _active_schema(
     if not schema or str(schema.get("status")) != "active":
         raise HTTPException(
             status_code=404,
-            detail={"code": "SCHEMA_NOT_FOUND", "message": f"schema {name!r} not active"},
+            detail={
+                "code": "SCHEMA_NOT_FOUND",
+                "message": f"schema {quoted_name(name)} not active",
+            },
         )
     field_defs = await _schema_fields(org, namespace, schema)
     by_name = {str(f["field_name"]): f for f in field_defs}
@@ -1525,7 +1540,7 @@ def _restamped(
         status = change.status
         tombstoned_at = now if change.status == "tombstoned" else None
     return record_rewrites.Restamp(
-        record_json=json.dumps(dict(change.record_json), sort_keys=True, default=str),
+        record_json=stored_record_json(change.record_json),
         status=status,
         valid_to=held.row["valid_to"] if change.valid_to is UNSET else change.valid_to,
         tombstoned_at=tombstoned_at,
@@ -1674,6 +1689,129 @@ async def restamp_records(
             namespace,
         )
     return len(landed)
+
+
+class CopyRefused(ValueError):
+    """A key's records cannot be copied: the target namespace holds another active record
+    at the key."""
+
+
+def restamped_record(record_json: Any, set_keys: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored record JSON with every key of `set_keys` set, held or not: the one rule a
+    decision's records and proposals are restamped by when it moves between the two
+    stores of its collection."""
+    return {**parse_record_json(record_json), **set_keys}
+
+
+def stored_record_json(record: Mapping[str, Any]) -> str:
+    """A record JSON as the records store it: keys sorted, any value JSON cannot hold as
+    its text."""
+    return json.dumps(dict(record), sort_keys=True, default=str)
+
+
+async def copy_records(
+    org: str,
+    memory_key: str,
+    *,
+    from_namespace: str,
+    to_namespace: str,
+    set_keys: Mapping[str, Any],
+) -> int:
+    """Copy every decision record the extractor holds at `memory_key` of `from_namespace`
+    into `to_namespace`, each with its record id, status, validity and label, and its
+    field rows, at one version drawn now, the record JSON restamped with `set_keys`
+    (`restamped_record`: a decision's `scope` and `origin_item` when it moves between the
+    two stores of its collection). A record the target holds at a version above the
+    source's, a copy drawn after the source's last write of it, is left as it is, so a
+    repeat copies only what an earlier call did not and what the source wrote since.
+    Under the Postgres authority the key's record lock is taken in both namespaces and the
+    source's head copied as the target's in that transaction, and the copies go to
+    ClickHouse through a held `record.publish` job (`pg_records.copy_heads`).
+    OverloadedError while ClickHouse lacks a record of the source's key the authority
+    holds (a job still owes it a row, or the authority's head is a record it does not
+    hold) or the head moved since the read; CopyRefused when the target holds another
+    active record at the key. The target's schema must be active. Answers the records
+    copied."""
+    schema = decision_schema.SCHEMA_NAME
+    # Decision reads on this replica's writes: what they find is what moves, and a schema
+    # the caller just registered is found.
+    with decision_reads(), own_write_reads():
+        ids = await record_store.writer_record_ids(
+            org, from_namespace, schema, memory_key, EXTRACTOR_WRITER
+        )
+        if pg.enabled():
+            await _all_delivered(org, from_namespace, schema, memory_key, ids)
+        if not ids:
+            return 0
+        schema_id, _defs, field_map, _link = await _active_schema(org, to_namespace, schema)
+        there, active_there = await record_rewrites.versions(
+            org, to_namespace, schema, memory_key, ids
+        )
+        if active_there - set(ids):
+            raise CopyRefused(f"another active record holds the key in {quoted_name(to_namespace)}")
+        stored, _active, fields = await record_rewrites.stored(
+            org, from_namespace, schema, memory_key, ids, field_map
+        )
+    todo = {rid: held for rid, held in stored.items() if there.get(rid, 0) < held.version}
+    if not todo:
+        return 0
+    version, now = next_version(), naive_utc_now()
+    rows: dict[str, dict[str, Any]] = {}
+    field_rows: dict[str, list[dict[str, Any]]] = {}
+    for rid, held in sorted(todo.items()):
+        record_json = restamped_record(held.row["record_json"], set_keys)
+        rows[rid] = {
+            **held.row,
+            "namespace": to_namespace,
+            "schema_id": schema_id,
+            "record_json": stored_record_json(record_json),
+            "version": version,
+            "updated_at": now,
+        }
+        put = MemoryRecordWriteInput(
+            org=org,
+            namespace=to_namespace,
+            schema_name=schema,
+            memory_key=memory_key,
+            fields=_restamped_fields(record_json, fields.get(rid, {}), field_map, scrub=True),
+        )
+        field_rows[rid] = _record_field_rows(
+            put, field_map, record_id=rid, version=version, now=now, record=held.row
+        )
+    if pg.enabled():
+        job = await pg_records.copy_heads(
+            org,
+            schema,
+            memory_key,
+            from_namespace=from_namespace,
+            to_namespace=to_namespace,
+            writer=EXTRACTOR_WRITER,
+            rows=list(rows.values()),
+            fields=field_rows,
+            read_versions={rid: held.version for rid, held in stored.items()},
+        )
+        if job is None:
+            raise OverloadedError("the decision's records changed while they were read")
+        await record_publish.send_held(job)
+    else:
+        await record_store.insert_copies(
+            list(rows.values()), [f for rid in sorted(field_rows) for f in field_rows[rid]]
+        )
+    return len(rows)
+
+
+async def _all_delivered(
+    org: str, namespace: str, schema: str, memory_key: str, ids: Collection[str]
+) -> None:
+    """OverloadedError while ClickHouse, which `ids` were read from, lacks a record of the
+    extractor's key the Postgres authority holds: a `record.publish` job still owes it a
+    row, or the authority's head is a record it does not hold."""
+    owed = await pg_records.pending_records(
+        org, namespace, [memory_key], [schema], EXTRACTOR_WRITER
+    )
+    heads = await pg_records.writer_heads(org, namespace, [memory_key], [schema], EXTRACTOR_WRITER)
+    if owed or any(h.record_id not in ids for h in heads):
+        raise OverloadedError("a record of the decision is not in ClickHouse yet")
 
 
 def _named_fields(field_map: Mapping[str, Any], held: Iterable[str]) -> list[str]:

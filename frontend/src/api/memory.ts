@@ -246,11 +246,21 @@ export async function getMemory(
 export async function getMemoryById(
   org: string,
   memoryId: string,
-  opts: { omit_high_value?: boolean; include_reviews?: boolean } & RequestOpts = {},
+  opts: {
+    omit_high_value?: boolean;
+    include_reviews?: boolean;
+    /** Only the text this caller can correct on the current decision. */
+    include_review_text?: boolean;
+    known_as_of?: string;
+    as_of?: string;
+  } & RequestOpts = {},
 ): Promise<MemoryById> {
   const body: Record<string, unknown> = { org, memory_id: memoryId };
   if (opts.omit_high_value) body["omit_high_value"] = true;
   if (opts.include_reviews) body["include_reviews"] = true;
+  if (opts.include_review_text) body["include_review_text"] = true;
+  if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
+  if (opts.as_of) body["as_of"] = opts.as_of;
   return post<MemoryById>("/v1/memory.get_by_id", body, opts.signal);
 }
 
@@ -402,7 +412,8 @@ export function rowIdentity(
 ): Identity & { user_id: string; session_id: string } {
   return {
     ...id,
-    agent: row.agent || id.agent,
+    // The empty agent is a writer of its own.
+    agent: row.agent ?? id.agent,
     user_id: row.user_id || "-",
     session_id: row.session_id || "-",
   };

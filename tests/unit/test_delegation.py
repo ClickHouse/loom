@@ -351,7 +351,7 @@ async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_wit
     ttl = settings.auth_delegation_token_ttl_s
     parent = verify_token(_delegation_token(ttl_seconds=ttl))
     await runtime.authorize(parent, ORG, "a")
-    raw, _ = await runtime.answer_token(parent, ORG, ("a",), ["a"])
+    raw, _ = await runtime.answer_token(parent, ORG, ("a",), ["a"], jti=runtime.answer_jti())
     answer = verify_token(raw)
     assert (answer.act, answer.delegation_id) == ("sa:helpdesk", CONSENT)
     assert answer.ceiling_bound and answer.reads_as_creator and reader_subject(answer) == "alice"
@@ -359,6 +359,56 @@ async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_wit
     monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({CONSENT}))
     with pytest.raises(TokenError, match="consent behind this token was revoked"):
         verify_token(raw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strict", [False, True])
+async def test_an_answer_a_trusted_bot_asks_for_a_person_names_the_bot_and_the_person(
+    world, strict: bool
+) -> None:
+    """Fails when the answer's token drops the bot whose call for alice it serves: under an
+    audience its tool calls would read for no bot, so no admission binding the bot would
+    apply, and alice would not be among the people an admitted copy must name. A child of
+    that token drops the bot, and the answer of a bot's own call or of a call some other
+    party makes for alice names none."""
+    from server.assistant.app import runtime
+    from server.auth import reach
+    from server.auth.bot_flags import NO_FLAGS, BotFlags
+
+    world["grants"][(ORG, "a", "sa:desk")] = Role.VIEWER
+    flags = BotFlags(acting_for="strict") if strict else NO_FLAGS
+    bearer = dataclasses.replace(
+        _scoped(), subject="sa:desk", ns_roles=(("a", "viewer"),), bot_flags=flags
+    )
+    # As `gateway.effective_auth` resolves the bot's call for alice.
+    acting = dataclasses.replace(bearer, subject="alice", impersonated_by="sa:desk")
+    if strict:
+        acting = dataclasses.replace(acting, creator="alice", ceiling_bound=True)
+
+    async def answer_of(caller: AuthInfo) -> AuthInfo:
+        raw, _ = await runtime.answer_token(caller, ORG, ("a",), ["a"], jti=runtime.answer_jti())
+        return verify_token(raw)
+
+    answer = await answer_of(acting)
+    assert (answer.subject, answer.creator, answer.impersonated_by) == (
+        "alice",
+        "alice",
+        "sa:desk",
+    )
+    r = reach.for_token(answer, ORG)
+    assert (r.mode, r.bot, r.person) == ("strict" if strict else "attribution", "desk", "alice")
+    child = await delegate(
+        answer,
+        org=ORG,
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=30,
+        is_service_account=True,
+    )
+    assert verify_token(child.mint("alice")).impersonated_by == ""
+    assert (await answer_of(bearer)).impersonated_by == ""
+    issuer = dataclasses.replace(acting, impersonated_by="https://issuer.example.com")
+    assert (await answer_of(issuer)).impersonated_by == ""
 
 
 @pytest.mark.asyncio
@@ -576,9 +626,9 @@ async def test_an_unreadable_classification_keeps_the_token_role_cap(world, monk
 @pytest.mark.asyncio
 async def test_a_cross_org_child_is_refused(world) -> None:
     assert "org" in await _refused(_login(), {"x": None}, org=OTHER)
-    # an org-wide parent names the org; the creator's grants there still decide
-    child = await _child(_login(org="*"), {"x": None}, org=OTHER)
-    assert child.org == OTHER and await _reaches(child, "x", org=OTHER)
+    # a parent of `*` claims no org's namespaces, so it mints a child in none, `*` included
+    for org in (OTHER, "*"):
+        assert "org" in await _refused(_login(org="*"), {"x": None}, org=org)
 
 
 @pytest.mark.asyncio
@@ -798,6 +848,7 @@ async def test_a_namespace_that_is_no_collection_takes_the_creators_direct_grant
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_grants_on")
 async def test_a_public_grant_delegates_viewer_on_its_own_collection_alone(
     world, memberships
 ) -> None:
@@ -1352,10 +1403,14 @@ async def test_expiry_defaults_and_never_outlives_the_parent(world) -> None:
 @pytest.mark.parametrize("role", ["org_admin", "platform_admin"])
 @pytest.mark.asyncio
 async def test_org_wide_roles_are_never_delegated(world, role: str) -> None:
-    boss = _login(roles=(Role.PLATFORM_ADMIN,))
+    """Fails when a platform admin's sign-in hands its platform role to a child, or a token
+    holding the platform role alone delegates a tenant role it does not hold."""
+    boss = _login(roles=(Role.WRITER, Role.PLATFORM_ADMIN))
     assert "never delegated" in await _refused(boss, {"a": role})
     child = await _child(boss, {"*": None})
-    assert child.roles == (Role.ADMIN,)  # a platform admin's child is at most admin
+    assert child.roles == (Role.WRITER,)  # the member role alone
+    operator = _login(roles=(Role.PLATFORM_ADMIN,))
+    assert "cannot delegate" in await _refused(operator, {"*": None})
 
 
 @pytest.mark.asyncio

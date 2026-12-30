@@ -6,8 +6,10 @@ import type { AuditEntry, Identity, RequestOpts } from "../api";
 /** One page of the rows about one document (`document`: its address, or a Drive or Slack
  *  link to it), or about a source's documents whose item time falls on one UTC day
  *  (`document_source` with `document_day`, YYYY-MM-DD), newest first; namespace admins.
- *  `document_sha256s`: the address hashes the rows were matched on. A server a release
- *  behind names the fields in `ignored_args` and answers every row. */
+ *  `document_hmacs`: the keyed address hashes the rows were matched on, and
+ *  `document_sha256s` the sha256s, which rows an earlier server wrote hold;
+ *  `document_sha256_of` the sha256 of the address each keyed hash names. A server a
+ *  release behind names the fields in `ignored_args` and answers every row. */
 export async function listDocumentAudit(
   id: Pick<Identity, "org" | "namespace">,
   opts: {
@@ -20,7 +22,9 @@ export async function listDocumentAudit(
 ): Promise<{
   rows: AuditEntry[];
   next_cursor?: string | null;
+  document_hmacs?: string[] | null;
   document_sha256s?: string[] | null;
+  document_sha256_of?: Record<string, string> | null;
   ignored_args?: string[];
 }> {
   const { signal, ...fields } = opts;

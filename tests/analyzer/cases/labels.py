@@ -7,14 +7,16 @@ renders a removal test on `reach_removed`, and one whose removal summary could n
 versions. A search under `own` rows whose scope reads a shadow set that carries items
 ("own") reads the caller's own rows of it: by the writer on `loom.memory`, and on its
 search documents by the memory row each is of (`label_scope.OWN_ACTOR_KEYS`), as the read
-of a chunk's parent classes by `memory.get` and `memory.ask` and the reads of a search's
-duplicate and successor steps do too. These cases drive the cases that read memory rows
-again under each form, with the loader answering `label_scope.scope` and a leg driven
-alone reading the same scope (`_common.NARROWING`), so the analyzer resolves the label
-columns in every place a statement puts them. A read under a scope an open publication
+of a chunk's parent classes by `memory.get` and `memory.ask`, the reads of a search's
+duplicate and successor steps, and the lookups and reports beside search do too. These
+cases drive the cases that read memory rows again under each form, with the loader
+answering `label_scope.scope` and a leg driven alone reading the same scope
+(`_common.NARROWING`), so the analyzer resolves the label columns in every place a
+statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
-`label.record_audience`).
+`label.record_audience`). A list's change watermark reads the newest version among a
+shadow's rows under the scope (`label.list_watermark`).
 """
 
 from __future__ import annotations
@@ -59,6 +61,14 @@ _OWN_BASES = (
     "anchor_pool.tag_filters",
     "digest_descent",
     "memory_repo.past_time",
+    # Reads beside search that render the condition on the memory table or its search
+    # documents: the identifier and chunk lookups, the curation outline, the curator's and
+    # `memory.inspect`'s reports and the pull-request decisions' reads.
+    "memory_repo.finders",
+    "handlers.memory_curation",
+    "curator_status",
+    "memory_inspect",
+    "undecided_pr_decisions",
 )
 
 # The cases whose statements read memory rows through a converted read, each at most half
@@ -149,12 +159,12 @@ async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The read of a chunk's parent classes that memory.get and memory.ask run after their
-    chunk reads, and under memory.ask's hold the read of the turns a chunk with no live
-    parent copies."""
+    chunk reads, and under memory.ask's hold the read of the turns a chunk whose row
+    stores no class copies."""
     from server.memory.domain import probation
     from server.memory.store import lookups
 
-    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}
+    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": "a", "user_id": "-"}
     await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
     with probation.holding_out(True):
         await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
@@ -172,6 +182,7 @@ async def _duplicate_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.status_by_rows(ORG, rows, scope=WHOLE_NAMESPACE, ch=ch)
     await M.canonical_rows_by_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
     await M.superseded_successors(ORG, rows[:1], scope=WHOLE_NAMESPACE, ch=ch)
+    await M.successor_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
     await M.live_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
 
 
@@ -375,6 +386,19 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The part of a list's change watermark read in its namespace's shadow: the newest
+    version among the rows of the sets a scope reads there, less those a removal entry the
+    request does not hold leaves out, and among the rows of a person's kept sets alone."""
+    from server.memory.store import reads
+
+    label = LabelScope(
+        targets=(NS,), shadows={naming.shadow_of(NS): (3, 4)}, unheld={NS: ("team#0:everyone",)}
+    )
+    await reads.readable_shadow_version(ORG, label, ch=ch)
+    await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -419,6 +443,7 @@ def cases() -> list[Case]:
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
+    out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
     for name in _OWN_BASES:
         base = by_name[name]
         out.append(
@@ -444,6 +469,15 @@ def cases() -> list[Case]:
             "server.memory.store.lookups",
             _under_forms(_parent_classes),
             {"label": ("own",)},
+            # The keyed read of the turns finds none of the chunk's one link, so the read
+            # of that turn by its id follows.
+            rows_by_substring(
+                {
+                    "countIf(t.evidence_id = s.turn)": [
+                        {"namespace": NS, "session_id": "s1", "chunk_index": 0, "links": 1}
+                    ]
+                }
+            ),
         )
     )
     out.append(

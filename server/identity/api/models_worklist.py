@@ -5,7 +5,7 @@ served in; anything else that waits is an entry."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -63,7 +63,7 @@ class WorklistKind(BaseModel):
     # leaves this field, the three after it and each null field out of every kind it lists
     # no row of; an answer that lists no rows leaves each null field out of every kind, and
     # this field and the three after it out of each kind it carries as its counts to fit
-    # the tool result bound.
+    # the tool result bound or the reply budget of its call.
     reason: str
     # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str
@@ -93,6 +93,8 @@ class WorklistKind(BaseModel):
 
 class WorklistItem(DecisionTrustOptional, KindStateOptional):
     """One waiting row under one kind. A key with several live copies lists each copy."""
+
+    names_stored_class: ClassVar[bool] = True
 
     kind: str
     memory_key: str
@@ -160,12 +162,16 @@ class WorklistItem(DecisionTrustOptional, KindStateOptional):
 class WorklistEntry(BaseModel):
     """One waiting thing that is not a memory row. It carries no value or text of the
     thing it names but the names it quotes (under `names_replaced` those of its mark, in
-    `replaced`; under `decision_owner_inactive` the owner's, in `label`), and no count
-    but an entity kind's open suggestions or a decision kind's open decisions."""
+    `replaced`; in `label`, under `decision_owner_inactive` the owner's, under
+    `definition_dispute` the names its definitions hold, under `channel_pending_notice`
+    and `channel_proposed` the channel's, and under `stale_section` the section's
+    headings), and no count but an entity kind's open suggestions or a decision kind's
+    open decisions."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # `correction`, `task`, `channel` (its key is the Slack source), `binding` (a bot's
+    # audience binding; its key is the source, its ref the bot), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `live_source` (its key is the live
     # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
     # its key is the run id), `labelled_rows` or `declared_complete` (its key is the
@@ -229,9 +235,20 @@ class WorklistEntry(BaseModel):
     # the class the owner's name in `label` is read by: `imported` or `external` when
     # `label` quotes the owner of a decision copied from outside Loom, and `imported` when
     # a source named that owner (a `stated` or `field` basis, or none stored); over MCP
-    # that label is fenced. Absent under every other kind, and under
-    # `decision_owner_inactive` when a writer or a person signed in named the owner of a
-    # decision written in Loom or `label` quotes no owner.
+    # that label is fenced. Under `definition_dispute`, the class the names in `label`
+    # are read by: the strictest copied class of the dispute's definitions, `imported`
+    # over `external`. Under `channel_pending_notice` and `channel_proposed`, `imported`:
+    # `label` is the channel's name, or its id while no name was read, as its workspace
+    # gave them. Under `stale_section`, the class the section's headings in `label` are
+    # read by. A label the section index of the document's live text spelled names the
+    # document's: `imported` or `external` for a document copied from outside Loom, and
+    # `imported` for one that stores no class. Any other label, which spells the path its
+    # mark stored or an index of another text, names `imported`. Over MCP those labels
+    # are fenced too. Absent under every other kind, under `decision_owner_inactive` when
+    # a writer or a person signed in named the owner of a decision written in Loom or
+    # `label` quotes no owner, under `definition_dispute` when each of its definitions was
+    # written in Loom, and under `stale_section` when the live text's index spelled the
+    # label of a document written in Loom or the entry is of the whole document.
     source_class: str | None = None
     # On a `stale_section` entry, to a writer of the namespace: the document's open
     # drafts, each with the sections publishing it clears (leave those to the draft).
@@ -240,10 +257,14 @@ class WorklistEntry(BaseModel):
     open_drafts: list[OpenDraftOut] | None = None
     # Under `entity_suggestion`, the entity kind's open suggestions; under
     # `decision_owner_inactive`, the person's open decisions: those not superseded,
-    # rejected, deleted, expired or past their stated validity, with no known outcome;
-    # under `kept_person_inactive`, on the person's first entry, the live memories kept for
-    # the person in the namespace. Absent under every other kind and on the person's other
-    # entries.
+    # rejected, deleted, expired or past their stated validity, with no known outcome, a
+    # floor when the kind is `capped`; under `kept_person_inactive`, on the person's first
+    # entry, the live memories kept for the person in the namespace; under
+    # `decision_orphaned`, the collection's orphaned decisions, a floor when the entry's
+    # `state` is `capped`; under `decision_owner_unadmitted`, the collection's private
+    # decisions you review whose owner their item's list no longer admits (the entry names
+    # no person or decision), a floor when the entry's `state` is `capped`. Absent under
+    # every other kind and on the person's other entries.
     open_count: int | None = None
 
     @model_serializer(mode="wrap")

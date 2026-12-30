@@ -19,7 +19,7 @@ from server.code.app.search.preview_delegation import (
     plain_preview,
     preview_prose,
 )
-from server.code.app.search.priors import is_generated_file, is_prose_path
+from server.code.app.search.priors import _QUERY_STOPWORDS, is_generated_file, is_prose_path
 from server.code.app.search.shape import is_code_word
 from server.code.app.search.state import CodeSearchResult, PreviewPair, _SearchState
 from server.code.domain.anchor import bare_name
@@ -71,13 +71,69 @@ _OTHER_INTENT = re.compile(
     r"docs?|document\w*|docstring\w*|guides?|tutorials?|manuals?|readmes?|changelogs?)\b",
     re.I,
 )
+_EXCLUSION_OR_EXERCISE = re.compile(
+    r"\b(?:neither|nor|unless|skips|ignores|excludes|avoids|omits|verify|verifies|asserts?|"
+    r"exercises?|fakes?|stubs?|simulates?|validates?|expects?|covers?|reproduces?)\b",
+    re.I,
+)
 
 
-def _location_questions(query: str) -> int:
-    """Count explicit requests for a location, without treating alternatives as two requests."""
+def _two_operations(query: str) -> bool:
+    """Only two distinct questions can displace a second test beside an implementation."""
+    if len(query) > 512 or not re.fullmatch(r"[A-Za-z][A-Za-z ,?.-]*\?", query):
+        return False
+    query = " ".join(query.split())
+    report, _, request = query.rpartition(". ")
+    if (
+        "?" in report
+        or any(_TRACE_EXCLUSION.search(part) for part in re.split(r"\band\b", report, flags=re.I))
+        or re.search(
+            r"(?:^|\. )(?:only|show|list|focus|search|consider|include|look|use|find|"
+            r"scan|keep|select|read|inspect|check|give|return|pick|prefer)\b|"
+            r"\b(?:please|want|need|prefer|care|interested|asking|looking)\b|"
+            # Allow an observed effect. Treat other uses of 'only' as restrictions.
+            r"\bonly\b(?! (?:causes?|triggers?|increases?|decreases?|produces?|raises?)\b)",
+            report,
+            re.I,
+        )
+        or re.search(r"\bonly\b", request, re.I)
+        or _EXCLUSION_OR_EXERCISE.search(query)
+        or re.search(
+            r"\b(?:verif(?:ied|ying)|(?:assert|exercis|fak|stubb|mock|simulat|validat|expect|"
+            r"cover|reproduc|check|skipp|ignor|exclud|avoid|omitt)(?:ed|ing))\b",
+            query,
+            re.I,
+        )
+        or re.search(
+            r"\b(?:files?|paths?|folders?|director(?:y|ies)|locations?|lines?|scope|"
+            r"limit(?:ed)?|restrict(?:ed)?|just|solely|either|cannot)\b",
+            query,
+            re.I,
+        )
+    ):
+        return False
+    asks = re.split(r",? and |\? ", request[:-1], flags=re.I)
+    if len(asks) != 2:
+        return False
+    subjects = []
+    for ask in asks:
+        match = re.fullmatch(
+            r"(?:why|how|where) (?:do|does|is|are) ([a-z]+(?: [a-z]+)+)", ask, re.I
+        )
+        if not match or _TRACE_EXCLUSION.search(match[1]):
+            return False
+        subjects.append(set(code_tokens(match[1])) - _QUERY_STOPWORDS)
+    left, right = subjects
+    return bool(left - right and right - left)
+
+
+def _location_questions(query: str, *, allow_operations: bool) -> int:
+    """Count locations without treating alternatives as two requests."""
     # An explicit path can have an extension the file detector does not recognize.
     if re.search(r"[\n\r/\\]|\.\w", query) or _OTHER_INTENT.search(query):
         return 0
+    if allow_operations and _two_operations(query):
+        return 2
     parts = _WHERE.split(query)
     if len(parts) == 2:
         return 1
@@ -91,13 +147,8 @@ def _file_pair(query: str, model: str) -> PreviewPair | None:
     if (
         len(query) > 512
         or not re.fullmatch(r"[A-Za-z ,.-]+\??", query)
-        or re.search(
-            r"\.\w|\b(?:only|neither|nor|unless|skips|ignores|excludes|avoids|omits|"
-            r"prevents|cancels|blocks|stops|verify|verifies|asserts?|checks?|exercises?|"
-            r"fakes?|stubs?|simulates?|validates?|expects?|covers?|reproduces?)\b",
-            query,
-            re.I,
-        )
+        or re.search(r"\.\w|\b(?:only|prevents|cancels|blocks|stops|checks?)\b", query, re.I)
+        or _EXCLUSION_OR_EXERCISE.search(query)
         or _OTHER_INTENT.search(query)
         or mentions_incident(query)
     ):
@@ -150,7 +201,9 @@ def set_preview_intent(
     locations = 0
     pair = None
     if not (report or extra_terms or kind_prior) and connectivity == "off":
-        locations = _location_questions(query)
+        locations = _location_questions(
+            query, allow_operations=st.result.retrieval_risk == "low" and not st.result.page_offset
+        )
         if st.result.retrieval_risk == "low":
             pair = _file_pair(query, st.model)
         if head and _named_trace(st, query, head):

@@ -754,7 +754,7 @@ async def test_a_row_of_another_namespace_whose_postgres_head_is_redacted_is_not
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         head = {"version": 1, "content_sha256": "h", "status": "active"}
         return {
             k: head
@@ -790,7 +790,7 @@ async def test_a_row_behind_its_postgres_head_is_not_served_as_current(
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         return {
             k: {"version": 2 if k[-1] == "behind" else 1, "content_sha256": "h"}
             | {"status": "active", "memory_id": f"id-{k[-1]}"}
@@ -818,7 +818,7 @@ async def test_a_failing_head_check_of_the_other_namespaces_leaves_the_requests_
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         if any(k[1] == "records" for k in keys):
             raise RuntimeError("postgres is down")
         head = {"version": 1, "content_sha256": "h", "status": "active", "memory_id": "id-mine"}

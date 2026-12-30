@@ -18,7 +18,9 @@ key an older build wrote again is retired with the second document. A privacy pu
 deferred behind running mutations takes the decision out of `memory.get` and
 `memory.search` at once and purges it once they drain; a document whose TTL dropped its
 rows retires its decisions as `ttl` (ClickHouse authority); a delete whose delivery is
-parked retires them only once the delivery lands (Postgres authority).
+parked retires them only once the delivery lands (Postgres authority). A key whose edges
+the orphaned purge marked is selected whatever its head until they read `deleted`, and a
+pass behind the mutation tables writes none of its marked edges again.
 
 A defect these fail on: a statement the schema refuses (the candidate read, the cause
 reads, the deleted list's reads), a retire that records a refusal or names another
@@ -57,8 +59,8 @@ from server.knowledge.app.document_reads import handle_knowledge_list
 from server.knowledge.app.inspect import handle_knowledge_inspect
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.memory.app import decision_cascade
-from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.store import memory_rows_by_identity_keys
+from server.memory.domain.lineage import EXTRACTOR_AGENT, ORPHANED_CAUSE
+from server.memory.store import decision_sources, memory_rows_by_identity_keys
 from tests.integration import _lineage as lineage
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -825,3 +827,62 @@ async def _live_in_clickhouse(org: str) -> bool:
         {"org": org, "ns": NS, "uri": URI},
     )
     return bool(row and row["live"])
+
+
+async def _selected(org: str) -> set[str]:
+    """The keys the cascade's candidate read selects in the namespace, once ClickHouse
+    holds every revision the authority committed."""
+    await lineage.projected(org, NS)
+    found = await decision_sources.candidates(org, NS, [NS], 10, rotation=0)
+    return {c.memory_key for c in found}
+
+
+async def _aged(org: str, key: str) -> None:
+    """The key's edges written again a version up, as changed a month ago: past the
+    restore window that selects a retired edge of a head gone."""
+    await get_client().execute(
+        "INSERT INTO loom.decision_sources SELECT * REPLACE (version + 1 AS version,"
+        " changed_at - INTERVAL 30 DAY AS changed_at) FROM (SELECT * FROM"
+        " loom.decision_sources FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND memory_key = {key:String})",
+        {"org": org, "ns": NS, "key": key},
+    )
+
+
+async def test_a_key_the_orphaned_purge_marked_is_selected_whatever_its_head_until_deleted(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`decision.purge_orphaned` marks a key's edges `retired` with cause `orphaned`. The
+    candidate read selects the key on every pass, its head served or tombstoned and its
+    edges changed past the restore window, which no other arm selects, and leaves it once
+    its edges read `deleted`. A pass while the mutation tables are behind tombstones the
+    head and writes no edge that already carries the cause. Fails when the mark's arm is
+    dropped, keeps a deleted key, or `_mark` rewrites a marked edge on every pass."""
+    marked, _other = await _mined(org)
+    key = (NS, EXTRACTOR_AGENT, "-", "-", marked)
+    held = (await decision_sources.edges_of_decisions(org, [key]))[key]
+    written = await decision_sources.set_edge_state(
+        held, state="retired", cause=ORPHANED_CAUSE, scrub_text=True
+    )
+    assert written == len(held)
+    assert await _selected(org) == {marked}
+    await _aged(org, marked)
+    before = {(e["source_uri"], e["version"]) for e in await lineage.edges(org, memory_key=marked)}
+
+    async def behind() -> bool:
+        return True
+
+    monkeypatch.setattr(decision_cascade.decision_purge, "mutations_behind", behind)
+    counts = await _pass(org)
+    assert counts["purge_deferred"] == 1, counts
+    assert (await _heads(org, [marked]))[marked]["tombstoned_at"] is not None
+    after = await lineage.edges(org, memory_key=marked)
+    assert {(e["source_uri"], e["version"]) for e in after} == before
+    assert {(e["state"], e["cause"]) for e in after} == {("retired", ORPHANED_CAUSE)}
+    assert await _selected(org) == {marked}
+
+    aged = (await decision_sources.edges_of_decisions(org, [key]))[key]
+    assert await decision_sources.set_edge_state(
+        aged, state="deleted", cause=ORPHANED_CAUSE
+    ) == len(aged)
+    assert await _selected(org) == set()

@@ -12,8 +12,9 @@ find its version and the digest of its value: no value is kept, logged or served
 drift read under ClickHouse fetches a pinned row's value only when the row is not at a
 version its pins stored, or was redacted: a version row changes in place only by a
 redaction. A publish reads each document it pins anew for its labels too, no text, and the
-registry row of the source a copy that may be rolling names: a document of a rolling source
-is no pin target (`_refuse_rolling`).
+registry row of the source that wrote a copy that may be rolling, any copy at an assigned
+source's addresses included: a document of a rolling source is no pin target
+(`_refuse_rolling`).
 """
 
 from __future__ import annotations
@@ -27,11 +28,10 @@ from server.core.errors import ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL
 from server.core.repo_base import _CHClient
-from server.knowledge.app import document_reads, suite_stores
+from server.knowledge.app import document_reads, source_windows, suite_stores
 from server.knowledge.domain import rolling, suite_pins, suites
 from server.knowledge.domain.suite_pins import Current, PinRef, ToResolve
 from server.knowledge.store import documents
-from server.knowledge.store import sources as sources_store
 
 # Items one document or memory read names.
 _BATCH = 200  # not a setting: a statement's bound
@@ -136,13 +136,13 @@ async def resolve(
 async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve]) -> None:
     """Refuse the first pin this publish resolves, in case and pin order, that names a
     document of a rolling source, whose terms keep its derived copies a bounded number of
-    days (`pin_rolling`), as its registered source of the copy's kind says when there is
-    one: a copy stamped while its source rolled keeps the stamp after an attestation
-    lifts the bound. A pin holds no copy, but a suite exists to keep checking it. Run
-    after every pin resolved, so the refusal names only a document the namespace holds;
-    a pin kept as stored is not read again. One batched read of the documents' labels,
-    no text, and one registry read of each distinct source a copy that may be rolling
-    names (`rolling.may_be_rolling`)."""
+    days (`pin_rolling`): the window of the source that wrote the copy, whatever its stamp,
+    and the default window for a copy whose source is not found
+    (`source_windows.resolve_rolling`). A pin holds no copy, but a suite exists to keep
+    checking it. Run after every pin resolved, so the refusal names only a document the
+    namespace holds; a pin kept as stored is not read again. One batched read of the
+    documents' labels, no text, then for the copies that may be rolling
+    (`rolling.may_be_rolling_at`) the reads of their sources and windows."""
     uris = sorted({item[1] for _, _, item in wanted if item[0] == "document_revision"})
     if not uris:
         return
@@ -150,24 +150,14 @@ async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve])
     for part in batched(uris, _BATCH):
         labels = await documents.head_labels(org, namespace, list(part))
         meta.update((uri, documents.head_metadata(row)) for uri, row in labels.items())
-    names = {str(m.get("source_name") or "") for m in meta.values() if rolling.may_be_rolling(m)}
-    names.discard("")
-    held = {name: await sources_store.get_source(org, namespace, name) for name in sorted(names)}
+    windows = await source_windows.resolve_rolling(
+        org,
+        {uri: (namespace, uri, m) for uri, m in meta.items() if rolling.may_be_rolling_at(uri, m)},
+    )
     for case_id, index, item in wanted:
-        found = meta.get(item[1]) if item[0] == "document_revision" else None
-        if found is None or not rolling.may_be_rolling(found):
-            continue
-        name = str(found.get("source_name") or "")
-        src = held.get(name)
-        if (
-            src is not None
-            and src.kind == found.get("source_kind")
-            and rolling.rolling_of(src) is None
-        ):
-            # Attested with no window: its terms bound no copy, whatever the copy's stamp.
-            continue
-        window = rolling.document_rolling(found, src)
+        window = windows.get(item[1]) if item[0] == "document_revision" else None
         if window is not None:
+            name = str(meta[item[1]].get("source_name") or "")
             raise ValidationError(
                 f"case {case_id!r}: `pins[{index}].key` names a document of the rolling "
                 f"source {name!r}, whose terms keep derived copies at most {window.days} "

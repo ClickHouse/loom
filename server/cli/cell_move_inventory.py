@@ -8,6 +8,13 @@ A table's `rule` names how its copy differs from a plain one: `staged`, a view's
 target, moves into place by partition so the target's views do not fire again. The other
 rules are not carried by this build, so `plan` and `precopy` refuse an org with rows
 there, naming the table.
+
+Removal (`loom cell move remove`) empties the source of X's rows in every table of a
+copied class, refresh targets included, whose appending refreshes fold only newer source
+rows and so never remove X's, in the `drained`, `coord` and `cache` tables, which no
+reader of X there is served, and in a graph build's staging tables (`REMOVED_STAGING`),
+which no build of X clears there again; the source keeps `kept`, `cell`, `scim` and
+`registry` tables and ClickHouse's erasure ledgers (`KEPT_AT_SOURCE`) to their own expiry.
 """
 
 from __future__ import annotations
@@ -144,7 +151,9 @@ POSTGRES: Mapping[str, Table] = {
     **_all("fenced", "code_repos knowledge_sources knowledge_source_push", rule="reseal"),
     **_all("fenced", "content_keys content_key_retirements", rule="reseal"),
     "content_key_wraps": Table("fenced", rule="reseal", parent="content_key_retirements"),
-    # Rows naming objects in the cell's bucket, whose locations the copy rewrites.
+    # Rows naming objects in the cell's bucket, whose locations the copy rewrites. An
+    # expired context offload head may name an object already deleted, so the copy takes
+    # only the objects of unexpired heads.
     **_all("fenced", "document_catalog context_offloads knowledge_uploads", rule="objects"),
     # Partitioned by hour: the target must hold each hour's partition first.
     "memory_journal": Table("fenced", rule="journal"),
@@ -188,11 +197,14 @@ POSTGRES: Mapping[str, Table] = {
         "mcp_worker_accounts mcp_worker_approvals mcp_worker_enrollment_challenges "
         "mcp_worker_source_readers org_oidc_connections org_token_issuers",
     ),
-    # The content directory and its shard keys: an org whose documents live in content
-    # shards, which a move does not carry.
+    # The content directory, its shard keys, its shards' restores and its mirrored sources'
+    # permission feeds: an org whose documents live in content shards, which a move does not
+    # carry.
     **_all(
         "refused",
-        "content_namespaces content_orgs content_shards content_source_keys content_speaker_keys",
+        "content_hold_keys content_hold_source_keys content_namespaces content_orgs "
+        "content_restores content_shards content_source_keys content_speaker_keys "
+        "permission_feeds",
     ),
     "content_warehouses": Table("cell", finder=_CELL),
 }
@@ -391,6 +403,7 @@ _CH_FENCED = (
     "org_identity_groups",
     "org_identity_people",
     "org_model_calls",
+    "org_public_grants",
     "org_retention",
     "other_hnsw",
     "other_vector_state",
@@ -544,11 +557,12 @@ CLICKHOUSE: Mapping[str, Table] = {
         f"loom.{n}": Table("refused", finder="the transfers X's instance_transfer_orgs rows name")
         for n in ("instance_transfer_parts", "instance_transfers")
     },
-    # The content writers' batch logs and the content slices' term statistics: an org whose
-    # documents live in content shards, which Postgres content_orgs refuses.
+    # The content writers' batch logs, the content slices' term statistics and the org's
+    # IVF lists: an org whose documents live in content shards, which Postgres content_orgs
+    # refuses.
     **{
         f"loom.{n}": Table("refused", finder="the org id X's content_orgs row holds")
-        for n in ("content_batch_logs", "content_term_stats")
+        for n in ("content_batch_logs", "content_term_stats", "content_org_lists")
     },
     **{f"loom.{n}": Table("cell") for n in ("oauth_state", "org_directory")},
     **{
@@ -590,4 +604,45 @@ def cleared(store: Mapping[str, Table]) -> list[str]:
         name
         for name, t in store.items()
         if t.klass in COPIED and not t.parent and t.finder == BY_ORG and t.rule != MIRROR
+    )
+
+
+# Removed at the source as well as the copied classes: nothing of X there is served.
+REMOVED = frozenset({"drained", "coord", "cache"})
+# Rebuilt tables also removed at the source: a graph build's staging tables hold copies of
+# X's vectors, and no build of X's namespaces runs there again to clear them.
+REMOVED_STAGING = frozenset(
+    name for name, t in CLICKHOUSE.items() if t.klass == "rebuilt" and name.endswith("_staging")
+)
+# Copied tables the source keeps after removal: ClickHouse's erasure ledgers, which expire
+# by their own TTL and record what C1 erased of X while it served X.
+KEPT_AT_SOURCE = frozenset(
+    {"loom.erasure_requests", "loom.erasure_reversals", "loom.speaker_erasure_items"}
+)
+# Deleted last by removal, once every other table is empty of X: what the source's own
+# erasures of X recorded.
+LEDGER = "erasure_ledger"
+
+
+def removed(store: Mapping[str, Table]) -> list[str]:
+    """The tables removal empties of X at the source, found by org, a cascading child left
+    to its parent's delete and the Postgres ledger to removal's last step."""
+    return sorted(
+        name
+        for name, t in store.items()
+        if (t.klass in COPIED or t.klass in REMOVED or name in REMOVED_STAGING)
+        and not t.parent
+        and t.finder == BY_ORG
+        and name not in KEPT_AT_SOURCE
+        and name != LEDGER
+    )
+
+
+def refused(store: Mapping[str, Table]) -> list[str]:
+    """The tables whose rows of X stop a move at `plan`, found by org: removal deletes
+    nothing there, and its proof reads that X still holds none."""
+    return sorted(
+        name
+        for name, t in store.items()
+        if t.klass == "refused" and not t.parent and t.finder == BY_ORG
     )

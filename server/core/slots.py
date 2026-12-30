@@ -72,13 +72,17 @@ def _busy(what: str, **extra: Any) -> OverloadedError:
     )
 
 
-async def enter_slot(pool: TenantPool, key: str, what: str) -> None:
-    """One unit of `pool` for the tenant key `key`, or 503 OVERLOADED after
-    `ch_pool_wait_ms` (0: it waits until one is free), named `what` as `acquire_slot`
-    names its slots."""
-    wait_ms = int(settings.ch_pool_wait_ms)
-    if not await pool.enter(wait_ms / 1000.0 if wait_ms > 0 else None, key):
-        raise _busy(what)
+async def enter_slot(
+    pool: TenantPool, key: str, what: str, *, wait_s: float | None = None, **extra: Any
+) -> None:
+    """One unit of `pool` for the tenant key `key`, or 503 OVERLOADED after `wait_s`
+    seconds (`ch_pool_wait_ms` when None; at 0 there, it waits until one is free). A
+    unit the key may take is taken even at a `wait_s` of 0. Named `what` as
+    `acquire_slot` names its slots; the error carries `extra` (a `reason`)."""
+    if wait_s is None and (wait_ms := int(settings.ch_pool_wait_ms)) > 0:
+        wait_s = wait_ms / 1000.0
+    if not await pool.enter(wait_s, key):
+        raise _busy(what, **extra)
 
 
 @asynccontextmanager

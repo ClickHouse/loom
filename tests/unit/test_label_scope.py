@@ -208,7 +208,29 @@ def test_the_rows_own_label_columns_refuse_an_alias(hides: bool) -> None:
         label_scope.fill("SELECT m.k/*label_columns:m*/ FROM t AS m", scope, {})
 
 
-@pytest.mark.parametrize("place", ["/*embedded_label*/", "/*newest_writer*/", "/*kept_label:m*/"])
+def test_the_newest_writer_is_selected_only_on_a_table_that_names_it() -> None:
+    """Fails when `/*newest_writer*/` selects no writer for a HAVING whose own-row term tests
+    it, selects one while the condition reads no label column, or renders on a table that
+    names no writer, where the term it feeds is never rendered, or by a column of its own."""
+    sql = "SELECT k/*newest_label*//*newest_writer*/ FROM loom.memory"
+    plain = label_scope.fill(sql, LabelScope(targets=("t",)), {}, table="loom.memory")
+    assert plain == "SELECT k FROM loom.memory"
+    own = LabelScope(
+        targets=("t",), own_only={"t~derived": frozenset({5})}, own_actor="human:a@x.io"
+    )
+    assert own.reads_labels
+    assert label_scope.fill(sql, own, {}, table="loom.memory") == (
+        "SELECT k, argMax(reach_removed, version) AS reach_removed,"
+        f" argMax(label_set_id, version) AS label_set_id, {label_scope.NEWEST_WRITER}"
+        " FROM loom.memory"
+    )
+    with pytest.raises(ValueError, match="table that names its writer"):
+        label_scope.fill(sql, own, {}, table="loom.memory_embeddings")
+    with pytest.raises(ValueError, match="table that names its writer"):
+        label_scope.fill("SELECT k/*newest_writer:newest*/", own, {}, table="loom.memory")
+
+
+@pytest.mark.parametrize("place", ["/*embedded_label*/", "/*newest_kept*/", "/*kept_label:m*/"])
 def test_a_place_fill_does_not_render_is_refused(place: str) -> None:
     """Fails when `fill` passes over a place named like its own that another filler renders
     first: left in, it stays a comment, and the statement fails to parse or reads past the

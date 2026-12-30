@@ -109,6 +109,17 @@ The journal, numbering, runner directives and the rules for writing a migration 
   Lite copies the rows at boot instead: the boot takes time in proportion to the table and
   needs free disk about its size
   ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+- **Imported evidence.** Migration 524 adds the importing user to the replacement keys of
+  `memory_chunks` and `memory_chunk_sources`. On an installation with rows, stop the
+  writers and apply `loom migrate --target 523` to add the columns first. From 1.4 do so
+  after step 5 of [the full stop](#the-full-stop-from-14). Run the table rebuild above
+  for each populated table, then `loom migrate`. Verify the rows and drop each rollback
+  copy with the same tool and `--drop-pre-rebuild --yes` before resuming traffic.
+  Erasure cannot reach those copies. Keep the extended keys once users have imported
+  evidence, since the shorter keys can collapse their copies. The rebuild preserves
+  existing rows and tombstones. It cannot recover a copy already lost in a merge.
+  Restart any evidence export that spans the upgrade. The server refuses an incompatible
+  chunk cursor with `CURSOR_INVALID` and the CLI stops if a server resets a page.
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
   five times, about 35 s in all. Every schema change a file makes to an existing table
@@ -148,6 +159,11 @@ loom migrate --dry-run --strict    # pending files; exit 1 on ledger-only rows (
 loom migrate                       # apply pending migrations
 loom migrate --target N            # apply through file number N only
 ```
+
+A boot with no file pending sets none of the table settings `loom migrate` sets after the
+files. On self-hosted replicas run `loom migrate` once after an upgrade that brings no file,
+so the tables of sequential quorum inserts keep their empty parts
+([code 289](./troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)).
 
 `make migrate`, `make migrate-status` and `make migrate-dry` run the same module from a
 checkout.
@@ -1281,9 +1297,9 @@ involved. Upgrade in this order:
    reserve it as the cell's next value with that release's `loom cell update --config`
    ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
    matches neither of the cell's values answers 503 to every request but its health
-   probes. A later cell's configured orgs are fixed at registration, so there keep the
-   former tracker org named by an operator namespace entry, which may read that org's
-   self-service source by its name.
+   probes. An attaching later cell's configured orgs are fixed at registration, so there
+   keep the former tracker org named by an operator namespace entry, which may read that
+   org's self-service source by its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
 4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 reserved
@@ -1521,56 +1537,74 @@ server with auth on does not start without a sealing root. `LOOM_JWT_SECRET_PREV
 the chart's `secrets.jwtSecretPrevious` are removed: the signing root seals no stored
 value, so replacing it reseals nothing.
 
-Loom 1.5.0 introduced the sealing root and still opens values under `LOOM_JWT_SECRET`, so
-upgrade through it. On 1.5.0, before upgrading to this release:
+### ClickHouse Docker deployments on 1.4
 
-1. Set the sealing root. The 1.5.0 installer appends one to a kept `.env` that has none; on
-   Helm set `secrets.sealingSecret` ([Kubernetes](./kubernetes.md)). Set it together with
-   the upgrade to 1.5.0, in one roll. On a deployment already at 1.5.0, roll it first as
-   `LOOM_SEALING_SECRET_PREVIOUS` alone, which opens and never seals, then move it to
-   `LOOM_SEALING_SECRET` in a second roll, so no replica seals under a root another replica
-   does not hold. Replace `LOOM_JWT_SECRET` in a separate upgrade: while a sealing root is
-   set and a replica of an earlier build still runs, the `loom secrets reseal --dry-run` a
-   signing-root publish runs first exits 2.
-2. Once every replica runs 1.5.0, run `loom secrets reseal --to-sealing-root`. It moves
-   every stored value another root opens to the sealing root, keeping its creation time.
-   It exits 2 while a replica still runs an earlier build or the key manager has not
-   answered, and 3 while a model change is pending: run it again. The chart's
-   `post-upgrade` Job runs it on its own, and so does the 1.5.0 installer once it has
-   started the stack; with `LOOM_SKIP_START=1` that installer prints the commands to run
-   after `up`.
-3. Sync every tracker feed repository, as [the rotation
-   steps](./deployment.md#identity-and-authentication) give: the reseal does not reach a
-   feed's token.
-4. `loom secrets reseal --check-open` exits 0 once every stored value opens under the
-   sealing root. Under the Postgres authority it also names the SSO sessions' refresh
-   grants issued before the reseal: their identity-provider token stays under
-   `LOOM_JWT_SECRET`, unresealed, until the grant lapses, 30 days after it was issued.
+Keep the deployment on its own ClickHouse for the upgrade. Finish any signing key
+rotation on 1.4 first. Follow [the full stop](#the-full-stop-from-14), including the
+backup in step 5. The 1.4 server seals stored credentials under its signing root.
+Even a deployment without saved provider keys can have an analyst credential that
+`insights.query` needs. Readiness alone does not check that credential.
 
-This release's installer runs that check on the installed 1.5.0 before it changes a file,
-and refuses the upgrade while it fails, with `.env`, `compose.yaml` and `VERSION` as they
-were. It refuses too while `.env` names no sealing root, asking for the deployment's
-`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. Below 1.5.0 it installs
-neither 1.5.0 nor a later release, since it does not set the root or reseal: it names
-1.5.0's own installer, which does both,
-`https://github.com/ClickHouse/loom/releases/download/v1.5.0/install.sh`. The chart runs
-the check with this release's build in a `pre-upgrade` Job ahead of every other hook Job,
-and the upgrade fails while it does; Argo CD skips that Job, so there step 4 is the only
-check ([Kubernetes](./kubernetes.md)). Under the Postgres authority that can take up to 30
-days after the reseal, while the grants step 4 names lapse.
+If `LOOM_SKIP_START=1` left a 1.4 install with no first boot, finish that boot
+with its installed 1.4 stack before starting the upgrade. Check the ClickHouse
+address and permissions first if a database you expect to hold data looks empty.
 
-Once every replica runs this release, run `loom secrets reseal --check-open` on it again.
-During the roll, a 1.5.0 replica whose read of the fleet fails, or finds no live replica,
-seals what it saves under `LOOM_JWT_SECRET` until its next keyring refresh, and this
-release opens none of it. The check names each such value: enter it again. Under the
-Postgres authority a session's refresh grant it names is not entered again: that session
-signs in again at its next refresh.
+With authentication on, confirm the signing root on 1.4 before the stop. Run
+`loom doctor` against the deployment. A deployment without a workers leader may
+have no recorded root. Check for the record with
+`SELECT count() FROM loom.signing_keys FINAL WHERE kid = 'default' AND sealed_key != ''`.
+Only if the count is zero, verify `LOOM_JWT_SECRET` against the deployment's
+original secret and run `loom signing-key record-root` on 1.4. If the record
+disagrees with your key, restore the matching secret. Never overwrite a mismatched
+record. Once migrations start, returning to 1.4 requires restoring the backup.
 
-A rollback to 1.5.0 needs no step: it opens values under the sealing root. Below 1.5.0,
-first roll back to 1.5.0 with the sealing root still set, then, on its build, set
-`LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset `LOOM_SEALING_SECRET`, roll the
-replicas and run `loom secrets reseal`, which moves every value back under
-`LOOM_JWT_SECRET`.
+For an installer deployment, run the destination release's installer at step 6.
+It stops Loom, keeps `LOOM_JWT_SECRET` and adds a separate `LOOM_SEALING_SECRET` to
+`.env` if the deployment has no sealing root. It runs the commands below in the
+destination image before starting Loom. Leave `LOOM_SKIP_START` unset and keep
+the installed ClickHouse settings. Move to other stores [after the
+upgrade](./deployment-moves.md).
+
+For a deployment you manage yourself, keep the same `LOOM_JWT_SECRET`, set a distinct
+`LOOM_SEALING_SECRET` of at least 32 random bytes or configure the
+[key manager](../architecture/security.md#the-sealing-root), and leave
+`LOOM_SEALING_SECRET_PREVIOUS` unset. With every server and worker stopped, run
+these commands in the destination image against the existing ClickHouse. With Compose,
+use the `new_image` function in step 2 of the [upgrade procedure](#upgrade-procedure)
+before each command.
+
+```bash
+loom secrets reseal --from-1-4 --dry-run
+loom migrate --dry-run --strict
+loom migrate
+loom secrets reseal --from-1-4
+loom secrets reseal --check-open
+```
+
+Stop at the first failure. A strict dry run that names a populated `code_chunks`
+table needs the rebuild in step 2 of the upgrade procedure. The credential import
+refuses a live server or an unreadable value. Keep Loom stopped and preserve both
+roots while you resolve the error. Run the installer or the commands again with
+the same settings. A retry leaves credentials already under the sealing root alone.
+The last command checks the result without the 1.4 root. Only then start Loom.
+Rollback requires the backup and the matching 1.4 settings.
+
+Tracker feed tokens live outside this check. On the destination,
+[configure and sync each repository that uses a token](../features/tracker/github-feed.md#with-a-sealed-token)
+under the sealing root.
+
+### Deployments with a sealing root
+
+The offline import is for ClickHouse alone. A deployment already using a separate
+root keeps that root across upgrades. During a rotation, run
+`loom secrets reseal --to-sealing-root` and keep `LOOM_SEALING_SECRET_PREVIOUS`
+until `loom secrets reseal --check` exits 0. Under the Postgres authority a sign-in
+can still need the old root for up to 30 days, until its SSO refresh grant expires.
+
+Before changing images, run `loom secrets reseal --check-open`. This check accepts
+either configured root. For upgrades past 1.5.0 the installer runs it on the
+installed release before replacing its files. The chart runs it in a `pre-upgrade`
+Job ahead of the other hooks. Argo CD skips that Job, so run the check yourself.
 
 ## Derived namespace names and labels
 
@@ -1680,6 +1714,40 @@ which no search reads.
 
 `loom doctor`'s `vector_copy` line reads `complete` once the ledger records the
 migration.
+
+## Retired versions across an embedding rebuild
+
+A read finds a document version retired, a replaced one or a deleted document's, by a
+row of `loom.chunk_supersessions` under the model label of the chunk rows it reads. An
+embedding rebuild publishes every chunk row under its target's label, and this release's
+rebuild writes each retirement again under that label before it publishes
+([publication](../architecture/provider-reconfiguration.md#publication-primitives)).
+
+- **The upgrade.** Migration 520 (`520_chunk_retirements_under_chunk_labels.sql`)
+  writes, under each label the chunk rows hold, the retirements whose rows are under a
+  label no chunk row holds, and nothing where the chunk rows hold every retirement's
+  label. It writes only from rows the table holds: a retirement whose row the
+  retired-version purge deleted is not written again.
+- **Model changes.** Save none until every replica runs this release: the previous
+  release's embedding rebuild writes no retirement under its target's label. A replica
+  of this release takes no part in a model change while an older one serves: it neither
+  drains for it nor runs its steps, so a change saved during the rollout waits, its
+  model work held, until the last older replica stops. Start no replica of the previous
+  release while a change is pending: it can run the steps this release leaves. A rebuild
+  carries the retirements when this release takes its snapshot or publishes it, and
+  carries none when the previous release does both. Where a replica of the previous
+  release did start while a change is pending, stop it before the rebuild publishes:
+  this release goes on from the step the rebuild reached and carries when it publishes.
+  Where the previous release takes the snapshot and publishes with no replica of this
+  release serving, between `loom migrate` and the first replica of this release or after
+  a rollback of every replica, keep every retirement row before the change is saved
+  (`loom settings set knowledge_retired_version_purge_seconds 0`), run the `INSERT` of
+  the migration file again once the change has committed, with the database
+  `LOOM_CH_DATABASE` sets in place of `loom`, and then set the purge window back. Where
+  it published a change it took over, that setting is refused until the change commits:
+  set it and run the `INSERT` as soon as it has. A retirement row the purge deleted
+  first is not written again. The table replaces on its key, so the statement adds the
+  rows that are missing and may run more than once.
 
 ## Run reads
 
@@ -1855,6 +1923,42 @@ during the upgrade writes nothing, and is asked again once every replica runs th
 build. The new build's dashboard and `loom copy-rule run` no longer word the rule's
 `labelled` and `labelled_copy_refused`: a run that replica answered lists such a memory as
 held back for a reason the dashboard does not know, and the CLI prints the code.
+
+## The org's public grants switch
+
+From this release a grant to `public` serves only while its org's public grants are on
+([public grants](../features/namespaces-and-sharing.md#public-grants)), and every org
+starts off: migration 527 adds `loom.org_public_grants`, and an org with no row is off.
+After the upgrade, each grant to `public`, on a collection or in a repository's audience
+grants, stays stored but opens nothing on this build until an org admin turns the switch
+on. Meanwhile a new one sent through an op is refused 403 `public_grants_off`, and one a
+repository's operator entry sets is stored and opens nothing either. A replica of the
+previous build reads no switch: it serves every public grant, and accepts a new one, which
+opens nothing on this build while the switch is off. The switch takes effect everywhere
+once no such replica serves. Before upgrading, the second statement in [the reserved
+subject `public`](#the-reserved-subject-public) lists the collections granted to `public`;
+this statement, run in ClickHouse under either memory authority, lists the repositories
+whose stored audience grants name it:
+
+```sql
+SELECT org, namespace, audience_grants
+FROM loom.code_repo_audience FINAL
+WHERE has(audience_grants, 'public');
+```
+
+Once the new build serves, an org that relies on its public grants reads how many of its
+collections still in the collection tree hold a live grant to `public`, and how many
+repositories' stored audience grants name it, whether or not they would serve, and turns
+the switch on. The collection count leaves out an expired grant and a grant on a namespace
+no longer in the tree, both of which the collections statement above still lists:
+
+```bash
+loom call org.public_grants org=<org>
+loom call org.set_public_grants org=<org> enabled=true reason="<why>"
+```
+
+Turning the switch on takes an org admin signed in themselves; any org admin turns it off.
+A rollback leaves the table, which the previous build ignores.
 
 ## The speaker erasure request
 
@@ -2177,23 +2281,135 @@ Migration 514 marks the first release that keeps a person's acknowledgement of a
 read by every reader of its collection ([acknowledging a collection-wide
 source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
 live replica runs it, an add or assignment that needs one and carries no valid hash is
-stored with the acknowledgement due and `applied` naming it, except a shared `notion` add
-that names no path, which is refused 422 `permission_path_missing` ([a shared page
-store's paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked
-or stamped, and no join turns into a request; from then on a person's add needs the hash
-its dry run answered, and a grant that adds readers past a source's count is renewed in
-its own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+stored due with no deadline and `applied` naming it, except a shared `notion` add that
+names no path, which is refused 422 `permission_path_missing` ([a shared page store's
+paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked or
+stamped, and no join turns into a request; from then on a person's add needs the hash its
+dry run answered, and a grant that adds readers past a source's count is renewed in its
+own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
 `ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
 only after this release refused the grant ([rolling
-upgrades](../architecture/rolling-upgrades.md), rule 1044). No step is needed. Sources
-added before the upgrade keep no acknowledgement and are not refused: an admin
-acknowledges one with **Renew** on its card, or
+upgrades](../architecture/rolling-upgrades.md), rule 1044).
+
+Sources added before the upgrade that need an acknowledgement or a declaration serve for
+a grace period and are then withheld until fixed ([the grace period of a due
+source](../features/knowledge.md#the-grace-period-of-a-due-source)). The first
+`knowledge_source_retire` pass after every live replica runs migration 514 stores each
+one's deadline, now plus `knowledge_collection_wide_ack_grace_days` (14 by default; 0
+withholds them at that pass), and the deadline stays put across restarts and replicas.
+Once the upgrade is done, `loom worklist --namespace <ns> --kind acknowledgement_due` and
+`--kind declaration_due` list them, each with its deadline. Within the period a person
+with the admin role acknowledges one with **Renew** on its card,
+or `loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
+`--collection-wide-ack` with the printed hash, and declares a worker source's upstream
+with `--upstream-rights` on the same command: alone where the declaration leaves the
+source needing no acknowledgement, else beside the dry run and then its hash. A person
+who assigned the source can declare it in its **Edit assignment** instead. The
+`LoomCollectionWideAckDue` alert fires while a source is due within
+`knowledge_collection_wide_ack_alert_days`, and `loom doctor` names those sources and the
+ones withheld.
+
+A rollback leaves the acknowledgements and deadlines in each source's options until an
+older build rewrites the source, which drops them from a source holding its own
+credential, and from a worker source on an assignment that changes it; an older build
+withholds nothing for them, so a withheld source serves again while it runs. Such a
+source reads as never acknowledged, a worker source as `declaration_due`, until its admin
+declares and renews it after the next upgrade.
+
+Migration 528 adds the source card's `acl_columns`, where a table source's worker records
+what its profile does with the table's access columns ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Servers and
+workers upgrade in either order. A table source read collection-wide that declares
+`upstream_rights: none` while its profile sets `acl_columns: ignore` takes no
+acknowledgement until its worker reports that, so it is withheld from the first commit of
+an upgraded worker to an upgraded server until a person with the admin role acknowledges
+it with **Renew** on its card; `loom worklist --namespace <ns> --kind acknowledgement_due`
+lists it. To keep such a source serving, declare it `per_item` before its worker is
+upgraded, which stores the acknowledgement with the declaration: a person with the admin
+role runs
+`loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
+then the same command without `--dry-run` and with `--collection-wide-ack` and the printed
+hash; a service account's token is refused 403 `person_only`. A person who assigned the
+source can instead use its **Edit assignment**, whose review asks for the acknowledgement
+and whose save stores it; an assignment by a bot or a service account stores none, so one
+that declares `per_item` leaves the source withheld until a person acknowledges it.
+
+The same release changes two other kinds of source. A worker source read collection-wide
+that runs a mapped spec (`mcp_mapped`, `http_mapped`) needs the acknowledgement whatever
+it declared: one that holds none gets a deadline at the first `knowledge_source_retire`
+pass an upgraded server runs, now plus `knowledge_collection_wide_ack_grace_days` (14 by
+default), and is withheld from it unless a person with the admin role renews it first,
+with **Renew** on its card or
 `loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
-`--collection-wide-ack` with the printed hash. A rollback leaves the acknowledgements in
-each source's options until an older build rewrites the source, which drops them from a
-source holding its own credential, and from a worker source on an assignment that changes
-it. Such a source reads as never acknowledged, a worker source as `declaration_due`, until
-its admin declares and renews it after the next upgrade.
+`--collection-wide-ack` with the printed hash; `loom worklist --namespace <ns> --kind
+acknowledgement_due` lists it. A shared GitHub source needs the acknowledgement only once
+private repositories are attested for it, so one of public repositories alone that was
+due or withheld serves again, with no step. An update that attests private repositories
+then takes it: a person runs `loom knowledge source update --namespace <ns> --name <source>
+--private-repositories-attested --dry-run`, then the same command with
+`--collection-wide-ack` and the printed hash in place of `--dry-run`, or is refused 422
+`acknowledgement_required`; a bot's or a service account's attestation is stored withheld
+at once, with no grace days, until a person acknowledges it.
+
+## Bots bound to team audiences
+
+Migration 517 marks the first release that keeps the bots a namespace admin enrolled on a
+source read per item and the group audiences each answers
+([answering in team channels](../features/knowledge.md#answering-in-team-channels)).
+Until every live replica runs it, a `knowledge.source.update` whose
+`audience_admission` adds a binding answers 503 `OVERLOADED`, reason `rollout_incomplete`,
+`retry_after_s` 30, since an older replica's rewrite of a source holding its own
+credential drops the enrolments ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 1053); removing bindings does not wait. No step is needed. A rollback leaves the enrolments in each source's options
+until an older build rewrites the source; check them on the source's card after the next
+upgrade.
+
+## Platform admins and tenant content
+
+From this release `platform_admin` is the deployment's operations role and reaches no
+tenant's content but through an instance transfer ([operators and tenant
+content](../architecture/security.md#operators-and-tenant-content)). Before upgrading, check
+what your operators rely on:
+
+- A platform admin's sign-in carries the person's member role beside the role, `writer` or
+  `org_admin` where their org admin row is live, and reaches what that role and their grants
+  reach. It no longer reads every namespace of every org, every repository or the org-wide
+  rollups, nor passes an org admin's checks. An operator who administers an org needs an org
+  admin row there: `loom org admin add --org <org> --subject <account>` on the host, or
+  `org.admin.add` from an org admin of the org.
+- In another org a platform admin reaches a namespace only through a platform grant the
+  org's admins give (`grants.create` to `platform:<subject>`, at most `writer` and `viewer`
+  on a repository, for at most
+  30 days), and each use is audited in the org.
+- A token minted with `--platform-admin` and a platform-admin bot reach no namespace. A
+  script that read tenant data with one needs a token of the org instead:
+  `loom mint-token --org <org> --roles admin --namespaces '*'`, or `--roles org_admin` for a
+  subject with an org admin row.
+- `org.update` with `add_org_admin` answers 409 `org_not_open` in an org that has an admin
+  or holds anyone else's namespace or grant, and an owner claim no longer redeems there, but
+  the host's `loom org admin add --claim`. `remove_org_admin` never removes the last org
+  admin. A platform admin no longer changes an org's admins, sign-in connection, issuers,
+  domains or SCIM tokens, even in an open org: the org admin it adds there signs in and
+  does.
+- `erasure.request` refuses a mirror, a code store or a derived shadow to every caller, and
+  an erasure receipt that touched a mirror answers every caller codes only, with no mirror
+  count.
+- Four calls moved: `audit.list` no longer takes `mirror_purges` (use
+  `audit.mirror_purges`), `credentials.list` refuses `scope: deployment` (use
+  `POST /v1/admin/credentials.list`, which lists the deployment's own credentials and no
+  org's), `knowledge.vector_search_report` refuses a call that names no org (use
+  `POST /v1/admin/vector_search.report` for every org's), and `org.set_model_calls` no
+  longer takes `locked` (use `POST /v1/admin/model_calls.set`). A removed field is named
+  in `ignored_args`.
+- `org_readable` on `code.repo.add`, `code.repo.add_branch` and `code.repo.update` is an
+  org admin's to name, on a token of the org that its principal uses itself; a platform
+  admin's call that names it is refused.
+- The evidence pack is an org admin's: an org admin who is also a platform admin exports
+  the org admin's pack, and no pack has a `canaries` section (`compliance.export` answers
+  422 to `sections` naming it). A round's checks are on
+  `POST /v1/admin/security_canary.results`.
+- The instance transfers (`instance.export`, `instance.import` and their bundle parts) stay
+  platform ops, and a bundle still carries the whole orgs it names, content included.
 
 ## Upgrade procedure
 
@@ -3155,8 +3371,7 @@ Upgrading from 1.4 to the first release after it stops every process of the old 
 any process of the new one starts, under the ClickHouse authority and the Postgres authority
 alike. A patch carries no migration, so every 1.4 build, v1.4.0 to v1.4.2, ends at migration
 119, the `schema_version` its processes write into `loom.instances`, and the release after
-the line starts at 120. The new build's first boot applies the migrations, as on any
-upgrade. The rolling-upgrade
+the line starts at 120. The rolling-upgrade
 [rules](../architecture/rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop)
 spread some changes over several releases, and that release ships them whole, so a 1.4
 process serving beside it would read tables the new build no longer writes. Nothing serves
@@ -3324,6 +3539,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 5. Take a backup of ClickHouse, of Postgres under the Postgres authority, and of a router's
    directory database (`LOOM_ROUTER_PG_DSN`)
    ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
+   For ClickHouse alone, [import the 1.4 credentials](#clickhouse-docker-deployments-on-14)
+   before the first server starts. The installer does this in step 6.
+
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's

@@ -17,7 +17,9 @@
     "code.repo_group.set": "an org's repository groups: their names and members, no item of a namespace",
     "instance.bundle.get_part": "a part of an instance transfer: bytes a platform admin moves to another instance, which imports them; no write is labelled from them",
     "org.model_calls": "an org's model-call switch, no item of a namespace",
+    "org.public_grants": "an org's public-grant switch and how many places it opens, no item of a namespace",
     "org.set_model_calls": "an org's model-call switch, no item of a namespace",
+    "org.set_public_grants": "an org's public-grant switch and how many places it opens, no item of a namespace",
     "tracker.contract": "a tracker source's contract: its fields and states, no item of a namespace"
   },
   "reads": [
@@ -46,7 +48,8 @@
     "org.export_ontology",
     "org.list_ontology",
     "org.model_calls",
-    "org.plan_ontology"
+    "org.plan_ontology",
+    "org.public_grants"
   ],
   "item_note": "server/memory/app/read_receipts.py"
 }

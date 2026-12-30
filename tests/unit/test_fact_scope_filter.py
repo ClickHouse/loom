@@ -223,7 +223,8 @@ async def test_stack_sql_has_line(monkeypatch: pytest.MonkeyPatch, on_line: Serv
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
         return rows, 0
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
@@ -755,7 +756,8 @@ async def test_stack_entries_carry_their_scope_label(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
         return rows, 0
 
     async def no_guidance(
@@ -851,9 +853,14 @@ def test_a_memory_left_off_its_line_is_counted_at_the_fact_scope_stage(
 
 @pytest.fixture
 def list_reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
-    from server.memory.app.query import reset_list_counts_cache
+    from datetime import datetime
 
-    reset_list_counts_cache()
+    from server.memory.app import query
+
+    query.reset_list_counts_cache()
+    # The key of a list's remembered counts ends in the UTC day: the lists of a case fall
+    # on one day.
+    monkeypatch.setattr(query, "naive_utc_now", lambda: datetime(2031, 5, 1, 12))
     seen: dict[str, list[dict[str, Any]]] = {"list": [], "count": []}
 
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:

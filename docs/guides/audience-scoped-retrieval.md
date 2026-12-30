@@ -58,7 +58,11 @@ audiences answer 400 `audience_conflict`.
 | A reply to one other person of the org | `user:<handle or email>` | What both people read                                                                                                                                                                        |
 | A conversation of one group's members  | `group:<id>`             | What the person reads of the collections the group, `everyone` and `public` read, of the org-readable repositories, and of the repositories whose audience grants name the group or `public` |
 | A conversation open to the whole org   | `everyone`               | What the person reads of the collections `everyone` and `public` read, of the org-readable repositories, and of the repositories whose audience grants name `public`                         |
-| A reply anyone may read                | `public`                 | What the person reads of the collections `public` reads, and of the repositories whose audience grants name `public`                                                                         |
+| A reply anyone may read                | `public`                 | What the person reads of the collections `public` reads, and of the repositories whose audience grants name `public`, while the org's public grants are on; nothing while they are off       |
+
+Every row counts a grant to `public` only while the org's public grants are on, which they
+are not until an org admin turns them on
+([public grants](../features/namespaces-and-sharing.md#public-grants)).
 
 ```http
 POST /v1/knowledge.search
@@ -270,10 +274,27 @@ the op's `audience` field, the chat route's `loom.audience`, the `X-Loom-Audienc
 header or the token's claim. The answer reads only the namespaces of its set that the
 audience reads too. A namespace the request names outside the audience is left out,
 counted in `namespaces_unread_count` with every other name left out, and never named.
-Under an audience that narrows the read, the answer reads no mirrored document, no
-personal collection and no one user's rows, and offers its model no tool the audience's
-gate refuses. Each answer echoes `audience`, `namespaces_read` and
+Under an audience that narrows the read, the answer reads no personal collection and no
+one user's rows, reads a mirrored document only where an
+[audience admission](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits it for the bot that asks, and offers its model no tool the audience's gate refuses.
+An answer whose set holds a namespace with an active mirrored source carries
+`mirrored: true` under an audience too. Each answer echoes `audience`, `namespaces_read` and
 `namespaces_unread_count` ([answer sets](../architecture/answer-sets.md#audiences)).
+
+A namespace of the answer's candidates, named or from the default set, that the asker
+reads and the audience does not is still searched apart for the answer's coverage, never
+for its model: the documents and memories in it that would have ranked onto a search's
+page are counted under `coverage.withheld.audience`, and a ready live source with an
+approved spec in it marks the `live` leg skipped for the audience, or partly searched
+where a search's live section searched it whole, unless the request sent `live: false`;
+a `live` leg in any other state keeps its own. So `coverage.asker_note` tells the asker,
+and only the asker, that sources were left out; an asker whose extra namespaces hold
+nothing the audience lacks, or nothing that matched, gets no note. A live source is the
+exception: it is not read for the asker, so a ready live source in such a namespace
+marks the `live` leg whether or not it held a match. The text, its citations and every
+tool result the model reads stay as they are, and nothing names the namespace
+([what the audience cut](../architecture/answer-sets.md#what-the-audience-cut)).
 
 With `outbound_screen_enabled`, an answer whose audience reaches past its asker is
 screened before its first byte leaves, and withheld, with `screen_withheld` set, when the
