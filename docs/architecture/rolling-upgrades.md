@@ -28408,11 +28408,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reports as `retained_from`, over the versions the caller's label condition admits,
       after `FINAL` when it reads a label column, less the versions of each active record
       whose writer's memory row carries a removal the caller does not hold, which the read
-      drops after it; N-1 reads it over every version of the namespace itself. So while
-      both builds serve, one request can get records, a gap or a start time from N that
-      N-1 does not give. The change stores nothing, so a rollback needs no step.
-      `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      drops after it; N-1 reads it over every version of the namespace itself. Under the
+      Postgres memory authority, for a caller whose label condition leaves out a removal,
+      N first waits at the namespace's delivery barrier for memory rows, and answers 503
+      `PROJECTION_BEHIND` when the wait runs out or a memory delivery of the namespace is
+      parked, where N-1 answers. So while both builds serve, one request can get records,
+      a gap, a start time or that 503 from N that N-1 does not give. The change stores
+      nothing, so a rollback needs no step. `tests/unit/test_record_query_per_writer.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 1099. **A read of memory at a past time dates the namespace's history from the oldest
       version the caller may read, and widens past an identity that holds none** (no
