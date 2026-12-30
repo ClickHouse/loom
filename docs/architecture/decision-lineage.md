@@ -1800,9 +1800,11 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
 - **Writes drawn from them.** Each decision a read serves is noted as a read of its
   governing item (`request_work.note_served_item`), as a read of the item's copy is: on
   `decision.precedents` once the answer is cut to its `top_k` (`Admission.note_served`),
-  on the `search.query` memory section for each decision the fold admits, and on the other
-  reads for each decision their check admits (`decision_mirror.admit`), a list's or a
-  timeline's before the answer is cut, as a search notes the copies it ranked. A
+  on the `search.query` memory section for each decision the fold admits, on a links
+  read for each decision its answer serves, as a link's end or as the item asserting
+  one, its check noting none ([links](links.md#resolution-and-visibility)), and on the
+  other reads for each decision their check admits (`decision_mirror.admit`), a list's
+  or a timeline's before the answer is cut, as a search notes the copies it ranked. A
   later write of the reader is then attributed to that item (`labels.item_evidence`), so
   it is kept for its writer or stored for the readers every item's list admits, never for
   a reader of the namespace that list leaves out. The item alone is noted: noted as a

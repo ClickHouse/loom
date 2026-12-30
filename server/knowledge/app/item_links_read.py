@@ -822,8 +822,9 @@ class ServedRow:
     (`request_work.note_served_row`): the namespace it is served from (a shadow's own
     name, a mirrored copy's registration), the label columns its head read selected, None
     where no head read selected them (a finding's record, a decision), which records what
-    any row of its namespace could carry, and, for a mirrored copy, where it is stored,
-    recorded as an item read (`request_work.note_served_item`)."""
+    any row of its namespace could carry, and, for a mirrored copy, where it is stored, or
+    for a per-item decision, the item of its mirror it governs from, recorded as an item
+    read (`request_work.note_served_item`)."""
 
     namespace: str
     label_set_id: int | None = None
@@ -1069,10 +1070,10 @@ async def _resolve[K: Hashable](
     }
     owners = {(ns, uri) for ns, uri in owners if uri not in records and uri not in decisions}
     listing = [end for end in ends.values() if end.listed]
-    # A per-item decision is stored in its mirror and served under its collection; the
-    # check that admitted it noted its governing item (`_decision_end`).
-    shown = {uri: node.shown for uri, node in decisions.items() if node is not None}
-    record_rows = {(ns, uri): ServedRow(shown.get(uri) or ns) for ns, uri in record_owners}
+    # A per-item decision is stored in its mirror and served under its collection, its
+    # governing item noted only by an answer that serves it (`_decision_row`).
+    decision_rows = {u: _decision_row(node) for u, node in decisions.items() if node is not None}
+    record_rows = {(ns, uri): decision_rows.get(uri) or ServedRow(ns) for ns, uri in record_owners}
     if not items and not owners and not listing:
         return out, record_owners, record_rows
     aliases: dict[int, list[Mapping[str, Any]]] = {}
@@ -1155,11 +1156,7 @@ def _decision_end(address: str, node: decision_ends.DecisionEnd) -> Resolved:
     """A decision or one of its versions, stored at `address`, as a link end: live in the
     namespace that stores it, titled with its outcome, of its class. A per-item decision
     is shown under its collection at its address there, never its mirror's, and its links
-    are read at the stored address (`with_keys`). Its row is noted by the namespace that
-    shows it: a decision is read only in a namespace its reader's label scope leaves
-    nothing out of (`_resolve`). A per-item decision's governing item is already noted as
-    an item read by the check that admitted it (`decision_mirror.admit`), for each one
-    the resolver admits, served or not: more than the answer serves, never less."""
+    are read at the stored address (`with_keys`). Its row is `_decision_row`."""
     return Resolved(
         node.shown_address or address,
         node.namespace,
@@ -1170,8 +1167,19 @@ def _decision_end(address: str, node: decision_ends.DecisionEnd) -> Resolved:
         kind="decision",
         source_class=node.source_class,
         access=node.access,
-        row=ServedRow(node.shown or node.namespace),
+        row=_decision_row(node),
     )
+
+
+def _decision_row(node: decision_ends.DecisionEnd) -> ServedRow:
+    """A decision's row, as an answer that serves it as an end or as the item asserting a
+    link notes it: by the namespace that shows it, with no label columns, since a decision
+    is read only in a namespace its reader's label scope leaves nothing out of
+    (`_resolve`), and a per-item decision with the item it governs from as an item read.
+    Its check noted nothing (`decision_ends.resolve`), so a decision the answer drops,
+    with the link that names it, notes nothing."""
+    item = (node.namespace, node.item) if node.item else None
+    return ServedRow(node.shown or node.namespace, copy=item)
 
 
 def _found(

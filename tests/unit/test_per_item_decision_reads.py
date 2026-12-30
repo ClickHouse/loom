@@ -1778,6 +1778,7 @@ async def test_a_per_item_decision_end_is_shown_at_its_collections_address(
         shown=COLLECTION,
         shown_address=decision_address(COLLECTION, KEY),
         access="per_item",
+        item=f"item-{KEY}",
     )
     end = got[version]
     assert end is not None and end.shown_address == decision_address(COLLECTION, KEY, "r1")
@@ -1789,16 +1790,15 @@ async def test_a_per_item_decision_end_is_shown_at_its_collections_address(
     assert got == {stored: None}
 
 
-async def test_a_per_item_decision_end_notes_its_governing_item_as_read(
+async def test_a_per_item_decision_end_carries_its_governing_item_and_notes_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Through the real `admit`. Fails when a link end of a per-item decision the caller is
-    admitted to, which a links answer serves under the collection's name alone
-    (`item_links_read._decision_end`), is not noted as a read of the item it governs from:
-    a write drawn from the answer would then reach people that item's list does not
-    admit. A refused one notes nothing."""
+    admitted to does not carry the item it governs from, which a links answer that serves
+    the decision notes as an item read (`item_links_read._decision_row`), or when its check
+    notes that item itself: a read resolves ends it never serves, such as that of a link
+    whose asserter the reader may not read. A refused one resolves to nothing."""
     from server.core import request_work
-    from server.core.label_scope import ItemRef
     from server.knowledge.app import source_documents
     from server.knowledge.domain.addresses import decision_address
     from server.memory.app import decision_ends
@@ -1817,8 +1817,8 @@ async def test_a_per_item_decision_end_notes_its_governing_item_as_read(
     with request_work.bind(request_work.RequestWork()), request_work.collect_served() as served:
         got = await decision_ends.resolve(ORG, [COLLECTION], [stored], mirrors=homes)
     end = got[stored]
-    assert end is not None and end.access == decision_mirror.PER_ITEM
-    assert served.items == {ItemRef(MIRROR, ITEM)}
+    assert end is not None and (end.access, end.item) == (decision_mirror.PER_ITEM, ITEM)
+    assert served.items == set()
 
     async def refused(plan: Any, collection: str, copies: Any) -> list[Any]:
         seen.checked.append(plan)
