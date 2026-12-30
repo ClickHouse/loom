@@ -188,10 +188,10 @@ _STORED_KEYS_MIN_S: Final = 0.1
 # barrier's read before the wait and, past the wait's cap, the reads after it
 # (`wait_searchable` ends its last pause at the cap, then reads the backlog twice), so a wait
 # past its cap ends on its own, recorded in `loom.pg.search_wait_ms`, before the request's
-# deadline cuts it. The three statements took 1.3 ms (p99 1.7 ms) on a local Postgres; the
-# rest is room for a network's round trips. The cost: the wait gets about 165 ms of
-# run.list's default 200 ms budget where the deadline alone allowed about 190, and lag
-# between the two answers unread.
+# deadline cuts it. The three statements took 1.4 ms (p99 2.2 ms) on a local Postgres, each
+# on an idle connection of the pool; the rest is room for a network's round trips and a wait
+# for a connection. The cost: the wait gets about 165 ms of run.list's default 200 ms budget
+# where the deadline alone allowed about 190, and lag between the two answers unread.
 _STORED_KEYS_WAIT_RESERVE_S: Final = 0.025  # not a setting: three statements' round trips
 # The most distinct keys a run.list page's stored lists, or a run.reliance answer's memory
 # items and stored report, are judged by, and the most items run.reliance's receipt read

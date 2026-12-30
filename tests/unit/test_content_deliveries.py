@@ -17,7 +17,15 @@ from typing import Any
 
 import pytest
 
-from server.core import content_deliveries, lease_writes, pg, pg_lease, rmt_carry, write_deadline
+from server.core import (
+    content_deliveries,
+    lease_writes,
+    naming,
+    pg,
+    pg_lease,
+    rmt_carry,
+    write_deadline,
+)
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -253,6 +261,39 @@ async def test_a_send_over_two_orgs_opens_and_closes_a_row_per_pair_in_one_state
     assert [first[:2], second[:2]] == [("o", "a"), ("p", "b")] and first[2] == second[2]
     assert world.log.count("open") == 1 and world.log.count("close") == 1
     assert world.rows == {}
+
+
+@pytest.mark.parametrize("under_target", [True, False], ids=["under_target", "own_name"])
+async def test_a_shadow_chunk_sent_under_its_target_opens_and_locks_the_target_too(
+    world: _World, monkeypatch: pytest.MonkeyPatch, under_target: bool
+) -> None:
+    """A chunk stored in a derived shadow and sent `under_target`, as an evidence import
+    sends a labelled chunk, commits a delivery row for the shadow and for its target and
+    tries the refusal locks of both, so an erasure of the target waits for the send as it
+    waits for one into the target. Sent without it, the chunk names its shadow alone."""
+    opened: list[set[tuple[str, str]]] = []
+    locked: list[set[tuple[str, str]]] = []
+    real_insert = _CH.insert
+    real_lock = refusals.lock_postgres
+
+    async def insert(self: _CH, table: str, rows: Any, **kw: Any) -> None:
+        opened.append({(org, ns) for org, ns, _ in world.rows})
+        await real_insert(self, table, rows, **kw)
+
+    async def lock(conn: _Conn, rows: Any, **kwargs: Any) -> None:
+        locked.append({(str(r["org"]), str(r["namespace"])) for r in rows})
+        await real_lock(conn, rows, **kwargs)
+
+    monkeypatch.setattr(_CH, "insert", insert)
+    monkeypatch.setattr(refusals, "lock_postgres", lock)
+    shadow = naming.shadow_of("ns")
+    row = _row("loom.memory_chunks", namespace=shadow)
+    await refusals.insert_content_rows(
+        _CH(world), "loom.memory_chunks", [row], under_target=under_target
+    )
+    pairs = {("o", shadow), ("o", "ns")} if under_target else {("o", shadow)}
+    assert opened == [pairs] and locked == [pairs]
+    assert world.rows == {} and world.landed[0]["namespace"] == shadow
 
 
 @pytest.mark.parametrize(

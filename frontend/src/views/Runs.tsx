@@ -546,16 +546,12 @@ export const REPLAY_UNREAD_TIP =
  *  past its time folds by the stored lists), and the page cannot tell which. */
 export const FOLD_UNREAD = "Memory use was not read for this page, so closed runs may not be shown.";
 
-/** `FOLD_UNREAD` with its way out, and, in place of a search's or filter's empty answer,
- *  that state's own actions (`ListState`'s filtered row). Its line mounts empty and takes its
- *  text once it is on the page, so the live region announces it. */
-function FoldUnreadNotice({
-  showHidden,
-  filtered,
-}: {
-  showHidden: { label: string; onClick: () => void };
-  filtered?: { onClear: () => void; action?: { label: string; onClick: () => void } };
-}) {
+/** `FOLD_UNREAD` with its way out, over the page's rows or beside its filtered row. Its line
+ *  mounts empty and takes its text once it is on the page, so the live region announces it
+ *  each time it mounts: the page keys it by its place, so a search that empties a page
+ *  whose lists were also unread mounts it again rather than keeping a line that does not
+ *  change. */
+function FoldUnreadNotice({ showHidden }: { showHidden: { label: string; onClick: () => void } }) {
   const [said, setSaid] = useState(false);
   useEffect(() => setSaid(true), []);
   return (
@@ -564,25 +560,6 @@ function FoldUnreadNotice({
         {said && FOLD_UNREAD}
       </span>
       <Button type="secondary" label={showHidden.label} onClick={showHidden.onClick} />
-      {filtered && (
-        <Button
-          type="empty"
-          htmlType="button"
-          onClick={() => {
-            // Clear filters leaves with this notice: focus goes to the list's search field,
-            // else to the page's heading, as from the filtered row.
-            focusInMain(document.querySelector<HTMLElement>("main search input"));
-            filtered.onClear();
-          }}
-        >
-          Clear filters
-        </Button>
-      )}
-      {filtered?.action && (
-        <Button type="empty" htmlType="button" onClick={filtered.action.onClick}>
-          {filtered.action.label}
-        </Button>
-      )}
     </div>
   );
 }
@@ -1411,25 +1388,18 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
           <RunTable label="Runs" rows={[]} onOpen={openRun} order={order} onOrder={() => {}} loading />
         ))}
       {foldUnread && (
-        <FoldUnreadNotice
-          showHidden={showHidden}
-          // In place of the filtered empty state, which would say no run matches: its own
-          // actions stay.
-          filtered={
-            nothingShown && searching
-              ? {
-                  onClear: clearFilters,
-                  action: requestLike(q) ? { label: words.LOOK_FOR_REQUEST, onClick: lookForRequest } : undefined,
-                }
-              : undefined
-          }
-        />
+        // Keyed by its place, over the rows or beside the filtered row, so it mounts again,
+        // and is announced again, when a search empties the page.
+        <FoldUnreadNotice key={nothingShown && searching ? "filtered" : "over"} showHidden={showHidden} />
       )}
       {/* Said only of a read of what is asked now: a new filter's read in flight is not it. */}
-      {nothingShown && searching && !foldUnread && (
+      {nothingShown && searching && (
         <ListState
           kind="filtered"
           things={hideConn ? "runs with reported memory use or writes" : "runs"}
+          // A fold whose lists were not read may have left out a run that matches: the row
+          // says that nothing is shown, not that nothing matches (`FOLD_UNREAD`).
+          lead={foldUnread ? "Nothing shown for" : undefined}
           // The typed words alone; with a status, grade or agent picked too, "the filters in force".
           filter={(!filter && !grade && !agent && !servedKey && q) || undefined}
           onClear={clearFilters}

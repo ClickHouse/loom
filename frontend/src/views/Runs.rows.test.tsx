@@ -363,6 +363,10 @@ describe("Runs rows", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "req-7f3a" } });
     await waitFor(() => expect(screen.queryByRole("button", { name: "still going" })).toBeNull());
     expect(screen.getByText(FOLD_UNREAD)).toBeInTheDocument();
+    // The filtered row says what is on screen, not that no run matches.
+    expect((await screen.findByText(/^Nothing shown for/)).closest('[role="status"]')).toHaveTextContent(
+      "Nothing shown for req-7f3a",
+    );
     expect(screen.getByRole("button", { name: "Look for a request with this id" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show hidden runs" })).toBeInTheDocument();
     // Clear filters clears the search and the fold, as from the filtered row.
@@ -370,6 +374,31 @@ describe("Runs rows", () => {
     expect(await screen.findByRole("button", { name: "closed lane" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Search runs" })).toHaveValue("");
     expect(screen.queryByText(FOLD_UNREAD)).toBeNull();
+  });
+
+  // Fails when a search that empties a folded page whose lists were also unread keeps the
+  // notice mounted: its status line does not change, so a screen reader is told nothing of
+  // the empty answer. The notice mounts again beside the filtered row and says it anew.
+  it("says the notice anew when a search empties a folded page whose lists were also unread", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) => {
+      if (opts?.memoryActivity !== "with") return { runs: [run("r-2", "closed lane", "s-1")], total: 1, paged: true };
+      return opts.q
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true, listsUnread: true };
+    });
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    const over = screen.getByText(FOLD_UNREAD).closest('[role="status"]');
+    expect(over).not.toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "lane" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "still going" })).toBeNull());
+    await waitFor(() => expect(over?.isConnected).toBe(false));
+    const beside = (await screen.findByText(FOLD_UNREAD)).closest('[role="status"]');
+    expect(beside).not.toBeNull();
+    expect(beside).not.toBe(over);
+    expect(screen.getByText(/^Nothing shown for/).closest('[role="status"]')).toHaveTextContent(
+      "Nothing shown for lane",
+    );
   });
 
   // Fails when the notice follows the toggle rather than the page on screen: folding again
