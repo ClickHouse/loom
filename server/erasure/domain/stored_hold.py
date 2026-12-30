@@ -1,6 +1,6 @@
 """The erasure hold on a write of stored rows that memory intake does not check: a
-document's row and head, a working-memory block, and a conversation turn, its vector and
-its save.
+document's row and head, a working-memory block, a context offload, and a conversation
+turn, its vector and its save.
 
 A namespace erasure erases the namespace's derived shadow with it (`erased_scope`), and a
 session erasure its session's turns under both names, so the write is judged by the
@@ -34,8 +34,8 @@ ROWS = 100
 
 # The org's erasures that will still run (queued, in progress, or failed and not
 # abandoned) whose scope may name the target `target`: its namespace scope, its sessions'
-# scopes, and every scope type but a user's and a speaker's, whose namespace lists the
-# caller reads. A session row past its 6 days is a straggler checkpoint
+# scopes, and every other scope type but a user's and a speaker's, judged by the caller
+# (namespace lists). A session row past its 6 days is a straggler checkpoint
 # (`LIVE_SESSION_ROWS`). As memory intake's read (`refusals._CH_OPEN_ERASURES`), the org
 # and scope filters go in PREWHERE, so FINAL collapses the org's rows only.
 CH_OPEN = f"""SELECT scope_type, scope_value FROM loom.erasure_requests FINAL

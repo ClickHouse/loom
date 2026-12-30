@@ -3504,10 +3504,13 @@ named namespaces and their mirrors. After the Loom steps that erase the mirrors'
 
 While a saga is unfinished, the writes it may reach read its ledger row first and are
 refused, retryably, before anything is sent: memory intake by its policy read, and a
-document, a working-memory block and a conversation turn, its vector and its save by the
-read of `server/erasure/domain/stored_hold.py`, judged by the target of the namespace
+document, a working-memory block, a context offload and a conversation turn, its vector
+and its save by the read of `server/erasure/domain/stored_hold.py`, judged by the target
+of the namespace
 they store under, so a write to the derived shadow waits for the namespace's erasure
-([memory consent](memory-consent.md)). No step writes through those paths, so no saga
+([memory consent](memory-consent.md)). User and speaker erasures hold none of the second
+group: a speaker erasure's `speaker.rewrite` writes documents through `knowledge.upsert`'s
+path, and no namespace, list or session step writes through those paths, so no saga
 waits for itself.
 
 The last step is a residue census over every table the read paths touch and, with a

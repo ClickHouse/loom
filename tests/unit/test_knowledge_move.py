@@ -21,6 +21,7 @@ from server.auth import namespace_labels
 from server.core import governance_journal, grant_cache, org_quota, pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
+    ErasureUnfinished,
     HoldsUnreadableError,
     LabelledCopyRefusedError,
     LegalHoldError,
@@ -1022,6 +1023,31 @@ async def test_the_copys_insert_retires_the_source_it_moves(
     assert retiring == [("dst", 1)]
 
 
+async def test_a_copy_an_unfinished_erasure_holds_back_is_taken_back_with_its_vectors(
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy whose row an unfinished erasure of the destination held back
+    (ErasureUnfinished, before the row was sent) leaves what it wrote there: its chunks,
+    or the vectors they put in the index, which the erasure's step may already have
+    passed. The copy is taken back, the index there is asked to drop them, and the source
+    stays."""
+    real_copy["copy_gate"].set()
+    resets: list[tuple[str, str]] = []
+
+    async def held(row: Any, **_: Any) -> None:
+        raise ErasureUnfinished("A document write waits", whole_namespace=True)
+
+    async def reset(org: str, ns: str) -> None:
+        resets.append((org, ns))
+
+    monkeypatch.setattr(documents_repo, "insert_one", held)
+    monkeypatch.setattr(move.chunk_writes, "reset_after_erasure", reset)
+    with pytest.raises(ErasureUnfinished):
+        await _run()
+    assert "taken back" in real_copy["events"] and resets == [(ORG, "dst")]
+    assert real_copy["deleted"] == [] and URI not in real_copy["dst"]
+
+
 @pytest.mark.parametrize("moved", ["unprotected", "protected"])
 async def test_a_copy_onto_a_protected_deleted_document_stays_protected(
     real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, moved: str
@@ -1888,7 +1914,7 @@ async def test_a_copy_whose_map_fails_is_taken_back_with_its_map(
     assert deleted == [("dst", [(URI, 1)])]
 
 
-@pytest.mark.parametrize("error", [LegalHoldError, HoldsUnreadableError])
+@pytest.mark.parametrize("error", [LegalHoldError, HoldsUnreadableError, ErasureUnfinished])
 async def test_a_hold_that_refuses_the_sources_delete_takes_the_copys_map_back(
     real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, error: type[Exception]
 ) -> None:
@@ -2153,7 +2179,14 @@ async def test_a_meeting_the_target_erased_whole_is_refused_from_the_list_it_rea
 
 @pytest.mark.parametrize(
     "refusal",
-    [None, HeadMoved(URI), DocumentErased(), LegalHoldError("held"), HoldsUnreadableError("?")],
+    [
+        None,
+        HeadMoved(URI),
+        DocumentErased(),
+        ErasureUnfinished("held"),
+        LegalHoldError("held"),
+        HoldsUnreadableError("?"),
+    ],
 )
 async def test_a_source_delete_the_store_refuses_writes_no_governance_record(
     monkeypatch: pytest.MonkeyPatch, refusal: Exception | None

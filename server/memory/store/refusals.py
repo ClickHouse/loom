@@ -889,13 +889,16 @@ async def lock_postgres(
 async def hold_stored(
     org: str, namespace: str, *, what: str, conn: Any = None, ch: _CHClient | None = None
 ) -> None:
-    """Refuse `what`, a working-memory write stored under `namespace`, with
-    `ErasureUnfinished` while an unfinished erasure holds it back
+    """Refuse `what`, a working-memory write or a context offload stored under
+    `namespace`, with `ErasureUnfinished` while an unfinished erasure holds it back
     (`stored_hold.refuse_held`). Read on Postgres's ledger on the write's transaction
-    `conn`, after its `lock_postgres`, which an erasure page takes exclusively; else on
-    ClickHouse's with sequential consistency, under the block's lease."""
+    `conn`, after its `lock_postgres`, which an erasure page takes exclusively, or with no
+    transaction under the Postgres authority; else on ClickHouse's with sequential
+    consistency, for a block under its lease."""
     if conn is not None:
         rows = await conn.fetch(stored_hold.PG_OPEN, *stored_hold.pg_args(org, namespace))
+    elif pg.enabled():
+        rows = await pg.fetch(stored_hold.PG_OPEN, *stored_hold.pg_args(org, namespace))
     else:
         client = ch or _default_client()
         with sequential_reads(), decision_reads():

@@ -3647,8 +3647,11 @@ of its own in one transaction:
    document's original or author names it (`built_from`), so a commit built from a
    removed one is refused (`DocumentErased`, 404), read after the heads' locks the
    erasure holds. A write built from a version a later write replaced before the erasure
-   keeps that version's id and is refused too; one that reads after the erasure carries
-   none (a new version takes a fresh id, and a deleted document lends none) and commits.
+   keeps that version's id and is refused too. Any commit while an erasure that may reach
+   the namespace is unfinished is refused with the retryable 503 `ErasureUnfinished`
+   (`stored_hold`), read after the namespace's document lock, which the step holds alone;
+   one after the erasure completed carries no erased id (a new version takes a fresh id,
+   and a deleted document lends none) and commits.
    A version a merge folded away before the erasure leaves no id.
 3. It waits out the leases of the deliveries it removed, and of an earlier run's
    (`quiet_at`). A parked delivery has no lease of its own: the wait covers the send
@@ -3658,8 +3661,9 @@ of its own in one transaction:
    covers it too, by its own `user_id` for a user's scope, as for memory.
 
 The ClickHouse steps then remove the documents and chunks. A source written before its
-namespace had heads has no head to lock: a write of it racing the erasure is the race it
-is under the ClickHouse authority. The knowledge retention worker sweeps expired
+namespace had heads has no head to lock: its commit reads the erasure ledger after the
+namespace's document lock, so a commit the step does not wait for meets the erasure's
+ledger row and is refused. The knowledge retention worker sweeps expired
 evidence.
 
 A privacy removal's purge (`knowledge_document_purge`,

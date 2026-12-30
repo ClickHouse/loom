@@ -170,6 +170,7 @@ from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import (
     HEAD_NEXT_S,
+    HEADS_LOCK_KEY,
     STATE_PUBLISH_KIND,
     THREAD_PUBLISH_KIND,
     thread_job_key,
@@ -4752,13 +4753,28 @@ SELECT count(*) FROM picked
 # A page of a scope's heads in `conn`'s transaction, given its row limit: returns how many
 # heads it picked.
 _Page = Callable[[Any, int], Awaitable[int]]
+# A namespace's heads lock, exclusive (`HEADS_LOCK_KEY`): waits for the saves under way.
+_HEADS_EXCLUSIVE = f"SELECT pg_advisory_xact_lock({HEADS_LOCK_KEY})"
 
 
-def _state_page(org: str, pred: str, order: str, *args: Any, record: bool = False) -> _Page:
-    """A page of `_DELETE_STATE_PAGE`, which binds the org, the limit, then `args`."""
+def _state_page(
+    org: str,
+    pred: str,
+    order: str,
+    *args: Any,
+    record: bool = False,
+    locks: Sequence[str] = (),
+) -> _Page:
+    """A page of `_DELETE_STATE_PAGE`, which binds the org, the limit, then `args`. The
+    heads locks of the namespaces `locks` names are taken first, in sorted order: a save
+    holds its namespace's shared until it commits, so the page sees a first save's head
+    whose transaction read the ledger before the erasure was recorded. A user's page takes
+    none: no save waits for a user's erasure."""
     sql = _DELETE_STATE_PAGE.format(pred=pred, order=order, record=_RECORD_SAVED if record else "")
 
     async def page(conn: Any, limit: int) -> int:
+        for namespace in sorted(set(locks)):
+            await conn.execute(_HEADS_EXCLUSIVE, org, namespace)
         return int(await conn.fetchval(sql, org, limit, *args))
 
     return page
@@ -4829,7 +4845,10 @@ async def delete_pg_conversation_states_by_namespace(
     if pg.unstorable(org) or not names:
         return 0
     # One namespace at a time, so each page is a range of the primary key.
-    pages = [_state_page(org, "namespace = $3", "thread_id, agent, msg_id", ns) for ns in names]
+    pages = [
+        _state_page(org, "namespace = $3", "thread_id, agent, msg_id", ns, locks=[ns])
+        for ns in names
+    ]
     return await _erase_states(org, pages)
 
 
@@ -4861,7 +4880,12 @@ async def delete_pg_conversation_states_by_session(
     if not names:
         return 0  # no row holds what Postgres cannot store
     page = _state_page(
-        org, "namespace = ANY($3::text[]) AND thread_id = $4", "agent, msg_id", names, session_id
+        org,
+        "namespace = ANY($3::text[]) AND thread_id = $4",
+        "agent, msg_id",
+        names,
+        session_id,
+        locks=names,
     )
     return await _erase_states(org, [page], threads=[(n, session_id) for n in names])
 

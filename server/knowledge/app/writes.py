@@ -3116,10 +3116,18 @@ async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:
 
 
 # What the document store raises when it refuses a tombstone before it writes anything: a
-# head that moved since its read, an erasure of the document, a legal hold placed since the
-# call's check, or holds it could not read. Such a removal removed nothing, so under the
-# Postgres authority its governance record is dropped (`removed_nothing`).
-STORE_REFUSALS: Final = (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError)
+# head that moved since its read, an erasure of the document, an unfinished erasure that
+# may reach the namespace (`ErasureUnfinished`), a legal hold placed since the call's
+# check, or holds it could not read. Such a removal removed nothing, so under the Postgres
+# authority its governance record is dropped (`removed_nothing`), and a move that met it
+# takes its copy back.
+STORE_REFUSALS: Final = (
+    HeadMoved,
+    DocumentErased,
+    ErasureUnfinished,
+    LegalHoldError,
+    HoldsUnreadableError,
+)
 
 
 def _removal(path: str, org: str, namespace: str, uris: list[str]) -> Any:

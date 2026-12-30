@@ -3044,7 +3044,7 @@ class BackendUnavailableError(LoomServerError):
 
     code = "BACKEND_UNAVAILABLE"
     status_code = 503
-    failure_dependency = "store"  # a background pass holds on it, charging no item
+    failure_dependency: str | None = "store"  # a background pass holds on it, charging no item
 
     def __init__(
         self,
@@ -3144,13 +3144,16 @@ class DerivationPendingError(BackendUnavailableError):
 class ErasureUnfinished(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, retryable: an unfinished erasure may reach the rows a
     write would store, so nothing was stored. Memory intake waits so
-    (`server.memory.store.refusals`), and so does a document, a working-memory block, and a
-    conversation turn, its vector or its save, stored under a namespace that an unfinished
-    erasure of its target, of a list that names it, or of the turn's own session may reach
-    (`server.erasure.domain.stored_hold`). Raised before anything is sent: the write was
-    not tried, so a sender counts no attempt for it and holds back only that scope.
+    (`server.memory.store.refusals`), and so does a document, a working-memory block, a
+    context offload, and a conversation turn, its vector or its save, stored under a
+    namespace that an unfinished erasure of its target, of a list that names it, or of the
+    turn's own session may reach (`server.erasure.domain.stored_hold`). Raised before
+    anything is sent: the write was not tried and no store is down (no
+    `failure_dependency`), so a background writer holds back only that scope.
     `whole_namespace` is false only when session erasures refuse it, which reach their own
     sessions' rows: a send of the namespace's other sessions may land."""
+
+    failure_dependency = None  # the store answered: a background pass holds only that scope
 
     def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
         super().__init__(message)

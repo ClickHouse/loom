@@ -171,25 +171,40 @@ before publishing.
 
 The same ledger holds back the writes of rows that memory intake does not check: a
 document's row and, under the Postgres authority, its head; a working-memory block and its
-ClickHouse tombstone, which copies the block's text; and a conversation turn, its vector
-and its save's head (`server/erasure/domain/stored_hold.py`). Each is judged by the target
+ClickHouse tombstone, which copies the block's text; a context offload; and a conversation
+turn, its vector and its save's head (`server/erasure/domain/stored_hold.py`). Each is judged by the target
 of the namespace it stores under (`naming.target_of`), since a namespace erasure erases the
 namespace's derived shadow with it. An unfinished erasure of that target, of a namespace
 list that names it, of a scope type the build cannot read, or of a turn's own session, or
 a full page of 100, refuses the write with the retryable 503 `BACKEND_UNAVAILABLE`
 (`errors.ErasureUnfinished`) before anything is sent. A user erasure and a speaker erasure
 hold none of these writes. A document write whose chunks went in before the refusal
-deletes them, as it does when an erasure removed the document it was built from.
+deletes them, as it does when an erasure removed the document it was built from; an
+ingestion job deletes its chunk version and its tables and retries with its backoff; a
+delete or a move's removal of its source records no removal, and the move takes its copy
+back. The refusal names the erasure's scope, not a store that is down: a background
+writer leaves that namespace, or that thread, for later and goes on with the rest. The
+embedding repair and an ingestion job read the ledger before they embed, so a held turn
+or document spends no call. A namespace's document mirrors are written only by turns of
+its sources, which the erasure's `knowledge_sources.retire` step retires and waits out
+before any step that deletes a document, so a mirror's write reads no owner.
 
-Under the Postgres authority the read runs on the write's transaction after the lock the
-erasure's step takes: the namespace's document lock, which `pg_knowledge.delete` holds
-alone, the refusal locks an erasure page holds alone, and a save's row lock on the
-message's head. A write the read lets through therefore commits before that step deletes.
-On ClickHouse the read runs right before the insert, and for a block under its lease. No
-lock orders it with the erasure's step there, so a write that read the ledger before the
-erasure was recorded and lands after the step is residue that the census counts, and the
-census runs the step again. No erasure step writes through these paths, so no saga waits
-for itself.
+Under the Postgres authority the read runs on the write's transaction after a lock the
+erasure's step takes alone: the namespace's document lock, which `pg_knowledge.delete`
+holds alone; the refusal locks an erasure page holds alone; and the namespace's heads
+lock (`conversations.HEADS_LOCK_KEY`), which a save holds shared from before its upsert
+of the message's head and a namespace's or a session's page of heads holds alone. A page
+cannot see a head that a transaction still open inserted, so it waits for that save to
+commit, and a save that takes the lock after the page reads the erasure's ledger row. A
+write the read lets through therefore commits before that step deletes. On ClickHouse
+the read runs right before the insert, and for a block under its lease. No lock orders it
+with the erasure's step there, so a write that read the ledger before the erasure was
+recorded can land after the step, as can a write of a build that does not read the
+ledger during a rolling upgrade, or a document's chunks whose writer stopped before it
+deleted them. The census counts such a row, and the saga does not complete while one is
+left. A speaker erasure's `speaker.rewrite` writes documents through `knowledge.upsert`'s
+path, and speaker and user scopes hold none of these writes; no namespace, list or
+session step writes through them, so no saga waits for itself.
 
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent

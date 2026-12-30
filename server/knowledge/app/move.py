@@ -23,6 +23,7 @@ from server.core import governance_journal, org_quota, pg
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
+    ErasureUnfinished,
     HoldsUnreadableError,
     LabelledCopyRefusedError,
     LegalHoldError,
@@ -788,6 +789,8 @@ async def _copy(
     except BaseException as e:  # a cancel too: what this copy wrote must not serve
         if not writes.published_anyway(e):
             await _take_back_held(copy)
+            if isinstance(e, ErasureUnfinished):  # its vectors may be in the index there
+                await chunk_writes.reset_after_erasure(doc.org, dst)
         raise
     return copy
 
@@ -897,9 +900,10 @@ async def _delete_and_record(
     tombstone, once the move stands."""
     try:
         deleted = await _delete_source(doc)
-    # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
-    # since the call's check (the store refuses its tombstone): not deleted, and its copy
-    # is taken back. The call's other documents still move (`_raise_first`).
+    # Refused under the Postgres authority, or by a legal hold placed, the holds unread or
+    # an unfinished erasure of the source's namespace, since the call's check (the store
+    # refuses its tombstone): not deleted, and its copy is taken back. The call's other
+    # documents still move (`_raise_first`).
     except writes.STORE_REFUSALS:
         if copy is not None:
             await _remove_copy(copy)

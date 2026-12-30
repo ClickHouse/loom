@@ -29,6 +29,7 @@ from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.store import conversations, documents, pg_conversation_states
 from server.knowledge.store.conversations import MessageInsert
 from server.memory.api.models_working_memory import (
+    DEFAULT_CHAR_LIMIT,
     WorkingMemoryDeleteInput,
     WorkingMemorySetInput,
 )
@@ -208,12 +209,9 @@ async def test_a_document_of_another_namespace_or_beside_a_session_erasure_is_st
     )
     row: Any = _doc_row(SHADOW)
     assert await documents.insert_many([row], admission=_admitting(row), over={}, ch=ch) == 1  # type: ignore[arg-type]
-    stored = await ch.query_all(
-        "SELECT namespace, source_uri, version, content FROM loom.documents"
-    )
-    assert stored == [
-        {"namespace": SHADOW, "source_uri": row["source_uri"], "version": 7, "content": "The plan."}
-    ]
+    [stored] = await ch.query_all("SELECT * FROM loom.documents")
+    # Every field the write sent, the time read back as naive UTC.
+    assert {k: stored[k] for k in row} == {**row, "ingested_at": datetime(2026, 1, 1)}
 
 
 # --- working memory on ClickHouse -----------------------------------------------------
@@ -295,12 +293,116 @@ async def test_a_working_memory_write_beside_a_user_or_session_erasure_is_stored
         _block_input(WorkingMemorySetInput, content="the plan"), label=UNLABELLED
     )
     [(table, [row])] = ch.inserts
-    assert (table, row["namespace"], row["block_key"], row["content"]) == (
-        "loom.working_memory",
-        TARGET,
-        "notes",
-        "the plan",
+    assert table == "loom.working_memory"
+    assert isinstance(row["created_at"], datetime) and row["version"] > 0
+    assert row == {
+        "org": ORG,
+        "namespace": TARGET,
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "run_id": "r",
+        "block_key": "notes",
+        "content": "the plan",
+        "char_limit": DEFAULT_CHAR_LIMIT,
+        "created_at": row["created_at"],
+        "updated_at": row["created_at"],
+        "tombstoned_at": None,
+        "version": row["version"],
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
+        "derived_from_run": "",
+    }
+
+
+# --- context offloads ----------------------------------------------------------------
+
+
+def _offload(namespace: str = SHADOW) -> Any:
+    from server.memory.api.models_context_offload import ContextOffloadInput
+
+    return ContextOffloadInput(
+        org=ORG, namespace=namespace, agent="a", content="the plan", summary="a plan"
     )
+
+
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value"), [("namespace", TARGET), ("namespace_list", '["team"]')]
+)
+async def test_a_context_offload_waits_for_an_unfinished_erasure_of_its_target(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+) -> None:
+    """Fails when an offload, whose row holds its text (`loom.context_blobs`), is written
+    while an unfinished erasure of its namespace's target runs: it could land after the
+    step that erases the table."""
+    from server.memory.app import context_offload
+    from server.memory.store import refusals
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _TurnCH([(scope_type, scope_value)])
+    monkeypatch.setattr(refusals, "_default_client", lambda: ch)
+    monkeypatch.setattr(context_offload, "get_client", lambda: ch)
+    with pytest.raises(ErasureUnfinished, match="A context offload waits"):
+        await context_offload.handle_context_offload(_offload())
+    assert ch.inserts == [] and [p["target"] for p in ch.ledger] == [TARGET]
+
+
+async def test_a_context_offload_beside_another_namespace_s_erasure_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import context_offload
+    from server.memory.store import refusals
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _TurnCH([("namespace", "other"), ("user_id", "u1"), ("session", _session())])
+    monkeypatch.setattr(refusals, "_default_client", lambda: ch)
+    monkeypatch.setattr(context_offload, "get_client", lambda: ch)
+    out = await context_offload.handle_context_offload(_offload())
+    [(table, [row])] = ch.inserts
+    assert table == "loom.context_blobs" and row["version"] > 0
+    assert row == {
+        "org": ORG,
+        "namespace": SHADOW,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "-",
+        "blob_key": out.blob_key,
+        "content": "the plan",
+        "content_bytes": len(b"the plan"),
+        "content_type": "text/plain",
+        "summary": "a plan",
+        "sha256": out.sha256,
+        "created_at": row["created_at"],
+        "expires_at": out.expires_at,
+        "tombstoned_at": None,
+        "version": row["version"],
+    }
+
+
+async def test_under_postgres_a_context_offload_reads_the_postgres_ledger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import context_offload
+
+    read: list[tuple[Any, ...]] = []
+    written: list[Any] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert sql == stored_hold.PG_OPEN
+        read.append(args)
+        return [{"scope_type": "namespace", "scope_value": TARGET}]
+
+    async def offload(*args: Any, **kwargs: Any) -> None:
+        written.append(kwargs)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(context_offload.offload_heads, "offload", offload)
+    with pytest.raises(ErasureUnfinished):
+        await context_offload.handle_context_offload(_offload())
+    assert read == [(ORG, TARGET, stored_hold.ROWS)] and written == []
 
 
 # --- conversation turns and vectors ---------------------------------------------------
@@ -386,11 +488,25 @@ async def test_a_turn_of_another_thread_or_namespace_is_stored(
     ch = _TurnCH([("session", _session()), ("namespace", "other"), ("user_id", "u1")])
     await conversations.append(_turn(SHADOW, thread_id="t2"), ch=ch)  # type: ignore[arg-type]
     [(table, [row])] = ch.inserts
-    assert (table, row["namespace"], row["thread_id"], row["content"]) == (
+    assert (table, row) == (
         "loom.conversations",
-        SHADOW,
-        "t2",
-        "hello",
+        {
+            "org": ORG,
+            "namespace": SHADOW,
+            "agent": "a",
+            "thread_id": "t2",
+            "msg_id": "m1",
+            "role": "user",
+            "content": "hello",
+            "reasoning": "",
+            "user_id": "-",
+            "run_id": "-",
+            "metadata": "{}",
+            "tokens": 0,
+            "is_saved": False,
+            "saved_at": None,
+            "writer": "",
+        },
     )
 
 
@@ -425,9 +541,11 @@ class _ClaimConn:
     def __init__(self, erasures: list[tuple[str, str]]) -> None:
         self.erasures = erasures
         self.statements: list[str] = []
+        self.executed: list[tuple[str, tuple[Any, ...]]] = []
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.statements.append(sql)
+        self.executed.append((sql, args))
         return ""
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
@@ -490,7 +608,76 @@ async def test_a_save_s_claim_waits_for_an_unfinished_erasure_that_reaches_its_t
             ORG, SHADOW, (THREAD, "a", "m1"), ts=at, user_id="u", at=at
         )
     assert published == []
-    # Read after the upsert, which holds the key's row lock.
-    assert conn.statements.index(stored_hold.PG_OPEN) > conn.statements.index(
-        pg_conversation_states._CLAIM
-    )
+    # Read after the upsert, which holds the key's row lock, both under the namespace's
+    # heads lock, which an erasure page takes exclusively.
+    order = [
+        conn.statements.index(sql)
+        for sql in (
+            pg_conversation_states._HEADS_SHARED,
+            pg_conversation_states._CLAIM,
+            stored_hold.PG_OPEN,
+        )
+    ]
+    assert order == sorted(order)
+    assert (pg_conversation_states._HEADS_SHARED, (ORG, SHADOW)) in conn.executed
+
+
+class _PageConn:
+    """An erasure step's dedicated connection: every statement in order, with its
+    arguments; each page picks no head."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    @contextlib.asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        yield
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.calls.append((sql, args))
+        return ""
+
+    async def fetchval(self, sql: str, *args: Any) -> int:
+        self.calls.append((sql, args))
+        return 0
+
+
+@pytest.mark.parametrize("scope", ["namespace", "session"])
+async def test_an_erasure_page_of_heads_waits_for_the_saves_under_way(
+    monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """Fails when a namespace's or a session's page of conversation heads picks its heads
+    without each namespace's heads lock: a page cannot see a head a save's open
+    transaction inserted, so a first save that read the ledger before the erasure was
+    recorded would land after the step. The lock is taken in sorted order, before the
+    page's statement, in the page's transaction."""
+    from types import SimpleNamespace
+
+    from server.erasure.store import steps_pg
+
+    conn = _PageConn()
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_PageConn]:
+        yield conn
+
+    async def fence_thread(conn: Any, org: str, kind: str, ns: str, thread: str) -> Any:
+        return SimpleNamespace(leases=[], dropped=[])
+
+    async def wait_out(leases: list[float]) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg.jobs, "fence_thread", fence_thread)
+    monkeypatch.setattr(pg, "wait_out", wait_out)
+    if scope == "namespace":
+        await steps_pg.delete_pg_conversation_states_by_namespace(ORG, [SHADOW, TARGET])
+    else:
+        await steps_pg.delete_pg_conversation_states_by_session(ORG, TARGET, THREAD)
+    lock = steps_pg._HEADS_EXCLUSIVE
+    shapes = [("lock", args[1]) if sql == lock else ("page", args[2]) for sql, args in conn.calls]
+    if scope == "namespace":
+        assert shapes == [("lock", TARGET), ("page", TARGET), ("lock", SHADOW), ("page", SHADOW)]
+    else:
+        assert shapes == [("lock", TARGET), ("lock", SHADOW), ("page", [TARGET, SHADOW])]
+    assert {args[0] for _, args in conn.calls} == {ORG}

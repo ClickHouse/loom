@@ -15,7 +15,7 @@ import pytest
 
 from server.core import pg
 from server.core.ch import sequential_reads_active
-from server.core.errors import ValidationError
+from server.core.errors import ErasureUnfinished, ValidationError
 from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
@@ -435,6 +435,79 @@ def test_bulk_delete_postgres_head_moved(
         asyncio.run(kh.handle_knowledge_bulk_delete(body))
     assert store.documents[URI].superseded_at is None
     assert recorded == (["knowledge.bulk_delete"] if leftovers else [])
+
+
+def _erasure_holds_the_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The document store refuses every row before it sends one, as it does while an
+    unfinished erasure may reach the namespace (`erasure_hold.hold`)."""
+
+    async def held(rows: list[Any], **_: Any) -> int:
+        raise ErasureUnfinished(
+            "A document write waits for an unfinished erasure that may reach it",
+            whole_namespace=True,
+        )
+
+    monkeypatch.setattr(documents_repo, "insert_many", held)
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_a_delete_an_unfinished_erasure_holds_writes_no_governance_record(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, bulk: bool
+) -> None:
+    """Fails when a delete whose tombstone an unfinished erasure of the namespace held back
+    writes a governance record under the Postgres authority (`removed_nothing` skipped):
+    the removal removed nothing, and replaying the record would delete a document the call
+    kept."""
+    store.postgres = True
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    recorded = _recorded(monkeypatch)
+    _erasure_holds_the_row(monkeypatch)
+    with pytest.raises(ErasureUnfinished):
+        if bulk:
+            body = KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=[URI])
+            asyncio.run(kh.handle_knowledge_bulk_delete(body))
+        else:
+            _delete()
+    held = store.documents[URI]
+    assert (held.superseded_at, held.revision, held.content) == (None, 1, "first text")
+    assert recorded == []
+
+
+def test_a_write_an_unfinished_erasure_holds_deletes_the_chunks_it_put_in(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed
+) -> None:
+    """Fails when an upsert whose document row an unfinished erasure of the namespace held
+    back leaves the chunks it inserted before the row: retired rows that keep the text and
+    author past the erasure. They are deleted, the index is asked to drop their vectors,
+    and the document stays as it was."""
+    deleted: list[tuple[str, str, list[tuple[str, int]]]] = []
+    removed: list[str] = []
+    resets: list[tuple[str, str]] = []
+
+    async def delete_versions(org: str, ns: str, versions: Any, **_: Any) -> None:
+        pairs = [(u, int(v)) for u, v in versions]
+        deleted.append((org, ns, pairs))
+        removed.extend(
+            c["content"] for c in store.chunks if (c["source_uri"], c["doc_version"]) in pairs
+        )
+        store.chunks[:] = [
+            c for c in store.chunks if (c["source_uri"], c["doc_version"]) not in pairs
+        ]
+
+    async def reset(org: str, ns: str) -> None:
+        resets.append((org, ns))
+
+    first = store.documents[URI]
+    _erasure_holds_the_row(monkeypatch)
+    monkeypatch.setattr(knowledge_repo, "delete_versions", delete_versions)
+    monkeypatch.setattr(kh.chunk_writes, "reset_after_erasure", reset)
+    with pytest.raises(ErasureUnfinished):
+        _guarded("second text", 1)
+    [(org, ns, [(uri, version)])] = deleted
+    assert (org, ns, uri) == ("o", "n", URI) and version > first.version
+    assert removed == ["second text"] and resets == [("o", "n")]
+    assert store.live_text(URI) == {"first text"}
+    assert store.documents[URI] == first
 
 
 @pytest.mark.parametrize("bulk", [False, True])
