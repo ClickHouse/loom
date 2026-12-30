@@ -257,6 +257,20 @@ export interface ConsolidationRunRow {
 
 // ===== Namespace flags =====
 
+export type MaintenanceAction = "episodic" | "preference" | "direct" | "reject_preferences" | "pin" | "rotate";
+
+export interface MaintenanceRule {
+  mode: "paused" | "preview" | "apply";
+  key_prefix: string;
+  actions: MaintenanceAction[];
+  max_changes: number;
+  expiry_days: number;
+  pin_sessions: number;
+  pin_days: number;
+  pin_cap: number;
+  convert_days: number;
+}
+
 export interface TeamPromotion {
   key_prefix: string;
   topic: string;
@@ -270,6 +284,7 @@ export interface TeamPromotion {
  *  proposal. Publication needs a separate opt-in. */
 export interface ProposalPolicy {
   promotion?: TeamPromotion | null;
+  maintenance?: MaintenanceRule | null;
   mode: "manual" | "auto";
   min_passes: number;
   max_fails: number;

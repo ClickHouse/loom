@@ -10,6 +10,7 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 from operator import itemgetter
 from typing import Any
 
@@ -1151,6 +1152,58 @@ async def test_live_keys_stop_at_the_first_head_of_each_key(
     assert await pg_memory.live_keys("o", ["n"], [NUL], deleted=deleted) == set()
     assert await pg_memory.live_keys(NUL, ["n"], ["a"], deleted=deleted) == set()
     assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_cited_keys_label_columns_are_read_from_the_authoritys_live_heads(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the key, version and label columns a write's cited keys carry in a
+    shadow are read from ClickHouse under the Postgres authority, where the newest heads
+    live, include a deleted head's, or lose the removals that decide whether the write
+    reads a head or the key and version that tell a head stored since."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    fake.rows = [
+        {
+            "namespace": "n~derived",
+            "memory_key": "k",
+            "version": 3,
+            "label_set_id": Decimal(2**64 - 1),
+            "input_namespaces": ["hr#0"],
+            "reach_removed": ["x#0"],
+        }
+    ]
+    got = await reads.label_rows_by_keys("o", "n~derived", ["k"], scope=WHOLE_NAMESPACE)
+    assert got == [
+        {
+            "namespace": "n~derived",
+            "memory_key": "k",
+            "version": 3,
+            "label_set_id": 2**64 - 1,
+            "input_namespaces": ["hr#0"],
+            "reach_removed": ["x#0"],
+        }
+    ]
+    sql, args = fake.only()
+    assert args == ("o", "n~derived", ["k"], 20_001) and "FROM loom.memory_current" in sql
+    assert sql.startswith("SELECT DISTINCT namespace, memory_key, version, ")
+    assert sql.endswith(" LIMIT $4")
+    assert "tombstoned_at' IS NULL" in sql and "<> 0" in sql
+
+
+@pytest.mark.asyncio
+async def test_a_cited_keys_heads_past_the_bound_raise_from_the_authority(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the authority's read of the cited keys' heads answers its first rows as
+    all of them: it reads one row past its bound and raises."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(reads, "_CITED_ROWS_MAX", 1)
+    row = {"namespace": "n~derived", "memory_key": "k", "label_set_id": Decimal(7)}
+    fake.rows = [{**row, "version": v, "input_namespaces": [], "reach_removed": []} for v in (2, 3)]
+    with pytest.raises(RuntimeError, match="more than 1 heads"):
+        await reads.label_rows_by_keys("o", "n~derived", ["k"], scope=WHOLE_NAMESPACE)
+    assert fake.only()[1][-1] == 2
 
 
 @pytest.mark.asyncio
