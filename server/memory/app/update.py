@@ -1284,10 +1284,10 @@ async def _land_revision(
     share's (`share.prepare`), retires the head's links to the turns stored beside it in
     the shadow (`labels.retire_kept_links`) before it lands, where a retirement that fails
     raises with nothing written, and again once its row may be in, its insert or commit
-    sent, whatever followed, for a capture's link written between the two; that one
-    records a failure for repair when it fails or the version row is not confirmed in. A
-    refusal before anything was written (`ContendedBeforeCommitError`) leaves nothing to
-    retire again."""
+    sent, whatever followed, for a capture's link written between the two
+    (`labels.retire_kept_links_landed`); that one records a failure for repair when it
+    fails or the version row is not confirmed in. A refusal before anything was written
+    (`ContendedBeforeCommitError`) leaves nothing to retire again."""
     from server.memory.app import publish_requests
 
     await labels.retire_kept_links(memory_row, existing)
@@ -1335,9 +1335,7 @@ async def _land_revision(
         raise
     finally:
         if sent:
-            await labels.retire_kept_links(
-                memory_row, existing, landed=True, confirmed=confirmed, op=op
-            )
+            await labels.retire_kept_links_landed(memory_row, existing, confirmed=confirmed, op=op)
     return pending
 
 

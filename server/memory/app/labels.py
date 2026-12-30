@@ -58,6 +58,7 @@ import logging
 import math
 import secrets
 from collections.abc import (
+    AsyncIterator,
     Awaitable,
     Callable,
     Collection,
@@ -67,7 +68,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -1774,30 +1775,44 @@ def is_kept(label: LabelSet | None) -> bool:
     return label is not None and label_scope.holds_kept(label.entries)
 
 
-async def retire_kept_links(
-    row: Mapping[str, Any],
-    served: Any,
-    head: Any = None,
-    *,
-    landed: bool = False,
-    confirmed: bool = False,
-    op: str = "memory.set",
-) -> None:
+async def retire_kept_links(row: Mapping[str, Any], served: Any, head: Any = None) -> None:
     """Retire the links `row`, a version a write stores in the derived shadow, would read
     under its key and id (`apart_turns.retire_links`) when a version it is written over
-    there under that id holds a kept entry `row` drops (`rules.drops_kept`): the version
-    the write is `served`, or the `head` under the name it lands in, a deleted one too,
-    whose label columns its tombstone carries. The turns those links name were read under
-    the kept label, and a read judges them by the label of the version whose link it
-    follows. A row stored in the target reads no link of the shadow, so a kept version it
-    leaves live keeps its links. Called right before the row is written, where a
-    retirement that fails raises with the row unwritten, and again once its write was sent
-    (`landed`, `retire_landed`, which records a failure for repair under `op`, and does so
-    too when the write is not `confirmed` in), for a capture's link written between the two
-    (`evidence.unlink_moved`). Retired over the
-    head alone, a version the request may not be served, it runs as private work under
-    the op's name (`op_named`), so the request's counted work and ledger row do not tell
-    that the version is there; its log lines follow the block."""
+    there under that id holds a kept entry `row` drops (`_dropping_kept`). Called right
+    before the row is written: a retirement that fails raises with the row unwritten."""
+    await _dropping_kept(
+        row,
+        served,
+        head,
+        lambda: apart_turns.retire_links(
+            str(row["org"]), str(row["namespace"]), str(row["memory_key"]), str(row["memory_id"])
+        ),
+    )
+
+
+async def retire_kept_links_landed(
+    row: Mapping[str, Any], served: Any, head: Any = None, *, confirmed: bool, op: str
+) -> None:
+    """`retire_kept_links` again once the row's write was sent, answered or not, for a
+    capture's link written between the two (`evidence.unlink_moved`): `retire_landed`,
+    which records a failure for repair under `op`, and does so too when the write is not
+    `confirmed` in."""
+    await _dropping_kept(row, served, head, lambda: retire_landed(row, op=op, confirmed=confirmed))
+
+
+async def _dropping_kept(
+    row: Mapping[str, Any], served: Any, head: Any, retire: Callable[[], Awaitable[None]]
+) -> None:
+    """Run `retire` when a version `row` is written over in the derived shadow under its
+    id holds a kept entry `row` drops (`rules.drops_kept`): the version the write is
+    `served`, or the `head` under the name it lands in, a deleted one too, whose label
+    columns its tombstone carries. The turns those links name were read under the kept
+    label, and a read judges them by the label of the version whose link it follows. A
+    row stored in the target reads no link of the shadow, so a kept version it leaves live
+    keeps its links. Retired over the head alone, a version the request may not be served,
+    it runs as private work under the op's name (`op_named`), so the request's counted
+    work and ledger row do not tell that the version is there; its log lines follow the
+    block."""
     shadow = str(row.get("namespace") or "")
     memory_id = str(row.get("memory_id") or "")
 
@@ -1815,12 +1830,7 @@ async def retire_kept_links(
     if hidden and not drops(head):
         return
     with private_work(logs_after=True) if hidden else nullcontext(), op_named():
-        if landed:
-            await retire_landed(row, op=op, confirmed=confirmed)
-        else:
-            await apart_turns.retire_links(
-                str(row["org"]), shadow, str(row["memory_key"]), memory_id
-            )
+        await retire()
 
 
 # The failure recorded for a write sent and not confirmed in: its row may land after the
@@ -1850,6 +1860,46 @@ async def retire_landed(
         return
     if not confirmed:
         await _record_unretired(row, op=op, error=UNCONFIRMED, ch=ch)
+
+
+@asynccontextmanager
+async def links_retired(
+    rows: Sequence[Mapping[str, Any]], *, op: str, ch: Any = None
+) -> AsyncIterator[Callable[[], None]]:
+    """Around the write of `rows`, memory versions a writer stores in a derived shadow
+    under labels that may admit more readers than the versions they replace there: a
+    declassification's, or a stored version put back (`rules.reads_links_wider`). Each
+    row's links to turns stored there are retired before the block
+    (`apart_turns.retire_links`), where a retirement that fails raises with nothing
+    written, and again once it ends (`retire_landed`), for a capture's link written between
+    the two. The block calls the callable it is given once its write is confirmed in. A
+    write refused before anything was sent (503 `ADMISSION_CONTENDED`) is not retired
+    again."""
+    from server.memory.store.pg_memory import AdmissionContendedError
+
+    for row in rows:
+        await apart_turns.retire_links(
+            str(row["org"]),
+            str(row["namespace"]),
+            str(row["memory_key"]),
+            str(row["memory_id"]),
+            ch=ch,
+        )
+    confirmed = False
+
+    def confirm() -> None:
+        nonlocal confirmed
+        confirmed = True
+
+    sent = True
+    try:
+        yield confirm
+    except AdmissionContendedError:
+        sent = False
+        raise
+    finally:
+        for row in rows if sent else ():
+            await retire_landed(row, op=op, confirmed=confirmed, ch=ch)
 
 
 async def _record_unretired(

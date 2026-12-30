@@ -990,6 +990,23 @@ def drops_kept(served: Any, row: Any) -> bool:
     return bool(kept - set(row_label(row)[0]))
 
 
+def reads_links_wider(head: Any, row: Any) -> bool:
+    """Whether `row`, a version a write stores in a derived shadow over `head`, its key's
+    head there (a deleted one too, whose label columns its tombstone carries; None for a
+    key with no version there), may serve its memory id's links to readers the turns they
+    name were not read for. Either `row`'s label leaves out an entry or a removal of
+    `head`'s, so it admits readers `head`'s did not, or `head` holds another id, so the
+    label `row`'s id was last stored under is not read here. A keyed write stores the
+    union of the replaced label, so only a writer that puts back a stored version (a
+    rollback, a restore, a copy) can do either."""
+    if head is None:
+        return False
+    if str(column(head, "memory_id")) != str(column(row, "memory_id")):
+        return True
+    (held, removed), (entries, removals) = row_label(head), row_label(row)
+    return bool(set(held) - set(entries) or set(removed) - set(removals))
+
+
 # A stored row's label as a read admits it: its label set's id and its removals, sorted.
 LabelIds = tuple[int, tuple[str, ...]]
 

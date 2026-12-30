@@ -245,9 +245,13 @@ async def copy_one(
     entries first. The heads at the copy's identity under both names are read with
     sequential consistency and judged again (`destination_outcome`), and the insert holds
     the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded. The destination's blacklist,
-    a label that cannot be stored, a lock on a row the copy would replace and the fences
-    of the insert funnel refuse by raising."""
+    copy; a live version under the other name is superseded. A copy stored in the shadow
+    under a label that leaves out an entry or a removal of the head it replaces there, or
+    over a head of another id (`label_rules.reads_links_wider`), has its id's links to the
+    turns stored there retired before its insert and again after it. The destination's
+    blacklist, a label that cannot be stored, a lock on a row the copy would replace, a
+    retirement that fails before the insert and the fences of the insert funnel refuse by
+    raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -313,9 +317,15 @@ async def copy_one(
         origin=origin,
         label=labels.label_columns(label),
     )
-    # `exact`: the key is held to the head read, under the fences every memory insert
-    # takes (a deleted value's refusal, an unfinished erasure, the review fence).
-    await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
+    # A copy that replaces a version in the shadow under a label admitting more readers
+    # would serve the turns that version's links name to them (`labels.links_retired`).
+    wider = [row] if naming.is_shadow(store) and label_rules.reads_links_wider(head, row) else []
+    async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as confirm:
+        # `exact`: the key is held to the head read, under the fences every memory insert
+        # takes (a deleted value's refusal, an unfinished erasure, the review fence).
+        await memory_repo.insert_versions_over_heads(
+            [row], [head], ch=ch, exact=True, on_commit=confirm
+        )
     await labels.supersede_other_name(_superseded(label, other), "memory.copy_rule.run")
     # The copy is stored without a vector: its stub queues it for the embedding worker.
     await queue_written([row], ch=ch)

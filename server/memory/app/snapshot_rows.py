@@ -43,6 +43,7 @@ from server.core import (
     secrets_at_rest,
     usage_counters,
 )
+from server.core.ch import decision_reads
 from server.core.datetimes import fits_datetime_column, to_naive_utc
 from server.core.errors import (
     ChecksRequiredError,
@@ -749,6 +750,39 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
         left, trace=SUPERSEDED_TRACE, op="namespace.restore", superseded=True
     )
     return len(done)
+
+
+async def links_widened(
+    rows: Sequence[Mapping[str, Any]], planned: Sequence[RestoredRow], *, ch: Any = None
+) -> list[Mapping[str, Any]]:
+    """Of a restore's `rows`, each the row of its `planned` payload row, those stored in a
+    derived shadow whose memory id's links to turns stored there may reach readers the
+    turns were not read for: a row over a head at its identity there whose label it
+    narrows, or of another id (`label_rules.reads_links_wider`), and a row written at
+    another identity than its payload row's (its agent rebound, or a kept row filed under
+    its person), whose id may hold links beside the payload identity's version. The heads
+    are read with sequential consistency and the decision settings, before any row is
+    written."""
+    shadowed = [
+        (r, p.memory)
+        for r, p in zip(rows, planned, strict=True)
+        if naming.is_shadow(str(r["namespace"]))
+    ]
+    if not shadowed:
+        return []
+    with decision_reads():
+        heads = await store.memory_rows_by_identity_keys(
+            sorted({identity_key(r) for r, _ in shadowed}),
+            ch=ch,
+            sequential=True,
+            include_tombstoned=True,
+        )
+    return [
+        r
+        for r, m in shadowed
+        if label_rules.reads_links_wider(heads.get(identity_key(r)), r)
+        or (str(r["agent"]), str(r["user_id"])) != (str(m.agent), str(m.user_id))
+    ]
 
 
 async def without_erased(

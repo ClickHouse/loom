@@ -10,13 +10,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from server.core import naming
 from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_text as _sha256_text
 from server.memory.domain.labels import LabelIds, stands_for
 from server.memory.store import apart_turns
-from server.memory.store.reads import heads_by_ids_for_write
+from server.memory.store.reads import heads_by_ids_for_write, memory_rows_by_identity_keys
+from server.memory.store.rows import IdentityKey
 
 
 @dataclass(frozen=True)
@@ -166,17 +168,34 @@ async def unlink_moved(
     whose head no longer stands for the version the write stored (`linked`: memory id to
     its key, that version and its label, `labels.stands_for`), a row gone too
     (`apart_turns.retire_links` over `evidence_ids`). A later version under the same label
-    set and removals, such as a pin's or the entity extractor's, keeps them. A writer that
-    stores such a row under a label admitting more readers retires its links before its
-    insert and again after it, so a link written between those two is caught by one side:
-    this read sees the new version, or the writer's second retirement sees the link."""
+    set and removals, such as a pin's or the entity extractor's, keeps them. A head whose
+    key holds a newer live version in the target does not stand either: a declassification
+    that moved the row there and failed to supersede it left it live in the shadow, and a
+    later version stored there under its id would read the links. A writer that stores
+    such a row under a label admitting more readers retires its links before its insert
+    and again after it, so a link written between those two is caught by one side: this
+    read sees the new version, or the writer's second retirement sees the link."""
     if not linked:
         return
+    target = (org, naming.target_of(shadow))
     with sequential_reads(), decision_reads():
         heads = await heads_by_ids_for_write(org, shadow, sorted(linked), ch=ch, strong=True)
+        moved = await memory_rows_by_identity_keys(
+            sorted({_in(target, h) for h in heads.values()}), ch=ch, sequential=True
+        )
     for memory_id, (memory_key, version, label) in sorted(linked.items()):
         head = heads.get(memory_id)
-        if head is None or not stands_for(head, version, label):
+        over = moved.get(_in(target, head)) if head is not None else None
+        if (
+            head is None
+            or (over is not None and over.version > head.version)
+            or not stands_for(head, version, label)
+        ):
             await apart_turns.retire_links(
                 org, shadow, memory_key, memory_id, only=evidence_ids, ch=ch
             )
+
+
+def _in(at: tuple[str, str], row: Any) -> IdentityKey:
+    """`row`'s identity key under `at`, an org and a namespace, in place of its own."""
+    return (*at, row.agent, row.user_id, row.session_id, row.memory_key)

@@ -24,6 +24,7 @@ from server.memory.api.models_bulk import (
     MemorySetFromMessagesInput,
     _BulkSetResult,
 )
+from server.memory.app.extract.evidence import ApartLink
 from server.memory.app.labels import Attribution
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain.labels import LabelSet
@@ -144,8 +145,28 @@ async def test_a_fact_stored_apart_is_linked_by_id_and_parents_no_chunk(
     assert parents == [["served"]]
     assert linked.keys == [["served"]]
     assert linked.apart == [
-        [("kept", "m2", "p1", 4, (11, ())), ("labelled", "m3", request.user_id, 5, None)]
+        [
+            ApartLink("kept", "m2", "p1", 4, (11, ())),
+            ApartLink("labelled", "m3", request.user_id, 5, None),
+        ]
     ]
+
+
+def _head(key: str, memory_id: str, version: int) -> SimpleNamespace:
+    """A row stored apart as its recheck reads its head again, at `version`."""
+    return SimpleNamespace(
+        memory_key=key,
+        memory_id=memory_id,
+        version=version,
+        agent="a",
+        user_id="x",
+        session_id="s1",
+    )
+
+
+async def _none_in_the_target(keys: list[Any], **kw: Any) -> dict[Any, Any]:
+    """The recheck's read of the rows' keys in the target: none holds a newer version."""
+    return {}
 
 
 async def test_a_fact_stored_apart_is_linked_under_the_namespace_it_is_stored_in(
@@ -171,14 +192,15 @@ async def test_a_fact_stored_apart_is_linked_under_the_namespace_it_is_stored_in
 
     async def standing(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
         """The row stored apart, read again once linked: still at the version stored."""
-        return {i: SimpleNamespace(memory_key="kept", memory_id=i, version=1) for i in ids}
+        return {i: _head("kept", i, 1) for i in ids}
 
     monkeypatch.setattr(ev, "get_client", Written)
     monkeypatch.setattr(evidence, "link_belief_sources", link)
     monkeypatch.setattr(evidence, "heads_by_ids_for_write", standing)
+    monkeypatch.setattr(evidence, "memory_rows_by_identity_keys", _none_in_the_target)
     call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="x", session_id="s1")
     n = await ev._link_written_memories_to_evidence(
-        call, ["served"], ["e1"], apart_links=[("kept", "m2", "x", 1, None)]
+        call, ["served"], ["e1"], apart_links=[ApartLink("kept", "m2", "x", 1, None)]
     )
     kept = _kept("x")
     rows = {(kw["namespace"], key, mid) for kw in linked for key, mid in kw["memory_links"]}
@@ -222,9 +244,9 @@ async def test_a_failed_link_of_a_fact_stored_apart_is_recorded_for_repair_by_it
     monkeypatch.setattr(ev, "record_input_projection_failure", record)
     call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", session_id="s1")
     apart = [
-        ("k1", "m2", "p1", 6, (3, ("e1#0:everyone",))),
-        ("k2", "m3", "-", 7, None),
-        ("k3", "m4", "p1", 8, (3, ())),
+        ApartLink("k1", "m2", "p1", 6, (3, ("e1#0:everyone",))),
+        ApartLink("k2", "m3", "-", 7, None),
+        ApartLink("k3", "m4", "p1", 8, (3, ())),
     ]
     n = await ev._link_written_memories_to_evidence(call, ["served"], ["e1"], apart_links=apart)
     assert (n, linked) == (1, ["n"])
@@ -273,7 +295,7 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     async def heads(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
         assert (org, ns, kw["strong"]) == ("o", shadow_of("n"), True)
         asked.append(list(ids))
-        return {i: SimpleNamespace(memory_key="k1", memory_id=i, version=3) for i in ids}
+        return {i: _head("k1", i, 3) for i in ids}
 
     linked: list[list[tuple[str, str]]] = []
 
@@ -283,6 +305,7 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     monkeypatch.setattr(evidence, "link_belief_sources", link)
     monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", heads)
     monkeypatch.setattr(evidence, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(evidence, "memory_rows_by_identity_keys", _none_in_the_target)
     monkeypatch.setattr(
         "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)
     )

@@ -1158,12 +1158,12 @@ def _apart_links(
     link's repair tells whether a later version still stands for it."""
     labels_by_id = stored_labels or {}
     return [
-        (
-            r.memory_key,
-            r.memory_id,
-            _kept_user(r.withheld) or user_id,
-            r.version,
-            r._stored_label or labels_by_id.get(r.memory_id),
+        ApartLink(
+            memory_key=r.memory_key,
+            memory_id=r.memory_id,
+            user_id=_kept_user(r.withheld) or user_id,
+            version=r.version,
+            label=r._stored_label or labels_by_id.get(r.memory_id),
         )
         for r in written
         if r.memory_key in apart and r.memory_id

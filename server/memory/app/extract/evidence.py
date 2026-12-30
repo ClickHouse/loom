@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
@@ -149,10 +149,17 @@ async def _written_links(ch: Any, input: Any, memory_keys: list[str]) -> list[tu
     return links
 
 
-# A row a capture stored apart for its label, linked by its id: (memory_key, memory_id,
-# the user it is stored under, the version the write stored, that version's
-# (label_set_id, reach_removed) or None when the write did not answer them).
-ApartLink = tuple[str, str, str, int, LabelIds | None]
+class ApartLink(NamedTuple):
+    """A row a capture stored apart for its label, linked by its id."""
+
+    memory_key: str
+    memory_id: str
+    # The user it is stored under.
+    user_id: str
+    # The version the write stored.
+    version: int
+    # That version's (label_set_id, reach_removed); None when the write did not answer them.
+    label: LabelIds | None
 
 
 async def _link_written_memories_to_evidence(
@@ -211,11 +218,11 @@ async def _link_apart(
     stored under that label, and a later version under another may admit other readers (a
     declassification's). A failed write or recheck retires the call's links of those rows
     up to the first retirement that fails (`_retire_own`), since a recheck that did not
-    run leaves no link known to stand, and is recorded for the repair loop (`BELIEF_SOURCES_APART`) under
-    that shadow and under each user the rows are stored under, naming their ids and what
-    the write stored of each, the version and its label columns: a retry links those rows
-    alone, not another user's row of the same key, and only while each stands for that
-    version; that user's erasure finds the record."""
+    run leaves no link known to stand. It is recorded for the repair loop
+    (`BELIEF_SOURCES_APART`) under that shadow and under each user the rows are stored
+    under, naming their ids and what the write stored of each, the version and its label
+    columns: a retry links those rows alone, not another user's row of the same key, and
+    only while each stands for that version; that user's erasure finds the record."""
     from server.memory.app.evidence import unlink_moved
 
     if not apart_links:
@@ -223,11 +230,11 @@ async def _link_apart(
     shadow = shadow_of(input.namespace)
     # What each row was stored at: the newest version, for a key the call wrote twice.
     stored: dict[str, tuple[str, int, LabelIds | None]] = {}
-    for key, memory_id, _, version, label in apart_links:
-        if memory_id not in stored or version > stored[memory_id][1]:
-            stored[memory_id] = (key, version, label)
+    for link in apart_links:
+        if link.memory_id not in stored or link.version > stored[link.memory_id][1]:
+            stored[link.memory_id] = (link.memory_key, link.version, link.label)
     try:
-        pairs = [(key, memory_id) for key, memory_id, *_ in apart_links]
+        pairs = [(link.memory_key, link.memory_id) for link in apart_links]
         linked = await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
         await unlink_moved(input.org, shadow, stored, evidence_ids, ch=ch)
         return linked
@@ -235,9 +242,10 @@ async def _link_apart(
         log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
         await _retire_own(ch, input.org, shadow, stored, evidence_ids)
         by_user: dict[str, list[tuple[str, str]]] = {}
-        for key, memory_id, user_id, *_ in apart_links:
-            if (key, memory_id) not in by_user.setdefault(user_id, []):
-                by_user[user_id].append((key, memory_id))
+        for link in apart_links:
+            row = (link.memory_key, link.memory_id)
+            if row not in by_user.setdefault(link.user_id, []):
+                by_user[link.user_id].append(row)
         for user_id, rows in by_user.items():
             await record_input_projection_failure(
                 input,

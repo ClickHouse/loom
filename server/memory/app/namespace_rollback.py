@@ -7,7 +7,9 @@ by its own history: a reinstated version is re-emitted with every column it carr
 label's entries, items and a person's kept entry included, so it is read by exactly the
 readers it was, and nothing of the caller's reads is added to it. An answer names a key of
 the shadow, or its hash, only where the caller's label scope admits its rows (`readable`):
-the row's label decides who reads it, not the caller's role on the namespace."""
+the row's label decides who reads it, not the caller's role on the namespace. A version
+put back in the shadow under a label that admits more readers than the head it replaces
+first loses its links to the turns a capture stored there (`apply_rollback`)."""
 
 from __future__ import annotations
 
@@ -25,7 +27,8 @@ from server.core import label_scope, naming, pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
-from server.memory.app import graph_write_marks, suite_holds, webhooks
+from server.memory.app import graph_write_marks, labels, suite_holds, webhooks
+from server.memory.domain import labels as label_rules
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
@@ -306,7 +309,13 @@ async def apply_rollback(
     removed again but is reinstated, unless the deletion refuses the text, and one protected
     since stays (`protection_gate.rejudged`). `checked` is what `refuse_before_writes`
     answered for a check of this plan beside the others of one rollback, so a refusal comes
-    before any of them writes."""
+    before any of them writes. A version put back in the derived shadow under a label that
+    leaves out an entry or a removal of the head it replaces, or over a head of another id
+    (`label_rules.reads_links_wider`), has its id's links to the turns stored there
+    retired before its batch is written, where a retirement that fails stops the rollback
+    with the batch unwritten, and again once the batch's write ends (`labels.links_retired`):
+    a capture stored those turns beside a later version, under the label that version
+    carried."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
@@ -405,7 +414,22 @@ async def apply_rollback(
             source = None if h.redacted_at else (str(h.memory_id), h.version)
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
         await _refuse_swept(batch, checked)
-        await _write(batch, ch=ch, landed=applied.add_reinstated, policy=checked.policy)
+        # A version put back in the shadow under a label that leaves out an entry or a
+        # removal of the head it replaces would serve the turns the head's links name to
+        # readers they were not read for (`labels.links_retired`).
+        wider = [
+            p.row
+            for p in batch
+            if naming.is_shadow(namespace) and label_rules.reads_links_wider(p.head, p.row)
+        ]
+        async with labels.links_retired(wider, op="namespace.rollback", ch=ch) as confirm:
+            await _write(
+                batch,
+                ch=ch,
+                landed=applied.add_reinstated,
+                policy=checked.policy,
+                on_commit=confirm,
+            )
         applied.reinstate_protected += len(found) - len(reinstated)
 
     async def remove(part: list[svc.RollbackAction]) -> None:
@@ -484,11 +508,12 @@ async def _write(
     ch: Any,
     landed: Callable[[int], None],
     policy: Mapping[tuple[str, str], int] | None = None,
+    on_commit: Callable[[], None] | None = None,
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
     retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
     retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
-    fences the batch's 'high' rows."""
+    fences the batch's 'high' rows. `on_commit` runs once the batch is in."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
@@ -524,6 +549,12 @@ async def _write(
             await store.insert_embedding_rows(stubs, ch=ch)
 
     async with fenced_once_committed(lambda: fence, op="namespace.rollback", ch=ch) as answer:
+
+        def committed() -> None:
+            answer.mark_committed()
+            if on_commit is not None:
+                on_commit()
+
         await store.insert_versions_over_heads(
             [p.row for p in batch],
             [p.head for p in batch],
@@ -534,7 +565,7 @@ async def _write(
             documents=documents,
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,
-            on_commit=answer.mark_committed,
+            on_commit=committed,
             # A hypothesis row brought back holds its old version's status tags.
             reinstates=True,
         )

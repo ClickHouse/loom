@@ -122,10 +122,10 @@ async def _belief_links(
     """The belief-source links of the row the read resolved, `memory_id` stored in
     `stored_in`. Versioned, not FINAL: one row per link, latest wins, its liveness included
     (`argMax` skips NULL values, so the tombstone column alone would read a link written
-    again after its tombstone as gone). Keyed on the key,
-    which another user's row can share, so the read keeps the links of `memory_id` alone,
-    under the namespace the row is in (a labelled row's derived shadow) and under its
-    target, where a consolidation links a summary's sources."""
+    again after its tombstone as gone). Keyed on the key, which another user's row can
+    share, so the read keeps the links of `memory_id` alone, under the namespace the row
+    is in (a labelled row's derived shadow) and under its target, where a consolidation
+    links a summary's sources."""
     params: dict[str, Any] = {
         "o": input.org,
         "ns": sorted({stored_in, input.namespace}),

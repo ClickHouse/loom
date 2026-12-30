@@ -310,6 +310,7 @@ from server.memory.app import (
     projection_failures,
     records,
     run_reads,
+    snapshot_rows,
     speaker_decisions,
 )
 from server.memory.app import evidence as memory_evidence
@@ -3355,6 +3356,23 @@ async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
     assert reason == "version_changed"
 
 
+async def _restored_link_retirement(client: _SettingsRecorder) -> None:
+    row = {
+        "org": "acme",
+        "namespace": "team~derived",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_id": "00000000-0000-4000-8000-00000000000a",
+        "input_namespaces": ["hr#0"],
+        "reach_removed": [],
+    }
+    payload = SimpleNamespace(agent="a", user_id="-")
+    planned = [snapshot_rows.RestoredRow(payload, snapshot_rows.version_label(row))]
+    await snapshot_rows.links_widened([row], planned, ch=client)
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -3384,6 +3402,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["00000000-0000-4000-8000-00000000000b"],
         ch=c,
     ),
+    # Which rows a restore puts back in a derived shadow under a label wider than the head
+    # it replaces, whose links it retires.
+    "restored rows' link retirement": _restored_link_retirement,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(

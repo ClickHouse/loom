@@ -2125,6 +2125,23 @@ label before its first write (`snapshot_rows.restore_plan`):
 history and within one `max_keys` bound, so a reinstated version carries the label it was
 stored with and nothing of the caller's reads.
 
+A rollback, a restore and a copy rule's copy over its own copy put a stored version back
+under the id the shadow holds it by, under the label that version had, not the union a
+keyed write stores. When that label leaves out an entry or a removal of the head it
+replaces there, or the head holds another id (`labels.reads_links_wider`), the id's
+links to the turns a capture stored beside a later version would reach readers the turns
+were not read for, as [declassify](#declassify) describes. So the writer retires them
+before its write, where a retirement that fails writes nothing, and again once the write
+ends, for a capture's link written between the two (`labels.links_retired`); a failure of
+that second retirement, or a write not confirmed in, is recorded for the projection repair
+as [outcomes](#outcomes) describes. A restore also retires the links of a row it writes
+at another identity than its payload row's, a rebound agent or a kept row filed under its
+person, whose id may hold links beside its payload identity's version. A restore and a
+copy read the head before the write, and a rollback reads it with each batch.
+`memory.copy_to` and `memory.cross_promote` store a fresh id, which no link names, and
+`memory.move` writes its destination through `memory.set` and its source's version with
+the source's label.
+
 ## Storing a labelled write
 
 A write whose label names a namespace is stored in its target's shadow
@@ -4367,14 +4384,19 @@ through the retired links. A retirement that fails stops the confirm with the ro
 unwritten; a row whose write is then refused because its head moved keeps no link to those
 turns. The second retirement runs once the write is sent, whatever the insert answered and
 the steps after it did, and one that fails, or follows an insert not confirmed in, is
-recorded for the projection repair, as [outcomes](#outcomes) describes. A disclosure of a
-labelled row, rewritten by the same writer, retires them too, and so does any row stored
-in the shadow that drops a kept entry of a version it is written over there, a share and a
-kept row's copy into the shadow included ([outcomes](#outcomes),
-[kept versions and sharing](#kept-versions-and-sharing)). A capture that links the row, or
-the repair of its failed link, reads the row again once its links are in and retires them
-when the row no longer stands for the version it linked, so a link written while the
-confirm rewrites the row does not outlive it ([outcomes](#outcomes)). A document that
+recorded for the projection repair, as [outcomes](#outcomes) describes. A row whose key
+holds a newer live version under the target, left live in the shadow by a supersede that
+failed, is superseded and not rewritten, and its links are retired first, a failure
+refusing the confirm. A disclosure of a labelled row, rewritten by the same writer,
+retires them too, and so does any row stored in the shadow that drops a kept entry of a
+version it is written over there, a share and a kept row's copy into the shadow included
+([outcomes](#outcomes), [kept versions and sharing](#kept-versions-and-sharing)), and a
+writer that puts a stored version back
+([snapshots, restores and transfers](#snapshots-restores-and-transfers)). A capture that
+links the row, or the repair of its failed link, reads the row again once its links are in
+and retires them when the row no longer stands for the version it linked, or when its key
+holds a newer live version under the target, so a link written while the confirm rewrites
+the row does not outlive it ([outcomes](#outcomes)). A document that
 stays is stored again with its chunks relabelled, and the links, facet values and
 derivation record it owns are written again under its new label; one that moves goes as
 `knowledge.move` moves it, and a document a source sync owns refuses. The confirm lowers

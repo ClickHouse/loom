@@ -1523,14 +1523,14 @@ async def _after_stored(w: _SetWrite) -> None:
     links the row reads to turns stored beside a kept version it dropped are retired
     again, for a capture's link written since the retirement before the insert; a failure,
     or a write not confirmed in, is recorded for repair, never answered
-    (`labels.retire_kept_links`, `landed`)."""
+    (`labels.retire_kept_links_landed`)."""
     try:
         if w.inserted:
             await _supersede_other_name(w)
             await kind_status.after_set([w.memory_row], [w.existing])
     finally:
-        await labels.retire_kept_links(
-            w.memory_row, w.existing, w.head, landed=True, confirmed=w.inserted
+        await labels.retire_kept_links_landed(
+            w.memory_row, w.existing, w.head, confirmed=w.inserted, op="memory.set"
         )
 
 
