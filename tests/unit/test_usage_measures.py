@@ -457,6 +457,15 @@ def _compute(
 ONCE = 2.0 + 0.5 + 4.0 + 1.0
 
 
+def _wrapped_date(value: Any) -> Any:
+    """`value`, or the day a `Date` (a count of days since 1970-01-01 in 16 bits) wraps
+    it to when it lies outside 1970-01-01 to 2149-06-06."""
+    epoch = date(1970, 1, 1)
+    if type(value) is not date or epoch <= value <= date(2149, 6, 6):
+        return value
+    return epoch + timedelta(days=(value - epoch).days % 65536)
+
+
 def _withheld_compute(
     hidden_us: int,
     *,
@@ -473,7 +482,9 @@ def _withheld_compute(
     req-t's (0.125 s), under req-y's (0.0625 s) or under the marked call's shares that
     call's tag. team-a's rows under req-h name two agents, so the key has two rows of
     the scope with different values of `agent`. The summary's window is `window`, today
-    unless given."""
+    unless given. A date parameter outside `Date`'s range is bound as a server that wraps
+    it, instead of reading it as the nearer end as ClickHouse does, would read it
+    (`_wrapped_date`), so no answer rests on the server's reading."""
     flag = {STORE_PARTS_WITHHELD: "true"}
     ordinary = [
         *_events(
@@ -548,7 +559,8 @@ def _withheld_compute(
     async def on_every_replica(
         ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
     ) -> Any:
-        return await client.query_all(sql.replace("{source}", "loom.query_log_copy"), bound)
+        wrapped = {k: _wrapped_date(v) for k, v in bound.items()}
+        return await client.query_all(sql.replace("{source}", "loom.query_log_copy"), wrapped)
 
     keys = [("agent-a",), ("agent-b",)] if dims else [()]
     with pytest.MonkeyPatch.context() as mp:
@@ -603,22 +615,30 @@ def test_compute_leaves_out_a_call_that_held_its_store_parts_back_except_for_an_
         pytest.param((TODAY, date(9999, 12, 31)), id="to-past-the-last-date"),
         pytest.param((date(1970, 1, 1), date(2149, 6, 6)), id="first-to-last-date"),
         pytest.param((date(1970, 1, 1), date(9999, 12, 31)), id="first-to-past-the-last"),
+        pytest.param((date(1960, 1, 1), TODAY), id="from-before-the-first-date"),
+        pytest.param((date(1800, 1, 1), date(1969, 12, 31)), id="before-the-first-date"),
     ],
 )
 @pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
 def test_a_window_at_the_ends_of_the_date_range_leaves_out_what_a_days_window_does(
     window: tuple[date, date], org_admin: bool
 ) -> None:
-    """ClickHouse's `Date` runs from 1970-01-01 to 2149-06-06, reads a later parameter as
-    the last day, and wraps a day added to the last or taken from the first. A window
-    that reaches either end answers what today's does: a viewer still leaves out the
-    held and marked calls, and an org admin still counts every call. A read that adds a
-    day to the window's end in the statement leaves out nothing at the last day, and one
-    that takes a day from the first counted day reads no call from the first day."""
+    """ClickHouse's `Date` runs from 1970-01-01 to 2149-06-06, reads a parameter outside
+    it as the nearer end, and wraps a day added to the last or taken from the first. A
+    window that reaches past either end answers what the part of it within the range
+    does: today's answer, or nothing for a window that ends before 1970-01-01. A viewer
+    still leaves out the held and marked calls, and an org admin still counts every
+    call. A read that adds a day to the window's end in the statement leaves out nothing
+    at the last day, one that takes a day from the first counted day reads no call from
+    the first day, and one that binds a date outside the range as given rests on the
+    server reading it as the nearer end, which the fixture's wrapping binding does not."""
     hidden = 9.0
     got = _withheld_compute(9_000_000, org_admin=org_admin, dims=[], window=window)
     whole = 2.0 + (hidden + 0.25) + 0.5 + hidden + (hidden + 0.125) + (hidden + 0.0625)
-    assert got == (({(): whole}, whole) if org_admin else ({(): 2.0}, 2.0))
+    if window[1] < date(1970, 1, 1):
+        assert got == ({(): 0.0}, 0.0)
+    else:
+        assert got == (({(): whole}, whole) if org_admin else ({(): 2.0}, 2.0))
 
 
 @pytest.mark.parametrize(

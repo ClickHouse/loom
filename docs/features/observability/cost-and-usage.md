@@ -254,14 +254,17 @@ whatever the summary's scope, and streams the marked and held calls among them p
 table of the scope's calls to leave them out, so what it reads grows with the org's
 traffic and its memory with the scope's calls. For the dashboard's 7-day read of one
 namespace, in an org of 8 million ledger rows over those eight days with one call in
-ten held, that read added 8 million rows and 0.26 GiB read to the statement and no
-memory beyond an org admin's read; for a scope of all 1,000 namespaces it added 14
-million rows, 0.65 GiB read and 0.7 GiB of memory to the 2.15 GiB that read already
-takes. The scan of the org's held and marked calls is 8 million rows and 0.40 GiB of
-that, less for one namespace, whose few calls the join filters the scan by as it reads.
-The other 6.3 million rows and 0.25 GiB are the scope's calls the join keeps, which
-ClickHouse counts as read when it emits them. When no day of the window counts, no
-statement runs.
+ten held, that read added 8 million rows and 0.26 GiB read to the statement and took
+88.8 MiB of memory where an org admin's read takes 72.3 MiB; for a scope of all 1,000
+namespaces it added 14 million rows, 0.65 GiB read and 0.7 GiB of memory to the 2.15
+GiB that read already takes. The scan that finds the org's 800,000 held and marked
+calls reads all 8 million ledger rows and 0.40 GiB of that. For one namespace it reads
+the same rows but fewer bytes: ClickHouse's join runtime filter
+(`enable_join_runtime_filters`, a server default the statement does not set) filters
+the scan by the scope's few calls as it reads, and with it off the scan reads its whole
+0.40 GiB. The other 6.3 million rows and 0.25 GiB are the scope's calls the join
+keeps, which ClickHouse counts as read when it emits them. When no day of the window
+counts, no statement runs.
 
 What the measures leave out:
 

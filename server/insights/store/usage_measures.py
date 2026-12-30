@@ -208,19 +208,24 @@ async def compute_rows(
     summary's, `org` among them, and `groups` the table its scan sent (`cost.scan_table`).
     No statement before `counted_from`, when later than the window's first day, counts.
     The tuples, each as text, are bound in as many parameters as they need, each within one
-    form field (`ch_params.one_of`). The days the ledger is read from and to are worked out
-    here, within `Date`'s range: a day added to or taken from a `Date` in a statement wraps
-    past either end, and the caller's dates may lie at or beyond them."""
-    first = params["from_d"]
-    counted = first if counted_from is None else max(first, counted_from)
-    left_from = max(_in_date_range(counted) - timedelta(days=1), _DATE_FIRST)
+    form field (`ch_params.one_of`). Every day the statement reads by is bound within
+    `Date`'s range, and those the ledger is read from and to are worked out here: a day
+    added to or taken from a `Date` in a statement wraps past either end, the caller's
+    dates may lie at or beyond them, and no read rests on how the server reads a date
+    outside it."""
+    first = _in_date_range(params["from_d"])
+    last = _in_date_range(params["to_d"])
+    counted = first if counted_from is None else max(first, _in_date_range(counted_from))
+    left_from = max(counted - timedelta(days=1), _DATE_FIRST)
     bound = {
         **params,
+        "from_d": first,
+        "to_d": last,
         "org_key": f"{params['org']}:",
         "counted_from": counted,
-        "scope_from": max(_in_date_range(first), left_from),
+        "scope_from": max(first, left_from),
         "left_from": left_from,
-        "left_to": min(_in_date_range(params["to_d"]) + timedelta(days=1), _DATE_LAST),
+        "left_to": min(last + timedelta(days=1), _DATE_LAST),
     }
     keys = ""
     if dims:
@@ -236,9 +241,13 @@ async def compute_rows(
 
 
 async def compute_from(from_date: date, to_date: date, *, ch: _CHClient) -> date | None:
-    """`COMPUTE_FROM_SQL`'s day, or None when no replica's log holds a day of the window."""
+    """`COMPUTE_FROM_SQL`'s day, or None when no replica's log holds a day of the window,
+    bound within `Date`'s range."""
     rows = await on_every_replica(
-        ch, COMPUTE_FROM_SQL, "system.query_log", {"from_d": from_date, "to_d": to_date}
+        ch,
+        COMPUTE_FROM_SQL,
+        "system.query_log",
+        {"from_d": _in_date_range(from_date), "to_d": _in_date_range(to_date)},
     )
     first = rows[0]["first"] if rows else None
     return first if isinstance(first, date) else None
