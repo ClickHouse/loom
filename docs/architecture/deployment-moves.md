@@ -92,11 +92,20 @@ when adjacent on the key's timeline so this reassertion stays visible.
 The check for collisions covers both the key's version and the org-wide
 pair of memory id and version used by redaction.
 
-Bundle version 6 requires the turns and tasks sections and records whether
-the memories carry revisions. `--with-activity` reads only plain turns
-and unclaimed todos in those inboxes. The target imports them through
-`conversation.import` and `task.create`. Thread names, inbox names and
-task idempotency keys include a digest of the source and mapped destination.
+Activity bundles record whether the memories carry revisions. Version 6
+holds ordinary turns and unclaimed tasks. Version 7 adds mapped end users,
+saved turns and a separate section for work requiring review. A reader
+that would lose a save or run a claimed task refuses this version.
+The import waits for the destination retention clause before writing
+historical turns. It writes a mapped save on the initial insert so an
+unsave between attempts stands. Turns tied to runs or item sets stay
+with their original access checks on the source.
+
+The task row and the Keeper lease must agree on the inbox, id, fence and
+idle state for a task to enter the backlog. Every other eligible task
+requires owner review even when the destination trusts the poster. The
+destination creates its own task ids and leases. Thread names, inbox names
+and task idempotency keys include the source and mapped destination.
 
 ## Versions
 
@@ -491,6 +500,12 @@ instead of replacing:
   Category links follow the catalog's display name. Uploads and their mining
   spend follow the same namespace-derived id. Reverse link indexes take their
   keys from verified forward addresses. An unresolved mapping stops the copy.
+  Expiry and sensitivity retries carry full identities in their payloads.
+  The plan checks the original org and staging changes only the org field
+  in each identity. Owner claims bind the issuer and the name. Staging
+  clears their hashes and validity windows and retains the claim version
+  for reissue. Completed session, namespace and user receipts and document
+  removals keep their original evidence.
   Each pass refuses records whose protections depend on the original name, including
   person tags, personal collection names and suppression hashes. The
   [operator guide](../operations/consolidation.md#keep-both-histories-when-org-names-match)
