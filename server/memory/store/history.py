@@ -13,6 +13,7 @@ from server.core import label_scope, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.hashing import hash_text
+from server.core.key_range import after_key_params, after_key_sql, upto_key_params, upto_key_sql
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
@@ -26,6 +27,7 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 from server.memory.domain.protection import protected_sql
+from server.memory.domain.rollback import Page
 from server.memory.store import pg_memory
 from server.memory.store.past_time import fenced_and
 from server.memory.store.rows import (
@@ -626,16 +628,15 @@ _SEEN_KEY = (
 # The keys with a row the caller does not read (`LabelTerms.others`), which the rollback
 # writes apart: a key of which it reads one row is one of these too.
 _UNSEEN_ROW = "(version_now != 0 AND NOT seen_now OR version_at != 0 AND NOT seen_at)"
-# A key of which the caller reads one row (`one_row`), which comes after the keys it reads
-# whole and takes no place in the bound: whether the pass writes it depends on the row the
-# caller does not read. Every such key is counted by the move the caller sees: back into its
-# reads (`seen_reinstate`), or out of them (`seen_remove`), but for a delete or a protected
-# head.
+# A key that comes into the caller's reads: it reads the version then and not the head
+# (`one_row`). It comes after the keys the caller reads whole and takes no place in the
+# bound, since whether the pass writes it depends on the head the caller does not read, and
+# every one is counted on each row (`seen_reinstate`). A key that goes out of its reads, the
+# head read and the version then not, is one a key created since is to the caller, and
+# sorts and takes its place in the bound as one does.
 _ONE_ROW = (
-    ", toUInt8(version_now != 0 AND version_at != 0 AND seen_now != seen_at) AS one_row,"
-    " sum(toUInt8(one_row AND seen_at)) OVER () AS seen_reinstate,"
-    " sum(toUInt8(one_row AND seen_now AND NOT settled AND NOT protected_now)) OVER ()"
-    " AS seen_remove"
+    ", toUInt8(version_now != 0 AND seen_at AND NOT seen_now) AS one_row,"
+    " sum(one_row) OVER () AS seen_reinstate"
 )
 # A key no plan writes: no head, or a delete over no version then. For the caller, a delete
 # over a version it does not read too.
@@ -701,6 +702,11 @@ _REINSTATED_STATE = "cityHash64(tuple({}))".format(
 )
 
 
+# The key columns a page of a rollback's pass is bounded on, in the tables' sort order.
+_PAGE_KEY: Final = ("agent", "user_id", "session_id", "memory_key")
+_PAGE_TYPES: Final = ("String",) * len(_PAGE_KEY)
+
+
 async def rollback_change_rows(
     org: str,
     namespace: str,
@@ -712,8 +718,7 @@ async def rollback_change_rows(
     now_s: int = 0,
     keep_protected: bool = False,
     terms: LabelTerms | None = None,
-    in_key_order: bool = False,
-    after: tuple[str, str, str, str] | None = None,
+    page: Page | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Keys whose head now differs from their head as of `version_at`.
@@ -741,16 +746,15 @@ async def rollback_change_rows(
     (`LabelTerms`), each with whether it reads the head (`seen_now`) and the
     version then (`seen_at`), so the bound and the count of protected keys are of
     those keys alone, and a head it does not read is never marked protected; a key
-    of which it reads one row (`one_row`) comes after those it reads whole, and is
-    counted on each row by the move the caller sees (`seen_reinstate`,
-    `seen_remove`); one whose head it reads is a delete over a version it does not
-    read is settled. With `terms.unread`, the keys with a row the caller does not
-    read.
+    that comes into its reads, its version then read and its head not (`one_row`),
+    comes after the others and is counted on each row (`seen_reinstate`); one that goes
+    out of them, its head read and its version then not, sorts as a key created since
+    does; one whose head it reads is a delete over a version it does not read is settled.
+    With `terms.unread`, the keys with a row the caller does not read.
 
-    `in_key_order`: every key in the table's key order, protected and settled keys
-    among the rest, and with `after`, a key (agent, user_id, session_id,
-    memory_key), only the keys past it, so a pass that pages with the last key it
-    read goes past the keys it leaves."""
+    `page`: the keys of that range alone, in the table's key order, protected and
+    settled keys among the rest, so a pass that reads range after range goes past
+    the keys it leaves and reads each key's rows once."""
     ch = ch or _default_client()
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {
@@ -762,15 +766,13 @@ async def rollback_change_rows(
     }
     if memory_keys:
         params["keys"] = list(memory_keys)
-    if after is not None:
-        # Spelled out column by column, which the primary key's index reads (a tuple
-        # comparison it does not), so a page skips the parts before its cursor.
-        key_filter += (
-            " AND (agent > {aa:String} OR agent = {aa:String} AND (user_id > {au:String}"
-            " OR user_id = {au:String} AND (session_id > {as_:String}"
-            " OR session_id = {as_:String} AND memory_key > {ak:String})))"
-        )
-        params |= dict(zip(("aa", "au", "as_", "ak"), after, strict=True))
+    if page is not None and page.after is not None:
+        # Column by column, which the primary key's index reads as a range.
+        key_filter += f" AND {after_key_sql(_PAGE_KEY, _PAGE_TYPES)}"
+        params |= after_key_params(page.after)
+    if page is not None and page.upto is not None:
+        key_filter += f" AND {upto_key_sql(_PAGE_KEY, _PAGE_TYPES)}"
+        params |= upto_key_params(page.upto)
     head_label = version_label = seen = reach = shown = ""
     settled, order = (
         _SETTLED,
@@ -786,8 +788,8 @@ async def rollback_change_rows(
                 "greatest(protected_now, settled), one_row, memory_key, agent, user_id, session_id"
             )
         params |= terms.params
-    if in_key_order:
-        order = "agent, user_id, session_id, memory_key"
+    if page is not None:
+        order = ", ".join(_PAGE_KEY)
     kept = retained = ""
     if retention_days:
         # The history may hold a later life of the head's key and not the head's own

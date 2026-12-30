@@ -9,9 +9,11 @@ sent again goes on past the keys an earlier one returned."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,7 +22,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import server.memory.store as store
-from server.core import audit_label, label_scope
+from server.core import audit_label, label_scope, leases, request_work
 from server.core import ch as ch_module
 from server.core.diagnostics import codes_only
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -32,6 +34,7 @@ from server.memory.app import namespace_rollback as memory_rollback
 from server.memory.domain import rollback as svc
 from server.memory.domain.delete_marks import set_aside_trace
 from server.memory.domain.record_kinds import SET_ASIDE_TAGS
+from server.memory.store import key_slices
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -107,6 +110,9 @@ class _World:
         self.audited: list[dict[str, Any]] = []
         # Each read of a shadow's rows, whether it ran under `op_named`.
         self.named: list[bool] = []
+        # The pass leases taken, by name, and each name's holder.
+        self.leased: list[str] = []
+        self.locks: dict[str, asyncio.Lock] = {}
         self.version = 1_000
 
         def note(what: str, namespace: str) -> None:
@@ -142,14 +148,21 @@ class _World:
             limit: int = 5000,
             keep_protected: bool = False,
             terms: Any = None,
-            in_key_order: bool = False,
-            after: tuple[str, ...] | None = None,
+            page: svc.Page | None = None,
             **_k: object,
         ) -> list[dict[str, Any]]:
             note("changes", namespace)
             rows = []
+            after, upto = (page.after, page.upto) if page else (None, None)
             for key in sorted({k for ns, k in [*self.heads, *self.at] if ns == namespace}):
-                if memory_keys and key not in memory_keys or after and key <= after[-1]:
+                if (
+                    memory_keys
+                    and key not in memory_keys
+                    or after
+                    and key <= after[-1]
+                    or upto
+                    and key > upto[-1]
+                ):
                     continue
                 head, was = self.heads.get((namespace, key)), self.at.get((namespace, key))
                 v_now, v_at = (head.version if head else 0), (was.version if was else 0)
@@ -192,20 +205,17 @@ class _World:
                     if not terms.unread:
                         row["protected_now"] &= int(now)
                         row["settled"] = int(not head or gone and not then)
-                        row["one_row"] = int(bool(head and was) and now != then)
+                        # A key that comes into the caller's reads: the version then alone.
+                        row["one_row"] = int(bool(head) and then and not now)
                 rows.append(row)
             # Counted over every key, past the bound too.
             counts = {
                 "protected": sum(r["protected_now"] for r in rows),
-                "seen_reinstate": sum(r.get("one_row", 0) and r["seen_at"] for r in rows),
-                "seen_remove": sum(
-                    r.get("one_row", 0) and not (r["seen_at"] or r["settled"] or r["protected_now"])
-                    for r in rows
-                ),
+                "seen_reinstate": sum(r.get("one_row", 0) for r in rows),
             }
             for row in rows:
                 row |= counts
-            if not in_key_order:
+            if page is None:
                 rows.sort(
                     key=lambda r: (
                         max(r["protected_now"], r["settled"]),
@@ -214,6 +224,22 @@ class _World:
                     )
                 )
             return rows[: limit + 1]
+
+        async def _slice_end(
+            org: str, after: Any, *, rows: int, namespace_filter: str, **_k: object
+        ) -> Any:
+            # The key `rows` heads past `after` in the namespace's key order.
+            keys = sorted(
+                k for ns, k in self.heads if ns == namespace_filter and (not after or k > after[-1])
+            )
+            return (namespace_filter, "a", "-", "-", keys[rows - 1]) if len(keys) >= rows else None
+
+        @contextlib.asynccontextmanager
+        async def _lease(name: str, *, ttl_s: float, **_k: object) -> AsyncIterator[None]:
+            # One holder of a name at a time, as the lease store keeps it.
+            async with self.locks.setdefault(name, asyncio.Lock()):
+                self.leased.append(name)
+                yield
 
         async def _versions(org: str, ns: str, pairs: list, **_k: object) -> list:
             note("versions", ns)
@@ -273,6 +299,8 @@ class _World:
             return frozenset({(org, _NS)}) if self.protected else frozenset()
 
         monkeypatch.setattr(store, "rollback_change_rows", _changes)
+        monkeypatch.setattr(key_slices, "slice_end", _slice_end)
+        monkeypatch.setattr(leases, "cluster_lease", _lease)
         monkeypatch.setattr(memory_rollback.protection_gate, "of", _guarded)
         monkeypatch.setattr(store, "fetch_version_rows", _versions)
         monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
@@ -695,11 +723,11 @@ async def test_a_pass_a_shutdown_stops_after_a_page_is_audited_as_not_completed(
     reads = store.rollback_change_rows
     second, never = asyncio.Event(), asyncio.Event()
 
-    async def _second_page_waits(*a: Any, after: Any = None, **k: Any) -> list[dict[str, Any]]:
-        if after and any(after):
+    async def _second_page_waits(*a: Any, page: Any = None, **k: Any) -> list[dict[str, Any]]:
+        if page is not None and page.after is not None:
             second.set()
             await never.wait()
-        return await reads(*a, after=after, **k)
+        return await reads(*a, page=page, **k)
 
     monkeypatch.setattr(store, "rollback_change_rows", _second_page_waits)
     await handler.handle_namespace_rollback(_input(dry_run=False))
@@ -874,6 +902,131 @@ async def test_the_pass_audits_what_it_wrote_under_labels_only_their_readers_are
     assert await _served(world.audited) == [caller, written]
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("max_keys", [1, None], ids=["bound-of-one", "no-bound"])
+async def test_a_key_that_goes_out_of_the_callers_reads_answers_as_one_created_since(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool, max_keys: int | None
+) -> None:
+    """The caller reads its own set alone. `a/x` holds a head of the caller's over a
+    version kept for another person then, and `b/y`, the caller's, was created after the
+    instant. Fails when the answer (counts, `truncated`, the sample and its order), the
+    audit rows the caller is served, the reads the request counts, what the caller reads
+    afterwards or the store parts of `Server-Timing` differ from those of a namespace where
+    `a/x` was created since too: the difference tells that a version the caller may not read
+    exists. The call writes the key created since and the pass the other, so an applied
+    call withholds the store parts either way."""
+    keys = ["a/x", "b/y"]
+    over: dict[str, Any] = {"memory_keys": keys} | ({"max_keys": max_keys} if max_keys else {})
+    seen = []
+    for one_row in (False, True):
+        world = _World(monkeypatch, _READS_MINE)
+        if one_row:
+            world.changed(_SHADOW, "a/x", _THEIRS, now=_MINE)
+        else:
+            world.changed(_SHADOW, "a/x", _MINE, born=True)
+        world.changed(_SHADOW, "b/y", _MINE, born=True)
+        try:
+            request_work.begin()
+            out = await _rollback(dry_run=dry_run, **over)
+            withheld = request_work.store_parts_withheld()
+        finally:
+            request_work._current.set(None)
+        audited = _audit(await _served(world.audited))
+        shown = [world.shown(k) for k in keys]
+        seen.append((_answer(out), audited, world.counted(), shown, withheld))
+    assert seen[0] == seen[1]
+    answer, _, _, shown, withheld = seen[1]
+    assert withheld is not dry_run
+    sample = [m["memory_key"] for m in answer["sample"]]
+    assert (answer["remove"], answer["truncated"], sample) == (
+        (1, True, ["a/x"]) if max_keys else (2, False, keys)
+    )
+    if not dry_run:
+        assert shown == [None, None if not max_keys else "b/y now"]
+
+
+async def test_a_key_that_goes_out_of_the_callers_reads_past_the_bound_is_left_until_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`b/y`, the caller's, was created after the instant, and `c/z`, past it in key order,
+    holds a head of the caller's over a version kept for another person then: a bound of one
+    key, sent twice. Fails when the first call's pass writes `c/z`, which the call did not
+    count, so it leaves the caller's reads untold where a key created since stays in them,
+    or when the answers, the audit rows the caller is served and what it reads after each
+    call differ from those of a namespace where `c/z` was created since too."""
+    keys = ["b/y", "c/z"]
+    seen = []
+    for one_row in (False, True):
+        world = _World(monkeypatch, _READS_MINE)
+        world.changed(_SHADOW, "b/y", _MINE, born=True)
+        if one_row:
+            world.changed(_SHADOW, "c/z", _THEIRS, now=_MINE)
+        else:
+            world.changed(_SHADOW, "c/z", _MINE, born=True)
+        calls = []
+        for _ in range(2):
+            out = await _rollback(dry_run=False, max_keys=1)
+            calls.append((_answer(out), [world.shown(k) for k in keys]))
+        seen.append((calls, _audit(await _served(world.audited))))
+    assert seen[0] == seen[1]
+    (first, after_first), (second, after_second) = seen[1][0]
+    assert (first["remove"], first["truncated"], after_first) == (1, True, [None, "c/z now"])
+    assert (second["remove"], second["truncated"], after_second) == (1, False, [None, None])
+    # The pass wrote `c/z` back to its version then once the second call counted it.
+    assert world.heads[_SHADOW, "c/z"].value == "c/z then"
+
+
+async def test_the_namespace_filling_the_bound_leaves_the_keys_that_come_back_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key of the namespace fills a bound of one key, and two keys of the shadow come
+    back into the caller's reads. Fails when the shadow's read, left no place, counts none
+    of them, so neither the answer nor the audit row the caller is served counts the keys
+    the pass writes, and no later call counts them either."""
+    world = _World(monkeypatch, _READS_MINE)
+    world.changed(_NS, "e/plain")
+    back = [f"{_PREFIX}back{i}" for i in range(2)]
+    for key in back:
+        world.changed(_SHADOW, key, _MINE, now=_THEIRS)
+    planned = await _rollback(dry_run=True, max_keys=1)
+    assert (planned.reinstate, planned.truncated) == (3, False)
+    out = await _rollback(dry_run=False, max_keys=1)
+    assert _answer(out) == _answer(planned) | {"dry_run": False, "applied": True}
+    assert [a["reinstate"] for a in await _served(world.audited)] == [3]
+    assert [world.shown(k) for k in back] == [f"{k} then" for k in back]
+
+
+async def test_one_pass_of_a_namespace_runs_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two applied rollbacks of the namespace, the first pass held in its read. Fails when
+    the second pass reads before the first ended, so resends of a rollback pile up passes
+    over the whole shadow, or when the lease that keeps them apart, on every replica, is
+    not the namespace's."""
+    world = _world(monkeypatch, hidden=True)
+    reads = store.rollback_change_rows
+    release = asyncio.Event()
+    started: list[int] = []
+
+    async def _first_held(*a: Any, terms: Any = None, **k: Any) -> list[dict[str, Any]]:
+        if terms is not None and terms.unread:
+            started.append(len(started))
+            if len(started) == 1:
+                await release.wait()
+        return await reads(*a, terms=terms, **k)
+
+    monkeypatch.setattr(store, "rollback_change_rows", _first_held)
+    await handler.handle_namespace_rollback(_input(dry_run=False))
+    await handler.handle_namespace_rollback(_input(dry_run=False))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert started == [0]
+    release.set()
+    await _pass_done()
+    assert started == [0, 1]
+    name = 'namespace-rollback-pass:["o", "n"]'
+    assert world.leased == [name, name]
+    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} then"
+
+
 class _Applied:
     """`apply_rollback` over a shadow's heads and versions as the store reads them, with
     the rows it inserts and the pattern hits it counts."""
@@ -980,6 +1133,70 @@ async def test_the_pass_writes_a_key_only_over_the_head_it_planned_from(
     assert sorted(e["label_set_id"] for e in applied.labels or []) == [1, 2]
 
 
+async def test_the_pass_audits_a_key_protected_since_its_read_under_its_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass's apply of a page: one key it writes, and two whose heads, under label sets
+    of their own, turned protected between the read and the apply, one to reinstate and one
+    to remove. Fails when it writes either, does not count them as protected, or leaves out
+    of the labels its audit row carries those of the rows and heads it kept, so a reader who
+    does not read them is served a count of protected keys under them."""
+    world = _Applied(monkeypatch)
+    plan = svc.RollbackPlan()
+    for key, head in (("kept", _THEIRS), ("pinned", (3, ("user:third#kept",)))):
+        world.versions[key, 200] = _row(_SHADOW, key, 200, f"{key} then", _MINE)
+        world.heads[key] = _row(_SHADOW, key, 300, f"{key} now", head)
+        plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
+    world.heads["born_pinned"] = _row(_SHADOW, "born_pinned", 300, "born", (4, ("user:x#kept",)))
+    plan.remove.append(svc.RollbackAction("a", "-", "-", "born_pinned", "remove", 300, 0))
+
+    async def _skipper(org: str, namespace: str, action: str, **_k: object) -> Any:
+        return lambda head: "pinned" in head.memory_key
+
+    monkeypatch.setattr(memory_rollback.protection_gate, "skipper", _skipper)
+    applied = await world.apply(plan)
+    assert [r["memory_key"] for r in world.inserted] == ["kept"]
+    assert (applied.reinstated, applied.reinstate_protected, applied.remove_protected) == (1, 1, 1)
+    assert sorted(e["label_set_id"] for e in applied.labels or []) == [1, 2, 3, 4]
+
+
+async def test_a_batch_a_commit_refused_counts_the_keys_it_leaves_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass's apply of a page whose commit is refused once, for a key protected since,
+    and runs again: a key it writes and one whose head a blacklist sweep deleted and whose
+    version then a pattern matches. Fails when the swept key is counted as left once per
+    run of the batch."""
+    from server.memory.domain.protection import MemoryProtectedError
+
+    world = _Applied(monkeypatch)
+    plan = svc.RollbackPlan()
+    for key in ("kept", "swept"):
+        value = "refused text" if key == "swept" else f"{key} then"
+        world.versions[key, 200] = _row(_SHADOW, key, 200, value, _MINE)
+        world.heads[key] = _row(_SHADOW, key, 300, f"{key} now", _THEIRS)
+        plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
+    world.heads["swept"] = world.heads["swept"].model_copy(
+        update={"tombstoned_at": _GONE, "expire_reason": "blacklist.sweep:p-1"}
+    )
+    write = memory_rollback._write
+    runs: list[int] = []
+
+    async def _refused_once(*a: Any, **k: Any) -> Any:
+        runs.append(len(runs))
+        if len(runs) == 1:
+            raise MemoryProtectedError("kept", "pin", "text", memory_id=_ID, version=300)
+        return await write(*a, **k)
+
+    monkeypatch.setattr(memory_rollback, "_write", _refused_once)
+    monkeypatch.setattr(
+        memory_rollback.protection_gate, "keys_held_apart", AsyncMock(return_value=set())
+    )
+    applied = await world.apply(plan)
+    assert runs == [0, 1]
+    assert (applied.reinstated, applied.left) == (1, 1)
+
+
 # ---------------------------------------------------------------- the statements
 
 _PLAIN = (0, ())
@@ -1031,11 +1248,12 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
     admits, or one of the two is admitted, the version then live or the head; a key with
     a row it does not read is the pass's. Fails when a key is read on the wrong side, when
     the bound of a read counts the keys it leaves out, when a head that holds what its
-    version then held is read, when a key no plan writes, or one of which the caller
-    reads one row, comes before one it reads whole that changes, when a delete the caller
+    version then held is read, when a key no plan writes, or one that comes into the
+    caller's reads, comes before one it sees change otherwise, when a delete the caller
     reads over a version it does not is not settled, when a head the caller does not read
-    is marked protected, or when a key of which the caller reads one row takes a place in
-    the bound or is not counted, by the move the caller sees, past it."""
+    is marked protected, when a key that comes into the caller's reads takes a place in the
+    bound or is not counted past it, or when a key that goes out of them sorts, or takes a
+    place, otherwise than a key created since."""
     # Each head holds other text than its version then, but the one a rollback returned.
     now = {"content_sha256": "now"}
     pinned = {**now, "pinned": 1, "pinned_by": "human:p"}
@@ -1093,15 +1311,15 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
     assert await read(_READS_MINE, keep_protected=True) == [
         ("b/mine", 1, 1, 0, 0),
         ("f/born_mine", 1, 0, 0, 0),
-        ("c/kept_since", 0, 1, 0, 0),
         ("l/shared_since", 1, 0, 0, 0),
-        ("i/born_gone", 1, 0, 0, 1),
-        ("k/pinned_since", 1, 1, 1, 0),
+        ("c/kept_since", 0, 1, 0, 0),
         ("d/shared_since", 1, 0, 1, 0),
+        ("i/born_gone", 1, 0, 0, 1),
         ("j/deleted_since", 1, 0, 0, 1),
+        ("k/pinned_since", 1, 1, 1, 0),
     ]
     # The pass's keys, in key order, a protected head among them.
-    assert await read(_READS_MINE, unread=True, keep_protected=True, in_key_order=True) == [
+    assert await read(_READS_MINE, unread=True, keep_protected=True, page=svc.Page()) == [
         ("a/theirs", 0, 0, 0, 0),
         ("c/kept_since", 0, 1, 1, 0),
         ("d/shared_since", 1, 0, 1, 0),
@@ -1109,18 +1327,20 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
         ("j/deleted_since", 1, 0, 0, 0),
         ("l/shared_since", 1, 0, 0, 0),
     ]
-    # The bound counts the keys the caller reads whole alone: the first key it reads past
-    # is its own, and past a bound of those two, a key of which it reads one row leaves
-    # nothing that takes a place. Every such key is counted on each row, by the move the
-    # caller sees: one comes back, one goes away; the protected one and the delete stay.
-    assert [r[0] for r in await read(_READS_MINE, limit=1)] == ["b/mine", "f/born_mine"]
+    # A key that goes out of the caller's reads takes a place in the bound as the key
+    # created since does, and sorts with it: with no protection to keep it, the pinned one
+    # is the first past a bound of one. With the protection's mark, the other is left past
+    # a bound of two. Past a bound of three, the key that comes back into its reads leaves
+    # nothing that takes a place, and it is counted on each row, those within a bound that
+    # leaves it out too.
+    assert [r[0] for r in await read(_READS_MINE, limit=1)] == ["b/mine", "d/shared_since"]
     bounded = await rows(_READS_MINE, limit=2, keep_protected=True)
-    assert [r["memory_key"] for r in bounded] == ["b/mine", "f/born_mine", "c/kept_since"]
-    assert not memory_rollback.left_past(bounded, 2)
-    assert {(r["one_row"], r["seen_reinstate"], r["seen_remove"]) for r in bounded} == {
-        (0, 1, 1),
-        (1, 1, 1),
-    }
+    assert [r["memory_key"] for r in bounded] == ["b/mine", "f/born_mine", "l/shared_since"]
+    assert memory_rollback.left_past(bounded, 2)
+    assert {(r["one_row"], r["seen_reinstate"]) for r in bounded} == {(0, 1)}
+    bounded = await rows(_READS_MINE, limit=3, keep_protected=True)
+    assert [r["memory_key"] for r in bounded][3:] == ["c/kept_since"]
+    assert not memory_rollback.left_past(bounded, 3)
     assert [r[0] for r in await read(_READS_BOTH)] == [
         "a/theirs",
         "b/mine",
@@ -1174,14 +1394,25 @@ async def test_the_change_read_sent_again_reads_on_past_the_keys_returned(
 
 
 @needs_clickhouse
-async def test_the_pass_read_pages_past_the_keys_it_leaves(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On the tables: six keys kept for another person changed, one of them with an empty
-    agent, user, session and key, and the pass writes none of them (a suite holds each,
-    say). Fails when a page read after the last key of the one before reads a key again, so
-    a pass that leaves keys never reaches those past them, or when the first page leaves
-    out the key that sorts first."""
-    history = [(_SHADOW, key, 100, _THEIRS) for key in ("", "t0", "t1", "t2", "t3", "t4")]
-    heads = [(ns, key, 300, label, {"content_sha256": "now"}) for ns, key, _, label in history]
+async def test_the_pass_reads_each_range_of_heads_once_past_the_keys_it_leaves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the tables, two heads a page: keys kept for another person changed, one of them
+    with an empty agent, user, session and key, beside a key of the caller's own, and two
+    keys kept for another person with no head, which the history holds alone. The pass
+    writes none of them (a suite holds each, say). Fails when a page reads a key past the
+    head that ends its range, or one an earlier page read, so a pass reads the shadow's
+    rows more than once or never reaches the keys past those it leaves; when a range with
+    more change rows than a page holds loses the rest; or when the first page leaves out
+    the key that sorts first."""
+    monkeypatch.setattr(memory_rollback, "_PAGE", 2)
+    keys = ("", "m0", "t0", "t0a", "t0b", "t1", "t2", "t3", "t4")
+    history = [(_SHADOW, key, 100, _MINE if key == "m0" else _THEIRS) for key in keys]
+    heads = [
+        (ns, key, 300, label, {"content_sha256": "now"})
+        for ns, key, _, label in history
+        if key not in ("t0a", "t0b")
+    ]
     # The first key's agent, user and session are empty too.
     blank = ("'a', '-', '-', ''", "'', '', '', ''")
     ch = LocalCH(
@@ -1192,19 +1423,23 @@ async def test_the_pass_read_pages_past_the_keys_it_leaves(monkeypatch: pytest.M
     )
     others = (await _terms(monkeypatch, _READS_MINE)).others()
     pages: list[list[tuple[str, str]]] = []
-    after: tuple[str, str, str, str] | None = None
-    while True:
+    page: svc.Page | None = svc.Page()
+    while page is not None:
+        page = replace(page, upto=await memory_rollback._page_end("o", _SHADOW, page, None, ch))
         rows = await store.rollback_change_rows(
-            "o", _SHADOW, 200, limit=2, terms=others, in_key_order=True, after=after, ch=ch
+            "o", _SHADOW, 200, limit=2, terms=others, page=page, ch=ch
         )
         pages.append([(r["agent"], r["memory_key"]) for r in rows[:2]])
-        if len(rows) <= 2:
-            break
-        after = memory_rollback._key_of(rows[1])
+        page = memory_rollback._next_page(page, rows)
     assert pages == [
-        [("", ""), ("a", "t0")],
-        [("a", "t1"), ("a", "t2")],
-        [("a", "t3"), ("a", "t4")],
+        # The range up to the caller's key, which the pass does not read.
+        [("", "")],
+        # Four change rows in a range of two heads: the page takes two, and the next goes on
+        # from the second.
+        [("a", "t0"), ("a", "t0a")],
+        [("a", "t0b"), ("a", "t1")],
+        [("a", "t2"), ("a", "t3")],
+        [("a", "t4")],
     ]
 
 

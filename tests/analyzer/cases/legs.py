@@ -942,9 +942,10 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # Its reads of the derived shadow under the caller's label terms: the keys it sees
     # change, or (the vector axis) a page of those with a row it does not read, which it
-    # writes apart, after a key, with the protection's mark (the user_id axis), and the
-    # oldest version it reads.
+    # writes apart, a range of keys after one up to another, with the protection's mark
+    # (the user_id axis), and the oldest version it reads.
     from server.memory.app import namespace_rollback
+    from server.memory.domain.rollback import Page
 
     shadow = f"{NS}~derived"
     terms = await namespace_rollback.label_terms(ORG, shadow)
@@ -954,8 +955,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         5,
         terms=terms.others() if c["vector"] else terms,
         keep_protected=bool(c["user_id"]),
-        in_key_order=bool(c["vector"]),
-        after=("a", "-", "-", "k1") if c["vector"] else None,
+        page=Page(("a", "-", "-", "k1"), ("a", "-", "-", "k9")) if c["vector"] else None,
         **window,
         ch=ch,
     )

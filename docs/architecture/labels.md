@@ -2123,75 +2123,96 @@ label before its first write (`snapshot_rows.restore_plan`):
 
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was
-stored with and nothing of the caller's reads. What it reports is a read of the shadow
-for its caller, an administrator included, so it is made of the shadow's keys the caller
-sees change: those whose head and version as of the instant its label scope admits, and
-those of which it admits one row. Such a key comes into its reads when the version then
-is admitted and live and the head is not, and counts under `reinstate` with no version it
+stored with and nothing of the caller's reads. What it reports is a read of the shadow for
+its caller, an administrator included, so it is made of the shadow's keys the caller sees
+change: those whose head and version as of the instant its label scope admits, and those
+of which it admits one row. Such a key comes into its reads when the version then is
+admitted and live and the head is not, and counts under `reinstate` with no version it
 replaces. It goes out of them when the head is admitted and live and the version then is
-not, and counts under `remove` with no version it goes back to. When the admitted head is
-a delete over a version then the caller does not read, the key is gone already to the
-caller, as one born after the instant and deleted since is: it counts under
-`skipped_already_gone` and is settled, so it takes no place in the bound. The dry run
-says what the caller then reads. A key whose only admitted row is a deleted version then
-changes nothing the caller reads and is not one of its keys. The change read of the
-shadow renders the request's condition, with no requested version, over both sides of
-each change row (`namespace_rollback.label_terms`, `store.LabelTerms`), on `loom.memory`'s
-columns, so a row of a set the caller reads on its own rows alone
+not, and counts under `remove` with no version it goes back to, as a key created since
+does. When the admitted head is a delete over a version then the caller does not read, the
+key is gone already to the caller, as one born after the instant and deleted since is: it
+counts under `skipped_already_gone` and is settled, so it takes no place in the bound. The
+dry run says what the caller then reads. A key whose only admitted row is a deleted
+version then changes nothing the caller reads and is not one of its keys. The change read
+of the shadow renders the request's condition, with no requested version, over both sides
+of each change row (`namespace_rollback.label_terms`, `store.LabelTerms`), on
+`loom.memory`'s columns, so a row of a set the caller reads on its own rows alone
 (`LabelScope.own_only`) is admitted where it wrote it. The `max_keys` bound, `truncated`,
 the plan and the protected count are of those keys, a head the caller does not read is
 never marked protected, and a key the caller does not see change takes no place in the
-bound. A key of which the caller reads one row takes none either, since whether it is
-written depends on the row the caller does not read: it comes after the keys the caller
-reads whole, and the same statement counts every such key under `reinstate` or `remove`
-(`seen_reinstate`, `seen_remove`), those past the bound too, so `truncated` asks for
-another call only for keys the caller reads whole. A key no plan writes, protected or
-settled, takes no place in the bound the namespace and its shadow share either. The oldest version that bounds `as_of` is the oldest of the namespace's
-own versions, read by its name alone, and of the shadow's versions the scope admits, each
+bound. A key that comes into the caller's reads takes none either, since whether it is
+written depends on the head the caller does not read: it comes after the others, and the
+same statement counts every such key under `reinstate` (`seen_reinstate`), those past the
+bound too, so that count can exceed `max_keys`. The counts come from the read's first row,
+so they hold when the namespace's keys fill the bound. A key that goes out of the caller's
+reads is one created since to the caller: it takes its place in the bound, sets
+`truncated`, sorts with those keys and is counted within the bound as they are, and the
+sample lists every name's keys in key order, so neither tells it from a key created since.
+Its write is the pass's, by the version then the caller does not read, so one the pass
+leaves (a check refuses that version, or the head turned protected) stays changed and
+takes a place in the bound again on every rollback sent again. A key no plan writes,
+protected or settled, takes no place in the bound the namespace and its shadow share
+either. The oldest version that bounds `as_of` is the oldest of the namespace's own
+versions, read by its name alone, and of the shadow's versions the scope admits, each
 judged by its own label (`store.earliest_readable_version`). The reads that judge the
 shadow's rows pass over rows the caller does not read, so they run as private work under
 the op's name: no statement, `Server-Timing` part or span of the request depends on those
-rows. The rollback waits for the publication of the shadow as for the namespace's
-(`namespace_rollback.wait_published`), so its 503 `PROJECTION_BEHIND` can follow writes
-to rows the caller does not read.
+rows. An applied rollback leaves its statements' count and bytes out of `Server-Timing`
+(`request_work.withhold_store_parts`): the call writes a key created since itself and the
+pass writes a key that goes out of the caller's reads by a version it does not read, so
+what the call's statements cost would tell the two apart. The rollback waits for the
+publication of the shadow as for the namespace's (`namespace_rollback.wait_published`), so
+its 503 `PROJECTION_BEHIND` can follow writes to rows the caller does not read.
 
 The keys with a row the caller does not read, those of which it reads one row among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of
 the request's own that runs as private work, so neither the answer, the handler's
 `Server-Timing`, the ledger's `elapsed_ms`, the request's `loom.write_trace` row nor its
-counted statements depend on them. It reads those keys with the condition turned to the
-keys with a row it does not read (`LabelTerms.others`), a page of 5,000 at a time in
-key order after the last key read, until no key is past the page, and writes each key
-by its history as its head stood when the call was made: a key written since is left,
-and the apply leaves one whose head is no longer the one the page read. Their checks are the
-caller's keys' checks, made silently: a key a required suite holds, a blacklist pattern
-matches or a deletion refuses is left as it is, and so is one whose head only a person
-may change, and the others are written. The cursor goes past each key left, so none holds
-the pass at a page. No caller can be told which key to take out, since the suite, the
-pattern or the protection judges a row it may not read. A key of which the caller reads
-one row is therefore counted as planned, whether or not its write lands. A pattern that
-matches counts no hit, since whoever reads the blacklist reads the hit count, also when
-it was added during the pass, and each value is checked against the regex work budget
-alone, as a worker checks it, since no request waits on the pass. A page that fails is
-logged and left, and the next page goes on; a failed read ends the pass. None of it
-refuses or fails the call. A shutdown waits a few seconds for the passes still running
+counted statements depend on them. One pass of a namespace runs at a time on every
+replica: it holds a lease named for the org and the namespace, renewed while it runs
+(`leases.cluster_lease`), and a pass of the namespace started meanwhile waits for it. It
+reads those keys with the condition turned to the keys with a row it does not read
+(`LabelTerms.others`), a range of keys at a time in key order: each range ends at the key
+5,000 heads past the last one read, found on `loom.memory`'s key columns alone
+(`key_slices.slice_end`), and the read takes that range's rows alone, so a pass reads each
+row of the shadow's history once. A range with more change rows than the page of 5,000
+holds goes on from the last row read. `max_keys` does not bound the pass: it goes to the
+last key. It writes each key by its history as its head stood when the call was made: a
+key written since is left, and the apply leaves one whose head is no longer the one the
+page read. A key that goes out of the caller's reads is written only when the call counted
+it, within its bound: one past the bound is left, as a key created since past it stays,
+until a call sent again counts it. Their checks are the caller's keys' checks, made
+silently: a key a required suite holds, a blacklist pattern matches or a deletion refuses
+is left as it is, and so is one whose head only a person may change, and the others are
+written. The next range starts past each key left, so none holds the pass at a page. No
+caller can be told which key to take out, since the suite, the pattern or the protection
+judges a row it may not read. A key of which the caller reads one row is therefore counted
+as planned, whether or not its write lands. A pattern that matches counts no hit, since
+whoever reads the blacklist reads the hit count, also when it was added during the pass,
+and each value is checked against the regex work budget alone, as a worker checks it,
+since no request waits on the pass. A page that fails is logged and left, and the next
+page goes on; a failed read ends the pass. None of it refuses or fails the call. A
+shutdown waits a few seconds for the passes still running
 (`namespace_rollback.drain_passes`), then stops each one and logs its namespace and
 instant: the next rollback of the namespace to that instant writes the keys it left. No
 log of the pass counts the keys it wrote.
 
-The audit row of the call counts the keys the caller sees change, so a rollback whose
-only changes are keys it does not see change writes no audit row of the call. The pass
-audits what it wrote and what its checks left on a `namespace.rollback` row of its own,
-with `apart: true`, its counts, `left` (the keys a suite's hold, a pattern's match or a
-deletion's refusal left as they were) and `completed` (false when a page failed or a
-shutdown stopped the pass), under the label of each row it wrote or left and of each head
-it wrote over or left (`audit_label.FIELD`). A pass that wrote and left nothing writes no
-row. Each key it writes or leaves has a row the caller does not read among those, so
-`audit_label.served` withholds the row from the caller and serves it only to a reader who
-reads every one of them. The pass's writes are noted for no audit row of the request
-(`audit_label.unnoted`). Under Postgres each revision it writes also leaves a
-`memory.revision` audit row, labelled as the revision is and carrying the request's id,
-as every rollback write does.
+The audit row of the call counts the keys the caller sees change, so a rollback whose only
+changes are keys it does not see change writes no audit row of the call. The pass audits
+what it wrote and what its checks left on a `namespace.rollback` row of its own, with
+`apart: true`, its counts, `left` (the keys a suite's hold, a pattern's match or a
+deletion's refusal left as they were), `skipped_protected` (the keys whose heads turned
+protected since its read) and `completed` (false when a page failed or a shutdown stopped
+the pass), under the label of each row it wrote, left or kept and of each head it wrote
+over, left or kept (`audit_label.FIELD`). Each count is taken once its batch landed, so a
+batch a commit refused and ran again counts its keys once. A pass that wrote and left
+nothing writes no row. Each key it writes or leaves has a row the caller does not read
+among those, so `audit_label.served` withholds the row from the caller and serves it only
+to a reader who reads every one of them. The pass's writes are noted for no audit row of
+the request (`audit_label.unnoted`). Under Postgres each revision it writes also leaves a
+`memory.revision` audit row, labelled as the revision is and carrying the request's id, as
+every rollback write does.
 
 The change read leaves out a key whose head already holds what its version as of the
 instant held: both deletes, or a head that holds every column of that version as a

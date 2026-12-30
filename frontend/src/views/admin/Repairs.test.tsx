@@ -259,6 +259,23 @@ describe("RepairsPanel", () => {
     );
   });
 
+  it("a truncated preview's confirm says more change past the bound, not that it counts the first keys", async () => {
+    // The counts can take in memories past the bound, so they may exceed it.
+    vi.mocked(api.rollbackNamespace).mockResolvedValueOnce({ reinstate: 7000, remove: 1, truncated: true });
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            "7000 memories go back to their version then and 1 created since are deleted. More change past this run's bound: run it again for them.",
+        }),
+      ),
+    );
+  });
+
   it("a rollback whose plan holds keys lists them and asks for no confirmation", async () => {
     const plan = {
       reinstate: 60,

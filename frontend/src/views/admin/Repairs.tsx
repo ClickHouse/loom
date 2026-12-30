@@ -139,7 +139,9 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       // The apply would be refused whole: the panel says which memories, and asks nothing.
       const total = preview.held_total ?? 0;
       if (total > 0) return setHeld({ entries: preview.held ?? [], total });
-      const more = preview.truncated ? " (the first 5,000 keys)" : "";
+      // The counts can take in memories past the run's bound (those that come back into the
+      // caller's reads), so the bound is named for what it leaves, not for what is counted.
+      const more = preview.truncated ? " More change past this run's bound: run it again for them." : "";
       // What rests on the rows it changes, counted over the preview's sample of them.
       const keys = (preview.sample ?? []).map((m) => m.memory_key);
       const resting = keys.length > 0 ? await countRestingOn(identity, keys) : null;
@@ -151,7 +153,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         message:
           changed === 0
             ? "Every memory you can read already stands as it did then."
-            : `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted${more}.${
+            : `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted.${more}${
                 resting ? ` ${rollbackAdds(resting.n, resting.atLeast || changed > keys.length)}` : ""
               }`,
         confirmLabel: "Roll back",
