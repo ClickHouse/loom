@@ -921,7 +921,7 @@ async def test_a_cutover_with_no_sealing_key_for_a_source_names_the_namespace(
 ) -> None:
     """Fails when the mismatch for a document whose source has no sealing key names the
     source alone: a key belongs to one (namespace, source id) address, and the direct
-    writes' source has one id in every namespace."""
+    writes' source has the same id in every namespace."""
 
     async def nothing(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}

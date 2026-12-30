@@ -457,7 +457,8 @@ async def test_a_mirrors_open_transcription_is_counted_and_erased(
     stores: None, control_plane_url: str, mint_test_token: Any
 ) -> None:
     """A job in the namespace's mirror is in the saga's scope: the step counts it and the
-    erasure deletes it; a platform admin reads the mirror-marked census at 0."""
+    erasure deletes it; its receipt tells no one the census, which would count the
+    mirror."""
     from server.core.naming import new_mirror_name
     from server.erasure.app import saga_steps
     from server.knowledge.store import mirrors, pg_jobs
@@ -473,13 +474,11 @@ async def test_a_mirrors_open_transcription_is_counted_and_erased(
     out = await _erase(control_plane_url, admin, org, "docs")
     assert out["status"] == "completed", out
     assert await pg_jobs.get(*_key(clip)) is None
-    # The platform role adds the census to a member's read of the status.
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["viewer", "platform_admin"])
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         r = await c.post(
             "/v1/erasure.status",
             json={"org": org, "erasure_id": out["erasure_id"]},
-            headers={"Authorization": f"Bearer {platform}"},
+            headers={"Authorization": f"Bearer {admin}"},
         )
     assert r.status_code == 200, r.text
-    assert r.json()["census"]["pg:loom.knowledge_jobs"] == 0
+    assert (r.json()["status"], r.json()["census"]) == ("completed", None)

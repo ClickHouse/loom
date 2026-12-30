@@ -150,6 +150,17 @@ def _listed(rows: list[dict[str, Any]]) -> str:
     return ", ".join(f"{r['id']} ({r['org']} {r['scope_type']}, {r['state']})" for r in rows)
 
 
+async def target_erasures(ch: Any, orgs: Sequence[str]) -> set[tuple[str, str]]:
+    """Accounts, grants and labels can reach beyond the landing namespace."""
+    rows = await _erasures(ch, orgs)
+    if unfinished := [r for r in rows if r["state"] != "completed"]:
+        raise TransferRefused(
+            f"erasures have not completed on the destination: {_listed(unfinished)}. "
+            "Review the bundle and plan the import again after they finish"
+        )
+    return {(r["org"], r["id"]) for r in rows}
+
+
 def _reaches_export(row: dict[str, Any], selected: Mapping[str, Collection[str]] | None) -> bool:
     """Only an explicitly disjoint namespace scope can be set aside. Reserved
     names can be mirrors or shadows that belong to a selected namespace."""

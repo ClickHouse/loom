@@ -531,8 +531,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   and per org for a repository added with `code.repo.add`; keep
   `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
   on every pod.
-- `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
-  embeds each file. It is resumable: re-run it after an interruption.
+- `backfill` parses, chunks, and extracts symbols and edges. A full `--embed` is
+  searchable when the index phase ends, and the same run then fills embeddings. A
+  repair (`--paths-file`, `--languages`, `--contract-facets`) embeds each re-read file
+  as it is written. It is resumable: re-run it after an interruption.
   `--phase index` then `--phase embed` splits the work, since the unembedded rows are
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
@@ -550,29 +552,26 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `cloning` to the worker. A configured entry stays in `embedding` after a run that ends
   once the watermark is written, and after a run without `--embed` followed by
   `--phase embed`, because no worker pass finishes it and `--phase embed` writes no
-  stage; the rerun settles it from the vector coverage.
+  stage; the rerun settles it from the vector coverage. A full `--embed` settles the
+  stage from the coverage after its own fill.
   A run of the whole tree (no `--paths-file`, `--languages`,
   `--contract-facets`, `--limit` or `--embedding-model-suffix`) also tombstones the rows of
   indexed files that its commit does not have, once its index phase has ended and before
   the edge pass and the watermark, and keeps a file outside the entry's `path_prefixes`
   that the commit has.
-- With a local embedding model, `--embed` embeds one text per inference, each inference
-  on one thread. The command's own process embeds only when the run starts no worker,
-  and then runs as many inferences side by side as the CPUs it may use (its affinity,
-  lowered by a CPU quota). In a run with workers, each worker runs that count divided by
-  the workers started, at least one. The files in flight (`--concurrency`) feed those
-  streams, so a file of many chunks is embedded across all
-  of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
-  model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
-  `local:qwen3-0.6b` takes no streams: each stream would hold up to a 2048-token text's
-  activations, so it embeds batches within its token budget, one inference at a time on
-  the process's share of the CPUs, and logs why at the start. Each worker process holds
-  its own copy of the model: `local:qwen3-0.6b` about 1.7 GB in a bare process and up to
-  0.9 GB more while it embeds, and `local:arctic-m-v2` 2.1 GB in a worker on Arm and up
-  to 3.1 GB while 8 streams embed long chunks, about 106 MB a stream. The sized count
-  below counts arctic's copies and streams.
-  `--phase embed` and a hosted model embed as before: one batched call at a time for
-  each file or page.
+- A full `--embed` retires its parse workers before the command's own process fills
+  the stubs. With a local model, that fill and `--phase embed` run one inference per
+  text on one thread, with one stream per available CPU (affinity and quota apply).
+  `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the model once
+  (about 250 MB for `bge-small`) and about 20 MB more per stream. A hosted model
+  processes one batch at a time during the fill.
+  A repair, a `--limit` sample or a run under a twin label (`--embedding-model-suffix`)
+  embeds inline with `--embed`. Each worker holds a copy of the model and gets its
+  share of the streams, at least one. On Arm, a worker with `local:arctic-m-v2`
+  holds about 2.1 GB and up to 3.1 GB while 8 streams embed long chunks.
+  `local:qwen3-0.6b` runs one inference at a time within its token budget on the
+  process's share of the CPUs. Each copy uses about 1.7 GB in a bare process and up
+  to 0.9 GB more while it embeds.
 - One process parses and extracts at about one core. `--workers N` runs the index
   phase's batches and the edge pass in N more processes. Each worker is the
   same command, started with the same arguments, so it runs as the command does: as
@@ -600,22 +599,17 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - Without `--workers` the count is `LOOM_CODE_BACKFILL_WORKERS`, and when that is 0 (the
   default) the command sizes it: one worker for every two CPUs it may use, one per GiB
   of memory still free on the host and under the container's limit, at most 8, and one
-  per 50 files. With `--embed` and a local model, a namespace's first backfill and a
-  run under a twin label (`--embedding-model-suffix`) have one worker for every eight
-  CPUs, so they stay in the command's own process below 16 CPUs: embedding is then
-  nearly all of the work, one process already runs it on every CPU, and workers divide
-  those streams into shares that idle whenever a worker's batch has less to embed than
-  another's. Only the count on 8 CPUs is measured; above that the rule gives each
-  worker eight CPUs (2 workers on 16, 4 on 32). A run that embeds few of its chunks
-  keeps one worker for every two CPUs, as does a run without `--embed`: a later
-  backfill of a namespace already indexed, which embeds only the chunks with no row
-  yet, and an entry with `embed_reuse_from`, which copies the vectors that namespace
-  holds. Where such a run still embeds most of its chunks (that namespace holds few of
-  them, or the embedding model changed since the namespace was indexed), pass
-  `--workers 1` below 16 CPUs. It stays at one with `local:qwen3-0.6b`, whatever the
-  run embeds: the model already runs one inference at a time on every CPU, and each
-  worker would hold another copy of it. With `local:arctic-m-v2`, whatever the run
-  embeds, it is at most the copies of the model (2.25 GB each: a worker's 3.1 GB peak
+  per 50 files. A full `--embed` uses this count even on the first backfill.
+  A run that embeds inline with a local model gets one worker per eight CPUs when
+  building a twin label or indexing a namespace for the first time. Below 16 CPUs
+  it stays in the command's own process. One process already embeds on every CPU,
+  and workers divide those streams into shares that idle when one batch has less
+  to embed than another. An inline run that reuses vectors from an existing index
+  or `embed_reuse_from` keeps one worker per two CPUs. If the run still embeds
+  most of its chunks, pass `--workers 1` below 16 CPUs.
+  Inline embedding with `local:qwen3-0.6b` keeps the count at one, since each worker
+  would hold another copy of the model. With `local:arctic-m-v2`, the inline count is
+  at most the copies of the model (2.25 GB each, from the worker's 3.1 GB peak
   above, less its 8 streams at 110 MB, rounded up) that the memory still free holds once
   the streams' activations are set aside, one stream per CPU at 110 MB however many
   workers share them: 2 workers on 32 CPUs with 8 GiB free, 4 with 12 GiB.
@@ -801,9 +795,10 @@ waits for the lease up to the same deadline, then exits 75 naming its holder. A 
 wait ends with the lease still held stops before its first write and names the holder, such
 as `the code_ingest pass on <host>:<pid>:<id>`. When the lease store does not answer, the
 run stops too. A run that loses the lease before its last write stops with exit 1; run it
-again to resume. A backfill that loses it while its `--workers` processes retire, as they
-drain their last writes, waits for them: it keeps its exit and says so, unless one of them
-exits non-zero for a reason other than a Ctrl-C or SIGTERM: that fails the run. A
+again to resume. A full `--embed` holds the lease through the fill, so a loss while the
+parse workers retire stops the run before it starts embedding. If the workers retire
+after the run's last write, the command waits for them and keeps its exit unless one
+of them exits non-zero for a reason other than a Ctrl-C or SIGTERM. A
 `code.refresh` sent while one of these runs holds the lease waits for it, and runs no pass
 when the run outlasts that wait. With the poller off, send the trigger again once the run
 ends: a push that landed during it stays unindexed until the next trigger.

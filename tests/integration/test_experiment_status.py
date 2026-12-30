@@ -3,14 +3,18 @@
 `experiment.record` sets the status of each hypothesis it supports or refutes, naming
 the experiment, and its writer reads it at once; a later experiment's assessment wins. A
 `refutes` link sets it only from an experiment, the same link again assesses nothing anew,
-nor does the same result recorded by another writer or at a moved experiment's key, and
-one from a planned experiment counts once the experiment is recorded done. Deleting,
-clearing, retiring or retyping the experiment opens the hypothesis again, and recording a
-deleted one again answers the status it sets; moving it keeps the status under the new key, and a
-moved refuted hypothesis stays refuted. Erasing the experiment's writer opens it again.
-Another writer's row of the key, a row `newest_wins` retired, a restored row and a copy in
-another namespace read the evidence of their namespace. A team experiment never labels a
-user's or a session's hypothesis, and a user's labels a team one.
+nor does the same result recorded by another writer or at a moved experiment's key. A
+planned experiment takes no outcome, and an outcome edge from one counts once the
+experiment is recorded done. Two token subjects that record one experiment each hold their
+own row of its outcome link: one subject's changed outcome removes that subject's row of
+the old outcome alone, the other's row still holds it, and the other's unchanged resend
+writes nothing. Deleting, clearing, retiring or retyping the experiment opens the
+hypothesis again, and recording a deleted one again answers the status it sets; moving it
+keeps the status under the new key, and a moved refuted hypothesis stays refuted. Erasing
+the experiment's writer opens it again. Another writer's row of the key, a row
+`newest_wins` retired, a restored row and a copy in another namespace read the evidence of
+their namespace. A team experiment never labels a user's or a session's hypothesis, and a
+user's labels a team one.
 
 Runs against a real Control Plane (LOOM_BASE_URL), under either storage authority.
 """
@@ -232,7 +236,15 @@ async def test_another_subjects_changed_outcome_leaves_this_subjects_row(
     # Ben's unchanged resend reads its own row: nothing new to write.
     out = await ns.experiment(who="ben-writer", agent="b", tests=refutes, result="p99 95 ms")
     assert out["edges_written"] == 0 and out["status_set"] == []
-    # Ana's refutes row is gone and ben's still holds the link.
+
+    # Ana's refutes row is gone: of the two links, ana holds a live row of supports alone.
+    async def _ana_holds_supports_alone() -> bool:
+        got = await ns.call("memory.export_evidence", who="ana-writer", kind="edges", own=True)
+        held = [(e["from_key"], e["to_key"], e["relation"]) for e in got["edges"]]
+        return held == [(EXP, HYP, "supports")]
+
+    await eventually(_ana_holds_supports_alone, description="ana's own links to be supports")
+    # Ben's row still holds the refutes link: ana's removal of it leaves one other author.
     removed = await ns.call(
         "memory.link",
         who="ana-writer",
