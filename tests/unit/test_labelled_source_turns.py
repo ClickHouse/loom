@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from server.core import label_scope
-from server.core.label_scope import LabelScope
+from server.core.label_scope import LabelScope, RequestedRow
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.deep_evidence import fetch_raw_evidence
 from server.memory.app.search import payload
@@ -85,10 +85,18 @@ def _world() -> LocalCH:
     )
 
 
-# The caller's labels: a set of the shadow read on any row, read on the rows the caller
-# wrote alone, read on the rows another writer wrote alone, and no set of it.
+# An open publication request of alice's labelled row naming the caller, which a read of
+# the live heads lets in (`label_scope.REQUESTED_TABLES`).
+REQUEST = RequestedRow(HOME_LABELLED, READ, "b" * 64, NS)
+
+# The caller's labels: a set of the shadow read on any row, the same beside the request,
+# read on the rows the caller wrote alone, read on the rows another writer wrote alone, and
+# no set of it.
 SCOPES = {
     "reading": lambda t: LabelScope(targets=t, shadows={SHADOW: (READ,)}),
+    "requested": lambda t: LabelScope(
+        targets=t, shadows={SHADOW: (READ,)}, requested={SHADOW: (REQUEST,)}
+    ),
     "own": lambda t: LabelScope(targets=t, own_only={SHADOW: frozenset({READ})}, own_actor=ALICE),
     "others": lambda t: LabelScope(
         targets=t, own_only={SHADOW: frozenset({READ})}, own_actor="human:dave@x.io"
@@ -144,7 +152,7 @@ async def _passages(
     return {named[name]: p.text for name, p in found.items() if name in named}
 
 
-@pytest.mark.parametrize("form", ["reading", "own"])
+@pytest.mark.parametrize("form", ["reading", "requested", "own"])
 async def test_a_labelled_hit_opens_its_own_turn(
     monkeypatch: pytest.MonkeyPatch, form: str
 ) -> None:
@@ -152,7 +160,10 @@ async def test_a_labelled_hit_opens_its_own_turn(
     the rows the caller wrote alone, as the search legs serve it, opens the turn its
     capture stored beside it in the shadow, in the deep pass and as its source passage.
     Fails under `own` when the label condition is rendered for no table, which tells no
-    row the caller wrote from another's, so the shadow is not read."""
+    row the caller wrote from another's, so the shadow is not read. Fails under
+    `requested` when the reads render the version an open publication request lets in,
+    which no search serves: the read groups a memory's versions before it tests the
+    condition, so it cannot name that version, and the statement fails."""
     _labels(monkeypatch, form)
     labelled = _hit("home", "alice", SHADOW)
     assert await _deep(_world(), labelled) == [(("home",), "the labelled turn")]
@@ -197,3 +208,26 @@ async def test_a_namespace_hit_opens_no_turn_of_the_labelled_row_of_its_key(
     home = _hit("home", "alice")
     assert await _deep(_world(), home) == [(("home",), "the namespace turn")]
     assert await _passages(monkeypatch, _world(), home) == {f"{NS}/home": "the namespace turn"}
+
+
+async def test_a_turn_two_hits_link_opens_only_under_the_name_it_is_stored_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bob's fact of the namespace and alice's labelled row, both on the page, link the
+    same turn, which their capture stored in the shadow. It opens under alice's labelled
+    row alone: a turn is matched to a link by the name it is stored in as well as by its
+    id. Fails when the turns read for the page are matched to the links by id alone."""
+    _labels(monkeypatch, "reading")
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_belief_sources"),
+        ddl("memory_evidence"),
+        _memory(SHADOW, "alice", "home", HOME_LABELLED, READ),
+        _memory(NS, "bob", "plain", PLAIN),
+        _link(SHADOW, "home", HOME_LABELLED, TURN_APART),
+        _link(NS, "plain", PLAIN, TURN_APART),
+        _turn(SHADOW, TURN_APART, "the turn stored apart"),
+    )
+    hits = _hit("plain", "bob"), _hit("home", "alice", SHADOW)
+    assert await _deep(ch, *hits) == [(("home",), "the turn stored apart")]
+    assert await _passages(monkeypatch, ch, *hits) == {f"{SHADOW}/home": "the turn stored apart"}

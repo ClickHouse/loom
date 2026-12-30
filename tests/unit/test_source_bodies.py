@@ -15,6 +15,14 @@ from server.memory.domain.search_types import SHARED_AGENT
 NONCE = "0a1b2c3d"
 
 
+def _stored(passages, params):
+    """`passages` as the evidence read answers its `(namespace, evidence_id)` pairs: each
+    stored under the name that asks for it."""
+    return [
+        {**p, "namespace": ns} for ns, eid in params["pairs"] for p in passages if p["eid"] == eid
+    ]
+
+
 class _FakeCH:
     def __init__(self, links, passages):
         self.links, self.passages, self.sql = links, passages, []
@@ -23,7 +31,7 @@ class _FakeCH:
         self.sql.append((sql, params))
         if "memory_belief_sources" in sql:
             return self.links
-        return self.passages
+        return _stored(self.passages, params)
 
 
 def _link(key, eid, user="u", ns="ns"):
@@ -96,7 +104,10 @@ async def test_one_passage_per_evidence_by_rank_within_budget(monkeypatch):
     link_sql, _ = ch.sql[0]
     assert "FINAL" not in link_sql and "FINAL" not in ev_sql
     assert "argMax(content, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
-    assert "Array(UUID)" in ev_sql
+    # One read for every turn of the page, each keyed by the name of the memory that links it.
+    assert len(ch.sql) == 2
+    assert "(namespace, evidence_id) IN {pairs:Array(Tuple(String, UUID))}" in ev_sql
+    assert ev_params["pairs"] == [("ns", "e1"), ("ns", "e2"), ("ns", "e3")]
 
 
 @pytest.mark.asyncio
@@ -151,7 +162,7 @@ async def test_a_scoped_read_serves_its_own_users_passage_not_the_oldest_link(mo
                 return self.links
             # the passage read answers only rows of the bound user
             assert params.get("uid") == "alice" and params.get("sid") == "s1"
-            return [{"eid": "e-mine", "body": "mine"}]
+            return _stored([{"eid": "e-mine", "body": "mine"}], params)
 
     ch = _Scoped(links, [])
     monkeypatch.setattr(h, "get_client", lambda: ch)

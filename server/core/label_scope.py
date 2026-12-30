@@ -405,7 +405,7 @@ def newest_label(order: str = "version") -> str:
 # The writer of a group's newest version of `loom.memory`, the one table that names it
 # (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests the
 # condition rendered on `loom.memory` selects it beside `newest_label`, where an own-row
-# term tests it.
+# term tests it, as `fill` renders it at `/*newest_writer*/`.
 NEWEST_WRITER: Final = (
     f"argMax({OWN_ACTOR_COLUMNS['loom.memory']}, version) AS {OWN_ACTOR_COLUMNS['loom.memory']}"
 )
@@ -1836,12 +1836,13 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
 # condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
 # `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,
-# or by the column after a colon), and `/*label_columns*/` for the columns themselves. A
-# place named like one of them that `fill` does not render (`/*<name>_label*/`,
-# `/*newest_<name>*/`) is its statement's own filler's, to render before `fill`: left in, it
-# would stay a comment, and the statement would fail to parse or read past the condition.
+# or by the column after a colon), `/*newest_writer*/` for its writer, and
+# `/*label_columns*/` for the columns themselves. A place named like one of them that `fill`
+# does not render (`/*<name>_label*/`, `/*newest_<name>*/`) is its statement's own
+# filler's, to render before `fill`: left in, it would stay a comment, and the statement
+# would fail to parse or read past the condition.
 _PLACE: Final = re.compile(r"/\*(label_columns|newest_\w+|\w+_label|label|key)(?::(\w+))?\*/")
-_FILLED: Final = frozenset({"label_columns", "newest_label", "label", "key"})
+_FILLED: Final = frozenset({"label_columns", "newest_label", "newest_writer", "label", "key"})
 
 
 def fill(
@@ -1860,10 +1861,13 @@ def fill(
     `m`. A select list whose outer level or `HAVING` tests the condition carries the label
     columns it tests only while the condition reads them (`reads_labels`), so a scope with
     nothing to leave out selects none: `/*newest_label*/` adds each group's newest version
-    of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`), and
-    `/*label_columns*/` the columns of the row itself, which take no alias: a place that
-    names one raises ValueError, as does a place named like these that `fill` does not
-    render (`_PLACE`). `table` renders both places as `namespaces_sql` does."""
+    of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`),
+    `/*newest_writer*/` the writer of that version on a `table` that names its writer
+    (`OWN_ACTOR_COLUMNS`), which an own-row term of the condition tests in the `HAVING`
+    (`NEWEST_WRITER`), and `/*label_columns*/` the columns of the row itself, which take no
+    alias: a place that names one raises ValueError, as do `/*newest_writer*/` on a table
+    that names no writer and a place named like these that `fill` does not render
+    (`_PLACE`). `table` renders both places as `namespaces_sql` does."""
     rendered: dict[str, str] = {}
 
     def term(place: re.Match[str]) -> str:
@@ -1873,6 +1877,9 @@ def fill(
                 raise ValueError(f"{place[0]}: a place its statement's own filler renders")
             if kind == "label_columns" and arg:
                 raise ValueError(f"{place[0]}: the row's own label columns take no alias")
+            writer = OWN_ACTOR_COLUMNS.get(table, "")
+            if kind == "newest_writer" and not writer:
+                raise ValueError(f"{place[0]}: a place only a table that names its writer has")
             if kind in ("label", "key"):
                 render = namespaces_sql if kind == "label" else key_sql
                 rendered[place[0]] = render(
@@ -1882,6 +1889,8 @@ def fill(
                 rendered[place[0]] = ""
             elif kind == "newest_label":
                 rendered[place[0]] = f", {newest_label(arg or 'version')}"
+            elif kind == "newest_writer":
+                rendered[place[0]] = f", argMax({writer}, {arg or 'version'}) AS {writer}"
             else:
                 rendered[place[0]] = f", {', '.join(DEPENDENT_COLUMNS)}"
         return rendered[place[0]]

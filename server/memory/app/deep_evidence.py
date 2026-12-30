@@ -54,14 +54,13 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.named_memories import (
-    MEMORIES,
     MemoryTerm,
-    label_of,
+    fill_terms,
     links_of,
     memory_name,
     memory_terms,
     names_memory,
-    with_writer,
+    terms_names,
 )
 from server.memory.domain.probation import turn_is_probationary
 from server.memory.domain.prompt_fence import (
@@ -475,12 +474,7 @@ async def _joined_under(
     in_scope = scope_and(read_scope, base)
     linked = dict(base)
     by_key, by_id, cited = memory_terms(hits, search_input, linked)
-    links_sql = label_scope.fill(
-        with_writer(_links_sql(by_key, by_id, in_scope, held_out=held_out), held),
-        held,
-        linked,
-        table=MEMORIES,
-    )
+    links_sql = fill_terms(_links_sql(by_key, by_id, in_scope, held_out=held_out), held, linked)
     links = await client.query_all(links_sql, params=linked)
     ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
     evidence = (
@@ -511,12 +505,12 @@ async def fetch_raw_evidence(
     A capture stores a labelled fact, its links and its turns in the namespace's derived
     shadow, so the hits are read by the name their memory is stored under, each name by
     its own two reads, and only a name the request's label condition reads
-    (`label_scope.read_names`): the request's namespace, and the shadow when the caller's
-    labels read a set of it, on any row or on the rows the caller wrote alone. The
-    condition is rendered on the memory rows the links read (`named_memories.MEMORIES`),
-    which name their writer, with no version an open publication request lets in, which no
-    search serves (`named_memories.label_of`). A hit's links are read under its name alone
-    and its turns are joined under it, so no read opens another row of its key.
+    (`named_memories.terms_names`): the request's namespace, and the shadow when the
+    caller's labels read a set of it, on any row or on the rows the caller wrote alone. The
+    condition is rendered on the memory rows the links read, which name their writer, with
+    no version an open publication request lets in, which no search serves
+    (`named_memories.fill_terms`). A hit's links are read under its name alone and its
+    turns are joined under it, so no read opens another row of its key.
 
     Two keyed reads a name, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(memory_key, evidence_id)` by `LIMIT 1 BY`,
@@ -547,8 +541,8 @@ async def fetch_raw_evidence(
     joined: list[dict[str, Any]] = []
     cited: dict[str, list[str]] = {}
     try:
-        held = label_of(await label_scope.scope(org, [namespace]))
-        readable = label_scope.read_names(held, table=MEMORIES)
+        held = await label_scope.scope(org, [namespace])
+        readable = terms_names(held)
         for name, named in _by_stored_name(hits, namespace, readable).items():
             rows, citing = await _joined_under(
                 client, search_input, name, named, held, read_scope, held_out=held_out

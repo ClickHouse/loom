@@ -12,7 +12,12 @@ class _FakeCH:
         self.links, self.passages = links, passages
 
     async def query_all(self, sql, params=None):
-        return self.links if "memory_belief_sources" in sql else self.passages
+        if "memory_belief_sources" in sql:
+            return self.links
+        pairs = params["pairs"]
+        return [
+            {**p, "namespace": ns} for ns, eid in pairs for p in self.passages if p["eid"] == eid
+        ]
 
 
 @pytest.mark.asyncio

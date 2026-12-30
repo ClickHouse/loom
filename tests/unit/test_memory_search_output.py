@@ -3221,7 +3221,9 @@ async def test_a_passage_read_keeps_the_search_within_its_sessions(
             ]
         assert "memory_evidence" in sql and "session_id IN {sessions:Array(String)}" in sql
         assert params["sessions"] == ["first", "second"]
-        return [{"eid": "source", "body": "within the session", "source_class": "external"}]
+        [(name, eid)] = params["pairs"]
+        body = {"body": "within the session", "source_class": "external"}
+        return [{"namespace": name, "eid": eid, **body}]
 
     monkeypatch.setattr(payload, "get_client", lambda: SimpleNamespace(query_all=read))
     found = await payload._source_passages(rows, search)

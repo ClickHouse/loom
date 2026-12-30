@@ -116,8 +116,7 @@ def memories_sql(
     """The key and newest id (`mid`) of each memory `terms` read, whose newest version the
     request's label condition admits, inside a narrowed read's predicates (`in_scope`);
     `named` adds the memory's `name`, and `held` whether that version is an `external` row
-    no attestation covers (`probationary_sql`). The statement is filled on `MEMORIES`, after
-    `with_writer`."""
+    no attestation covers (`probationary_sql`). The statement is filled by `fill_terms`."""
     probation = f", argMax({probationary_sql()}, version) AS held" if held else ""
     newest = "/*newest_label*//*newest_writer*/"
     return " UNION ALL ".join(
@@ -144,16 +143,22 @@ def links_of(terms: Sequence[MemoryTerm], in_scope: str, *, held: bool = False) 
               )"""
 
 
-def label_of(scope: label_scope.LabelScope) -> label_scope.LabelScope:
+def terms_scope(scope: label_scope.LabelScope) -> label_scope.LabelScope:
     """`scope` as a read of the terms takes it: with no version an open publication request
     lets in (`label_scope.without_requested`), which no search serves, and which a read that
     tests the condition once it has grouped a memory's versions could not name."""
     return label_scope.without_requested(scope)
 
 
-def with_writer(sql: str, scope: label_scope.LabelScope) -> str:
-    """`sql`, built of the terms, with the writer of each memory's newest version
-    (`label_scope.NEWEST_WRITER`) at its `/*newest_writer*/` places while `scope` reads the
-    label columns, where the condition rendered on `MEMORIES` tests it of an own row."""
-    writer = f", {label_scope.NEWEST_WRITER}" if scope.reads_labels else ""
-    return sql.replace("/*newest_writer*/", writer)
+def terms_names(scope: label_scope.LabelScope) -> list[str]:
+    """The names a read of the terms under `scope` reads memories of
+    (`label_scope.read_names`): the targets, and each shadow whose sets it reads, on any row
+    or on the rows the reader wrote alone, as `fill_terms` renders the condition."""
+    return label_scope.read_names(terms_scope(scope), table=MEMORIES)
+
+
+def fill_terms(sql: str, scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """`sql`, built of the terms, with the request's label condition under `scope`
+    (`terms_scope`) filled on `MEMORIES`, where an own-row term tests each memory's newest
+    writer (`/*newest_writer*/`)."""
+    return label_scope.fill(sql, terms_scope(scope), params, table=MEMORIES)

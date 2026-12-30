@@ -2308,7 +2308,11 @@ class _Evidence:
                 {"name": ["n", "a", "u", "-", key], "evidence_id": eid}
                 for key, eid in self.links.items()
             ]
-        return [{"eid": eid, "body": body} for eid, body in self.passages.items()]
+        return [
+            {"namespace": ns, "eid": eid, "body": self.passages[eid]}
+            for ns, eid in params["pairs"]
+            if eid in self.passages
+        ]
 
 
 def test_a_hit_served_its_source_passage_is_receipted_as_the_fact_row_it_is(
