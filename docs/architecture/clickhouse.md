@@ -1274,7 +1274,11 @@ A process reads an org's state rows with one `FINAL` statement and keeps them 30
 is `hnsw` computed at that read, so a write to a namespace with no method costs a
 dictionary lookup and the unchanged chunk insert. An org that has such a namespace also
 reads the declared index's width then, and keeps it as long. The state is rows in
-ClickHouse; a process that loses its cache reads them again. A state that cannot be
+ClickHouse; a process that loses its cache reads them again. The read covers every
+namespace of the org, so the request that finds the cache empty or expired runs it as
+private work ([query attribution](#query-attribution)): it counts in none of that
+request's `Server-Timing` or ledger figures, which are then the same whatever other
+namespaces hold and whichever request read first. A state that cannot be
 read means no index: the writer writes no index row. The process that took a
 `knowledge.vector_search_set` drops its copy of the org's state, so its next write and
 search read the rows. Two processes whose caches differ
@@ -2044,7 +2048,8 @@ namespace's ages computed by ClickHouse's clock, and the age of the newest beat 
 process below the state table's migration. A process reads the beat once for every org
 and each org's rows once beside it, and keeps them 30 s
 (`state.verified_states`): the rows are dropped with the beat, so no
-search decides on a state older than that. The rows are read with sequential
+search decides on a state older than that. Both reads are private work of the request
+that makes them, as a write's read of the state is. The rows are read with sequential
 consistency, so a `building` row or a `reset` another replica took before the read is
 in it, which is what the 35.25 s wait before a drop relies on. Under the Postgres
 authority the rows and their ages are Postgres's, and a read sees every write committed

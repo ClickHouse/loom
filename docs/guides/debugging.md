@@ -54,7 +54,8 @@ calls (embedding, rerank, LLM), which count in `app` but not against the budget.
 `handler` with a small `provider`, `ch` and `pg` points at the local embedder's inference,
 which runs in Loom's process, at a Postgres connection outside the pool, such as a source
 write waiting for its source's lock, or at the request's private work, such as the
-`measures` reads of `cost.summary` ([query
+`measures` reads of `cost.summary` or a read that fills the process's cache of an org's
+vector index state when the request finds it expired ([query
 attribution](../architecture/clickhouse.md#query-attribution)). A call over MCP gets no
 header, and a request that reads below the whole namespace (a token pinned to a user, or an
 `own_user` or `own_session`
