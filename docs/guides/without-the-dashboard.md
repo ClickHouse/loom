@@ -823,8 +823,8 @@ write access to the team. The team reviewer only needs access to the team.
    fact through review. Never make another key to evade a rejection.
 4. Before a similar task, search the team for the symptom and the affected system.
    Use `memory.for_file` for the paths being changed. During a trial, explicitly read
-   proposals, record relied-on keys with `run.complete` and grade the run from a
-   known outcome. Normal recall keeps proposals out.
+   proposals, record with `run.complete` the keys the agent used and grade the run
+   from a known outcome. Normal recall keeps proposals out.
 
 For example, save the following as `investigation.json`. The agent writes a semantic
 fact in `contributions` with a key such as `alerts/howto/replica-delay` and both tags.
@@ -981,6 +981,11 @@ The first line is the [state](../architecture/curator.md#whether-the-pass-runs):
 is due. The next is the namespace's newest pass, when it has one: its run id, its
 start, how it ended and what it counted. Against a server on a build without the state,
 neither line is printed.
+
+Decisions the server did not count, because they carry more labels than one count reads,
+print `decided: not computed (too_large)` in place of the counts, and the proposals line
+leaves out its decided count; the queue's figures are printed as always
+([the `proposals` section](../architecture/curator.md#proposals)).
 
 A fact with an open report that it is incorrect or outdated leads the flagged facts,
 with the id of its newest report. Under them the command prints a line for each reported

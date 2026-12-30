@@ -734,7 +734,7 @@ async def _memories(
                             if who := subject_of(str(entry.get(col) or "")):
                                 actors.add((org, who))
                     for _ in revisions:
-                        _count(counts, org, ns, "memory_revisions")
+                        _count(counts, org, ns, "revisions")
                     for name in _named(r):
                         named.setdefault(org, {}).setdefault(name, set()).add(ns)
                 if behind:

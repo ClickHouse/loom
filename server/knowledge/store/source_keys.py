@@ -5,23 +5,25 @@ source keys of `loom.content_source_keys` and the org's speaker key in
 A request reads its keys by number (`read_keys`), the embedding drain those of several orgs
 at once (`read_org_keys`), and a writer's batch gets the key that seals its new versions,
 made where there is none (`writer_keys`), reading them with the keys it opens and its
-namespace's holds in one statement (`batch_keys`). A caller holds the keys for its batch or
-request alone: nothing here keeps one. ClickHouse-only and Loom Lite never call this
-module.
+namespace's holds in one statement (`batch_keys`). A deleted key that an active legal hold
+keeps is read through the hold's row of it (`hold_keys`). A caller holds the keys for its
+batch or request alone: nothing here keeps one. ClickHouse-only and Loom Lite never call
+this module.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 from server.core.content_keys import lock_for_keys, mark_deleted, newest_wrap_sql
 from server.core.listed_names import quoted_name
 from server.core.seal import WRAP_MODE, wrap_key_sql
-from server.knowledge.domain.content_seal import DIRECT, SourceKey, SpeakerKey
+from server.knowledge.domain.content_seal import DIRECT, DocumentKey, SourceKey, SpeakerKey
 from server.knowledge.domain.legal_holds import MAX_ACTIVE_HOLDS
+from server.knowledge.store.hold_keys import held_source_key_sql
 from server.knowledge.store.pg_legal_holds import row_from_json
 
 # A source key's address and number.
@@ -33,28 +35,37 @@ SourceKeyRef = tuple[str, UUID, int]
 # (`content_directory.LEFT_OUT_STATES`), so no key is made there.
 WRITABLE = ("active", "moving")
 
-# Each key asked for that is not deleted, by its number, unwrapped under its wrap: NULL when
-# the wrap is gone.
+
+def _opened_sql(org_sql: str) -> str:
+    """The key `m` names of org `org_sql`, unwrapped under its wrap while it is stored (NULL
+    when the wrap is gone), else through the row of an active legal hold that keeps it; no
+    row when neither."""
+    return f"""JOIN LATERAL (
+    SELECT 0 AS o, decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}') AS key
+    FROM loom.content_source_keys k
+    WHERE k.org = {org_sql} AND k.namespace = m.namespace AND k.source_id = m.source_id
+      AND k.key_no = m.key_no AND k.wrapped IS NOT NULL
+    UNION ALL
+    SELECT 1, held.key FROM (SELECT {held_source_key_sql(org_sql)} AS key) AS held
+    WHERE held.key IS NOT NULL
+    ORDER BY 1
+    LIMIT 1
+) AS opened ON true"""
+
+
+# Each key of org $1 asked for that is stored or held, by its number.
 _READ = f"""
-SELECT k.namespace, k.source_id, k.key_no,
-       decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}') AS key
+SELECT m.namespace, m.source_id, m.key_no, opened.key
 FROM unnest($2::text[], $3::uuid[], $4::smallint[]) AS m(namespace, source_id, key_no)
-JOIN loom.content_source_keys k
-  ON k.org = $1 AND k.namespace = m.namespace AND k.source_id = m.source_id
- AND k.key_no = m.key_no
-WHERE k.wrapped IS NOT NULL
+{_opened_sql("$1")}
 """
 
 # `_READ` for keys of several orgs: each asked for by its org, its address and its number.
 _READ_ORGS = f"""
-SELECT k.org, k.namespace, k.source_id, k.key_no,
-       decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}') AS key
+SELECT m.org, m.namespace, m.source_id, m.key_no, opened.key
 FROM unnest($1::text[], $2::text[], $3::uuid[], $4::smallint[])
      AS m(org, namespace, source_id, key_no)
-JOIN loom.content_source_keys k
-  ON k.org = m.org AND k.namespace = m.namespace AND k.source_id = m.source_id
- AND k.key_no = m.key_no
-WHERE k.wrapped IS NOT NULL
+{_opened_sql("m.org")}
 """
 
 # Whether the address `m` may take a key: its namespace's directory row is in a state of $4
@@ -158,13 +169,9 @@ _BATCH = f"""
  CROSS JOIN LATERAL {_LAST} AS last
  WHERE last.wrapped IS NOT NULL AND {_WRITABLE})
 UNION ALL
-(SELECT 'read', k.namespace, k.source_id, k.key_no::integer,
-        decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}'), NULL::text
+(SELECT 'read', m.namespace, m.source_id, m.key_no::integer, opened.key, NULL::text
  FROM unnest($5::text[], $6::uuid[], $7::smallint[]) AS m(namespace, source_id, key_no)
- JOIN loom.content_source_keys k
-   ON k.org = $1 AND k.namespace = m.namespace AND k.source_id = m.source_id
-  AND k.key_no = m.key_no
- WHERE k.wrapped IS NOT NULL)
+ {_opened_sql("$1")})
 UNION ALL
 (SELECT 'hold', NULL::text, NULL::uuid, NULL::integer, NULL::bytea, row_to_json(h)::text
  FROM loom.legal_holds h
@@ -177,11 +184,14 @@ UNION ALL
 class BatchKeys:
     """What a writer's batch read in its key statement: the sealing key and its number at
     each address that has one, the keys of the stored versions it opens, by number, and the
-    active hold rows of its namespace (as `pg_legal_holds.row_from_json` gives them)."""
+    active hold rows of its namespace (as `pg_legal_holds.row_from_json` gives them); then
+    the document key a legal hold's `held_keys` row keeps of each stored version it opens
+    whose source key is gone, by (doc_key, content_version)."""
 
     sealing: dict[Address, tuple[int, SourceKey]]
     read: dict[SourceKeyRef, SourceKey]
     holds: list[dict[str, Any]]
+    held: dict[tuple[bytes, int], DocumentKey] = field(default_factory=dict)
 
 
 async def batch_keys(
@@ -236,7 +246,8 @@ async def read_keys(
     conn: Any, org: str, refs: Iterable[SourceKeyRef]
 ) -> dict[SourceKeyRef, SourceKey]:
     """The source keys of `org` numbered as `refs` name them, in one read-only statement
-    that makes none and takes no lock. A ref left out was erased."""
+    that makes none and takes no lock, a deleted key an active legal hold keeps included. A
+    ref left out was erased, and no hold keeps it."""
     wanted = sorted(set(refs))
     if not wanted:
         return {}
@@ -253,7 +264,7 @@ async def read_org_keys(
 ) -> dict[tuple[str, str, UUID, int], SourceKey]:
     """`read_keys` for the keys of several orgs, each ref (org, namespace, source, number),
     in one read-only statement: the embedding drain's batch, whose chunks are of many orgs.
-    A ref left out was erased."""
+    A ref left out was erased, and no hold keeps it."""
     wanted = sorted(set(refs))
     if not wanted:
         return {}
@@ -265,6 +276,18 @@ async def read_org_keys(
         )
         for r in rows
     }
+
+
+async def live_keys(conn: Any, org: str, namespace: str) -> list[tuple[UUID, int]]:
+    """(source_id, key_no) of each source key of `namespace` still stored: what the hold
+    rule reads as the keys that still open their versions."""
+    rows = await conn.fetch(
+        "SELECT source_id, key_no FROM loom.content_source_keys "
+        "WHERE org = $1 AND namespace = $2 AND wrapped IS NOT NULL",
+        org,
+        namespace,
+    )
+    return [(r["source_id"], int(r["key_no"])) for r in rows]
 
 
 async def writer_keys(
