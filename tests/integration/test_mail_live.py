@@ -259,6 +259,7 @@ async def test_another_token_of_the_person_or_a_caller_acting_for_them_is_skippe
     from server.settings import settings
 
     monkeypatch.setattr(settings, "trusted_callers", DESK)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     # A strict caller reads within the person's live grants: A holds one, so the leg's
     # identity, not the namespace, is what refuses.
     granted = await post(
