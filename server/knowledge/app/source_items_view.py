@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.auth import reach
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
 from server.core.request_work import mark_mirrored
@@ -206,15 +207,19 @@ async def update_view(
     the update asked for the admin grant, so a source every reader of the namespace reads
     shows its channels to that admin, sign-in off included, and a mirrored one where an
     admin may read a listing at all (`source_access.admin_reads_listing`), on a request
-    that can be marked."""
+    that can be marked. An update narrowed to an audience is shown the channels as a
+    reader who is no admin is."""
+    narrowed = reach.narrowed()
 
     async def admin(s: KnowledgeSource) -> bool:
+        if narrowed:
+            return False
         if s.access == NAMESPACE_ACCESS:
             return True
         return source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
 
     async def admin_role(s: KnowledgeSource) -> bool:
-        return True  # the update itself asked for the namespace's admin grant
+        return not narrowed  # the update itself asked for the namespace's admin grant
 
     seen = await read(
         src.org,

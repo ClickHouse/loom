@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, reach
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
@@ -365,6 +365,49 @@ def test_a_confirmation_answers_the_admin_who_sent_it_as_list_shows_an_admin(
     assert (item["id"], bool(item.get("read_from")), followed) == (SECRET, bool(full), follow)
     if not full:
         assert item == {"type": "channel", "id": SECRET}
+
+
+def test_an_update_narrowed_to_an_audience_answers_the_channels_and_items_a_reader_is_shown(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update narrowed to an audience answers the `channels` and `items` a list shows
+    a reader who is no admin: a confirmation names the channel it confirmed and leaves
+    out the one still waiting and the follow item, and a declared rate, which answers the
+    registration as it leaves it, leaves the follow item out, where the admin who sends
+    one for itself is answered it."""
+
+    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    # The gate asks whether the audience reads the namespace.
+    monkeypatch.setattr(reach, "_namespaces", read_by)
+    follow = {"type": "follow", "include": ["secret-*"], "exclude": []}
+    _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}, follow])
+    for cid in (CONFIRMED, WAITING):
+        _waiting(world, _stored(world), cid)
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+    async def narrowed(body: Any) -> tuple[Any, Any]:
+        """The update's answer and the source's entry on a list, for one audience."""
+        with reach.bound(audience):
+            out = await app.handle_knowledge_source_update(body)
+            listed = await app.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org=ORG, namespace=NS)
+            )
+        return out, next(s for s in listed.sources if s.name == "eng-slack")
+
+    confirmation = _update(confirm_channels=[CONFIRMED], members_notified=True)
+    out, listed = asyncio.run(narrowed(confirmation))
+    assert out.confirmed == [CONFIRMED]
+    assert [c.id for c in out.channels] == [SECRET, CONFIRMED]
+    assert (out.channels, out.items) == (listed.channels, listed.items)
+    assert [i["type"] for i in out.items] == ["channel"]
+
+    rated = _update(rate_budget={"declared_rps": 0.5})
+    assert asyncio.run(app.handle_knowledge_source_update(rated)).items[-1] == follow
+    out, listed = asyncio.run(narrowed(rated))
+    assert out.items == listed.items == _answers()[0].items
+    assert [i["type"] for i in out.items] == ["channel"]
 
 
 def test_a_mirror_state_that_cannot_be_read_fails_no_answer_and_is_named(
