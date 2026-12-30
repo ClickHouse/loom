@@ -240,7 +240,7 @@ async def _served(
     )
 
     def serves(key: KeyId) -> bool:
-        picked = served_head(heads.get(key, {}))
+        picked = served_head(heads.get(key, {}), now)
         if picked is None:
             return False
         name, head = picked

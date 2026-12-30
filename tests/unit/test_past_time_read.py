@@ -424,7 +424,7 @@ _AT5, _AT3, _AT2 = (NOW - timedelta(hours=h) for h in (5, 3, 2))
 
 
 def _shadowed(version: int, **cols: Any) -> MemoryRow:
-    return _row(version, namespace=_SHADOW, label_set_id=_SET, **cols)
+    return _row(version, **{"namespace": _SHADOW, "label_set_id": _SET, **cols})
 
 
 def _two_names(
@@ -439,7 +439,8 @@ def _two_names(
     return past_time.judge_names(
         KEY,
         [r for r in rows if r.version <= bound],
-        bounds,
+        # As a read at another time hands it the bounds (`past_time.bounds_and_heads`).
+        past_time._key_wide(bounds, heads),
         heads,
         Instants(clock="record", record_ns=bound),
         window=None,
@@ -452,7 +453,8 @@ def _two_names(
 
 def _rewritten(**shadow: Any) -> tuple[list[MemoryRow], dict[str, KeyBounds], dict[str, Head]]:
     """The rewrite of `_V1` into the shadow at `_V2`, read at a bound between the two:
-    each name's bounds hold its first version above that bound (`next_above`)."""
+    each name's bounds hold its first version above that bound (`next_above`), which is
+    readable and of a served status too."""
     gone = (NOW - timedelta(hours=3)).replace(tzinfo=None)
     rows = [
         _row(_V1, value="X", content_sha256="x"),
@@ -463,7 +465,15 @@ def _rewritten(**shadow: Any) -> tuple[list[MemoryRow], dict[str, KeyBounds], di
         "ns": _bounds(
             _MOVED, last_delete=_MOVED, next_above=_MOVED, newest_sha256="x", first_write=_AT5
         ),
-        _SHADOW: _bounds(_V2, next_above=_V2, newest_sha256="y", first_write=_AT3, **shadow),
+        _SHADOW: _bounds(
+            _V2,
+            next_above=_V2,
+            next_found_above=_V2,
+            next_served_above=_V2,
+            newest_sha256="y",
+            first_write=_AT3,
+            **shadow,
+        ),
     }
     heads = {"ns": _head(_MOVED, tombstoned_at=gone), _SHADOW: _head(_V2)}
     return rows, bounds, heads
@@ -479,7 +489,9 @@ def test_a_version_moved_by_a_labelled_rewrite_is_changed_when_the_shadow_took_i
     between = _two_names(rows, bounds, heads, 4)
     assert between.row is not None and (between.row.namespace, between.row.value) == ("ns", "X")
     assert (between.since, between.superseded_at) == ("changed", version_time(_V2))
-    shadow = replace(bounds[_SHADOW], next_above=None)
+    shadow = replace(
+        bounds[_SHADOW], next_above=None, next_found_above=None, next_served_above=None
+    )
     after = _two_names(rows, {**bounds, _SHADOW: shadow}, heads, 1)
     assert after.row is not None and (after.row.namespace, after.since) == (_SHADOW, "current")
 
@@ -506,7 +518,14 @@ def test_two_live_heads_date_the_older_one_against_the_head_served_today() -> No
     rows = [_row(_V1, value="X", content_sha256="x"), _shadowed(_V3, value="Y", content_sha256="y")]
     bounds = {
         "ns": _bounds(_V1, newest_sha256="x", first_write=_AT5),
-        _SHADOW: _bounds(_V3, next_above=_V3, newest_sha256="y", first_write=_AT2),
+        _SHADOW: _bounds(
+            _V3,
+            next_above=_V3,
+            next_found_above=_V3,
+            next_served_above=_V3,
+            newest_sha256="y",
+            first_write=_AT2,
+        ),
     }
     heads = {"ns": _head(_V1), _SHADOW: _head(_V3)}
     answer = _two_names(rows, bounds, heads, 4)
@@ -526,6 +545,115 @@ def test_a_version_of_a_served_status_is_picked_before_a_newer_one_of_another() 
         _SHADOW,
         _V2,
     )
+
+
+def _later_in_the_shadow(
+    between: MemoryRow,
+) -> tuple[list[MemoryRow], dict[str, KeyBounds], dict[str, Head]]:
+    """The reader's version under the namespace (`_V1`), `between` in the shadow (`_V2`),
+    and the reader's later version there (`_V3`), which a read by key serves today."""
+    rows = [_row(_V1, value="X", content_sha256="x"), between, _shadowed(_V3, value="Y")]
+    bounds = {
+        "ns": _bounds(_V1, newest_sha256="x", first_write=_AT5),
+        _SHADOW: _bounds(_V3, first_write=_AT3),
+    }
+    return rows, bounds, {"ns": _head(_V1), _SHADOW: _head(_V3)}
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        _shadowed(_V2, value="O", content_sha256="o", label_set_id=_SET + 1),
+        _shadowed(_V2, value="D", content_sha256="d", status="duplicate"),
+    ],
+    ids=["another_writers_hidden_version", "a_readable_duplicate"],
+)
+def test_a_version_is_superseded_where_a_read_by_key_takes_another_name_over(
+    between: MemoryRow,
+) -> None:
+    """Between the reader's version under the namespace and its later version in the
+    shadow, the shadow holds another writer's version the reader may not read, or a
+    `duplicate` it may read. A read by key serves the namespace's version until the
+    reader's shadow version, so read before and after the version between, the
+    namespace's version is superseded where the shadow's head was written. Fails when the
+    first version above it under the shadow, of any reader and status, supersedes it."""
+    rows, bounds, heads = _later_in_the_shadow(between)
+    readable = between.label_set_id == _SET
+    for hours_ago, above in ((4, _V2), (2.5, _V3)):
+        shadow = replace(
+            bounds[_SHADOW],
+            next_above=above,
+            next_found_above=_V2 if readable and above == _V2 else _V3,
+            next_served_above=_V3,
+        )
+        answer = _two_names(rows, {**bounds, _SHADOW: shadow}, heads, hours_ago)
+        assert answer.row is not None and (answer.row.namespace, answer.row.version) == ("ns", _V1)
+        assert answer.superseded_at == version_time(_V3), hours_ago
+
+
+def _high_expired_in_the_shadow() -> tuple[list[MemoryRow], dict[str, KeyBounds], dict[str, Head]]:
+    """A `high` key: the namespace's live head (`_V1`), and the shadow's newer head (`_V3`),
+    past its own expiry and not yet swept."""
+    expired = NOW - timedelta(minutes=30)
+    rows = [
+        _row(_V1, value="X", sensitivity="high"),
+        _shadowed(_V3, value="Y", sensitivity="high", expires_at=expired.replace(tzinfo=None)),
+    ]
+    bounds = {
+        "ns": _bounds(_V1, high=True, first_write=_AT5),
+        _SHADOW: _bounds(_V3, high=True, first_write=_AT2),
+    }
+    heads = {"ns": _head(_V1), _SHADOW: _head(_V3, expires_at=expired)}
+    return rows, bounds, heads
+
+
+async def test_a_high_key_whose_newest_head_expired_reads_by_its_live_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live read leaves out a head past its own expiry, so it serves the namespace's
+    head; the shadow's name drops the key, being `high` past that head's expiry. A read by
+    key serves the namespace's version, and `memory.history` lists it and the key's life.
+    Fails when the head a read by key serves today is picked among expired heads too: the
+    shadow's then decides, and the history hides the key."""
+    rows, bounds, heads = _high_expired_in_the_shadow()
+    answer = _two_names(rows, bounds, heads, 0.25)
+    assert answer.row is not None and (answer.row.namespace, answer.row.version) == ("ns", _V1)
+    listed = [_listed(_V1, value="X", sensitivity="high")]
+    guard, _ = await _guard_by_name(monkeypatch, listed, bounds, heads)
+    assert not guard.hides(listed[0])
+    assert KEY in await past_time.served_lives("o", "ns", [KEY], 0)
+
+
+async def test_a_high_key_past_the_expiry_of_the_head_it_is_judged_by_answers_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `high` key its writer deleted under the namespace (`_MOVED`) and wrote again in
+    the shadow, with an expiry now passed. No head is live, so the key is judged by the
+    shadow's, the one a read by key picks with deleted and expired heads read, whose name
+    drops the key: its expiry is the key's retention, as for a key held under one name. A
+    read at a bound where the namespace's version was live answers as one that never
+    existed, and `memory.history` lists neither the version nor the key's life. Fails when
+    the other name's answer is served past that drop."""
+    expired = NOW - timedelta(minutes=30)
+    rows = [
+        _row(_V1, value="X", sensitivity="high"),
+        _row(_MOVED, value="X", sensitivity="high", tombstoned_at=NOW.replace(tzinfo=None)),
+        _shadowed(_V3, value="Y", sensitivity="high", expires_at=expired.replace(tzinfo=None)),
+    ]
+    bounds = {
+        "ns": _bounds(_MOVED, last_delete=_MOVED, high=True, first_write=_AT5),
+        _SHADOW: _bounds(_V3, high=True, first_write=_AT2),
+    }
+    heads = {
+        "ns": _head(_MOVED, tombstoned_at=NOW),
+        _SHADOW: _head(_V3, expires_at=expired),
+    }
+    answer = _two_names(rows, bounds, heads, 4)
+    assert answer.row is None and answer.dropped
+    listed = [_listed(_V1, value="X", sensitivity="high")]
+    guard, _ = await _guard_by_name(monkeypatch, listed, bounds, heads)
+    assert guard.hides(listed[0])
+    assert KEY not in await past_time.served_lives("o", "ns", [KEY], 0)
 
 
 # ------------------------------------------------------------------ what memory.history lists
@@ -700,10 +828,10 @@ async def test_the_history_lists_no_name_where_the_head_served_today_is_behind(
 ) -> None:
     """The namespace holds a version of the key and its head; the shadow holds a newer
     head the history has not received, which a read by key serves today. A read by key at
-    a bound answers that name's `pending` (`past_time._picked`), so `memory.history` lists
-    no version of the key under either name, probes none of its texts, and the key has no
-    life to list. Once the history holds the shadow's head, the namespace's version is
-    listed. Fails when only the shadow's name is hidden: the namespace's version is then
+    a bound answers that name's `pending` (`past_time.judge_names`), so `memory.history`
+    lists no version of the key under either name, probes none of its texts, and the key
+    has no life to list. Once the history holds the shadow's head, the namespace's version
+    is listed. Fails when only the shadow's name is hidden: the namespace's version is then
     listed with its text, and its head stands for the key's life."""
     listed = [_listed(5)]
     shadow_head = _head(9, created=NOW - timedelta(hours=1))
@@ -1376,7 +1504,8 @@ async def test_bounds_and_heads_are_one_statement() -> None:
     key_cols = {"namespace": "ns"} | dict(
         zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True)
     )
-    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0,
+    blank = {"last_delete": 0, "next_above": 0, "next_found_above": 0,
+             "next_served_above": 0, "high": 0, "anonymized_through": 0,
              "anonymized_at": None}  # fmt: skip
     rows = [
         {**key_cols, "head": 0, "newest": 7, **blank, "next_above": 9, "first_write": created,
@@ -1456,8 +1585,9 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
     key_cols = {"namespace": "ns"} | dict(
         zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True)
     )
-    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0, "anonymized_at": None,
-             "first_write": created, "head_tombstoned_at": None, "head_expires_at": None}  # fmt: skip
+    blank = {"last_delete": 0, "next_above": 0, "next_found_above": 0, "next_served_above": 0,
+             "high": 0, "anonymized_through": 0, "anonymized_at": None, "first_write": created,
+             "head_tombstoned_at": None, "head_expires_at": None}  # fmt: skip
     legs = [
         {**key_cols, "head": 0, "newest": version, **blank, "newest_state": ("abc", "active")},
         {**key_cols, "head": 1, "newest": version, **blank, "newest_state": ("", "active")},

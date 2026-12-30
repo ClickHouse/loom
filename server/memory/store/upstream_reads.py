@@ -251,7 +251,10 @@ async def ladder_versions(
     version never lets a version below it stand for a time its name's run is not known.
     A hidden version with no readable one below it cuts nothing: before the next readable
     version above it, its name held no head `label` admits, so a row the request cannot
-    read, such as another writer's own row in the shadow, changes no list. Each version
+    read, such as another writer's own row in the shadow, changes no list. The limit
+    counts the versions `label` leaves out too, as a cap on a read by the names alone
+    does: in the rare list where they fill it below a hidden version, the identity is cut
+    there, where without them it would read whole. Each version
     is judged with its writer and table named, so the reader's own rows of a set read on
     those rows alone are listed, as the live read serves them. A version left out under a
     label state the scope read short (`summary_unread`, `shadows_unread`, `capped`,
@@ -314,6 +317,56 @@ async def ladder_versions_by_name(
     )
 
 
+class _Ended(NamedTuple):
+    """Each identity's list under each name, by (namespace, identity), and where each list
+    that ended did: the version that ended it, or None for a hidden head, which answers
+    as missing; the ended lists whose run below their end is not known; and the keys a
+    listed version of which may carry a state."""
+
+    lists: dict[tuple[str, KeyId], list[Version]]
+    ends: dict[tuple[str, KeyId], int | None]
+    unknown: set[tuple[str, KeyId]]
+    stated: set[str]
+
+
+def _ended_lists(rows: Sequence[dict[str, Any]], label: LabelScope, per: int) -> _Ended:
+    """`_ladder`'s lists of `rows`, newest first by key, each version judged under `label`:
+    a list ends above its first hidden version, or past `LADDER_VERSIONS`. Its run below
+    the end is not known for the end past `LADDER_VERSIONS`, or a hidden version above a
+    version the request may read or above the last row the statement read of a list it
+    read to its limit (`per` rows)."""
+    judged = label.reads_labels
+    lists: dict[tuple[str, KeyId], list[Version]] = {}
+    ends: dict[tuple[str, KeyId], int | None] = {}
+    unknown: set[tuple[str, KeyId]] = set()
+    read_of: dict[tuple[str, KeyId], int] = {}
+    # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
+    # mark (`delete_marks` names the writes that stamp it, a restore and a copy included):
+    # a key with none read needs no state.
+    stated: set[str] = set()
+    for r in rows:
+        key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
+        held = (str(r["namespace"]), key_id)
+        read_of[held] = read_of.get(held, 0) + 1
+        hidden = judged and not label_scope.admits(r, label, table="loom.memory_versions")
+        if held in ends:
+            if not hidden and ends[held] is not None:
+                unknown.add(held)
+            continue
+        listed = lists.setdefault(held, [])
+        if hidden or len(listed) >= LADDER_VERSIONS:
+            ends[held] = None if hidden and not listed else int(r["version"])
+            if not hidden:
+                unknown.add(held)
+            continue
+        listed.append(_version(r))
+        kind = r["memory_type"]
+        if kind in NON_DECISION_KINDS or (kind == "decision" and r["aside"]):
+            stated.add(key_id[3])
+    unknown |= {held for held, end in ends.items() if end and read_of[held] >= per}
+    return _Ended(lists, ends, unknown, stated)
+
+
 async def _ladder(
     org: str,
     namespace: str,
@@ -359,41 +412,7 @@ async def _ladder(
         first_sql = label_scope.fill(first_sql, label, first, table="loom.memory_versions")
         reads.append(query_all_sliced(ch, first_sql, first, "keys"))
     rows, *firsts = await gather_or_cancel(*reads)
-    judged = label.reads_labels
-    # Each identity's list under each name, by (namespace, identity), and where each list
-    # that ended did: the version that ended it, or None for a hidden head, which answers
-    # as missing.
-    lists: dict[tuple[str, KeyId], list[Version]] = {}
-    ends: dict[tuple[str, KeyId], int | None] = {}
-    # The ended lists whose run below their end is not known: the end past
-    # `LADDER_VERSIONS`, or a hidden version above a version the request may read or above
-    # the last row the statement read of a list it read to its limit.
-    unknown: set[tuple[str, KeyId]] = set()
-    read_of: dict[tuple[str, KeyId], int] = {}
-    # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
-    # mark (`delete_marks` names the writes that stamp it, a restore and a copy included):
-    # a key with none read needs no state.
-    stated: set[str] = set()
-    for r in rows:
-        key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
-        held = (str(r["namespace"]), key_id)
-        read_of[held] = read_of.get(held, 0) + 1
-        hidden = judged and not label_scope.admits(r, label, table="loom.memory_versions")
-        if held in ends:
-            if not hidden and ends[held] is not None:
-                unknown.add(held)
-            continue
-        listed = lists.setdefault(held, [])
-        if hidden or len(listed) >= LADDER_VERSIONS:
-            ends[held] = None if hidden and not listed else int(r["version"])
-            if not hidden:
-                unknown.add(held)
-            continue
-        listed.append(_version(r))
-        kind = r["memory_type"]
-        if kind in NON_DECISION_KINDS or (kind == "decision" and r["aside"]):
-            stated.add(key_id[3])
-    unknown |= {held for held, end in ends.items() if end and read_of[held] >= params["per"]}
+    lists, ends, unknown, stated = _ended_lists(rows, label, params["per"])
     cut: set[tuple[str, KeyId]] = set(ends)
     cut_at: dict[KeyId, int] = {}
     if not by_name:
@@ -556,16 +575,20 @@ _LEGS = """
 # of both. A kept version and the shared one beside it hold one memory id, so a shared
 # version that matches the kept one before it changed against its own, and one that
 # matches its own changed against the kept one between. Each name's list is limited apart,
-# as the ladder limits it. Only the versions the request may read are compared, each
-# judged by its own label columns and writer (`/*label*/`), so a row it may not read,
-# such as another writer's own row in the shadow, lists no key: the worklist then runs no
-# batch for it.
+# the versions the request may not read counted, as the ladder limits it. The versions the
+# request may read, each judged by its own label columns and writer (`/*label*/`), are
+# compared with each other alone. A version it may not read, such as another writer's own
+# row in the shadow, is a change where its name's list of the identity holds a readable
+# version below it: the ladder then ends that list above it, or cuts the identity, so a
+# dependent of the readable version may read otherwise. An identity that holds only
+# versions the request may not read lists no key, and the worklist runs no batch for it.
 _CLAIM_CHANGES_SQL = (
     """
         SELECT memory_key, max(ev) AS newest
         FROM (
-            SELECT memory_key, ev, since, expires_at, valid_to, on_expire,
-                   state, lagInFrame(state) OVER w AS before, row_number() OVER w AS n
+            SELECT memory_key, ev, since, expires_at, valid_to, on_expire, readable,
+                   readable_below, state, lagInFrame(state) OVER w AS before,
+                   row_number() OVER w AS n
             FROM (
                 SELECT namespace, memory_key, memory_id, version, expires_at, valid_to,
                        on_expire,
@@ -577,23 +600,29 @@ _CLAIM_CHANGES_SQL = (
                                 ifNull(redacted_at, toDateTime(0))) AS ev,
                        tuple(toStringCutToZero(content_sha256), toString(status),
                              isNull(tombstoned_at), ifNull(expires_at, toDateTime(0)),
-                             ifNull(valid_to, toDateTime(0)), on_expire) AS state
+                             ifNull(valid_to, toDateTime(0)), on_expire) AS state,
+                       (/*label*/) AS readable,
+                       max(readable) OVER (
+                           PARTITION BY namespace, agent, user_id, session_id, memory_key
+                           ORDER BY version
+                           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS readable_below
                 FROM loom.memory_versions FINAL
                 PREWHERE org = {org:String} AND /*key*/
                   AND """
     + _HOLDERS
     + """
-                WHERE /*label*/
                 ORDER BY memory_key, version DESC
                 LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
             )
             """
-    + _LEGS
+    + _LEGS.replace("PARTITION BY leg,", "PARTITION BY leg, readable,")
     + """
         )
-        WHERE (ev > since AND (n = 1 OR state != before))
-           OR (on_expire != 'demote' AND expires_at > since AND expires_at <= now())
-           OR (valid_to > since AND valid_to <= now())
+        WHERE (readable AND ((ev > since AND (n = 1 OR state != before))
+                             OR (on_expire != 'demote' AND expires_at > since
+                                 AND expires_at <= now())
+                             OR (valid_to > since AND valid_to <= now())))
+           OR (NOT readable AND readable_below AND ev > since)
         GROUP BY memory_key"""
 )
 
@@ -606,7 +635,7 @@ _CLAIM_CHANGES_SQL = (
 # holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so the `reinstated` notes of
 # rows resting on it show on reads only. `{declared}` (epoch microseconds, 0 for none) is
 # parallel to `{keys}`. Each row's runs are read under each name alone and under both names
-# together (`_LEGS`), over the versions the request may read, as the claim changes are.
+# together (`_LEGS`), over the versions the request may read alone.
 _STATE_CHANGES_SQL = (
     """
         SELECT memory_key, if(head_state != '', run_start, ended) AS newest
@@ -710,7 +739,9 @@ async def changed_upstreams(
     under one name, such as a kept version a reader may not read, never hides a change
     the other name's versions hold; a change only one comparison shows lists the key all
     the same, and the ladder then judges it. Only the versions the request may read are
-    compared, so a row it may not read lists no key and adds no batch to the worklist."""
+    compared with each other; one it may not read is a change where a readable version of
+    its name's list lies below it (`_CLAIM_CHANGES_SQL`), so an identity that holds only
+    rows it may not read lists no key and adds no batch to the worklist."""
     params: dict[str, Any] = {"org": org, "per": LADDER_VERSIONS + 1, "limit": int(limit)}
     columns: tuple[str, ...] = ("keys", "sinces")
     rows_in: list[tuple[Any, ...]] = sorted(since.items())

@@ -892,7 +892,11 @@ def _a_read_at_a_past_time(
             newest_status="active",
         )
         head = past_time_store.Head(
-            version=newest, tombstoned_at=None, expires_at=None, created_at=written
+            version=newest,
+            tombstoned_at=None,
+            expires_at=None,
+            created_at=written,
+            status="active",
         )
 
     async def _key(*_a: Any, **_k: Any) -> tuple[str, str, str, str]:

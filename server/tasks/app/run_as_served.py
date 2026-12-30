@@ -281,7 +281,7 @@ def _item_revisions(
         # by key serves, judged by its own name's newest version.
         of_key = read.bounds.get(key_id, {})
         bounds = of_key.get(answer.row.namespace)
-        today = served_head(read.heads.get(key_id, {}))
+        today = served_head(read.heads.get(key_id, {}), now)
         since = _since(
             answer,
             None if today is None else today[1],
@@ -308,7 +308,7 @@ def _item_now(
     from server.memory.app.past_time import served_head
 
     answers = [a for (k, _), a in read.answers.items() if k == holder]
-    picked = None if holder is None else served_head(read.heads.get(holder, {}))
+    picked = None if holder is None else served_head(read.heads.get(holder, {}), now)
     head = None if picked is None else picked[1]
     hidden = any(a.dropped or a.verdict == "not_retained" for a in answers)
     if head is None or hidden or not _live(head, now):

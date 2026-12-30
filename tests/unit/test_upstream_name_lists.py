@@ -313,6 +313,32 @@ async def test_a_hidden_version_with_nothing_readable_below_it_cuts_no_list(
     assert found[0] == found[1] == ([(NS, V3), (SHADOW, V2), (NS, V0)], set())
 
 
+async def test_a_list_read_to_its_limit_with_hidden_rows_below_its_end_is_cut(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shadow holds a readable version and hidden ones below it, the oldest there. A
+    name's list is limited with the rows the reader may not read counted, as a cap is:
+    read to its limit, the run of the shadow below its end is not known, so the identity
+    reads as cut there under both names, and the target's version below it is left out.
+    One hidden version fewer leaves the list short of its limit, and the identity whole.
+    Fails when a list read to its limit at a hidden row reads as whole."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 2)
+    rows = (
+        _row(NS, V0, "A"),
+        _row(SHADOW, V2, "B"),
+        _row(SHADOW, V3, "C", label_set=READ_SET),
+        _row(NS, V4, "D"),
+    )
+    found = []
+    for history in (rows, (*rows, _row(SHADOW, V1, "E"))):
+        versions, cut = await upstream_reads.ladder_versions(
+            ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=LocalCH(*_setup(*history))
+        )
+        found.append(([(v.namespace, v.version) for v in versions[KEY]], cut))
+    assert found[0] == ([(NS, V4), (SHADOW, V3), (NS, V0)], set())
+    assert found[1] == ([(NS, V4), (SHADOW, V3)], {SHARED})
+
+
 async def test_a_hidden_version_above_a_readable_one_cuts_the_identity_under_both_names(
     reader: None,
 ) -> None:

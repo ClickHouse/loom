@@ -63,7 +63,8 @@ from server.memory.store.reads import SERVED_ROWS
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, INDEX_SET_CAP, SERVED_VALUE
 
-# not a setting: the most versions of one key the rule walks; a key with more is reported
+# not a setting: the most versions of one key under one name the rule walks, so twice that
+# for a key the target and its shadow both hold; a key with more under a name is reported
 # as cut when the walk runs off them
 VERSIONS_PER_KEY = 256
 
@@ -143,16 +144,26 @@ _VERSION_ROWS_SQL = (
 
 # One row per key under each name over its whole range, with no value column, read by
 # the namespace's names: a fact of the key's whole history under that name, so a hidden
-# version there still counts as `high`; each name decides apart (`ByName`).
+# version there still counts as `high`; each name decides apart (`ByName`). The first
+# version above the bound that a read by key would take over another name's version
+# (`app.past_time._dated`) tests the whole condition on each row: one the request may
+# read that is not a delete, and of those the first of a served status.
 # `first_write` is the first write of the key's earliest retained life: a key deleted
 # and written again carries a later `created_at` on its later versions. The two NULL
 # columns are the head leg's, under names of their own: a select alias shadows the
 # column of its name, and `tombstoned_at` here would make `last_delete` count nothing.
-_BOUNDS_SQL = """
+_BOUNDS_SQL = (
+    """
         SELECT 0 AS head, namespace, agent, user_id, session_id, memory_key,
                max(version) AS newest,
                maxIf(version, tombstoned_at IS NOT NULL) AS last_delete,
                minIf(version, version > {k:UInt64}) AS next_above,
+               minIf(version, version > {k:UInt64} AND tombstoned_at IS NULL
+                              AND (/*label*/)) AS next_found_above,
+               minIf(version, version > {k:UInt64} AND """
+    + SERVED_ROWS
+    + """
+                              AND (/*label*/)) AS next_served_above,
                max(sensitivity = 'high') AS high,
                maxIf(version, startsWith(redaction_reason, {anonymized:String}))
                    AS anonymized_through,
@@ -167,6 +178,7 @@ _BOUNDS_SQL = """
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
         GROUP BY namespace, agent, user_id, session_id, memory_key
         """
+)
 
 # The head of each key under each name, which decides whether its history there may be
 # served, in the columns of the bounds leg: `newest` is the head's version,
@@ -177,7 +189,8 @@ _BOUNDS_SQL = """
 _HEADS_LEG_SQL = """
         UNION ALL
         SELECT 1 AS head, namespace, agent, user_id, session_id, memory_key,
-               version AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
+               version AS newest, 0 AS last_delete, 0 AS next_above,
+               0 AS next_found_above, 0 AS next_served_above, 0 AS high,
                0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', toString(status)) AS newest_state, tombstoned_at, expires_at
         FROM loom.memory FINAL
@@ -196,7 +209,8 @@ _DIRECTORY_LEG_SQL = """
                if(retention_days > 0, retention_days,
                   (SELECT any(retention_days) FROM loom.org_retention FINAL
                    WHERE org = {org:String})) AS newest,
-               0 AS last_delete, 0 AS next_above, 0 AS high,
+               0 AS last_delete, 0 AS next_above, 0 AS next_found_above,
+               0 AS next_served_above, 0 AS high,
                0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.namespaces FINAL
@@ -239,6 +253,11 @@ class KeyBounds:
     newest_status: str
     # When the expiry anonymized `anonymized_through`; None when there is none.
     anonymized_at: datetime | None = None
+    # The first version above the record bound the request may read that is not a
+    # delete, and the first such of a served status: where a read by key takes this
+    # name's version over another name's (`app.past_time._dated`); None when none is.
+    next_found_above: int | None = None
+    next_served_above: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,10 +425,12 @@ LADDER_VERSIONS = 512
 # reads it. Both read the namespace by its names alone: the ladder only names versions,
 # and each one a receipt matches is read again and judged by its own label columns
 # (`app.past_time.read_versions`), so a hidden version is never stood in for by the one
-# below it.
+# below it. Each version's writer and, while the condition reads them
+# (`/*label_columns*/`), its label columns tell whether the request may read a list's
+# newest version, as only such a list's cut counts (`ladder`).
 _LADDER_SQL = """
-        SELECT namespace, agent, user_id, session_id, memory_key, version,
-               toStringCutToZero(content_sha256) AS sha256
+        SELECT namespace, agent, user_id, session_id, memory_key, version, actor,
+               toStringCutToZero(content_sha256) AS sha256/*label_columns*/
         FROM loom.memory_versions FINAL
         PREWHERE org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key) IN (
@@ -444,12 +465,15 @@ async def ladder(
 ) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
     """The versions the history holds of each of `memory_keys`, newest first, each as
     its identity, its version stamp and its stored content hash, with no text; and, for
-    each key an identity holds more than `LADDER_VERSIONS` versions of under one name,
-    the lowest version that name's list names (the highest such, when several lists of
-    the key are cut): a version below it may be held and not listed. Each name's list is
-    limited apart, so another name's versions never crowd a name's out. A key the history
-    holds no version of is absent. A version the request may not read is listed too: the
-    caller reads the versions it serves under the label condition."""
+    each key an identity holds more than `LADDER_VERSIONS` versions of under one name
+    whose newest version the request may read, the lowest version that name's list names
+    (the highest such, when several lists of the key are cut): a version below it may be
+    held and not listed. Each name's list is limited apart, so another name's versions
+    never crowd a name's out. A list whose newest version the request may not read cuts
+    nothing: a read by key leaves that name's head out, so the versions below it serve
+    under no name the caller reads. A key the history holds no version of is absent. A
+    version the request may not read is listed too: the caller reads the versions it
+    serves under the label condition."""
     if not memory_keys:
         return {}, {}
     ch = ch or _default_client()
@@ -458,15 +482,25 @@ async def ladder(
         "keys": list(memory_keys),
         "per": LADDER_VERSIONS + 1,
     }
-    sql = await scope_filled(_LADDER_SQL, scope, params, org=org, namespace=namespace)
+    label = await label_scope.scope(org, [namespace])
+    sql = _LADDER_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
     out: dict[str, list[tuple[KeyId, int, str]]] = {}
     listed: dict[tuple[str, KeyId], list[int]] = {}
+    # The lists whose newest version the request may read, the first row of each read.
+    readable: set[tuple[str, KeyId]] = set()
     cut: dict[str, int] = {}
     for r in await query_all_sliced(ch, sql, params, "keys"):
         key_id = _key_id(r)
-        versions = listed.setdefault((str(r["namespace"]), key_id), [])
+        held = (str(r["namespace"]), key_id)
+        versions = listed.setdefault(held, [])
+        if not versions and (
+            not label.reads_labels or label_scope.admits(r, label, table="loom.memory_versions")
+        ):
+            readable.add(held)
         if len(versions) >= LADDER_VERSIONS:
-            cut[key_id[3]] = max(cut.get(key_id[3], 0), versions[-1])
+            if held in readable:
+                cut[key_id[3]] = max(cut.get(key_id[3], 0), versions[-1])
             continue
         versions.append(int(r["version"]))
         out.setdefault(key_id[3], []).append((key_id, versions[-1], str(r["sha256"])))
@@ -510,6 +544,8 @@ def _key_bounds(r: Any) -> KeyBounds:
         last_delete=int(r["last_delete"]) or None,
         next_above=int(r["next_above"]) or None,
         anonymized_through=int(r["anonymized_through"]) or None,
+        next_found_above=int(r["next_found_above"]) or None,
+        next_served_above=int(r["next_served_above"]) or None,
         high=bool(r["high"]),
         first_write=r["first_write"],
         newest_sha256=str(sha),
@@ -1374,10 +1410,11 @@ def _changes(
     is judged by each head's own expiry and first write, and by the first write of the
     version that counts at `until_ns`, which the aggregate reads. The heads are read for
     the keys the window touches alone: those the narrow pass names. The name of the head
-    a read by key serves (`app.past_time.served_head`: a served head first, then the
-    newest) decides for the whole key: where its head fails the check, the key is not
-    returned, as a read by key answers with that name's `pending` or `not_retained`. So
-    a page and the counts hold the same keys, which are those a read by key serves. The
+    a read by key serves (`app.past_time.served_head`: a live head first, neither deleted
+    nor past its own expiry, then a served one, then the newest) decides for the whole
+    key: where its head fails the check, the key is not returned, as a read by key
+    answers with that name's `pending`, `not_retained` or drop. So a page and the counts
+    hold the same keys, which are those a read by key serves. The
     heads are ClickHouse's under either authority; the Postgres authority's can be ahead
     of them.
 
@@ -1425,7 +1462,7 @@ def _changes(
                        'revised') AS kind
         FROM (
         SELECT {_KEY_COLS},
-               argMax(ok, (head_served, head_version, head_created_at)) AS gate_ok,
+               argMax(ok, (head_live, head_served, head_version, head_created_at)) AS gate_ok,
                argMaxIf(n_before, {_picked_rank("n_before")}, ok) AS before,
                if(before.4 AND before.1 > 0, 1, 0) AS rows_before,
                argMaxIf((n_after, n_last_delete{born_picked}), {_picked_rank("n_after")}, ok)
@@ -1435,6 +1472,8 @@ def _changes(
                sumIf(n_in_window, ok) AS versions_in_window
         FROM (
         SELECT *,
+               (head_expires_at IS NULL OR head_expires_at > {judged_at}) AND NOT head_deleted
+                   AS head_live,
                head_version <= held_newest
                  AND (NOT head_deleted OR head_version = held_delete)
                  AND (NOT key_high OR head_expires_at IS NULL

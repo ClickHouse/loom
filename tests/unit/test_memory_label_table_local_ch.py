@@ -36,7 +36,7 @@ from server.memory.store import (
     reads,
     upstream_reads,
 )
-from server.memory.store.rows import Identity
+from server.memory.store.rows import Identity, version_time
 from tests.unit._own_row_readers import LABEL_SET, ORG, OWN_MODES, TARGET, WRITER, own_reader
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 
@@ -957,8 +957,11 @@ async def test_the_receipt_ladder_lists_the_readers_version_under_another_writer
 ) -> None:
     """The ladder a run's receipts are matched on (`store.ladder`) lists the reader's
     version in the target beside more than `LADDER_VERSIONS` versions another writer
-    wrote of the identity in the shadow. Fails when the list is limited per identity
-    under both names, which leaves the reader's version out."""
+    wrote of the identity in the shadow, and reads it as whole, as where those are not
+    there: the shadow's list, cut past `LADDER_VERSIONS`, is of a head the reader cannot
+    read. Fails when the list is limited per identity under both names, which leaves the
+    reader's version out, or when a list whose newest version the reader cannot read
+    counts as cut."""
     monkeypatch.setattr(past_time, "LADDER_VERSIONS", 4)
     theirs = [_theirs_later() | {"version": str(_THEIRS_LATER + i)} for i in range(5)]
     listed = []
@@ -969,9 +972,9 @@ async def test_the_receipt_ladder_lists_the_readers_version_under_another_writer
         await _insert(kept, *held)
         await _versions(kept, *held)
         with block:
-            out, _ = await past_time.ladder(ORG, TARGET, ["k"], scope=WHOLE_NAMESPACE, ch=kept)
-        listed.append((_KEY, _WRITTEN) in [(key, version) for key, version, _ in out["k"]])
-    assert listed == [True, True]
+            out, cut = await past_time.ladder(ORG, TARGET, ["k"], scope=WHOLE_NAMESPACE, ch=kept)
+        listed.append(((_KEY, _WRITTEN) in [(key, version) for key, version, _ in out["k"]], cut))
+    assert listed == [(True, {}), (True, {})]
 
 
 @pytest.mark.parametrize("own", OWN_MODES)
@@ -1087,3 +1090,78 @@ async def test_the_worklist_runs_no_batch_for_another_writers_change(
         runs.append((list(batches), len(kept.sent)))
     assert runs[0][0] == []
     assert runs[1] == runs[0]
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_a_version_is_superseded_by_the_readers_shadow_head_not_another_writers_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """The reader wrote the key in the target, and later its own row of the identity in
+    the shadow, which a read by key serves today; another writer's row of the identity
+    sits in the shadow between the two, one the reader cannot read. Read before and after
+    that row, the target's version is superseded where the reader's shadow row was
+    written, as where that row is not there. Fails when the first version above it in the
+    shadow supersedes it, whoever wrote it."""
+    # Microseconds apart: a version's time is read to the microsecond.
+    mine_there = _row(MINE, actor=WRITER, agent="a", version=30_000)
+    theirs = _row(THEIRS, actor="other", agent="a", version=15_000)
+
+    async def read(kept: KeptCH) -> Any:
+        _at_another_time(monkeypatch, kept)
+        found = []
+        for bound in (12_000, 20_000):
+            at = Instants(clock="record", record_ns=bound)
+            answer = (await reads_at.read_keys(ORG, TARGET, ("a", "-", "-"), ["k"], at)).answers[
+                "k"
+            ]
+            row = answer.row
+            found.append(
+                None if row is None else (row.namespace, row.version, answer.superseded_at)
+            )
+        return found
+
+    reader, block = own_reader(own)
+    _install(monkeypatch, reader)
+    with block:
+        without, with_theirs = await _with_and_without_theirs(
+            tmp_path, [_mine_in_target(), mine_there], theirs, read
+        )
+    assert without == [(TARGET, _WRITTEN, version_time(30_000))] * 2
+    assert with_theirs == without
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_the_change_read_lists_the_readers_row_another_writer_later_covered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """The reader's row of the identity is in the shadow. After an edge rested on it,
+    another writer wrote the identity there, a row the reader cannot read, which now hides
+    the reader's row from the ladder and the live read, or, with the reader's row touched
+    since, cuts the identity there: the worklist's change read lists the key either way.
+    Another writer's row of an identity the reader holds no row of lists nothing, nor does
+    the reader's row alone, touched or not. Fails when the change read compares only the
+    versions the reader may read: no change of the reader's row follows the edge, so the
+    dependent is never flagged."""
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    mine = _row(MINE, actor=WRITER, agent="a", version=_stamp(start))
+    theirs = _row(THEIRS, actor="other", agent="a", version=_stamp(start + timedelta(hours=2)))
+    touched = mine | {"version": str(_stamp(start + timedelta(hours=3)))}
+    since = {"k": start + timedelta(hours=1)}
+    found = []
+    for name, held in (
+        ("mine", [mine, touched]),
+        ("covered", [mine, theirs]),
+        ("between", [mine, theirs, touched]),
+        ("theirs", [theirs]),
+    ):
+        reader, block = own_reader(own)
+        _install(monkeypatch, reader)
+        kept = KeptCH(tmp_path / name, ddl("memory"), ddl("memory_versions"))
+        await _insert(kept, *held)
+        await _versions(kept, *held)
+        with block:
+            changed = await upstream_reads.changed_upstreams(
+                ORG, TARGET, since, scope=WHOLE_NAMESPACE, limit=10, ch=kept
+            )
+        found.append([key for key, _ in changed])
+    assert found == [[], ["k"], ["k"], []]

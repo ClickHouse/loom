@@ -241,11 +241,14 @@ alike, coverage included. `memory.history` applies the same rules: it lists a re
 a delete aside, only where a read of that version would serve it or answer with its
 marker. A key can hold a row today in the namespace and one in its derived shadow
 ([reading a shadow](../../architecture/labels.md#reading-a-shadow)): the rules judge the
-row a read with no time field serves, a served row before a newer one, under either
-memory authority. The key is one row across the two names: a `high` version and an
-expiry that anonymized the key count under both names where the caller may read the
-row of the name that holds them, and a row it may not read under one name, such as
-another writer's own row, changes no answer.
+row a read with no time field serves, a live row before one deleted or past its expiry
+and a served row before a newer one, under either memory authority. The key is one row
+across the two names: a `high` version and an expiry that anonymized the key count under
+both names where the caller may read the row of the name that holds them, and a row it
+may not read under one name, such as another writer's own row, changes no answer. One
+exception fails closed by design: a version the caller may not read below a row it may
+read under the same name still counts toward the key's `high`, the expiry's anonymize
+and that name's newest delete.
 
 A row drawn from documents read through their own access lists ([which reads serve
 per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))
