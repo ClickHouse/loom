@@ -119,8 +119,8 @@ class AuditListRow(ProjectedRow):
     namespace: str
     actor: str
     # JSON string; caller decides whether to deserialize. An `erasure.failed` `error` or
-    # `erasure.abandoned` `last_error` an older build wrote with the driver's text is
-    # cut to the step and the error's kind. A `memory.copy_rule.run` row's counts of
+    # `erasure.abandoned` `last_error` is cut by `failure_reason.shown_reason` to the
+    # forms the saga writes: no driver's text. A `memory.copy_rule.run` row's counts of
     # the rule's source namespace are withheld from a caller who does not read that
     # source, and the subject then carries `source_counts: "withheld"`. The labels of the
     # labelled rows a subject names (`row_labels`) are never returned, and a row whose
