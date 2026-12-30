@@ -3351,7 +3351,7 @@ async def kept_heads_at_keys(
     memory_keys: Sequence[str],
     kept_sets: Sequence[int],
     *,
-    scope: Any,
+    scope: ReadFilters,
 ) -> list[dict[str, Any]]:
     """The heads of the shadow `shadow` at `memory_keys` inside `scope` under one of
     `kept_sets`, the kept sets a request does not read (`label_scope.kept_unread`), each
@@ -3674,11 +3674,15 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
     The backlog, the namespace's owed and parked deliveries each joined to its journal
     row, is read whole whenever `kept_sets` is not empty, which the request's label scope
     alone decides, and never otherwise: each leg tests the parameter, which names no row.
-    Only then are the revisions of the heads' row keys kept, so what the statement reads
-    never depends on whether a head under one of `kept_sets` is among the asked keys. No
-    index of the deliveries or the journal reads by key, so the backlog cannot be bounded
-    by those heads. The last branch counts the backlog under a filter no count meets: it
-    returns no row, and the backlog is read whole even where no head joins it."""
+    It keeps each journal row's payload as stored, unparsed, and every backlog row is then
+    tested against the heads by a sub-select, which Postgres hashes and `IS TRUE` keeps
+    from becoming a join that could skip the backlog when no head is found. The last
+    branch counts the revisions that test keeps under a filter no count meets: it returns
+    no row, and the backlog is read and tested whole whatever heads the asked keys hold.
+    What depends on those heads is their hash table, the revisions of their row keys, whose
+    payloads alone are parsed (once each: `OFFSET 0` keeps the parsed row out of each
+    field's expression), and the final join. No index of the deliveries or the journal
+    reads by key, so the backlog cannot be bounded by those heads."""
 
     def leg(state: str) -> str:
         return (
@@ -3688,32 +3692,38 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
             f"AND cardinality({kept_sets}::numeric[]) > 0"
         )
 
-    row = "j.payload->'row'"
     return pg.fetch(
         f"""WITH kept AS MATERIALIZED (
     SELECT c.agent, c.user_id, c.session_id, c.memory_key, c.memory_id::text AS memory_id,
         c.version, (c.row->>'label_set_id')::numeric AS label_set_id
     {heads} AND (c.row->>'label_set_id')::numeric = ANY({kept_sets}::numeric[])
 ), backlog AS MATERIALIZED (
-    SELECT j.agent, j.user_id, j.session_id, j.memory_key, jsonb_build_object(
-            'label_set_id', coalesce(({row}->>'label_set_id')::numeric, 0),
-            'input_namespaces', {row}->'input_namespaces',
-            'reach_removed', {row}->'reach_removed',
-            'memory_id', j.memory_id::text, 'version', j.version,
-            'status', coalesce({row}->>'status', 'active'),
-            'created_at', {row}->>'created_at', 'tombstoned_at', {row}->>'tombstoned_at',
-            'expires_at', {row}->>'expires_at') AS revision
+    SELECT j.agent, j.user_id, j.session_id, j.memory_key, j.memory_id, j.version, j.payload
     FROM (({leg(_OWED_DELIVERY)}) UNION ALL ({leg(_PARKED_DELIVERY)})) d
     JOIN loom.memory_journal j ON {_POINTED}
 ), undelivered AS MATERIALIZED (
-    SELECT b.agent, b.user_id, b.session_id, b.memory_key, jsonb_agg(b.revision) AS revisions
-    FROM backlog b JOIN kept k USING (agent, user_id, session_id, memory_key)
-    GROUP BY b.agent, b.user_id, b.session_id, b.memory_key
+    SELECT r.agent, r.user_id, r.session_id, r.memory_key, jsonb_agg(jsonb_build_object(
+            'label_set_id', coalesce((r.stored->>'label_set_id')::numeric, 0),
+            'input_namespaces', r.stored->'input_namespaces',
+            'reach_removed', r.stored->'reach_removed',
+            'memory_id', r.memory_id::text, 'version', r.version,
+            'status', coalesce(r.stored->>'status', 'active'),
+            'created_at', r.stored->>'created_at', 'tombstoned_at', r.stored->>'tombstoned_at',
+            'expires_at', r.stored->>'expires_at')) AS revisions
+    FROM (
+        SELECT b.agent, b.user_id, b.session_id, b.memory_key, b.memory_id, b.version,
+            b.payload->'row' AS stored
+        FROM backlog b
+        WHERE ((b.agent, b.user_id, b.session_id, b.memory_key) IN (
+            SELECT agent, user_id, session_id, memory_key FROM kept)) IS TRUE
+        OFFSET 0
+    ) r
+    GROUP BY r.agent, r.user_id, r.session_id, r.memory_key
 )
 SELECT k.*, coalesce(u.revisions, '[]'::jsonb) AS undelivered
 FROM kept k LEFT JOIN undelivered u USING (agent, user_id, session_id, memory_key)
 UNION ALL
-SELECT k.*, NULL::jsonb FROM kept k WHERE (SELECT count(*) FROM backlog) < 0""",
+SELECT k.*, NULL::jsonb FROM kept k WHERE (SELECT count(*) FROM undelivered) < 0""",
         *args,
     )
 

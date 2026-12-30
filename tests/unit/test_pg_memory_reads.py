@@ -375,12 +375,16 @@ async def test_a_kept_heads_statement_reads_the_backlog_by_the_scope_alone(
 ) -> None:
     """A request with a kept set of the shadow it does not read sends the same statement
     whether or not a head under that set is among the asked keys, and the statement reads
-    the shadow's undelivered backlog by that list of sets alone: each delivery leg tests
-    the parameter and names no row the statement reads, the backlog joins no head, and a
-    branch that returns no row counts it whole, so it is read for every asked key alike.
-    Fails when a leg is gated on a kept head among the asked keys (`EXISTS (SELECT 1 FROM
-    kept)`): the backlog is then read, and its time spent, only for a key that holds one,
-    which a read that runs past its time limit tells apart."""
+    and matches the shadow's undelivered backlog by that list of sets alone: each delivery
+    leg tests the parameter and names no row the statement reads, the backlog joins no
+    head, each of its rows is tested against the heads by a sub-select that `IS TRUE`
+    keeps from becoming a join, and a branch that returns no row counts what that test
+    keeps, so the backlog is read and tested for every asked key alike. Fails when a leg
+    is gated on a kept head among the asked keys (`EXISTS (SELECT 1 FROM kept)`), or when
+    the backlog is matched by a join with the heads, which a plan skips where no head is
+    found, or the count reads the backlog alone: the backlog, or the pass that matches it,
+    is then read, and its time spent, only for a key that holds a kept head, which a read
+    that runs past its time limit tells apart."""
     send, kept_sets = _KEPT_READS[read]
     await send("kept")
     await send("other")
@@ -390,9 +394,44 @@ async def test_a_kept_heads_statement_reads_the_backlog_by_the_scope_alone(
     (legs,) = [line for line in kept_sql.splitlines() if "loom.memory_deliveries" in line]
     for leg in legs.split("UNION ALL"):
         assert f"cardinality({kept_sets}::numeric[]) > 0" in leg and "kept" not in leg
-    backlog = kept_sql.split("backlog AS MATERIALIZED (", 1)[1].split("), undelivered AS", 1)[0]
+    backlog, undelivered = _kept_ctes(kept_sql)
     assert "kept" not in backlog
-    assert kept_sql.endswith("WHERE (SELECT count(*) FROM backlog) < 0")
+    assert "JOIN kept" not in undelivered
+    assert (
+        "WHERE ((b.agent, b.user_id, b.session_id, b.memory_key) IN ( SELECT agent, user_id,"
+        " session_id, memory_key FROM kept)) IS TRUE" in " ".join(undelivered.split())
+    )
+    assert kept_sql.endswith("WHERE (SELECT count(*) FROM undelivered) < 0")
+
+
+def _kept_ctes(sql: str) -> tuple[str, str]:
+    """The `backlog` and `undelivered` CTEs of a kept heads statement."""
+    rest = sql.split("backlog AS MATERIALIZED (", 1)[1]
+    backlog, rest = rest.split("), undelivered AS MATERIALIZED (", 1)
+    return backlog, rest.split("\n)\nSELECT k.*", 1)[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", list(_KEPT_READS))
+async def test_a_kept_heads_statement_parses_only_the_kept_row_keys_revisions(
+    fake: _PG, read: str
+) -> None:
+    """The backlog a kept heads statement reads whole keeps each journal row's payload as
+    stored, and only a revision of a kept head's row key has its stored row parsed, once,
+    in a sub-select that `OFFSET 0` keeps whole, before its fields are built. Fails when
+    the backlog parses or builds each revision's fields, a cost every row of the whole
+    backlog then pays on every such read, or when each field parses the payload again."""
+    send, _ = _KEPT_READS[read]
+    await send("kept")
+    ((sql, _),) = fake.calls
+    backlog, undelivered = _kept_ctes(sql)
+    assert "j.payload" in backlog and "->" not in backlog and "jsonb_" not in backlog
+    assert sql.count("payload->'row'") == 1
+    parsed = undelivered.split("FROM (", 1)[1]
+    assert "b.payload->'row' AS stored" in parsed and parsed.rstrip().endswith(
+        "OFFSET 0\n    ) r\n    GROUP BY r.agent, r.user_id, r.session_id, r.memory_key"
+    )
+    assert "payload" not in undelivered.split("FROM (", 1)[0]
 
 
 @pytest.mark.asyncio

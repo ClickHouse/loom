@@ -1243,13 +1243,17 @@ The other labelled tables follow the same placement:
   version, was written between the two and cuts the identity. The statement reads the
   shadow's whole owed and parked delivery backlog, each delivery with its journal row,
   whenever the request has a kept set of the shadow it does not read, whatever the asked
-  keys hold, and keeps the revisions of the kept heads' row keys alone: no index of the
-  deliveries or the journal reads by key. So under the Postgres authority its time, in the
-  `pg` part of `Server-Timing`, grows with that backlog for such a request on every read,
-  for every key alike, and a large backlog can run the upstream notes past their slice
-  (`upstream.SLICE_S`), which answers them `unknown` with `upstream_unavailable`, or a
-  read past the Postgres statement timeout, for every key alike. That backlog is the one
-  thing the statement's work depends on beyond the request's scope and the asked keys. A
+  keys hold, and tests every row of it against the kept heads it found by a hashed
+  sub-select, which no plan skips as it can a join: no index of the deliveries or the
+  journal reads by key. Only the revisions of the kept heads' row keys are parsed and
+  returned. So under the Postgres authority its time, in the `pg` part of `Server-Timing`,
+  grows with that backlog for such a request on every read, for every key alike, and a
+  large backlog can run the upstream notes past their slice (`upstream.SLICE_S`), which
+  answers them `unknown` with `upstream_unavailable`, or a read past the Postgres
+  statement timeout, for every key alike. Beyond the request's scope and that backlog,
+  what a kept head among the asked keys adds to the statement's work is each backlog row's
+  probe of the kept heads' hash table, which an empty table skips, the parsing of its row
+  key's own revisions, and the join that returns them. A
   statement that only names keys or versions, or reads a fact of a key's whole history
   (its newest version, whether any version is `high`), reads the names alone, and the text
   of a version is read again under the whole condition. The upstream notes and the marks
@@ -1292,10 +1296,11 @@ The other labelled tables follow the same placement:
   request does not read, with each revision of their row keys whose memory row an
   unsettled delivery still owes, owed or parked (`pg_memory.heads_with_undelivered`), and
   the bounds statement takes the history's head of each kept one. Like the ladder's
-  statement, it reads the shadow's whole delivery backlog whenever the request has such a
-  set, whatever the asked keys hold, so its time, in the `pg` part of `Server-Timing`,
-  grows with that backlog for every key alike, and a large backlog can run the read past
-  the Postgres statement timeout for every key alike. A past-time read waits only for its
+  statement, it reads the shadow's whole delivery backlog and tests every row of it
+  against the kept heads whenever the request has such a set, whatever the asked keys
+  hold, so its time, in the `pg` part of `Server-Timing`, grows with that backlog for
+  every key alike, and a large backlog can run the read past the Postgres statement
+  timeout for every key alike. A past-time read waits only for its
   target namespace's deliveries, so a shadow revision can still be owed when the kept
   version over it has landed. Of the revisions of a kept row key that the history lacks
   and the request does not leave out, the newest is the row key's head where it is newer
