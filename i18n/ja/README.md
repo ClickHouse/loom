@@ -2,6 +2,10 @@
 > このページは[英語の原文](https://github.com/ClickHouse/loom/blob/main/README.md)の機械翻訳です。内容は英語の原文が優先されます。
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
+<!-- i18n: keep -->
+ClickHouse Loom: コーディングエージェントのためのコンテキストプレーン。メモリ、コードインデックス、ドキュメントを 1 台のセルフホストの ClickHouse サーバーで紐づけ、Claude Code・Codex・Cursor から同じものを使えます。メモリが参照しているコードが変わると、そのメモリに印が付きます。
+<!-- /i18n: keep -->
+
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
@@ -20,7 +24,7 @@
 
 <p align="center">
   <!-- languages -->
-  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · 日本語 · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a>
+  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · 日本語 · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a> · Русский
   <br>
   <a href="https://loom.clickhouse.com/docs/ja/">ドキュメント</a>
   <!-- /languages -->

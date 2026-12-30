@@ -668,7 +668,13 @@ async def supersede_session_procedures(
         }
         # The namespace and the derived shadow rows the request reads, as memory.delete
         # resolves each key over both names.
-        names = await label_scope.where(params, org=session["org"], targets=[session["namespace"]])
+        names = await label_scope.where(
+            params,
+            org=session["org"],
+            targets=[session["namespace"]],
+            table="loom.memory",
+            requested=False,
+        )
         rows = await ch.query_all(
             f"""
             SELECT DISTINCT memory_key, agent, user_id, session_id

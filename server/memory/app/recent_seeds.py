@@ -37,7 +37,9 @@ def build_query(
         "n": max(1, int(memories)),
         "lim": max(1, int(limit)),
     }
-    names = label_scope.namespaces_sql(label, params)
+    names = label_scope.namespaces_sql(
+        label_scope.without_requested(label), params, table="loom.memory"
+    )
     scope = ""
     if agent and agent not in ("*", "-"):
         scope += " AND agent = {agent:String}"
