@@ -28360,7 +28360,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_kind_records.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1099. **A re-point moves every author's row of the edge it moves off the old key** (no
+1106. **A re-point moves every author's row of the edge it moves off the old key** (no
       migration, no wire field, no stored form; `upstream_settle._carried`, `_holds`,
       `_removed`, `_outranked_notes`). When a `memory.link` re-point finds no live row
       left at the old key and every replacement rested on, N writes each author's live row

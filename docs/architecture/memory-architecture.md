@@ -4746,7 +4746,7 @@ both tables (`server/memory/app/webhook_boot.py`).
   there on every such move, not only past an author's own removal. So the re-point judges by
   the row it reads. During a rolling upgrade a re-point the previous build serves still
   removes the other authors' rows without moving them, and dates its tombstones at the call,
-  which then hold their authors as before ([rule 1099](rolling-upgrades.md#the-rules)). A
+  which then hold their authors as before ([rule 1106](rolling-upgrades.md#the-rules)). A
   changed experiment outcome removes the caller's own row of the outcome it replaces and
   leaves every other author's: an experiment record is its writer's own, so another author's
   row of an outcome is that author's to remove. The author is the token subject, so the
