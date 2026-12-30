@@ -1043,6 +1043,59 @@ describe("Skills", () => {
     expect(screen.getAllByRole("button", { name: "New skill" })).toHaveLength(1);
   });
 
+  it("lets the empty namespace browse published skills and keeps keyboard focus on the scope", async () => {
+    grants([grant("ns", "writer"), grant("other", "viewer")]);
+    listed(BUILTINS);
+    render(<Skills />);
+    const browse = await screen.findByRole("button", { name: "Browse all namespaces" });
+    listed([{ ...TEAM[0], namespace: "other", open_draft: undefined }]);
+    await userEvent.click(browse);
+    expect(await screen.findByRole("list", { name: "Skills" })).toBeVisible();
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ scope: "all_mine" });
+    expect(screen.getByRole("button", { name: "Namespace" })).toHaveFocus();
+    expect(browse).not.toBeInTheDocument();
+    expect(screen.getByText(/Copy to namespace.*draft/)).toBeInTheDocument();
+    expect(useStore.getState().identity?.namespace).toBe("ns");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for deploy-notes" }));
+    expect(await screen.findByRole("menuitem", { name: "Copy to namespace…" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it.each(["viewer", "writer"] as const)(
+    "explains missing targets in copy guidance for a %s on only the source",
+    async (role) => {
+      grants([grant("ns", role), grant("other", "viewer")]);
+      listed([{ ...TEAM[0], open_draft: null }]);
+      render(<Skills />);
+      await pick("Namespace", "all_mine");
+      await screen.findByRole("button", { name: "Actions for deploy-notes" });
+      expect(screen.queryByText(/open More actions on its row/)).toBeNull();
+      expect(screen.getByText(/writer or admin access in another memory namespace/)).toBeInTheDocument();
+    },
+  );
+
+  it("shows no draft instructions for a rejected revision without a draft", async () => {
+    listed([TEAM[1]]);
+    render(<Skills />);
+    await pick("Namespace", "all_mine");
+    await screen.findByRole("button", { name: "Actions for oncall-handover" });
+    expect(screen.queryByText(/For a draft,.*Import a folder/)).toBeNull();
+  });
+
+  it("explains how to bring over a draft when the list has no published skill", async () => {
+    grants([grant("ns", "writer"), grant("other", "writer")]);
+    listed([{ ...TEAM[1], latest_revision: 3, open_draft: TEAM[0].open_draft }]);
+    render(<Skills />);
+    await pick("Namespace", "all_mine");
+    expect(
+      await screen.findByText(/For a draft, use a browser that supports folder selection\..*Import a folder/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Copy to namespace.*draft/)).toBeNull();
+    listed([]);
+    await pick("Namespace", "this");
+    await screen.findByText("No skills saved in this namespace");
+    expect(screen.queryByText(/For a draft,.*Import a folder/)).toBeNull();
+  });
+
   it("keeps New skill unavailable while the role is unknown without ruling out drafts", async () => {
     useStore.setState({ whoami: null });
     render(<Skills />);
@@ -2187,7 +2240,7 @@ describe("Skills", () => {
     render(<Skills />);
     await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
     expect(fork()).toHaveAttribute("aria-disabled", "true");
-    expect(fork()).toHaveAccessibleDescription("You write no other namespace.");
+    expect(fork()).toHaveAccessibleDescription("You need writer or admin access in another memory namespace.");
     await userEvent.click(fork());
     expect(screen.queryByRole("dialog")).toBeNull();
   });

@@ -28855,6 +28855,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_instructions_sync.py` and `tests/unit/test_instructions_plan.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1121. **`namespace.audit` and `namespace.validate` answer `healthy: false` when a rule
+      the verdict rests on did not run** (no migration, no stored form; wire change): N
+      answers `healthy: false` on `namespace.audit` when `coverage.rules_skipped` names
+      `summary_live`, `summary_ledger`, `exact_key_store`, `double_encoded_values` or
+      `projection`, and on `namespace.validate` when it names a check of severity
+      `error`, with `strict` a check of severity `warning`, or `projection`, whatever the
+      findings say. N-1 answers the field from the findings of the rules that ran. A call
+      gets the answer of the replica it reaches, so during the overlap one replica may
+      answer `healthy: true` to a report another answers `false`. `skipped` and
+      `coverage` read the same on both builds, and a reader that needs one answer across
+      the overlap reads `coverage.rules_skipped`. Nothing is stored (the stored finding
+      counts hold no verdict), no gate holds the rollout and a rollback leaves nothing
+      behind. `tests/unit/test_namespace_audit.py` and
+      `tests/unit/test_namespace_validate.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 1121. **A usage credit is recorded under the name its row is stored in** (no migration,
       setting or wire field; a `loom.memory_usage_events` row of a labelled memory names
       another namespace by build). N records each credit of `memory.outcome`,
