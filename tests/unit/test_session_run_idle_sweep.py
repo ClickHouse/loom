@@ -152,11 +152,16 @@ async def test_both_legs_of_a_pass_share_one_deadline(monkeypatch) -> None:
     client_close.assert_not_awaited()
 
 
-def test_the_pass_deadline_leaves_room_for_the_close_budget() -> None:
-    from server.workers.registry import _WORKERS, _spec_for
+def test_the_pass_deadline_leaves_room_for_the_close_budget(monkeypatch) -> None:
+    from server.settings import settings
+    from server.workers.registry import default_max_pass_seconds, worker_spec
 
-    (row,) = [w for w in _WORKERS if w.name == "mcp_session_run_sweep"]
-    assert _spec_for(row).deadline_seconds() == 2 * run_handlers.IDLE_CLOSE_BUDGET_S
+    # At 30 s the default deadline (four intervals) is 120 s, so the worker's own
+    # `MAX_PASS_SECONDS` is told from it; at the default cadence the two are equal.
+    monkeypatch.setattr(settings, "mcp_session_run_sweep_interval_seconds", 30)
+    spec = worker_spec("mcp_session_run_sweep")
+    assert spec.deadline_seconds() != default_max_pass_seconds(spec.interval_seconds)
+    assert spec.deadline_seconds() == 2 * run_handlers.IDLE_CLOSE_BUDGET_S
 
 
 @pytest.mark.asyncio
