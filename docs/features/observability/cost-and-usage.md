@@ -256,10 +256,12 @@ traffic and its memory with the scope's calls. For the dashboard's 7-day read of
 namespace, in an org of 8 million ledger rows over those eight days with one call in
 ten held, that read added 8 million rows and 0.26 GiB read to the statement and no
 memory beyond an org admin's read; for a scope of all 1,000 namespaces it added 14
-million rows, 0.66 GiB read and 0.7 GiB of memory to the 2.15 GiB that read already
-takes. 6.3 million of those rows and 0.26 GiB of those bytes are the scope's calls the
-join keeps, which ClickHouse counts as read when it emits them. When no day of the
-window counts, no statement runs.
+million rows, 0.65 GiB read and 0.7 GiB of memory to the 2.15 GiB that read already
+takes. The scan of the org's held and marked calls is 8 million rows and 0.40 GiB of
+that, less for one namespace, whose few calls the join filters the scan by as it reads.
+The other 6.3 million rows and 0.25 GiB are the scope's calls the join keeps, which
+ClickHouse counts as read when it emits them. When no day of the window counts, no
+statement runs.
 
 What the measures leave out:
 
@@ -287,11 +289,14 @@ What the measures leave out:
   [held request](../../guides/debugging.md#1-capture-the-requests-ids), whose
   `Server-Timing` and ledger row leave out its statement figures, counts nothing except
   for an org admin of the org on a token it uses itself, in the namespace-day totals too:
-  what its statements read depends on rows its caller may not be admitted to. A
-  [marked](../../architecture/live-broker.md#marked-requests) request counts only for
-  an org admin too, though the namespace-day totals fold its spend in for other callers:
-  its statements' work goes to no other reader. Either leaves out every call of its
-  operation under its request id, in any namespace of the org, since those calls'
+  what its statements read depends on rows its caller may not be admitted to. A summary
+  that reads compute is itself a held request, for every caller: its statement reads
+  the query log of every org and, for a caller who is not an org admin, the org's ledger
+  in every namespace. So a viewer's compute leaves out the dashboard's own **Measure**
+  reads. A [marked](../../architecture/live-broker.md#marked-requests) request counts
+  only for an org admin too, though the namespace-day totals fold its spend in for other
+  callers: its statements' work goes to no other reader. Either leaves out every call of
+  its operation under its request id, in any namespace of the org, since those calls'
   statements carry the same tag. Such a call is left out by its ledger rows, and
   retention can drop a row while the query log still holds its statements. So for a
   caller who is not an org admin, compute counts no day before the first whose rows,

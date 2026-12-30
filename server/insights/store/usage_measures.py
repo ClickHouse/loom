@@ -8,7 +8,7 @@ and folds the rows (`server.insights.domain.usage_measures`)."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Final
 
 from clickhouse_connect.driver.external import ExternalData
@@ -136,15 +136,14 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) 
         grouping = f"GROUP BY GROUPING SETS (({grouped}), ()) HAVING whole = 1 OR {keys}"
     else:
         selected, grouping = f"1 AS whole, {cpu} AS compute_cpu_s", ""
-    # No row more than a day before the first day whose statements count: its call's
-    # statements fall before it, or are another call's sent under its id.
+    # From `scope_from` (`compute_rows`): a row more than a day before the first day whose
+    # statements count ran its own statements before that day, so any it would join are
+    # another call's sent under its id.
     calls = f"""
                 SELECT DISTINCT request_id, operation{", " + keyed if keyed else ""}
                 FROM {scan_source(dims)}
                 WHERE org = {{org:String}}
-                  AND toDate(ts) BETWEEN
-                      greatest({{from_d:Date}}, subtractDays({{counted_from:Date}}, 1))
-                      AND {{to_d:Date}}
+                  AND toDate(ts) BETWEEN {{scope_from:Date}} AND {{to_d:Date}}
                   AND request_id != ''
                   {where}"""
     if not org_admin:
@@ -172,17 +171,25 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) 
 # is left out whole, with every row of it in any namespace, since its statements carry only
 # its operation and request id: a call of the same operation that a caller sent under the
 # same id (`X-Request-Id`) shares them. Its rows are read from a day before the first day
-# whose statements count (`counted_from`) to a day after the window, as a call's
+# whose statements count to a day after the window (`left_from`, `left_to`), as a call's
 # statements may fall on another day than its row. It reads the keys of `args` alone
 # (`args.keys`), not its values.
 _LEFT_OUT: Final = f"""
                     SELECT request_id, operation
                     FROM {ALL_EVENTS}
                     WHERE org = {{org:String}}
-                      AND toDate(ts) BETWEEN subtractDays({{counted_from:Date}}, 1)
-                                         AND addDays({{to_d:Date}}, 1)
+                      AND toDate(ts) BETWEEN {{left_from:Date}} AND {{left_to:Date}}
                       AND request_id != ''
                       AND (mirror_marked != 0 OR has(args.keys, '{STORE_PARTS_WITHHELD}'))"""
+
+
+# ClickHouse's `Date` range: a parameter outside it is read as the nearer end.
+_DATE_FIRST: Final = date(1970, 1, 1)
+_DATE_LAST: Final = date(2149, 6, 6)
+
+
+def _in_date_range(day: date) -> date:
+    return min(max(day, _DATE_FIRST), _DATE_LAST)
 
 
 async def compute_rows(
@@ -201,12 +208,19 @@ async def compute_rows(
     summary's, `org` among them, and `groups` the table its scan sent (`cost.scan_table`).
     No statement before `counted_from`, when later than the window's first day, counts.
     The tuples, each as text, are bound in as many parameters as they need, each within one
-    form field (`ch_params.one_of`)."""
+    form field (`ch_params.one_of`). The days the ledger is read from and to are worked out
+    here, within `Date`'s range: a day added to or taken from a `Date` in a statement wraps
+    past either end, and the caller's dates may lie at or beyond them."""
     first = params["from_d"]
+    counted = first if counted_from is None else max(first, counted_from)
+    left_from = max(_in_date_range(counted) - timedelta(days=1), _DATE_FIRST)
     bound = {
         **params,
         "org_key": f"{params['org']}:",
-        "counted_from": first if counted_from is None else max(first, counted_from),
+        "counted_from": counted,
+        "scope_from": max(_in_date_range(first), left_from),
+        "left_from": left_from,
+        "left_to": min(_in_date_range(params["to_d"]) + timedelta(days=1), _DATE_LAST),
     }
     keys = ""
     if dims:

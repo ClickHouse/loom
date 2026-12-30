@@ -310,19 +310,19 @@ async def _measures_and_names(
     namespace-day totals that fold marked spend in for other callers included: a marked
     call's work goes to no other reader, and what a held call's statements read depends on
     rows its caller may not be admitted to, so a viewer could difference such a total
-    around one call (`_compute`). A summary that reads compute holds its store parts back
-    (`request_work.withhold_store_parts`). The first read that fails cancels the others
-    and raises, so no partial figure is answered."""
+    around one call (`_compute`). The first read that fails cancels the others and
+    raises, so no partial figure is answered."""
     named = _source_names(input, dims, raw_rows, scope)
     if not input.measures:
         return raw_rows, {}, await named
     wanted = set(input.measures)
     computed = "compute" in wanted
     if computed:
-        # The compute statement reads the org's ledger in every namespace and every org's
-        # statements in the query log, a held call's among them: what it read would tell
-        # how many statements such a call ran, so the summary holds its store parts back
-        # for every caller.
+        # The compute statement reads every org's statements in the query log, so what it
+        # read would tell any caller how much other orgs ran, and a viewer how many
+        # statements a held call ran. For a caller who is not an org admin it also reads
+        # the org's ledger in every namespace, those the caller cannot read included. So
+        # the summary holds its store parts back for every caller.
         request_work.withhold_store_parts()
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
         usage_measures.storage_by_namespace(input.org, scope_where, scope_params, ch=ch)

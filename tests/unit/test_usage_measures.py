@@ -458,7 +458,11 @@ ONCE = 2.0 + 0.5 + 4.0 + 1.0
 
 
 def _withheld_compute(
-    hidden_us: int, *, org_admin: bool, dims: list[str]
+    hidden_us: int,
+    *,
+    org_admin: bool,
+    dims: list[str],
+    window: tuple[date, date] = (TODAY, TODAY),
 ) -> tuple[dict[tuple[Any, ...], float], float]:
     """CPU seconds per `dims` row of team-a and the total, of an ordinary call (2 s), a
     marked one (0.5 s), and four calls that held their store parts back, whose statements
@@ -468,7 +472,8 @@ def _withheld_compute(
     statements fall inside it. A call of team-a sent under req-h's id (0.25 s), under
     req-t's (0.125 s), under req-y's (0.0625 s) or under the marked call's shares that
     call's tag. team-a's rows under req-h name two agents, so the key has two rows of
-    the scope with different values of `agent`."""
+    the scope with different values of `agent`. The summary's window is `window`, today
+    unless given."""
     flag = {STORE_PARTS_WITHHELD: "true"}
     ordinary = [
         *_events(
@@ -537,7 +542,7 @@ def _withheld_compute(
     )
     scope_where, scope_params = cost_store.namespace_scope("team-a")
     where, params = cost_store.summary_where(
-        "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
+        "acme", *window, scope_where=scope_where, scope_params=scope_params, filters={}
     )
 
     async def on_every_replica(
@@ -588,6 +593,32 @@ def test_compute_leaves_out_a_call_that_held_its_store_parts_back_except_for_an_
         else {(): whole},
         whole,
     )
+
+
+@sql_test
+@pytest.mark.parametrize(
+    "window",
+    [
+        pytest.param((TODAY, date(2149, 6, 6)), id="to-the-last-date"),
+        pytest.param((TODAY, date(9999, 12, 31)), id="to-past-the-last-date"),
+        pytest.param((date(1970, 1, 1), date(2149, 6, 6)), id="first-to-last-date"),
+        pytest.param((date(1970, 1, 1), date(9999, 12, 31)), id="first-to-past-the-last"),
+    ],
+)
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_a_window_at_the_ends_of_the_date_range_leaves_out_what_a_days_window_does(
+    window: tuple[date, date], org_admin: bool
+) -> None:
+    """ClickHouse's `Date` runs from 1970-01-01 to 2149-06-06, reads a later parameter as
+    the last day, and wraps a day added to the last or taken from the first. A window
+    that reaches either end answers what today's does: a viewer still leaves out the
+    held and marked calls, and an org admin still counts every call. A read that adds a
+    day to the window's end in the statement leaves out nothing at the last day, and one
+    that takes a day from the first counted day reads no call from the first day."""
+    hidden = 9.0
+    got = _withheld_compute(9_000_000, org_admin=org_admin, dims=[], window=window)
+    whole = 2.0 + (hidden + 0.25) + 0.5 + hidden + (hidden + 0.125) + (hidden + 0.0625)
+    assert got == (({(): whole}, whole) if org_admin else ({(): 2.0}, 2.0))
 
 
 @pytest.mark.parametrize(

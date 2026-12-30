@@ -346,21 +346,23 @@ def test_a_viewers_compute_fails_when_the_orgs_ledger_retention_cannot_be_read(
 _STATEMENT = {"read_rows": "1000", "read_bytes": "64000", "elapsed_ns": "2000000"}
 
 
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
 def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, org_admin: bool
 ) -> None:
-    """The compute statement reads the org's ledger in every namespace and every org's
-    statements in the query log, a held call's among them: what it read would tell a
-    viewer how many statements that call ran. So a viewer's summary that reads compute
-    answers no `ch` part in `Server-Timing`, and its ledger row keeps no statement figure
-    and says it held its store parts back. The same summary without compute answers the
-    part and keeps the figures. A summary that reports its compute statement's reads fails
+    """The compute statement reads every org's statements in the query log, and for a
+    caller who is not an org admin the org's ledger in every namespace too: what it read
+    would tell how much other orgs ran, or how many statements a held call ran. So a
+    summary that reads compute, an org admin's too, answers no `ch` part in
+    `Server-Timing`, and its ledger row keeps no statement figure and says it held its
+    store parts back. The same summary without compute answers the part and keeps the
+    figures. A summary that reports its compute statement's reads, for any caller, fails
     the second request."""
     rows: list[Any] = []
     op = OPERATIONS_BY_NAME["cost.summary"]
     wired = wire(monkeypatch, [op], rows)
     reads = _Reads(monkeypatch, [_row(namespace="n")])
-    monkeypatch.setattr(h, "_org_admin", lambda org: False)
+    monkeypatch.setattr(h, "_org_admin", lambda org: org_admin)
     summary_rows, compute = reads.summary_rows, reads.compute
 
     async def summary_read(*a: Any, **kw: Any) -> Any:
