@@ -2790,7 +2790,10 @@ async def _served_receipts(
     answers unread, serve no memory item and no stored key (`degraded` names
     `stored_keys_unread`); past the bound the items are read again without memory items,
     so the other items listed and `truncated` follow none of them. The reads are private
-    work: the bytes they read include those of the items left out."""
+    work: the bytes they read include those of the items left out. For the same reason
+    no caller-shaped ceiling refuses them (`receipted_items`): its rows, time and memory
+    would count the receipts of every key, so whether it refused would tell of the keys
+    the caller is not served."""
     ns = input.namespace
     read = partial(
         runs_store.receipted_items,

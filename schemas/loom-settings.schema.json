@@ -791,7 +791,7 @@
         "ch_caller_shaped_max_memory_bytes": {
           "default": 4000000000,
           "type": "integer",
-          "description": "Bytes of memory one caller-shaped read may use; 0 = no ceiling, so the loom_reader profile's cap applies."
+          "description": "Bytes of memory one caller-shaped read may use; 0 = no ceiling, so the loom_reader profile's cap applies. run.reliance's receipt read, which no ceiling refuses, spills its grouping to disk past half of it."
         },
         "ch_caller_shaped_max_rows_to_read": {
           "default": 500000000,

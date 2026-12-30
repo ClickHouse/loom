@@ -1280,15 +1280,19 @@ item `reported_and_served`.
   answered with no version.
 - **No reader in the answer.** The statement selects no reader column.
 - **A failed read fails the op.** A partial list would print "not recorded" for a
-  receipt that was not read. A run id on a read is client input, so the receipt read is
-  the caller's to shape and runs under the caller-shaped ceilings
-  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. The
-  refusal names what narrows the read: one run id for each run, or, for a run that names
-  a session's run, the run's close and a new MCP session; and fewer namespaces first,
-  when the call named others. A read past the read deadline
-  (`LOOM_CH_TIMEOUT_READ_S`,
+  receipt that was not read. A run id on a read is client input, so the read grows with
+  the receipts that carry it, but the statement reads the receipts of keys whose items
+  the caller is not served too
+  ([reading a shadow](labels.md#reading-a-shadow)). So it runs under no caller-shaped
+  ceiling (`LOOM_CH_CALLER_SHAPED_*`), which counts every row, second and byte the
+  statement takes: whether it answered 422 would tell of those receipts. Its grouping
+  spills to disk past half of `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`, and a read past
+  the read deadline (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
-  fails the op.
+  fails the op. With `include_content`, the read of the passages of the documents the
+  answer lists takes their receipts alone and stays under the caller-shaped ceilings:
+  past one it answers 422 and names what narrows it, one run id for each run, or, for a
+  run that names a session's run, the run's close and a new MCP session.
 
 ### What the run was served, as it was then
 

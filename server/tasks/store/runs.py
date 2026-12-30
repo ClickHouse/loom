@@ -19,7 +19,12 @@ from datetime import datetime
 from typing import Any
 
 from server.core import governance_journal, label_scope, pg, session_sql
-from server.core.ch import caller_shaped, sequential_reads
+from server.core.ch import (
+    caller_shaped,
+    caller_shaped_ceilings,
+    sequential_reads,
+    statement_ceilings,
+)
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists
 from server.core.repo_base import query_all_sliced
@@ -944,7 +949,8 @@ class ReceiptLabel:
     # The condition over the label columns, with `{window}` where it has one.
     where: str
     params: dict[str, Any]
-    # How the caller narrows a read the caller-shaped limits refuse.
+    # How the caller narrows a read of a document's passages that the caller-shaped limits
+    # refuse (`receipted_passages`).
     narrow: str
     # The run's start and its close; None for a request, which has no window.
     window: tuple[datetime, datetime] | None = None
@@ -969,8 +975,9 @@ def run_label(run_id: str, window: tuple[datetime, datetime], session: str = "")
     """The receipts of a run: those under its own id and, with `session` (the run of the
     session it was opened in), those under that label stamped inside `window`, the run's
     start and its close."""
-    # A run id on a read is client input and the aggregate grows with the receipts that
-    # carry it, so the read is the caller's to shape: a cap refuses it and says why.
+    # A run id on a read is client input and a read grows with the receipts that carry it.
+    # The read of the passages of the documents an answer lists is the caller's to shape:
+    # a cap refuses it and says why. The read of the items is not (`receipted_items`).
     if not session:
         return ReceiptLabel(
             "run_id = {rid:String}", {"rid": run_id}, "one run id for each run", window
@@ -997,8 +1004,7 @@ def request_label(
     elsewhere those whose `actor` is one of `own_subjects`, the caller's own subjects in
     lower case (`session_sql.seen`). A request id is its caller's to choose, so it finds
     receipts and opens none; every read that takes the label holds the term. Parts
-    written before the request-id index was added are read whole, under the
-    caller-shaped limits."""
+    written before the request-id index was added are read whole."""
     return ReceiptLabel(
         f"request_id = {{req:String}} AND {session_sql.seen('actor')}",
         {"req": request_id, "admin": list(admin), "own_subjects": list(own_subjects)},
@@ -1026,7 +1032,9 @@ async def receipted_items(
     a cut answer. `others` are the other namespaces the caller named and may read: a
     receipt of one counts only inside the label's window. `keys` keeps the items of those
     keys alone. A memory item of a namespace `memory_in` leaves out takes no place in the
-    limit."""
+    limit. No caller-shaped ceiling refuses the read, which reads the receipts of items
+    the caller is not served too: the read deadline bounds its time, and its grouping
+    spills to disk."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
     # before they are cut, or which of them survive would differ between two calls. Of
@@ -1054,7 +1062,6 @@ async def receipted_items(
         "pairs": RECEIPT_PAIRS + 1,
         "lim": limit + 1,
     }
-    narrow = f"fewer namespaces, or {label.narrow}" if others else label.narrow
     where = [
         "kind IN {recalled:Array(String)}",
         "(kind != {memory:String} OR namespace IN {memory_in:Array(String)})",
@@ -1090,7 +1097,13 @@ async def receipted_items(
                  last_served DESC, namespace, kind, item_key
         LIMIT {{lim:UInt32}}
         """
-    with caller_shaped(narrow):
+    # The statement groups the receipts of every key under the label, those of keys whose
+    # items the caller is not served too. A caller-shaped ceiling counts every row, second
+    # and byte it takes, so its refusal would tell of them: it runs under none. The read
+    # deadline bounds its time, and its grouping spills to disk past half the memory a
+    # caller-shaped read may use.
+    spill = int(caller_shaped_ceilings()["max_memory_usage"]) // 2
+    with statement_ceilings(max_bytes_before_external_group_by=spill):
         rows = await ch.query_all(statement, params=params)
     return [
         Served(

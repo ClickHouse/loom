@@ -924,12 +924,12 @@ async def test_reliance_over_a_hundred_namespaces_reads_only_the_runs_receipts(c
 
 
 @pytest.mark.usefixtures("ch_target_required")
-async def test_reliance_over_the_ceiling_says_what_narrows_it(
+async def test_reliance_past_a_caller_shaped_ceiling_is_not_refused(
     ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A read over a caller-shaped ceiling is refused, never cut, and its message says
-    what makes it smaller when other namespaces were named."""
-    from server.core.errors import ValidationError
+    """The receipt read groups the receipts of every key under the run's labels, those of
+    keys the caller is not served too, so no caller-shaped ceiling refuses it: a read past
+    one answers, cut as an answer keeps it."""
     from server.settings import settings
     from server.tasks.store import runs as runs_store
 
@@ -948,7 +948,7 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
     window = (now - timedelta(hours=1), now)
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 1000)
 
-    with pytest.raises(ValidationError) as refused:
+    served, cut = runs_store.cut_receipts(
         await runs_store.receipted_items(
             ch,
             org,
@@ -958,9 +958,10 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
             others=["kb-0", "kb-1"],
             memory_in=["aa-home", "kb-0", "kb-1"],
         )
+    )
 
-    assert refused.value.status_code == 422
-    assert "fewer namespaces" in str(refused.value)
+    assert cut is True and len(served) == runs_store.DERIVED_LIMIT
+    assert {item.namespace for item in served} == {"kb-0", "kb-1"}
 
 
 # ------------------------------------------------------------ the version a report names

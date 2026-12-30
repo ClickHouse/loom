@@ -28863,6 +28863,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1121. **`run.reliance` reads a run's receipts under no caller-shaped ceiling** (no
+      migration, no setting, no wire field). The read groups the receipts of keys whose
+      items the caller is not served too, so N runs it under none of
+      `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory peers: its grouping
+      spills to disk past half of `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`, the read
+      deadline bounds its time, and a call whose receipts take the read past a ceiling
+      answers. N-1 refuses such a call with 422 and says how to narrow it, whichever keys
+      the receipts past the ceiling are of, so while both builds serve, one call can be
+      refused on N-1 and answered on N. Both read the passages of the documents an answer
+      lists under the ceilings. Nothing is stored, and a rollback needs no step.
+      `tests/unit/test_run_reliance.py` and `tests/unit/test_run_reliance_keys.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

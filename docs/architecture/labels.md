@@ -2826,10 +2826,13 @@ than 10,000 items is read again without memory items, so the other items listed 
 `truncated` do not follow how many memory items there were. Whether the memory items answer
 unread follows the wait, the number of items and keys and the namespace's rows, never which
 keys are hidden, and a caller whose scope may hide a row reads no memory item and gets no
-such note. The receipt read stays under the caller-shaped ceilings, which count every
-receipt of the run, those of hidden keys included, so whether it is refused with 422 follows
-the run's receipts as a whole. With `include_content` each listed revision's text is read
-through its history's own label check.
+such note. The receipt read runs under no caller-shaped ceiling: such a ceiling counts the
+rows, time and memory of the whole statement, which reads the receipts of the keys left out
+too, so a refusal would follow them. Its time is bounded by the read deadline, as any read's,
+and its grouping spills to disk past half the memory a caller-shaped read may use, so whether
+it answers 422 never follows the receipts of hidden keys. With `include_content` the read of
+the listed documents' passages, which takes their receipts alone, stays under those
+ceilings, and each listed revision's text is read through its history's own label check.
 
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes

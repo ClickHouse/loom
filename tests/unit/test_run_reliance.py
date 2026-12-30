@@ -1307,73 +1307,81 @@ def test_a_missing_run_is_not_found_whatever_was_named(env) -> None:
     assert [kind for kind, _, _ in fake.calls] == ["one"]
 
 
-def test_only_the_receipt_read_runs_under_the_caller_shaped_ceilings(env) -> None:
+def test_no_read_of_the_items_runs_under_the_caller_shaped_ceilings(env) -> None:
+    """The receipt read groups the receipts of every key under the run's labels, those of
+    keys the caller is not served too, so no caller-shaped ceiling refuses it: whether one
+    did would follow those receipts. The read deadline bounds its time, and its grouping
+    spills to disk past half the memory a caller-shaped read may use. The point read of
+    the run's row and the one keyed row that says receipts were kept are not caller-shaped
+    either."""
     fake, h = env
     fake.one.append(_run_row())
-    shaped: list[tuple[str, bool]] = []
+    sent: list[tuple[str, bool, dict[str, Any]]] = []
     query_one, query_all = fake.query_one, fake.query_all
 
+    def note(kind: str, sql: str) -> None:
+        sent.append((kind, ch_core.caller_shaped_var.get(), ch_core.statement_settings(sql)))
+
     async def one(sql, params=None):
-        shaped.append(("one", ch_core.caller_shaped_var.get()))
+        note("one", sql)
         return await query_one(sql, params)
 
     async def every(sql, params=None):
-        shaped.append(("all", ch_core.caller_shaped_var.get()))
+        note("all", sql)
         return await query_all(sql, params)
 
     fake.query_one, fake.query_all = one, every
 
     _reliance(h)
 
-    # A run id on a read is client input, so the read grouped by it is the caller's to
-    # shape; the point read of the run's row and the one keyed row that says receipts
-    # were kept are not.
-    assert shaped == [("one", False), ("one", False), ("all", True)]
+    assert [(kind, shaped) for kind, shaped, _ in sent] == [
+        ("one", False),
+        ("one", False),
+        ("all", False),
+    ]
+    read = sent[-1][2]
+    assert "max_rows_to_read" not in read and "max_memory_usage" not in read
+    spill = ch_core.caller_shaped_ceilings()["max_memory_usage"] // 2
+    assert read["max_bytes_before_external_group_by"] == spill
+    assert read["max_execution_time"] == ch_core.class_timeout_s("read")
 
 
 @pytest.mark.parametrize(
-    ("metadata", "named", "narrow"),
+    ("label", "narrow"),
     [
-        ('{"k": 1}', (), "one run id for each run"),
+        (runs_store.run_label("r1", (T0, T0)), "one run id for each run"),
         (
-            json.dumps({"session_run": SESSION_RUN}),
-            (),
+            runs_store.run_label("r1", (T0, T0), SESSION_RUN),
             "close the run, and open the next one in a new MCP session",
         ),
-        ('{"k": 1}', ("team",), "fewer namespaces, or one run id for each run"),
         (
-            json.dumps({"session_run": SESSION_RUN}),
-            ("team",),
-            "fewer namespaces, or close the run, and open the next one in a new MCP session",
+            runs_store.request_label("q1", admin=["n"], own_subjects=[]),
+            "one request id for each request",
         ),
-        # Naming the run's own namespace reads no other: the hint names none.
-        ('{"k": 1}', ("n",), "one run id for each run"),
     ],
-    ids=["own_id", "session_run", "named", "named_session_run", "own_namespace_named"],
+    ids=["own_id", "session_run", "request"],
 )
-def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
-    env, metadata: str, named: tuple[str, ...], narrow: str
+def test_a_passage_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
+    label: runs_store.ReceiptLabel, narrow: str
 ) -> None:
-    """A run opened in an MCP session has an id of its own, and its read grows with the
-    receipts of the session's run: the refusal names what bounds those, not a run id. A
-    read that names other namespaces grows with them too."""
-    fake, h = env
-    fake.one.append(_run_row(memories_used=["k1"], metadata=metadata))
+    """The read of the passages of the documents an answer lists reads their receipts
+    alone, so it stays caller-shaped. A run opened in an MCP session has an id of its own,
+    and its read grows with the receipts of the session's run: the refusal names what
+    bounds those, not a run id."""
     over = RuntimeError(
         "Code: 241. DB::Exception: Query memory limit exceeded: would use 3.74 GiB "
         "(attempt to allocate chunk of 4.00 MiB), maximum: 3.73 GiB: While executing "
         "AggregatingTransform. (MEMORY_LIMIT_EXCEEDED)"
     )
 
-    async def capped(sql, params=None):
-        # As the client does for a statement's own cap inside the scope.
-        ch_core._raise_if_caller_cap(over)
-        raise over
+    class Capped:
+        async def query_all(self, sql: str, params: Any = None) -> Any:
+            # As the client does for a statement's own cap inside the scope.
+            ch_core._raise_if_caller_cap(over)
+            raise over
 
-    fake.query_all = capped
-
-    with _readable(h, "team", "n"), pytest.raises(ValidationError) as refused:
-        _reliance(h, namespaces=named)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(runs_store.receipted_passages(Capped(), "o", "n", label, ["docs://guide"]))
     assert str(refused.value).endswith(f"narrow it ({narrow})")
 
 
