@@ -4,26 +4,29 @@ the caller's, `everyone`'s and `public`'s), and the namespaces the caller's spel
 live grant on (`context._granted_namespaces`), with the spellings the account registry ties
 to the caller (`aliases.aliases_of`). `loom.namespace_grants` is sorted by `(org,
 namespace, subject)` and `loom.namespaces` by `(org, namespace)`, so each read takes in
-every grant row, or every account, of the org, whoever holds it. Inside a request they run
-as private work: the request counts the same statements, rows and bytes, and so the same
-`ch` part of `Server-Timing`, whether the org holds other principals' grants and accounts
-or not, and their statements name the op alone in `log_comment`. A worker pass, which reads
-for no caller, counts them. Each statement runs on clickhouse-local over the production
-tables, and its rows read are clickhouse-local's own progress."""
+every grant row, or every account, of the org, whoever holds it. The gate's read of one
+namespace's grants (`authz.read_grant_role`) takes in every principal's grants there, and
+the account registry's reads for one subject (`aliases.read_aliases`,
+`aliases.canonical_subject`) every account of the org. Inside a request each runs as
+private work: the request counts the same statements, rows and bytes, and so the same `ch`
+part of `Server-Timing`, whether the org holds other principals' grants and accounts or
+not, and their statements name the op alone in `log_comment`. A worker pass, which reads for
+no caller, counts them. Each statement runs on clickhouse-local over the production tables,
+and its rows read are clickhouse-local's own progress."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.auth import aliases, context
+from server.auth import aliases, authz, context, reach
 from server.auth.jwt import AuthInfo
 from server.core import ch, diagnostics, grant_cache, request_work
-from server.identity.app import namespace_classification
+from server.identity.app import namespace_classification, namespace_kinds, reviewers
 from server.operations.base import Role
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
@@ -42,11 +45,16 @@ TAG, OP = "tracker.list req-1", "tracker.list"
 READS = 5
 # The tables those reads take in.
 _TABLES = ("namespace_grants", "namespaces", "sso_links", "person_aliases")
+_GRANTS = (
+    "INSERT INTO loom.namespace_grants"
+    " (org, namespace, subject, role, granted_by, revoked_at, version, status) VALUES"
+)
 # The caller's own grants, the same in every world.
-_MINE = """INSERT INTO loom.namespace_grants
-(org, namespace, subject, role, granted_by, revoked_at, version, status) VALUES
+_MINE = f"""{_GRANTS}
 ('o', 'mine', 'eve', 'writer', 'op', NULL, 1, 'active'),
 ('o', 'team', 'eve', 'viewer', 'op', NULL, 1, 'active')"""
+# The caller's grant on the restricted namespace `hr`, for its own sign-in.
+_HR = f"{_GRANTS} ('o', 'hr', 'eve', 'viewer', 'op', NULL, 1, 'active')"
 # Other principals' grants: on the caller's namespaces and on others it does not read.
 _OTHER_GRANTS = (
     "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_by, version)"
@@ -62,6 +70,8 @@ _OTHER_ACCOUNTS = (
 # A per-process copy's refresh, which runs apart from every request under a tag of its own.
 _COPY_REFRESH = "namespace_classification.refresh"
 
+Failing = Callable[[str, dict[str, Any]], bool]
+
 
 def _world(path: Path, *rows: str) -> Path:
     run([*(ddl(t) for t in _TABLES), *rows], "SELECT 1", path=path)
@@ -71,26 +81,32 @@ def _world(path: Path, *rows: str) -> Path:
 @pytest.fixture(scope="module")
 def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     """Orgs' stores that differ only in other principals' grants or accounts."""
+    made = {
+        "alone": (_MINE,),
+        "granted": (_MINE, _OTHER_GRANTS),
+        "registered": (_MINE, _OTHER_ACCOUNTS),
+        "alone, hr": (_MINE, _HR),
+        "granted, hr": (_MINE, _HR, _OTHER_GRANTS),
+    }
     return {
-        "alone": _world(tmp_path_factory.mktemp("alone"), _MINE),
-        "granted": _world(tmp_path_factory.mktemp("granted"), _MINE, _OTHER_GRANTS),
-        "registered": _world(tmp_path_factory.mktemp("registered"), _MINE, _OTHER_ACCOUNTS),
+        name: _world(tmp_path_factory.mktemp(name.replace(", ", "-")), *rows)
+        for name, rows in made.items()
     }
 
 
 class _Measured:
     """A client over a world: each statement's rows read noted on the bound work, as the
     client notes a statement's summary (64 bytes a row), and the `log_comment` each one
-    would send, but a copy's refresh. `fail` names a part of the statement whose read
-    raises."""
+    would send, but a copy's refresh. A statement `fail` matches raises."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.comments: list[str] = []
-        self.fail = ""
+        self.statements: list[str] = []
+        self.fail: Failing = lambda sql, params: False
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        if self.fail and self.fail in sql:
+        if self.fail(sql, params or {}):
             raise ConnectionResetError("the read failed")
         rows, read = rows_read(sql, params, path=self.path)
         request_work.note_ch_summary(
@@ -99,6 +115,7 @@ class _Measured:
         comment = str(ch.query_settings().get("log_comment", ""))
         if comment != _COPY_REFRESH:
             self.comments.append(comment)
+            self.statements.append(sql)
         return rows
 
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> dict[str, Any] | None:
@@ -106,30 +123,47 @@ class _Measured:
         return rows[0] if rows else None
 
 
+def _as(*, roles: tuple[Role, ...] = (Role.VIEWER,), session_id: str = "") -> AuthInfo:
+    """The caller's flat token that names no namespace; with `session_id`, its own sign-in
+    in one of Loom's own clients, which keeps an org admin's reach."""
+    auth = AuthInfo(
+        subject=CALLER,
+        org=ORG,
+        namespaces=(),
+        roles=roles,
+        is_service_account=False,
+        session_id=session_id,
+        first_party=bool(session_id),
+    )
+    context.set_current_auth(auth)
+    return auth
+
+
 @pytest.fixture(autouse=True)
 def _member() -> Iterator[None]:
     """A member with a flat token that names no namespace."""
-    context.set_current_auth(
-        AuthInfo(
-            subject=CALLER, org=ORG, namespaces=(), roles=(Role.VIEWER,), is_service_account=False
-        )
-    )
+    _as()
     yield
     context.set_current_auth(None)
 
 
 def _cold() -> None:
-    """No grant map, org value or tied spelling of the org is cached."""
+    """No grant map, org value, tied spelling or namespace kind of the org is cached."""
     grant_cache.clear()
     aliases.invalidate_org(ORG)
+    namespace_kinds.reset_cache()
 
 
-async def _scoped(
-    monkeypatch: pytest.MonkeyPatch, path: Path, *, request: bool = True
-) -> tuple[Any, tuple[int, ...], str, list[str]]:
-    """The scope's names and the names it hides, the counted work, the `Server-Timing` and
-    the `log_comment` of each statement of one cold scope in its own HTTP request under
-    `TAG`, or with `request` False in a worker pass's own work."""
+async def _counted(
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    read: Callable[[], Awaitable[Any]],
+    *,
+    request: bool = True,
+) -> tuple[Any, tuple[int, ...], str, list[str], list[str]]:
+    """The answer, the counted work, the `Server-Timing`, and the `log_comment` and the
+    text of each statement of one cold `read` in its own HTTP request under `TAG`, or with
+    `request` False in a worker pass's own work."""
     _cold()
     client = _Measured(path)
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
@@ -139,10 +173,16 @@ async def _scoped(
         request_work.bind(bag),
         ch.query_tag(TAG),
     ):
-        scope = await context.resolve_org_scope(ORG)
+        answer = await read()
         timing = server_timing_header(5, narrowed=False)
     work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
-    return (scope.names, scope.hidden), work, timing, client.comments
+    return answer, work, timing, client.comments, client.statements
+
+
+async def _scope() -> tuple[Any, ...]:
+    """The current caller's org scope: the names it lists and those it hides."""
+    scope = await context.resolve_org_scope(ORG)
+    return scope.names, scope.hidden
 
 
 @pytest.mark.parametrize("other", ["granted", "registered"])
@@ -154,8 +194,8 @@ async def test_other_principals_rows_count_no_work_on_the_request(
     or every grant row of the org, would tell the caller through its statements' rows and
     bytes, and the `ch` part of `Server-Timing`, how many grants or accounts other
     principals hold."""
-    alone = await _scoped(monkeypatch, worlds["alone"])
-    crowded = await _scoped(monkeypatch, worlds[other])
+    alone = await _counted(monkeypatch, worlds["alone"], _scope)
+    crowded = await _counted(monkeypatch, worlds[other], _scope)
     assert alone[0] == crowded[0] == (("mine", "team"), ())
     assert crowded[1:3] == alone[1:3]
     # Every read ran, each as private work that names the op alone.
@@ -167,8 +207,8 @@ async def test_a_worker_pass_counts_the_reads(
 ) -> None:
     """Outside a request the reads are for no caller, so the pass counts them where it
     counts its work, the org's every grant row included, under its own tag."""
-    alone = await _scoped(monkeypatch, worlds["alone"], request=False)
-    crowded = await _scoped(monkeypatch, worlds["granted"], request=False)
+    alone = await _counted(monkeypatch, worlds["alone"], _scope, request=False)
+    crowded = await _counted(monkeypatch, worlds["granted"], _scope, request=False)
     assert crowded[0] == (("mine", "team"), ())
     assert (alone[1][0], crowded[1][0]) == (READS, READS)
     # Three grant maps and the granted namespaces read each of the 500 grants.
@@ -176,48 +216,146 @@ async def test_a_worker_pass_counts_the_reads(
     assert crowded[3] == [TAG] * READS
 
 
-async def test_an_org_admins_scope_counts_no_grant_read_of_a_restricted_namespace(
-    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the check of a restricted namespace that an org admin's scope leaves out
-    counts on the request: the gate decides it on grant maps, each of which reads every
-    grant row of the org."""
+@pytest.fixture
+def hr_restricted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`hr` is the org's one restricted namespace."""
 
     async def restricted(org: str) -> frozenset[str]:
         return frozenset({"hr"}) if org == ORG else frozenset()
 
     monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
-    context.set_current_auth(
-        AuthInfo(
-            subject=CALLER,
-            org=ORG,
-            namespaces=(),
-            roles=(Role.ORG_ADMIN,),
-            is_service_account=False,
-        )
-    )
-    alone = await _scoped(monkeypatch, worlds["alone"])
-    crowded = await _scoped(monkeypatch, worlds["granted"])
+
+
+@pytest.mark.usefixtures("hr_restricted")
+async def test_an_org_admins_scope_that_hides_a_restricted_namespace_counts_no_grant_map(
+    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the grant maps an org admin's restricted verdicts decide on count on the
+    request: each reads every grant row of the org. The admin's token holds no grant on
+    `hr`, which its scope hides."""
+    _as(roles=(Role.ORG_ADMIN,))
+    alone = await _counted(monkeypatch, worlds["alone"], _scope)
+    crowded = await _counted(monkeypatch, worlds["granted"], _scope)
     assert alone[0] == crowded[0] == (None, ("hr",))
     assert crowded[1:3] == alone[1:3]
     assert crowded[3] and set(crowded[3]) == {OP}
 
 
-@pytest.mark.parametrize("table", ["loom.namespace_grants FINAL)", "ALL RIGHT JOIN"])
+@pytest.mark.usefixtures("hr_restricted")
+async def test_an_org_admins_own_sign_in_reads_no_restricted_namespaces_grant_rows(
+    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org admin's own sign-in, which holds a grant on the restricted `hr`,
+    has its restricted verdict read `hr`'s grant rows on the request
+    (`authz.read_grant_role`), every principal's there: the scope's verdicts take the
+    caller's grant map, read once (`authz.held_grants`), and read no namespace's rows."""
+    _as(roles=(Role.ORG_ADMIN,), session_id="s1")
+    alone = await _counted(monkeypatch, worlds["alone, hr"], _scope)
+    crowded = await _counted(monkeypatch, worlds["granted, hr"], _scope)
+    assert alone[0] == crowded[0] == (None, ())
+    assert crowded[1:3] == alone[1:3]
+    assert crowded[3] and set(crowded[3]) == {OP}
+    # No statement reads one namespace's grant rows.
+    assert not [sql for sql in crowded[4] if "namespace = {ns:String}" in sql]
+
+
+# Each path to the gate's read of one namespace's grants (`authz.read_grant_role`): the
+# subject's own grant, a delegated token's creator's, and the gate for a flat token that
+# holds no grant on the namespace and whose claim does not name it.
+async def _own_grant() -> Any:
+    return await authz.grant_role_for(ORG, "hr", CALLER)
+
+
+async def _creator_grant() -> Any:
+    return await authz.creator_grant(ORG, "hr", CALLER)
+
+
+async def _gate_on_unnamed() -> Any:
+    try:
+        await authz.check_authorized(context.current_auth(), Role.VIEWER, ORG, "secret")
+    except PermissionError:
+        return "refused"
+    return "admitted"
+
+
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [(_own_grant, None), (_creator_grant, None), (_gate_on_unnamed, "refused")],
+    ids=["own grant", "creator grant", "gate on an unnamed namespace"],
+)
+async def test_a_namespaces_grant_read_counts_no_work_on_the_request(
+    worlds: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[], Awaitable[Any]],
+    answer: Any,
+) -> None:
+    """Fails when the gate's read of one namespace's grants counts on the request: it reads
+    every principal's grants there, and the rest of the granules they lie in."""
+    alone = await _counted(monkeypatch, worlds["alone"], read)
+    crowded = await _counted(monkeypatch, worlds["granted"], read)
+    assert alone[0] == crowded[0] == answer
+    assert crowded[1:3] == alone[1:3]
+    assert crowded[3] and set(crowded[3]) == {OP}
+
+
+# Each path to a read of the account registry for one subject: a reviewer's own aliases
+# (`reviewers.personal_subjects`, behind `skill_approvals.reviews_for`), and the login
+# handle a connected-account check folds an address onto (`reach.login_handle`).
+async def _reviewer_subjects() -> Any:
+    return sorted((await reviewers.personal_subjects(ORG, _as())).subjects)
+
+
+async def _login_handle() -> Any:
+    return await reach.login_handle(ORG, "eve@example.com")
+
+
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [(_reviewer_subjects, ["eve"]), (_login_handle, "eve@example.com")],
+    ids=["reviewer's aliases", "login handle"],
+)
+async def test_an_account_registry_read_counts_no_work_on_the_request(
+    worlds: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[], Awaitable[Any]],
+    answer: Any,
+) -> None:
+    """Fails when a read of the account registry for one subject counts on the request: it
+    reads every account of the org."""
+    alone = await _counted(monkeypatch, worlds["alone"], read)
+    crowded = await _counted(monkeypatch, worlds["registered"], read)
+    assert alone[0] == crowded[0] == answer
+    assert crowded[1:3] == alone[1:3]
+    assert crowded[3] == [OP]
+
+
+def _granted_namespaces(sql: str, params: dict[str, Any]) -> bool:
+    return "loom.namespace_grants FINAL)" in sql
+
+
+def _everyones_grant_map(sql: str, params: dict[str, Any]) -> bool:
+    return "ALL RIGHT JOIN" in sql and params.get("sub") == "everyone"
+
+
+@pytest.mark.parametrize(
+    "fail", [_granted_namespaces, _everyones_grant_map], ids=["granted namespaces", "grant map"]
+)
 async def test_an_unread_grant_list_still_refuses(
-    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch, table: str
+    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch, fail: Failing
 ) -> None:
     """Private work keeps a failed grant read the request's: the scope refuses, as it
-    does outside private work, and nothing is counted for it."""
+    does outside private work, and the reads that ran before it count nothing."""
     _cold()
     client = _Measured(worlds["granted"])
-    client.fail = table
+    client.fail = fail
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     bag = request_work.RequestWork()
     with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
         with pytest.raises(Exception, match="read failed|grants could not be read"):
             await context.resolve_org_scope(ORG)
         assert not diagnostics.codes_only()
+    # The caller's grant map and its tied spellings, at least, ran before the failure.
+    assert len(client.comments) >= 2
     assert (bag.ch_statements, bag.ch_read_rows) == (0, 0)
 
 

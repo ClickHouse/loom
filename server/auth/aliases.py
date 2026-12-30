@@ -71,7 +71,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
@@ -101,8 +101,7 @@ _CACHE: TtlCache[tuple[str, str], tuple[str, ...]] = TtlCache(
 _GENERATION: dict[str, int] = {}
 # The cache's reads running, by (org, subject, `_GENERATION`): a miss joins the read of its
 # subject begun since the org's last invalidation rather than sending its own. Other
-# requests may await a read, so it runs outside its starter's best-effort claim and cut,
-# and as its private work (`_read_and_keep`).
+# requests may await a read, so it runs outside its starter's best-effort claim and cut.
 _READS: SingleFlight[tuple[str, str, int], list[str]] = SingleFlight()
 
 
@@ -234,16 +233,10 @@ async def aliases_of(org: str, subject: str, *, ch: object | None = None) -> lis
 
 
 async def _read_and_keep(org: str, subject: str, ch: object | None, generation: int) -> list[str]:
-    """The read of a miss, kept unless the org's directory changed while it ran. Under
-    ClickHouse-only it takes in the org's whole account registry, `loom.namespaces` being
-    sorted by `(org, namespace)`, and whether a request misses depends on other principals'
-    changes, so inside a request it is private work (`ch.uncounted_in_request`), as a grant
-    map's read is (`grant_cache`). A failure still raises to every reader."""
-    from server.core.ch import uncounted_in_request
-
+    """The read of a miss (`read_aliases`, private work inside a request), kept unless the
+    org's directory changed while it ran."""
     started = time.monotonic()
-    with uncounted_in_request():
-        out = await read_aliases(org, subject, ch)
+    out = await read_aliases(org, subject, ch)
     if _GENERATION.get(org, 0) == generation:  # else the directory changed while it ran
         _CACHE.put((org, subject), tuple(out), started=started)
     return out
@@ -484,8 +477,21 @@ def _alias_limit() -> int:
 async def read_aliases(org: str, subject: str, ch: object | None) -> list[str]:
     """`subject` and the spellings a verified email ties to it, read uncached;
     raises when the directory cannot be read (`subject_aliases` caches, and
-    answers the subject alone on a failed read)."""
-    return _tied(subject, await _rows(org, subject, ch))
+    answers the subject alone on a failed read). The read is private work inside a
+    request (`_registry_read`)."""
+    with _registry_read():
+        return _tied(subject, await _rows(org, subject, ch))
+
+
+def _registry_read() -> AbstractContextManager[None]:
+    """`ch.uncounted_in_request`, for a read of the account registry on behalf of one
+    subject: under ClickHouse-only it takes in every account of the org, `loom.namespaces`
+    being sorted by `(org, namespace)`, and under either authority a cached read runs or
+    not as other principals' changes decide, so the request counts none of it, as it counts
+    no grant map's read (`grant_cache`). A failure still raises."""
+    from server.core.ch import uncounted_in_request
+
+    return uncounted_in_request()
 
 
 def _tied(subject: str, rows: list[dict[str, Any]]) -> list[str]:
@@ -581,10 +587,12 @@ async def canonical_subject(org: str, subject: str, *, ch: object | None = None)
     a grant kept under the address would admit the person only while the alias ties them,
     while one under the handle stays theirs after the alias is removed. Read uncached, so
     a link or release another process just made cannot strand the grant; a failed read
-    raises rather than guess."""
+    raises rather than guess. The read is private work inside a request
+    (`_registry_read`)."""
     if "@" not in subject:
         return subject
-    rows, held = await _verified_rows(org, subject, ch)
+    with _registry_read():
+        rows, held = await _verified_rows(org, subject, ch)
     return _alias_holder(subject, held) or next(
         (s for s in _tied(subject, rows + held) if "@" not in s), subject
     )

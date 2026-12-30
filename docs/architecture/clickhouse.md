@@ -4728,11 +4728,15 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address, every read of the grant cache (a grant map, or an org value such as the
-collection tree, the groups or the labels) and of the spellings tied to a subject
-(`aliases.aliases_of`), and under ClickHouse-only the read of the namespaces a caller's
-grants name, `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse
-assigns one), and it records no span.
+address, and the access reads that take in other principals' rows,
+`ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns one), and
+it records no span. Those access reads are every read of the grant cache (a grant map, or
+an org value such as the collection tree, the groups or the labels), the gate's read of
+one namespace's grants (`authz.read_grant_role`), the account registry's reads for one
+subject (`aliases.read_aliases`, `aliases.canonical_subject`), an org's registry
+snapshots (`registry_snapshots.OrgSnapshots`) and, under ClickHouse-only, its namespace
+kinds (`namespace_kinds`) and the read of the namespaces a caller's grants name
+([sharing](sharing.md#read-cost)).
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.

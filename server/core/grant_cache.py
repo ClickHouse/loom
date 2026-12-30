@@ -35,8 +35,9 @@ Every read of an entry or an org value is the request's private work
 ClickHouse-only takes in every grant row of the org, an org value is the org's whole
 tree, groups or labels, and whether a request reads at all depends on what other
 principals changed since the last read. So the request that misses counts no part of
-it, as one that joins the read or is served the entry does not; a worker pass or a CLI,
-which reads for no caller, still counts what it starts.
+it, as one that joins the read or is served the entry does not. A worker pass or a CLI,
+which reads for no caller, counts a read it waits for; a read-ahead it starts runs with
+no work bag bound (`_read_ahead`), so nothing counts that one.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen

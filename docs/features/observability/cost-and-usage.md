@@ -286,11 +286,12 @@ What the measures leave out:
   or the first word of the query tag for work under `ch.op_named` (the op for an audit
   page's reads, a summary's measure, source-name and grouped `idp_group` reads, a derived
   shadow's document heads read by address inside a request, a write's reads of the
-  memories it cites and the grant reads of a request's access checks and scope
-  ([sharing](../../architecture/sharing.md#read-cost)), `labels.sets_by_id` for a label
-  set read by id)) and statements already rotated out of `system.query_log` count
-  nothing. A request id a caller chose (`X-Request-Id`) and reused for calls of the same
-  operation in the org counts the statements of all of them in each of their rows.
+  memories it cites and the grant, account and namespace registry reads of a request's
+  access checks and scope ([sharing](../../architecture/sharing.md#read-cost)),
+  `labels.sets_by_id` for a label set read by id)) and statements already rotated out of
+  `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
+  reused for calls of the same operation in the org counts the statements of all of them
+  in each of their rows.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide
