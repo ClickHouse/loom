@@ -581,6 +581,7 @@ def test_the_possessive_scan_reads_a_quoted_value_and_leaves_a_bare_name() -> No
         'f"{quoted_name(naming.target_of(ns))}\'s rows"',
         'f"{quoted_scope(org, ns)}\'s grants"',
         'f"{entry.quoted()}\'s rows"',
+        'f"{_quoted(key)}\'s value"',
         "f'org {name!r}\\'s \"own\" claim'",
     )
     clean = (
