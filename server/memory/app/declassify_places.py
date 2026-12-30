@@ -76,10 +76,11 @@ async def _memory(
     label of the memory version whose link it follows, this one or a later version of the
     same id stored in the shadow again under another label. A retirement that fails stops
     the row unwritten; a write refused after it leaves the row with no links to them. Once
-    the row is in, they are retired again: a capture that linked the row between the two
-    retirements and read its version before the insert keeps its link otherwise
-    (`evidence.unlink_moved`). Returns the announcement of a row moved to the target
-    (`Moved`), else None."""
+    the row is in, they are retired again, whatever the steps after the write did: a
+    capture that linked the row between the two retirements and read its version before
+    the insert keeps its link otherwise (`evidence.unlink_moved`). That retirement records
+    a failure for repair, never raises (`labels.retire_landed`). Returns the announcement
+    of a row moved to the target (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -112,26 +113,36 @@ async def _memory(
         await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
     except AdmissionContendedError:
         return None
-    landed()
     moved: Moved | None = None
-    if store_in != namespace:
-        await labels.supersede_other_name([current], "governance.declassify")
-        await queue_written([new], ch=ch)
-        moved = (_event_over(head), new) if store_in == target else None
-    else:
-        await labels.relabel_in_place(
-            current,
-            version=version,
-            label_set_id=label.label_set_id,
-            reach_removed=label.reach_removed,
-            ch=ch,
-            op="declassify",
-        )
-    if naming.is_shadow(namespace):
-        # Again once the row is in: a capture's link written between the first retirement
-        # and the insert names the turns under the new version, and the capture's own
-        # recheck may have read the version before it.
-        await apart_turns.retire_links(org, namespace, key, row.id, ch=ch)
+    try:
+        landed()
+        if store_in != namespace:
+            await labels.supersede_other_name([current], "governance.declassify")
+            await queue_written([new], ch=ch)
+            moved = (_event_over(head), new) if store_in == target else None
+        else:
+            await labels.relabel_in_place(
+                current,
+                version=version,
+                label_set_id=label.label_set_id,
+                reach_removed=label.reach_removed,
+                ch=ch,
+                op="declassify",
+            )
+    finally:
+        if naming.is_shadow(namespace):
+            # Again once the row is in: a capture's link written between the first
+            # retirement and the insert names the turns under the new version, and the
+            # capture's own recheck may have read the version before it.
+            shadow_row = {
+                "org": org,
+                "namespace": namespace,
+                "agent": agent,
+                "user_id": user_id,
+                "memory_key": key,
+                "memory_id": row.id,
+            }
+            await labels.retire_landed(shadow_row, op="governance.declassify", ch=ch)
     return moved
 
 

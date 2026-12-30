@@ -544,9 +544,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     intent naming that user in `retired[]` stays until N erases the user again, or the
     intent is resolved and its TTL ends it. A projection repair on N-1 leaves every projection kind N adds
     (rule 3), `triples_follow_owed`, `entity_edges_drop_undeclared`,
-    `entity_edges_restore`, `sensitivity_facts_owed`, `memory_belief_sources_apart` and
-    `memory_chunks_apart` among them, active as `unsupported_projection`; N's repair
-    replays them once N-1 stops serving.
+    `entity_edges_restore`, `sensitivity_facts_owed`, `memory_belief_sources_apart`,
+    `memory_belief_sources_retire` and `memory_chunks_apart` among them, active as
+    `unsupported_projection`; N's repair replays them once N-1 stops serving.
 18. **A new revocation key** (such as SCIM's `SCIM_PREFIX`): N-1 does not read
     it, so a token it revokes still works on an N-1 replica. The feature that writes
     it is turned on only once no N-1 replica serves: SCIM provisioning
@@ -27975,35 +27975,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version it is written over there under its id (the version it is served or the head
       it lands on, a deleted one too, so a kept row's copy into the shadow), write a
       tombstone version of each of the row's links in the shadow that names a turn stored
-      there (`apart_turns.retire_links`), before the row's insert and again after it. So
-      `memory.evidence`, `memory.ask`'s deep pass and search's source passages no longer
-      open those turns through the row's new version or a later version of its id stored
-      in the shadow again. A kept row's copy into the target, or one refused, retires
-      nothing. N-1 writes no tombstone, so a row it declassifies, discloses or revises so
-      keeps those links live, and every reader of its new label is served those turns, as
-      before. Both builds read a tombstoned link as gone and a person erasure reads every
-      version of a link, so a link N retired stays retired on N-1 and its turns are still
-      erased. A rollback needs no step and no operator step is needed.
+      there (`apart_turns.retire_links`), before the row's insert and again once the row
+      is in, whatever the steps after the insert did. So `memory.evidence`, `memory.ask`'s
+      deep pass and search's source passages no longer open those turns through the row's
+      new version or a later version of its id stored in the shadow again. A kept row's
+      copy into the target retires nothing. A failure of the second retirement is recorded
+      as a `memory_belief_sources_retire` projection failure, which N's repair replays and
+      N-1 leaves active as `unsupported_projection` (rule 17). N-1 writes no tombstone, so
+      a row it declassifies, discloses or revises so keeps those links live, and every
+      reader of its new label is served those turns, as before. Both builds read a
+      tombstoned link as gone and a person erasure reads every version of a link, so a
+      link N retired stays retired on N-1 and its turns are still erased. A rollback needs
+      no step and no operator step is needed.
       `tests/unit/test_declassified_evidence_links.py` and
       `tests/unit/test_label_storage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
 
 1097. **A link of a fact stored apart is checked against the version its capture stored**
       (no migration, setting or wire field). N records a `memory_belief_sources_apart`
-      failure with `versions` in its payload, each row's id to the version the capture
-      stored. N's retry reads the rows' heads from the authority with the decision
-      settings and links a row only while it stands at that version: a row past it has the
-      failure's links retired and is given up (`version_changed`), and a row read behind
-      it leaves the failure open. Once N's capture or retry has written its links, it
-      reads each row again and retires its own links of a row no longer at the version it
-      linked (`evidence.unlink_moved`). A failure N-1 recorded names no version, so N
-      links nothing for it and gives it up (`version_unrecorded`): its turns stay stored
-      in the shadow under the call's user, linked by no fact, where a user, session or
-      namespace erasure reaches them. N-1 ignores `versions`, links by the ids alone and
-      reads no row again, so a link N-1 writes, from a capture or a failure N recorded,
-      can name the turns under the row's later version, a declassified one included, until
-      every replica runs N, unless the second retirement of a write N makes runs after it
-      lands. A rollback needs no step and no operator step is needed.
+      failure with `versions` in its payload: each row's id to the version the capture
+      stored and that version's `label_set_id` and `reach_removed`. N's retry reads the
+      rows' heads from the authority, on ClickHouse with sequential consistency and the
+      decision settings, and links a row only while its head stands for that version: the
+      version itself, or a later one under the same `label_set_id` and `reach_removed`. A
+      row that no longer stands, or has left the shadow, has the failure's links retired
+      and links nothing, and with none left standing the failure is given up
+      (`version_changed`); a row read behind its version leaves the failure open. An entry
+      that names a version without its label columns is linked at that version alone. Once
+      N's capture or retry has written its links, it reads each row again the same way and
+      retires its own links of a row no longer at the version it linked
+      (`evidence.unlink_moved`). A failure N-1 recorded names no version, so N links
+      nothing for it and gives it up (`version_unrecorded`): its turns stay stored in the
+      shadow under the call's user, linked by no fact, where a user, session or namespace
+      erasure reaches them. N-1 ignores `versions`, links by the ids alone and reads no
+      row again, so a link N-1 writes, from a capture or a failure N recorded, can name
+      the turns under the row's later version, a declassified one included, until every
+      replica runs N, unless the second retirement of a write N makes runs after it lands.
+      A rollback needs no step and no operator step is needed.
       `tests/unit/test_declassified_evidence_links.py` and
       `tests/unit/test_extraction_stored_apart.py` check N's side; the mixed-version gate
       does not check this rule.

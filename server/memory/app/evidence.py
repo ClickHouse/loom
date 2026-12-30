@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch import decision_reads, get_client
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_text as _sha256_text
@@ -159,16 +159,18 @@ async def unlink_moved(
     ch: Any | None = None,
 ) -> None:
     """After links of rows stored apart in `shadow` are written to `evidence_ids`: read
-    each row's head again, from the authority (`heads_by_ids_for_write`, strong, with the
-    decision settings), and retire the links just written of each row no longer at the
-    version it was linked at (`linked`: memory id to its key and that version), a row gone
-    too (`apart_turns.retire_links` over `evidence_ids`). A writer that stores such a row
-    under a label admitting more readers retires its links before its insert and again
-    after it, so a link written between those two is caught by one side: this read sees
-    the new version, or the writer's second retirement sees the link."""
+    each row's head again, from the authority (`heads_by_ids_for_write`: Postgres's under
+    its authority, else ClickHouse with sequential consistency, whatever read-your-writes
+    is set to, and the decision settings), and retire the links just written of each row
+    no longer at the version it was linked at (`linked`: memory id to its key and that
+    version), a row gone too (`apart_turns.retire_links` over `evidence_ids`). A writer
+    that stores such a row under a label admitting more readers retires its links before
+    its insert and again after it, so a link written between those two is caught by one
+    side: this read sees the new version, or the writer's second retirement sees the
+    link."""
     if not linked:
         return
-    with decision_reads():
+    with sequential_reads(), decision_reads():
         heads = await heads_by_ids_for_write(org, shadow, sorted(linked), ch=ch, strong=True)
     for memory_id, (memory_key, version) in sorted(linked.items()):
         head = heads.get(memory_id)

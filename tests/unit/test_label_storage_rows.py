@@ -834,6 +834,24 @@ async def test_a_labelled_set_stores_its_label_state_before_its_row(
     assert _shadow_head(store)["label_set_id"] == LABELLED.label_set_id
 
 
+async def _deleted_kept_head(store: MemoryStore) -> str:
+    """A key that holds a shared version in `c`, Alice's, and her kept version in the shadow
+    under the same id, which she deleted; that id."""
+    await memory_write.handle_memory_set(_body(None, user_id="alice", classify=False))
+    shared = store.head(memory_key="k", namespace="c")
+    assert shared is not None
+    kept = {
+        **shared,
+        "namespace": "c~derived",
+        "version": int(shared["version"]) + 1,
+        "input_namespaces": ["r1#0", label_scope.kept_entry("alice")],
+        "label_set_id": OTHER.label_set_id,
+        "tombstoned_at": NOW,
+    }
+    store.insert("loom.memory", [kept])
+    return str(shared["memory_id"])
+
+
 async def test_a_labelled_set_over_a_deleted_kept_head_retires_its_links_around_its_row(
     stored: tuple[MemoryStore, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -844,19 +862,7 @@ async def test_a_labelled_set_over_a_deleted_kept_head_retires_its_links_around_
     right before its row and again once it is in. Fails when only the version the write is
     served is checked, which is in `c`."""
     store, events = stored
-    await memory_write.handle_memory_set(_body(None, user_id="alice", classify=False))
-    shared = store.head(memory_key="k", namespace="c")
-    assert shared is not None
-    memory_id = str(shared["memory_id"])
-    kept = {
-        **shared,
-        "namespace": "c~derived",
-        "version": int(shared["version"]) + 1,
-        "input_namespaces": ["r1#0", label_scope.kept_entry("alice")],
-        "label_set_id": OTHER.label_set_id,
-        "tombstoned_at": NOW,
-    }
-    store.insert("loom.memory", [kept])
+    memory_id = await _deleted_kept_head(store)
     events.clear()
     retired: list[tuple[str, ...]] = []
 
@@ -873,6 +879,51 @@ async def test_a_labelled_set_over_a_deleted_kept_head_retires_its_links_around_
     assert "user:alice#kept" not in row["input_namespaces"]
     assert retired == [("acme", "c~derived", "k", memory_id)] * 2
     assert events[0] == "retire" and events[-1] == "retire" and "memory" in events[1:-1]
+
+
+async def test_a_set_whose_second_retirement_fails_answers_and_records_it(
+    stored: tuple[MemoryStore, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retirement once the row is in fails: memory.set answers the row it stored and a
+    `memory_belief_sources_retire` failure names it under the shadow, for the repair to
+    retire its links. Fails when the write answers an error for a stored row, or nothing
+    is recorded."""
+    from server.memory.app import projection_failures as pf
+
+    store, events = stored
+    memory_id = await _deleted_kept_head(store)
+    calls: list[str] = []
+
+    async def second_fails(*a: Any, **kw: Any) -> None:
+        calls.append("retire")
+        if len(calls) == 2:
+            raise RuntimeError("the backend is unavailable")
+
+    recorded: list[dict[str, Any]] = []
+
+    async def record(**kw: Any) -> str:
+        recorded.append(kw)
+        return "f1"
+
+    monkeypatch.setattr(apart_turns, "retire_links", second_fails)
+    monkeypatch.setattr(pf, "record_projection_failure", record)
+    out = await memory_write.handle_memory_set(
+        _body(LABELLED, user_id="alice", value="w", per_item_outcome="labelled", classify=False)
+    )
+    assert out.memory_id == memory_id and calls == ["retire", "retire"]
+    (failure,) = recorded
+    assert {
+        k: failure[k]
+        for k in ("org", "namespace", "agent", "projection", "memory_keys", "payload", "user_id")
+    } == {
+        "org": "acme",
+        "namespace": "c~derived",
+        "agent": "a",
+        "projection": pf.LINKS_RETIRE,
+        "memory_keys": ["k"],
+        "payload": {"memory_ids": [memory_id]},
+        "user_id": "alice",
+    }
 
 
 async def test_a_set_refused_before_its_row_stores_no_label_state(

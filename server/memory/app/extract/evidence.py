@@ -147,6 +147,12 @@ async def _written_links(ch: Any, input: Any, memory_keys: list[str]) -> list[tu
     return links
 
 
+# A row a capture stored apart for its label, linked by its id: (memory_key, memory_id,
+# the user it is stored under, the version the write stored, that version's
+# (label_set_id, reach_removed) or None when the write did not answer them).
+ApartLink = tuple[str, str, str, int, tuple[int, tuple[str, ...]] | None]
+
+
 async def _link_written_memories_to_evidence(
     input: Any,
     memory_keys: list[str],
@@ -156,7 +162,7 @@ async def _link_written_memories_to_evidence(
     evidence_refs_by_memory_key: dict[str, list[tuple[str, int, int]]] | None = None,
     evidence_scope_by_memory_key: dict[str, str] | None = None,
     known_links: Sequence[tuple[str, str]] = (),
-    apart_links: Sequence[tuple[str, str, str, int]] = (),
+    apart_links: Sequence[ApartLink] = (),
 ) -> int:
     """Best-effort source links from written memories to evidence rows.
 
@@ -168,9 +174,8 @@ async def _link_written_memories_to_evidence(
 
     ``known_links`` are ``(memory_key, memory_id)`` pairs linked as they are: the
     memories this request adopted, which belong to another session, so the
-    identity-scoped read below cannot find them. ``apart_links`` are the
-    ``(memory_key, memory_id, user_id, version)`` of the rows stored apart for their label
-    (`_link_apart`).
+    identity-scoped read below cannot find them. ``apart_links`` are the rows stored apart
+    for their label (`ApartLink`, `_link_apart`).
     """
 
     if not (memory_keys or known_links or apart_links) or not evidence_ids:
@@ -192,56 +197,67 @@ async def _link_written_memories_to_evidence(
 async def _link_apart(
     ch: Any,
     input: Any,
-    apart_links: Sequence[tuple[str, str, str, int]],
+    apart_links: Sequence[ApartLink],
     evidence_ids: list[str],
     scoped: dict[str, Any],
 ) -> int:
-    """The links of the rows stored apart for their label, `(memory_key, memory_id,
-    user_id, version)`, keyed under the target's derived shadow (`labels.store_namespace`),
-    as a user erasure, its census and search key a row's links by the namespace the row is
-    in. Once written, each row is read again and the links of a row no longer at the
-    version the write stored are retired (`evidence.unlink_moved`): the turns were stored
-    under that version's label, and a later version may admit other readers (a
-    declassification's). A failed write or recheck is recorded for the repair loop
-    (`BELIEF_SOURCES_APART`) under that shadow and under each user the rows are stored
-    under, naming their ids and the version of each the write stored: a retry links those
-    rows alone, not another user's row of the same key, and only while each stands at that
-    version; that user's erasure finds the record."""
+    """The links of the rows stored apart for their label (`ApartLink`), keyed under the
+    target's derived shadow (`labels.store_namespace`), as a user erasure, its census and
+    search key a row's links by the namespace the row is in. Once written, each row is
+    read again and the links of a row no longer at the version the write stored are
+    retired (`evidence.unlink_moved`): the turns were stored under that version's label,
+    and a later version may admit other readers (a declassification's). A failed write or
+    recheck is recorded for the repair loop (`BELIEF_SOURCES_APART`) under that shadow and
+    under each user the rows are stored under, naming their ids and what the write stored
+    of each, the version and its label columns: a retry links those rows alone, not
+    another user's row of the same key, and only while each stands for that version; that
+    user's erasure finds the record."""
     from server.memory.app.evidence import unlink_moved
 
     if not apart_links:
         return 0
     shadow = shadow_of(input.namespace)
-    # The version each row was stored at: the newest, for a key the call wrote twice.
-    stored: dict[str, tuple[str, int]] = {}
-    for key, memory_id, _, version in apart_links:
+    # What each row was stored at: the newest version, for a key the call wrote twice.
+    stored: dict[str, tuple[str, int, tuple[int, tuple[str, ...]] | None]] = {}
+    for key, memory_id, _, version, label in apart_links:
         if memory_id not in stored or version > stored[memory_id][1]:
-            stored[memory_id] = (key, version)
+            stored[memory_id] = (key, version, label)
     try:
-        pairs = [(key, memory_id) for key, memory_id, _, _ in apart_links]
+        pairs = [(key, memory_id) for key, memory_id, *_ in apart_links]
         linked = await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
-        await unlink_moved(input.org, shadow, stored, evidence_ids, ch=ch)
+        at = {mid: (key, version) for mid, (key, version, _) in stored.items()}
+        await unlink_moved(input.org, shadow, at, evidence_ids, ch=ch)
         return linked
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
-        by_user: dict[str, list[tuple[str, str, int]]] = {}
-        for key, memory_id, user_id, version in apart_links:
-            by_user.setdefault(user_id, []).append((key, memory_id, version))
+        by_user: dict[str, list[tuple[str, str]]] = {}
+        for key, memory_id, user_id, *_ in apart_links:
+            if (key, memory_id) not in by_user.setdefault(user_id, []):
+                by_user[user_id].append((key, memory_id))
         for user_id, rows in by_user.items():
             await record_input_projection_failure(
                 input,
                 projection=BELIEF_SOURCES_APART,
                 error=e,
-                memory_keys=[key for key, _, _ in rows],
+                memory_keys=[key for key, _ in rows],
                 payload={
                     "evidence_ids": evidence_ids,
-                    "memory_ids": [mid for _, mid, _ in rows],
-                    "versions": {mid: version for _, mid, version in rows},
+                    "memory_ids": [mid for _, mid in rows],
+                    "versions": {mid: _stored_entry(*stored[mid][1:]) for _, mid in rows},
                 },
                 namespace=shadow,
                 user_id=user_id,
             )
         return 0
+
+
+def _stored_entry(version: int, label: tuple[int, tuple[str, ...]] | None) -> dict[str, Any]:
+    """What a `BELIEF_SOURCES_APART` failure records of a row stored apart: its version
+    and, when the write answered them, that version's `label_set_id` and `reach_removed`,
+    by which the repair tells whether a later version still stands for it."""
+    if label is None:
+        return {"version": version}
+    return {"version": version, "label_set_id": label[0], "reach_removed": list(label[1])}
 
 
 async def _link_pairs(

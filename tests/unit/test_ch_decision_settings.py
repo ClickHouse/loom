@@ -3328,8 +3328,9 @@ async def _rolling_version_heads(client: _SettingsRecorder) -> None:
 
 
 async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
-    """The repair's read of whether the rows a capture stored apart still stand at the
-    versions it stored, before it links them: no head read, so the failure stays open."""
+    """The repair's read of whether the rows a capture stored apart still stand for the
+    versions it stored, before it links them, and its read of the links to retire of a
+    row it finds gone."""
     failure = projection_failures.ProjectionFailureRow(
         failure_id="f1",
         org="acme",
@@ -3344,13 +3345,13 @@ async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
         payload={
             "evidence_ids": ["00000000-0000-4000-8000-00000000000b"],
             "memory_ids": ["00000000-0000-4000-8000-00000000000a"],
-            "versions": {"00000000-0000-4000-8000-00000000000a": 7},
+            "versions": {"00000000-0000-4000-8000-00000000000a": {"version": 7}},
         },
     )
-    with pytest.raises(ValueError, match="no live memories"):
-        await projection_failures._retry_apart_links(
-            failure, ["00000000-0000-4000-8000-00000000000b"], ch=client
-        )
+    reason = await projection_failures._retry_apart_links(
+        failure, ["00000000-0000-4000-8000-00000000000b"], ch=client
+    )
+    assert reason == "version_changed"
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {

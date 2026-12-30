@@ -403,7 +403,8 @@ def _answer_alone(
     in `out` where the batch lists its verdict; a 4xx refusal of the write, and the one a
     dry run's pinned rejection stands for, as the batch answers it. Its `next` names the
     call options (`skipped`) and the entry fields, set off their defaults, that the write
-    alone did not apply."""
+    alone did not apply. A stored row's label columns ride it too, off the wire
+    (`_BulkSetResult._stored_label`)."""
     if isinstance(done, _BulkSetResult):
         return done
     if isinstance(done, HTTPException | LoomServerError):
@@ -426,6 +427,9 @@ def _answer_alone(
     )
     if version:
         result._set_chunks = done._set_chunks
+        if done._row:
+            removed = tuple(sorted(str(r) for r in done._row.get("reach_removed") or ()))
+            result._stored_label = (int(done._row.get("label_set_id") or 0), removed)
     return result
 
 

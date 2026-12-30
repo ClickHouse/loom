@@ -226,8 +226,10 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
     the kept row's own name: there the copy is that row's next version, and memory.set
     retires the row's links to the turns its capture stored beside it right before the copy
     is stored (`labels.retire_kept_links`), since the copy drops the kept entry those turns
-    were read under. A copy into the target reads no link of the shadow, and one refused
-    stores nothing, so the kept row keeps its links."""
+    were read under. A copy into the target reads no link of the shadow, and a copy into
+    the shadow refused before that step stores nothing, so the kept row keeps its links; one
+    refused after it (contention past the admission deadline, the write fence, a Postgres
+    commit refusal) leaves them retired, as failing closed takes."""
     held = fenced_class(row.source_class)
     copy = set_input_from_row(
         row,

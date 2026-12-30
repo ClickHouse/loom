@@ -1772,7 +1772,9 @@ def is_kept(label: LabelSet | None) -> bool:
     return label is not None and label_scope.holds_kept(label.entries)
 
 
-async def retire_kept_links(row: Mapping[str, Any], *over: Any) -> None:
+async def retire_kept_links(
+    row: Mapping[str, Any], *over: Any, landed: bool = False, op: str = "memory.set"
+) -> None:
     """Retire the links `row`, a version a write stores in the derived shadow, would read
     under its key and id (`apart_turns.retire_links`) when a version it is written over
     there under that id holds a kept entry `row` drops (`rules.drops_kept`). `over`: the
@@ -1781,7 +1783,8 @@ async def retire_kept_links(row: Mapping[str, Any], *over: Any) -> None:
     under the kept label, and a read judges them by the label of the version whose link it
     follows. A row stored in the target reads no link of the shadow, so a kept version it
     leaves live keeps its links. Called right before the row is written, where a
-    retirement that fails raises with the row unwritten, and again once it is in, for a
+    retirement that fails raises with the row unwritten, and again once it is in
+    (`landed`, `retire_landed`, which records a failure for repair under `op`), for a
     capture's link written between the two (`evidence.unlink_moved`)."""
     shadow = str(row.get("namespace") or "")
     memory_id = str(row.get("memory_id") or "")
@@ -1793,7 +1796,52 @@ async def retire_kept_links(row: Mapping[str, Any], *over: Any) -> None:
         for version in over
     ):
         return
+    if landed:
+        await retire_landed(row, op=op)
+        return
     await apart_turns.retire_links(str(row["org"]), shadow, str(row["memory_key"]), memory_id)
+
+
+async def retire_landed(row: Mapping[str, Any], *, op: str, ch: Any = None) -> None:
+    """The second retirement of a write that stored `row`, a memory version, in the derived
+    shadow under a label admitting more readers (`apart_turns.retire_links`): run once the
+    row is in, whatever the steps after it did, for a capture's link written since the
+    retirement before the insert. The row stands, so a retirement that fails does not fail
+    the write: it is recorded for the repair loop (`projection_failures.LINKS_RETIRE`, under
+    `op`), which retires the row's links again."""
+    org, shadow = str(row["org"]), str(row["namespace"])
+    key, memory_id = str(row["memory_key"]), str(row["memory_id"])
+    try:
+        await apart_turns.retire_links(org, shadow, key, memory_id, ch=ch)
+    except Exception as e:  # noqa: BLE001 — the row is stored; the repair retires its links
+        log.warning("retirement of links once a row landed failed (repaired): %s", e)
+        await _record_unretired(row, op=op, error=e, ch=ch)
+
+
+async def _record_unretired(
+    row: Mapping[str, Any], *, op: str, error: BaseException, ch: Any
+) -> None:
+    """The `LINKS_RETIRE` failure of a retirement `retire_landed` could not run, under the
+    shadow and the row's identity, naming its key and id."""
+    from server.memory.app.projection_failures import LINKS_RETIRE, record_projection_failure
+
+    memory_id = str(row["memory_id"])
+    try:
+        await record_projection_failure(
+            org=str(row["org"]),
+            namespace=str(row["namespace"]),
+            agent=str(row.get("agent") or ""),
+            projection=LINKS_RETIRE,
+            source_operation=op,
+            source_resource_id=memory_id,
+            memory_keys=[str(row["memory_key"])],
+            error=error,
+            payload={"memory_ids": [memory_id]},
+            user_id=str(row.get("user_id") or ""),
+            ch=ch,
+        )
+    except Exception as e:  # noqa: BLE001 — the row is stored; nothing else can record it
+        log.error("projection failure log failed for %s: %s", LINKS_RETIRE, e)
 
 
 async def kept_user(ctx: WriteContext | None, label: LabelSet | None, user_id: str) -> str | None:

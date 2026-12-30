@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from server.core import governance_journal, jobs, label_scope, org_registry, pg, pg_lease
 from server.core.ch import decision_reads, get_client, sequential_reads
@@ -145,12 +145,19 @@ SENSITIVITY_FACTS = "sensitivity_facts_owed"
 # item is a demote, whose replay copies the live head's expiry, confidence and tags.
 EXPIRY_MIRROR = "memory_expiry_mirror"
 # The evidence links of rows a capture stored apart for their label, under the derived
-# shadow they are stored in: payload evidence_ids, memory_ids, the rows to link, and
-# versions, each row's id to the version the capture stored, the one linked alone
-# (`_retry_apart_links`). Its own name: an older build replays `memory_belief_sources` by
-# linking every live row of the failure's keys, another user's row of the same key
-# included.
+# shadow they are stored in: payload evidence_ids, memory_ids, the rows to link (aligned
+# with memory_keys), and versions, each row's id to the version the capture stored and,
+# when it read them back, that version's label_set_id and reach_removed, which decide
+# whether a later version still stands for it (`_retry_apart_links`). Its own name: an
+# older build replays `memory_belief_sources` by linking every live row of the failure's
+# keys, another user's row of the same key included.
 BELIEF_SOURCES_APART = "memory_belief_sources_apart"
+# A write's second retirement of a row's links in the derived shadow to turns stored there,
+# run once the row landed under a label admitting more readers, that failed
+# (`labels.retire_landed`): payload memory_ids, aligned with memory_keys. The retry retires
+# the links each row holds then (`apart_turns.retire_links`), so a link a later capture
+# wrote of a newer version goes too: that row loses the evidence, never serves it wider.
+LINKS_RETIRE = "memory_belief_sources_retire"
 # The raw-turn chunks of a capture that stores its turns apart for their label, under the
 # derived shadow and the user its evidence rows are stored under: payload the label columns
 # the chunks carry (`label_scope.DEPENDENT_COLUMNS`) and the call's evidence ids, the only
@@ -847,6 +854,8 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
             return _pending(failure)
         if failure.projection in ("memory_belief_sources", BELIEF_SOURCES_APART):
             reason = await _retry_belief_sources(failure, ch=ch)
+        elif failure.projection == LINKS_RETIRE:
+            await _retry_links_retire(failure, ch=ch)
         elif failure.projection in _CHUNKS:
             await _retry_memory_chunks(failure, ch=ch)
         elif failure.projection == "memory_chunk_sources":
@@ -1005,17 +1014,48 @@ async def scan_active_projection_failures(
     return [_row_from_ch(dict(row)) for row in rows]
 
 
-def _stored_versions(payload: Mapping[str, Any]) -> dict[str, int]:
-    """Each row's id to the version its capture stored, as `BELIEF_SOURCES_APART` records
-    them; empty for a payload that names none, as an older build records it, or that names
-    one unreadably."""
+class _Stored(NamedTuple):
+    """What a capture stored of a row it stored apart: the version, and that version's
+    `(label_set_id, reach_removed)` when the capture read them back, else None."""
+
+    version: int
+    label: tuple[int, tuple[str, ...]] | None
+
+
+def _stored_rows(payload: Mapping[str, Any]) -> dict[str, _Stored]:
+    """Each row's id to what its capture stored, as `BELIEF_SOURCES_APART` records it;
+    empty for a payload that names none, as an older build records it, or that names one
+    unreadably."""
     raw = payload.get("versions")
     if not isinstance(raw, Mapping):
         return {}
+    out: dict[str, _Stored] = {}
     try:
-        return {str(mid): int(version) for mid, version in raw.items()}
-    except (TypeError, ValueError):
+        for mid, entry in raw.items():
+            if not isinstance(entry, Mapping):
+                return {}
+            label = None
+            if "label_set_id" in entry:
+                removed = tuple(sorted(str(r) for r in entry.get("reach_removed") or ()))
+                label = (int(entry["label_set_id"]), removed)
+            out[str(mid)] = _Stored(int(entry["version"]), label)
+    except (KeyError, TypeError, ValueError):
         return {}
+    return out
+
+
+def _stands(head: Any, stored: _Stored) -> bool:
+    """Whether `head`, a row's head in the shadow, still stands for the version a capture
+    stored: that version, or a later one under the same `label_set_id` and `reach_removed`,
+    which admit the same readers, so the turns stored under the one are read as the other's.
+    Without the stored version's label, only that version."""
+    version = int(head.version)
+    if version == stored.version:
+        return True
+    if stored.label is None or version < stored.version:
+        return False
+    removed = tuple(sorted(str(r) for r in getattr(head, "reach_removed", None) or ()))
+    return (int(getattr(head, "label_set_id", 0) or 0), removed) == stored.label
 
 
 async def _retry_belief_sources(
@@ -1070,44 +1110,45 @@ async def _retry_apart_links(
     failure: ProjectionFailureRow, evidence_ids: list[str], *, ch: Any
 ) -> str:
     """The links of rows a capture stored apart, by the ids their failure names, since
-    another user's row of the same key in that namespace is not theirs to link, and only at
-    the version their capture stored: the turns were stored under that version's label, and
-    a later version may admit readers it did not, as a declassification's does. The heads
-    are read from the authority (`heads_by_ids_for_write`, strong, with the decision
-    settings), and once the links are in, each row is read again and the links of one that
-    moved meanwhile are retired (`evidence.unlink_moved`). A failure that names no version
-    links nothing (`version_unrecorded`). A row past its version has this failure's links
-    retired, in case an earlier attempt wrote some, and links nothing; with no row left at
-    its version the failure is given up (`version_changed`). A row behind its version, or
-    none found, raises, and the failure stays open."""
+    another user's row of the same key in that namespace is not theirs to link, and only
+    while each head stands for the version the capture stored (`_stands`): the turns were
+    stored under that version's label, and a later version under another label may admit
+    readers it did not, as a declassification's does. The heads are read from the
+    authority (`heads_by_ids_for_write`: Postgres's under its authority, else ClickHouse
+    with sequential consistency and the decision settings), and once the links are in,
+    each row is read again and the links of one that moved meanwhile are retired
+    (`evidence.unlink_moved`). A failure that names no version links nothing
+    (`version_unrecorded`). A row that no longer stands, or has left the shadow (deleted,
+    moved to the target, superseded), has this failure's links retired, in case an earlier
+    attempt or the capture wrote some, under the key the failure recorded for it, and
+    links nothing; with no row left standing the failure is given up (`version_changed`).
+    A row read behind its version raises, and the failure stays open."""
     import server.memory.store as memory_repo
     from server.memory.app.evidence import link_belief_sources, unlink_moved
     from server.memory.store import apart_turns
 
-    stored = _stored_versions(failure.payload)
+    stored = _stored_rows(failure.payload)
     if not stored:
         return "version_unrecorded"
-    with decision_reads():
+    # The key each id was stored under, for a row that left the shadow: no head names it.
+    ids = [str(m) for m in failure.payload.get("memory_ids") or ()]
+    recorded = dict(zip(ids, failure.memory_keys, strict=False))
+    with sequential_reads(), decision_reads():
         heads = await memory_repo.heads_by_ids_for_write(
             failure.org, failure.namespace, sorted(stored), ch=ch, strong=True
         )
-    if not heads:
-        raise ValueError("no live memories found for belief-source retry")
-    if any(int(head.version) < stored[mid] for mid, head in heads.items()):
+    if any(int(head.version) < stored[mid].version for mid, head in heads.items()):
         raise ValueError("a row stored apart is not read at the version its capture stored")
     at: dict[str, tuple[str, int]] = {}
-    for mid, head in sorted(heads.items()):
-        if int(head.version) == stored[mid]:
-            at[mid] = (str(head.memory_key), stored[mid])
-        else:
-            # Past its version: an earlier attempt that failed after its insert left links.
+    for mid, kept in sorted(stored.items()):
+        head = heads.get(mid)
+        if head is not None and _stands(head, kept):
+            at[mid] = (str(head.memory_key), int(head.version))
+            continue
+        key = str(head.memory_key) if head is not None else recorded.get(mid, "")
+        if key:
             await apart_turns.retire_links(
-                failure.org,
-                failure.namespace,
-                str(head.memory_key),
-                mid,
-                only=evidence_ids,
-                ch=ch,
+                failure.org, failure.namespace, key, mid, only=evidence_ids, ch=ch
             )
     if not at:
         return "version_changed"
@@ -1121,6 +1162,20 @@ async def _retry_apart_links(
     )
     await unlink_moved(failure.org, failure.namespace, at, evidence_ids, ch=ch)
     return ""
+
+
+async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> None:
+    """A `LINKS_RETIRE` failure: the links of each row it names in the shadow to turns
+    stored there, retired again. One that names no row, or not a key for each, raises and
+    stays open."""
+    from server.memory.store import apart_turns
+
+    ids = [str(m) for m in failure.payload.get("memory_ids") or ()]
+    if not ids or len(ids) != len(failure.memory_keys):
+        raise ValueError("a links retirement names no memory, or not one key for each")
+    rows = list(zip(ids, failure.memory_keys, strict=True))
+    for memory_id, key in rows:
+        await apart_turns.retire_links(failure.org, failure.namespace, key, memory_id, ch=ch)
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:
