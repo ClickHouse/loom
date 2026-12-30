@@ -336,10 +336,10 @@ async def _admitted_item(
 
 async def _admitted_again(src: KnowledgeSource, item_id: str) -> None:
     """Admit the copy of the held row `item_id` names at its head now and retain that
-    proof, for a refusal that names the document after the call wrote: a proof names the
-    head it was taken at, and a purge rewrites the head. A copy the caller may no longer
-    read answers as an unknown id, and a check that cannot run refuses in words that hold
-    after a write."""
+    proof, for a refusal that names the document once the decision is stored: a proof
+    names the head it was taken at, and a purge rewrites the head. A copy the caller may
+    no longer read answers as an unknown id, and a check that cannot run refuses in
+    words that hold after a write."""
     try:
         await _admitted_item(src, item_id)
     except OverloadedError:

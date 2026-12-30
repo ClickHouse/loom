@@ -2388,9 +2388,10 @@ class HoldsUnreadableError(LoomServerError):
     the erasures waiting on it could not be read: that document stays, and every other
     document the call moved stays moved (`moved` names them). A knowledge.source.held
     purge that meets it before its delete keeps its stored decision and the rewritten
-    head, and deletes no version. A source worker's commit answers it too when a hold
-    placed since its read kept a copy it reports gone; for either cause, the copies past
-    retention it already removed for good stay removed. Retry after `retry_after_s`."""
+    head, and deletes no version of the document. A source worker's commit answers it
+    too when a hold placed since its read kept a copy it reports gone; for either cause,
+    the copies past retention it already removed for good stay removed. Retry after
+    `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503
@@ -2549,7 +2550,7 @@ class OverloadedError(LoomServerError):
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked
     (`retry_after_s` 30; nothing was listed or written), or could not be checked again
-    for the legal hold refusal of one that stored its decision (the same retry; the
+    for the legal hold refusal of one whose decision is stored (the same retry; the
     refusal is not sent, and what the call stored stands); a `knowledge.source.add`,
     `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
     a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
