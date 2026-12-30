@@ -51,6 +51,7 @@ from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts import CLIENT_IDS
 from server.cli._transcripts.model import turn_msg_ids
 from server.core.http_redirects import drop_location
+from server.knowledge.domain.data_uris import SensitivityChange, elide_data_uris
 
 # Skipped namespaces named one to a line; the rest are counted.
 _SKIPPED_NAMED = 20
@@ -761,7 +762,8 @@ def _ingest_file(args: argparse.Namespace) -> int:
     target = import_target(args, token, new_batch_id())
     ids = turn_msg_ids([(t["role"], t["content"]) for t in turns])
     export = [
-        ExportTurn(t["role"], t["content"], mid, None) for t, mid in zip(turns, ids, strict=True)
+        ExportTurn(t["role"], elide_data_uris(t["content"]), mid, None)
+        for t, mid in zip(turns, ids, strict=True)
     ]
     # No source times in these formats: conversation.append stamps each turn now.
     tally = Tally()
@@ -800,7 +802,11 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         return run_sessions(
             args, home=_home(), env=os.environ, platform=sys.platform, cwd=Path.cwd()
         )
-    return _ingest_file(args)
+    try:
+        return _ingest_file(args)
+    except SensitivityChange as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
 
 
 def _cmd_set_host(args: argparse.Namespace) -> int:

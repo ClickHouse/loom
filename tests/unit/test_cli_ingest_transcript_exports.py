@@ -227,6 +227,15 @@ def test_chatgpt_active_branch_and_dry_run(
     assert all(r["source_class"] == "imported" for r in server.rows.values())
 
 
+def test_inline_data_is_removed_after_redaction_before_the_export_cut() -> None:
+    text = "before data:text/plain;charset=utf-8;base64," + "A" * 40000 + " after mytoken123"
+    assert redact_head(text, 100, "mytoken123") == (
+        "before data:text/plain;charset=utf-8;base64,[elided] after [redacted]"
+    )
+    plain = "metadata:text/plain;base64,YQ== data:,YQ== data:;base64, data:;base64,[elided] YQ=="
+    assert redact_head(plain, 100) == plain
+
+
 def test_client_side_redaction_matches_live_capture(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

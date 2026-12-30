@@ -12,12 +12,17 @@ import {
   recordingCachePath,
   recordingFromAppends,
   recordingFromNamespace,
+  recordingHead,
   recordingPrimerLine,
   recordingStopLine,
   writeRecording,
 } from "../lib/recording.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-rec-"));
+
+test("a recording with a possible card number in an inline payload withholds the whole turn", () => {
+  assert.equal(recordingHead("note data:text/plain;base64,4111111111111111 end", 8000, ""), "[redacted]");
+});
 
 test("an append reply that kept nothing because recording is off reads as off", () => {
   assert.equal(recordingFromAppends([{ msg_id: "a", stored: false, reason: "logging_disabled" }]), false);
