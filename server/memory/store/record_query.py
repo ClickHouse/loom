@@ -7,6 +7,7 @@ memory.record.history (`audience_cost`, `history_audience_cost`)."""
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 from uuid import UUID
@@ -24,11 +25,24 @@ from server.memory.domain.temporal_sql import record_holds_sql
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
 from server.memory.store.rows import as_uuid, identity_key
+from server.memory.store.sql import _SEQUENTIAL
 
 
 def _live_record(alias: str = "") -> str:
     """A record a read serves: its active version, not tombstoned."""
     return f"{alias}status = 'active' AND {alias}tombstoned_at IS NULL"
+
+
+def _judged_records(alias: str = "") -> str:
+    """The terms of the records a read judges by their writer's memory row at the key
+    (`hidden_records`), over `alias` ('' or a table alias with its dot): each one active,
+    with a key, whose own row the request's label condition admits (`/*label*/`, which
+    `label_scope.fill` renders over the alias)."""
+    label = f"/*label:{alias.rstrip('.')}*/" if alias else "/*label*/"
+    return (
+        f"{alias}org = {{org:String}} AND {label} AND {alias}memory_key != '' "
+        f"AND {_live_record(alias)}"
+    )
 
 
 def _served_at(schema: str, at: str) -> str:
@@ -425,21 +439,33 @@ def _build_record_query_at(
 
 # The versions of the active records the read drops after it by their writer's memory row
 # at the key (`hidden_records`): a record carries the removals that row had when it was
-# written, so it lacks one the row took since, and none of its versions is served. The
-# rows are those of the namespace's names (`/*key*/`) whose newest version, deleted or
-# not, carries a removal the request does not hold (`/*removals*/`,
-# `label_scope.removals_and`), so the term is bound by the scope's removals and not by the
-# records read; a row is a record's writer's in the record's own namespace. The records
-# are those `hidden_records` judges, each active one with a key whose own row the
-# condition admits.
+# written, so it lacks one the row took since, and none of its versions is served. At run
+# time the statement reads the records `hidden_records` judges (`_judged_records`) into a
+# set of their writers; reads the namespace's `loom.memory` rows under FINAL, keeping each
+# in that set whose newest version, deleted or not, carries a removal the request does not
+# hold (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again for
+# the ids of those the kept rows wrote. So every set it builds is bound by the namespace's
+# judged records, never by its memory rows. The writers' set is matched on each merged row
+# and not used to choose `loom.memory`'s granules (`_WRITER_SETTINGS`): spread over that
+# table's sort key, a set that size costs more to match against its marks (granularity
+# 128) than reading the namespace's rows does.
 _HIDDEN_BY_WRITER = f"""
   AND record_id NOT IN (
     SELECT r.record_id FROM loom.memory_records AS r FINAL
-    WHERE r.org = {{org:String}} AND /*label:r*/ AND r.memory_key != ''
-      AND {_live_record("r.")}
-      AND (r.namespace, r.memory_key, r.identity_agent, r.user_id, r.session_id) IN (
-        SELECT namespace, memory_key, agent, user_id, session_id FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND /*key*/ AND NOT (1/*removals*/)))"""
+    WHERE {_judged_records("r.")}
+      AND (r.namespace, r.identity_agent, r.user_id, r.session_id, r.memory_key) IN (
+        SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, agent, user_id, session_id, memory_key) IN (
+            SELECT w.namespace, w.identity_agent, w.user_id, w.session_id, w.memory_key
+            FROM loom.memory_records AS w FINAL WHERE {_judged_records("w.")})
+          AND NOT (1/*removals*/)))"""
+
+
+# The settings of a history start that judges the writers' rows: a decision statement's
+# consistency, as `label_heads_by_identity_keys` reads those rows, and the writers' set
+# kept out of the choice of granules.
+_WRITER_SETTINGS = f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries = 0"
 
 
 async def record_history_start(
@@ -456,25 +482,30 @@ async def record_history_start(
     history reads take it; the plain filter names the namespace alone, which every copy of
     a version shares, and merges nothing. While the scope leaves out a removal, the
     versions of an active record whose writer's memory row carries one are left out too
-    (`_HIDDEN_BY_WRITER`), as the read drops that record. So no version the request may not
-    read says where the history it is served starts. It reads the namespace's whole range
-    of the history, so a caller reads it only when its answer is needed. `fenced_users`
-    are the users an erasure's fence holds, lowercased: their records are left out, as the
-    read drops them."""
+    (`_HIDDEN_BY_WRITER`), as the read drops that record: the statement then judges those
+    rows as `hidden_records` does, as a decision statement at sequential consistency. So
+    no version the request may not read says where the history it is served starts. It
+    reads the namespace's whole range of the history, so a caller reads it only when its
+    answer is needed. `fenced_users` are the users an erasure's fence holds, lowercased:
+    their records are left out, as the read drops them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     terms = ""
     if fenced_users:
         terms = " AND lower(user_id) NOT IN {users:Array(String)}"
         params["users"] = list(fenced_users)
-    if removals := label_scope.removals_and(label, namespace, params, prefix="hw"):
+    removals = label_scope.removals_and(label, namespace, params, prefix="hw")
+    if removals:
         terms += _HIDDEN_BY_WRITER.replace("/*removals*/", removals)
     final = " FINAL" if label.reads_labels else ""
     sql = (
         f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
         f"WHERE org = {{org:String}} AND /*label*/{terms}"
     )
-    row = await ch.query_one(label_scope.fill(sql, label, params), params)
+    if removals:
+        sql += _WRITER_SETTINGS
+    with decision_reads() if removals else nullcontext():
+        row = await ch.query_one(label_scope.fill(sql, label, params), params)
     return int(row["oldest"]) if row else 0
 
 
@@ -511,8 +542,7 @@ _ACTIVE_WRITERS = f"""
 SELECT toString(record_id) AS rid, org, namespace, identity_agent AS agent, user_id,
        session_id, memory_key
 FROM loom.memory_records FINAL
-WHERE org = {{org:String}} AND /*label*/ AND /*records*/
-  AND memory_key != '' AND {_live_record()}"""
+WHERE {_judged_records()} AND /*records*/"""
 
 
 async def hidden_records(

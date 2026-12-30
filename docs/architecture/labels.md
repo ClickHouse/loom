@@ -1089,10 +1089,17 @@ The other labelled tables follow the same placement:
   its record is, never by the label it stores, which its close publishes
   ([columns](#every-rewrite-carries-them)). So the head reads that serve
   (`pg_records.kind_heads`, `writer_records`, `heads_of_pairs`, `scoped_heads`, and
-  `heads_by_ids` for a record query) leave out a head whose writer's `memory_current`
-  head carries an entry the request does not hold, and a record history or a record query
-  at a past time serves nothing of a record whose head is left out that way
-  (`hidden_heads`). A write reads every head (`live_writer_head`).
+  `heads_by_ids` for a record query) leave out a head whose writer's `memory_current` head
+  carries an entry the request does not hold, and a record history or a record query at a
+  past time serves nothing of a record whose head is left out that way (`hidden_heads`). A
+  write reads every head (`live_writer_head`). Where a query at a past time says the
+  record history starts is read from ClickHouse under either authority
+  (`record_query.record_history_start`), which judges a record by ClickHouse's published
+  copy of its writer's row. So for the length of the publication delay after that row
+  takes a removal, the start can still count the versions of a record whose head is now
+  left out. The answer still serves nothing of that record, since the after-check reads
+  the authority's heads; only its coverage (`before_retained_history`, `retained_from`)
+  can reflect the record until the row is published.
 - A ClickHouse record that is its key's active record is judged by its writer's memory row
   at the key beside its own label: a record query, at present and at a past time, and a
   record history serve nothing of one whose writer's newest `loom.memory` row there,

@@ -30,7 +30,8 @@ import time
 from typing import Any
 
 from server.core import label_scope
-from server.core.ch import caller_shaped, get_client, sequential_reads
+from server.core.ch import caller_shaped, get_client, op_named, sequential_reads
+from server.core.diagnostics import private_work
 from server.core.ifc import copied_class
 from server.core.past_time import (
     KIND_LEVELS,
@@ -147,13 +148,17 @@ async def _history_start(
     """Whether the time asked is before the namespace's record history, and with
     `past_time_retained_from` where that history starts. `held` says the answer serves
     a record: the time asked is then inside the history, and without the setting no
-    statement is sent. Otherwise one statement reads the oldest version of the
-    namespace's records that `label` admits, the records of the fenced users left out. A
-    fence over the whole namespace answers as a history that holds nothing."""
+    statement is sent. Otherwise one statement, run as private work, reads the oldest
+    version of the namespace's records that `label` admits, the records of the fenced users
+    left out. A fence over the whole namespace answers as a history that holds nothing."""
     dated = settings.past_time_retained_from
     if fence.whole or (held and not dated):
         return HistoryStart()
-    oldest = await record_history_start(org, namespace, label, sorted(fence.users))
+    # The statement reads past the versions of records the caller may not read, so it
+    # runs as private work: its work counts in no `Server-Timing`, and it carries the op
+    # alone as its `log_comment` (`op_named`), so the operator still finds it under the op.
+    with private_work(logs_after=True), op_named():
+        oldest = await record_history_start(org, namespace, label, sorted(fence.users))
     start = HistoryStart.of(oldest, record_ns)
     return start if dated else HistoryStart(after_asked=start.after_asked)
 
