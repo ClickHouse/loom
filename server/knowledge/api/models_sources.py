@@ -1505,7 +1505,8 @@ class KnowledgeSourceProbe(BaseModel):
     sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Items the probe checked: every item of the probed set while there are at most 20,
     # else the 20 given or added last; every channel of a slack source and every
-    # repository of a github source.
+    # repository of a github source. An update narrowed to an audience counts the channels
+    # it names.
     checked: int = 0
     # True when the probed items were more than the 20 checked.
     sampled: bool = False

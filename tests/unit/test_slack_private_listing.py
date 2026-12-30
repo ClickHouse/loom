@@ -472,6 +472,13 @@ def test_an_update_narrowed_to_an_audience_names_and_counts_the_channels_its_vie
     assert [i["id"] for i in _stored(world).items] == [SECRET, OTHER_SECRET]
     assert (out.added, out.probe.channels, out.probe.checked) == ([], [], 0)
 
+    # One probed channel its view shows and one it does not: the probe names and counts the first.
+    seen["lists"] = (MEMBER,)
+    again = _update(read_again=[SECRET, OTHER_SECRET], members_notified=True)
+    out = asyncio.run(narrowed(again))
+    assert ([c.id for c in out.probe.channels], out.probe.checked) == ([SECRET], 1)
+    seen["lists"] = ()
+
     out = asyncio.run(narrowed(_update(mine_decisions=True)))
     entries = json.loads(world.store.states[_stored(world).source_id]["detail"])["slack_channels"]
     assert {entries[cid]["mining_notice"] for cid in (SECRET, OTHER_SECRET)} == {"pending"}
