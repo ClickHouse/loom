@@ -2035,43 +2035,26 @@ async def commit_text(
             at=p.now,
         )
     )
-    # Decided over as none: the row takes none of the edges or marks a deleted document
-    # there left. Ended last before the store, so a write refused before it ends nothing.
-    ended = (
-        await document_effects.end_left_behind(head, actor=writer_actor())
-        if seen is None and head is not None and not _live_id(head)
-        else document_effects.NOTHING_ENDED
-    )
-    row = _RowSent()
     try:
-        await _store_text(
+        await _store_without_hidden_lineage(
             p,
             p.admission,
             doc_row,
             chunk_rows,
             head,
+            seen,
             commit_guard,
             built_from=_live_id(replaced or seen),
             held=held,
-            row=row,
         )
     except HeadMoved:  # `_store_text` dropped its chunks; another version holds the address
         if body.expected_revision is None:
             raise
         return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
     except (PublicationPending, documents_repo.OlderNotRetired):  # the row is in
-        metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
-        await discussion_writes.record_turn_map(doc_row, turn_map)
-        await screening.after_stored(org, ns, {uri: (p.screened, head)})
+        await _record_row_in(p, p.text, doc_row, turn_map, head)
         raise
-    except BaseException as e:  # re-raised: a row known not to have landed gives them back
-        if ended.edges and row.none_landed(e):
-            # Under the claim to its end, however often the request is cancelled.
-            await finish_cleanup(ended.take_back(), name="knowledge.write.ended_lineage")
-        raise
-    metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
-    await discussion_writes.record_turn_map(doc_row, turn_map)
-    await screening.after_stored(org, ns, {uri: (p.screened, head)})
+    await _record_row_in(p, p.text, doc_row, turn_map, head)
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
     anchors = await document_effects.after_publish(_stored_context(p, doc_row, seen))
@@ -2082,6 +2065,68 @@ async def commit_text(
         chunk_hashes=[str(r["content_sha256"]) for r in chunk_rows],
         anchors=anchors,
     )
+
+
+async def _store_without_hidden_lineage(
+    p: PreparedText,
+    admission: DocumentAdmission,
+    doc_row: DocumentInsertRow,
+    chunk_rows: list[ChunkInsertRow],
+    head: DocumentRow | None,
+    seen: DocumentRow | None,
+    commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None,
+    *,
+    built_from: str,
+    held: screening.HeldWrite,
+) -> None:
+    """`_store_text` over `head`, the row taking none of what a deleted document there left
+    when the write decided over it as none (`seen` None): that ends just before the store,
+    so a write refused before it ends nothing (`document_effects.end_left_behind`), and a
+    store known not to have landed (`_RowSent.none_landed`) takes its derived_from edges
+    back (`EndedLineage.take_back`). A store a moved head refused (HeadMoved), or whose
+    row is in (PublicationPending, OlderNotRetired), leaves them ended. Each failure
+    raises as `_store_text` raised it."""
+    ended = (
+        await document_effects.end_left_behind(head, actor=writer_actor())
+        if seen is None and head is not None and not _live_id(head)
+        else document_effects.NOTHING_ENDED
+    )
+    row = _RowSent()
+    try:
+        await _store_text(
+            p,
+            admission,
+            doc_row,
+            chunk_rows,
+            head,
+            commit_guard,
+            built_from=built_from,
+            held=held,
+            row=row,
+        )
+    except (HeadMoved, PublicationPending, documents_repo.OlderNotRetired):
+        raise  # another version holds the address, or the row is in: they stay ended
+    except BaseException as e:  # re-raised: a row known not to have landed gives them back
+        if ended.edges and row.none_landed(e):
+            # Under the claim to its end, however often the request is cancelled.
+            await finish_cleanup(ended.take_back(), name="knowledge.write.ended_lineage")
+        raise
+
+
+async def _record_row_in(
+    p: PreparedText,
+    text: _Embedded,
+    doc_row: DocumentInsertRow,
+    turn_map: TurnMap | None,
+    head: DocumentRow | None,
+) -> None:
+    """What a text write records once its row is in, whether its publication finished or
+    is still to: its windows, its turn map at the revision it landed as, and the screen's
+    held values over `head` (`screening.after_stored`)."""
+    body = p.body
+    metrics.record_knowledge_windows(text.chunks[0].content_class, len(text.chunks))
+    await discussion_writes.record_turn_map(doc_row, turn_map)
+    await screening.after_stored(body.org, body.namespace, {body.source_uri: (p.screened, head)})
 
 
 def _stored_context(
