@@ -484,8 +484,19 @@ async def delete(
     reissue: bool = False,
 ) -> dict[str, Any]:
     """Delete org `name` as the router's directory does (`server.router.orgs.delete`). It
-    waits (503) while a live replica runs a build before DELETE_MIGRATION."""
-    if not instances.every_live_replica_at(DELETE_MIGRATION):
+    waits (503) while a live replica runs a build before DELETE_MIGRATION, or while the
+    live replicas cannot be read. It reads them itself when this process has no recent
+    read: the workers child, where org_delete starts a due deletion, runs no beat that
+    reads them."""
+    known = await instances.live_replicas_at(get_client(), DELETE_MIGRATION)
+    if known is None:
+        raise BackendUnavailableError(
+            "the live replicas could not be read, so none is known to run a build that "
+            "knows an org's deletion: retry the delete",
+            operation="org_directory",
+            retry_after_s=30,
+        )
+    if not known:
         raise BackendUnavailableError(
             "a live replica runs a build that does not know an org's deletion: delete the "
             "org once the rollout ends",

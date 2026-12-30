@@ -527,7 +527,7 @@ def _suspend(table: _Table, *, days_ago: float = 40) -> None:
 
 @pytest.fixture
 def deleting(table: _Table, monkeypatch: pytest.MonkeyPatch) -> _Table:
-    monkeypatch.setattr(instances, "every_live_replica_at", lambda m: True)
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": 10_000}])
     inserted: list[dict[str, Any]] = []
 
     class _Client:
@@ -606,11 +606,36 @@ async def test_with_no_router_a_deletion_waits_for_every_replica_to_know_it(
     deleting: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _suspend(deleting)
-    monkeypatch.setattr(
-        instances, "every_live_replica_at", lambda m: m < local_orgs.DELETE_MIGRATION
-    )
+    older = local_orgs.DELETE_MIGRATION - 1
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": older}])
     with pytest.raises(BackendUnavailableError, match="rollout"):
         await local_orgs.delete("acme", "admin", grace_s=0, immediate=False, reason="")
+    assert deleting.row["state"] == "suspended"
+
+
+@pytest.mark.parametrize("live", ["current", "older", "unread"])
+async def test_with_no_router_the_job_starts_a_due_deletion_from_its_own_read_of_the_replicas(
+    deleting: _Table, monkeypatch: pytest.MonkeyPatch, live: str
+) -> None:
+    """The workers child runs no beat, so nothing there has read the live replicas."""
+    _suspend(deleting)
+    deleting.row["delete_after"] = local_orgs._now() - timedelta(seconds=1)
+    monkeypatch.setattr(instances, "live_rows", lambda: [])
+    monkeypatch.setattr(instances, "_unread_until", float("-inf"))
+
+    async def read_live(_ch: Any) -> list[dict[str, Any]]:
+        if live == "unread":
+            raise ConnectionError("no store")
+        return [{"schema_version": local_orgs.DELETE_MIGRATION - (live == "older")}]
+
+    monkeypatch.setattr(instances, "read_live", read_live)
+    if live == "current":
+        moved = await local_orgs.delete("acme", "worker:org_delete", grace_s=0, due=True)
+        assert moved["state"] == "deleting"
+        return
+    why = {"older": "rollout ends", "unread": "could not be read"}[live]
+    with pytest.raises(BackendUnavailableError, match=why):
+        await local_orgs.delete("acme", "worker:org_delete", grace_s=0, due=True)
     assert deleting.row["state"] == "suspended"
 
 

@@ -48,7 +48,6 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "cell", "")
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    monkeypatch.setattr(instances, "every_live_replica_at", lambda m: True)
     # Every worker that picks an org's items is enabled, and none ran a pass under a
     # deadline of its own: D is the registry's deadlines alone.
     monkeypatch.setattr(registry, "enabled_worker_names", lambda: list(registry.ORG_PICKS))
@@ -61,7 +60,11 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     await client.connect()
     await revocation.refresh()
     assert org_admins.local()
+    # This process beats and reads the live replicas, as a serving one does.
+    await instances.beat(client)
+    await instances.read_live(client)
     yield client
+    await instances.beat(client, stopped=True)
     await client.disconnect()
 
 
@@ -88,12 +91,14 @@ async def _link(org: str, receipt: str) -> httpx.Response:
 
 
 async def _passes_until(org: str, step: str, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """org_delete passes with S = 0 for the job alone, until org `org`'s record is at
-    `step`; its record."""
+    """org_delete passes with S = 0 for the job alone, in a process that has read no live
+    replica, as the workers child has not, until org `org`'s record is at `step`; its
+    record."""
     record = None
     for _ in range(5):
         with monkeypatch.context() as no_wait:
             no_wait.setattr(settings, "jwt_revocation_max_stale_seconds", 0)
+            no_wait.setattr(instances, "_live", None)
             await org_delete.run(300)
         record = await org_deletions.record(org)
         if record is not None and record.step == step:

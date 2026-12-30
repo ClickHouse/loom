@@ -570,7 +570,8 @@ def every_live_replica_at(migration: int, live: Sequence[Mapping[str, Any]] | No
     the last read, or of `live`, a caller's own read. A table that migration adds is
     written only then: an older replica's erasure has no step for it, so a row written
     while one serves could outlive an erasure it runs. Unknown (no recent heartbeat
-    read) counts as no."""
+    read) counts as no, which is always so in the workers child, whose loop reads no live
+    rows: a caller a worker runs asks `live_replicas_at`."""
     live = live_rows() if live is None else live
     return bool(live) and every_row_at(live, migration)
 
