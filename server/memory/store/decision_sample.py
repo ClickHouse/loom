@@ -124,9 +124,11 @@ async def mined_candidates(
 
 
 # The live edges of the extractor's decisions of the namespaces on each document address at
-# one revision, with their quotes; `source_uri` narrows the read by its bloom index.
+# one revision, with their quotes and the memory id and version of the row each was written
+# for; `source_uri` narrows the read by its bloom index.
 _ON_ITEMS: Final = f"""
-SELECT namespace, memory_key, doc_namespace, source_uri, quotes
+SELECT namespace, memory_key, toString(memory_id) AS memory_id, version, doc_namespace,
+       source_uri, quotes
 FROM loom.decision_sources FINAL
 WHERE org = {{org:String}} AND namespace IN {{namespaces:Array(String)}}
   AND agent = '{EXTRACTOR_AGENT}' AND user_id = '-' AND session_id = '-'
@@ -144,8 +146,9 @@ async def edges_on_items(
 ) -> list[dict[str, Any]]:
     """The live edges of the extractor's decisions of `namespaces` on each of `items`
     (doc_namespace, source_uri, revision) at that revision: rows of `namespace`,
-    `memory_key`, `doc_namespace`, `source_uri` and `quotes`, one read for each slice of
-    the items that fits one form field (`ch_params.chunks`), every read made together."""
+    `memory_key`, `memory_id`, `version`, `doc_namespace`, `source_uri` and `quotes`, one
+    read for each slice of the items that fits one form field (`ch_params.chunks`), every
+    read made together."""
     if not namespaces or not items:
         return []
     client = ch or _default_client()
