@@ -4120,19 +4120,22 @@ tombstoned one included.
   hidden head takes. A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
-  write is stored, and once its revision is published, removes the document under the
-  other name when it is older, read again under the claim; a newer one stays, and reads
-  resolve the two by the served one. `knowledge.delete` deletes the served document, then
-  the other name's; with none served it removes the hidden ones and then runs as for a
-  missing document, retiring the target's orphan chunks at the address unless a hidden
-  document there holds them. The target's legal holds cover the address under both
-  names: the delete checks them before its claim on the address and the target's head,
-  read through the request's label scope, so a head the caller is not served reads as
-  none and a hold on a hidden document never refuses; under the claim it checks them
-  again on the own source tags of a served shadow document, the one it deletes or one it
-  removes with the target's, since a removed one a hold kept would be served next. Its
-  governance records are filed under the target. A document removed unserved goes
-  unjudged and unannounced, and one a hold covers stays and is not named. A failure
+  write is stored. Once its revision is published, it removes a document under the other
+  name that its caller is served when that one is older, read again under the claim; a
+  newer one stays, and reads resolve the two by the served one. A live document under the
+  other name that the caller is not served goes under the write's own claim, before its
+  row (below), so whether the write takes the claim again, and what it reads there, never
+  depends on a document the caller cannot read. `knowledge.delete` deletes the served
+  document, then the other name's; with none served it removes the hidden ones and then
+  runs as for a missing document, retiring the target's orphan chunks at the address
+  unless a hidden document there holds them. The target's legal holds cover the address
+  under both names: the delete checks them before its claim on the address and the
+  target's head, read through the request's label scope, so a head the caller is not
+  served reads as none and a hold on a hidden document never refuses; under the claim it
+  checks them again on the own source tags of a served shadow document, the one it deletes
+  or one it removes with the target's, since a removed one a hold kept would be served
+  next. Its governance records are filed under the target. A document removed unserved
+  goes unjudged and unannounced, and one a hold covers stays and is not named. A failure
   removing a document the caller is not served is logged and leaves it, so the answer is
   unchanged. A served document under the other name that stays fails the call, since it
   would be served next: a hold placed since the check keeps it (423), as do holds that
@@ -4190,34 +4193,45 @@ tombstoned one included.
   under the other name does not inherit. A head there the caller is not served is written
   over as none: the write settles, is judged, inherits and answers as over no document, and
   under the claim the head is removed unserved before the row is stored. Its revision still
-  numbers the write's, as the side tables of a document are keyed by revision. A write
-  that cannot remove that head stores nothing: a row stored above a hidden document that
-  stays would leave its open marks and live edges at the address, served to the new
-  document's readers. A legal hold that covers the hidden document, by its address or its
-  source tags, refuses the write 422 `row_key_held`. So does a hold on a source tag the
-  write drops from a head there the caller is not served, live or deleted, and a hidden
-  kept version at the address: one answer for every version at the address the caller does
-  not read and the write may not land on or remove, so the answer never says which, nor
-  names a hold. Every `knowledge.upsert` over the wire, and each `knowledge.bulk_add`
-  entry written alone, reads the target's holds before it claims the address, once per
-  request (`writes._target_holds`, beside the address's documents; a bulk call reads them
-  before any write), and again under the claim (`writes._holds_under_claim`): one
-  statement each, whatever the address holds. Before the claim the write checks a live
-  head there the caller is not served against them, before it is judged against a kept
-  version (`labels.refuse_over_other_side`) and before it embeds anything; before the
-  claim and again under it, a held source tag the write drops from such a head, live or
-  deleted; and the removal of a live one decides from the holds read under the claim. Each
-  check takes the held set and the head's own source tags, with no read of either name's
-  heads, so no statement for holds depends on a head the caller is not served or on the
-  tags the write carries. The head still changes the write's other statements: an
-  unguarded write over a hidden live head sends the removal's, and a refusal over a held
-  hidden deleted head comes from `prepare_text`, after the head, verdict and link reads,
-  where one over a held live head comes before them. Holds that cannot be read refuse
-  every such write 503 `HOLDS_UNREADABLE`, worded as the write's own hold check words it,
-  and so does a target with more active holds than the build takes (`MAX_ACTIVE_HOLDS`,
-  [legal holds](legal-holds.md#fail-closed)). A head that moved since the claim's read, or
-  one ClickHouse does not hold, answers 409 as the write's commit would (a `conflict` for
-  a write that sends `expected_revision`). A hidden document an erasure took meanwhile is
+  numbers the write's, as the side tables of a document are keyed by revision. A live
+  document under the other name that the caller is not served, and that is no kept
+  version, goes so too, before the row, unless the write is kept: under the claim, which
+  covers both names, a write that is not kept reads the other name's address whatever
+  either name holds (`writes._claim_rows`). A write that cannot remove such a document
+  stores nothing: a row stored above a hidden document that stays would leave its open
+  marks and live edges at the address, served to the new document's readers, and a row
+  beside the other name's would leave the address two current documents. A legal hold
+  that covers the hidden document, by its address or its source tags, refuses the write
+  422 `row_key_held`. So does a hold on a source tag the write drops from a head under the
+  name it lands in that the caller is not served, live or deleted, and a hidden kept
+  version at the address: one answer for every version at the address the caller does not
+  read and the write may not land on or remove, so the answer never says which, nor names
+  a hold. Every `knowledge.upsert` over the wire, and each `knowledge.bulk_add` entry
+  written alone, reads the target's holds before it claims the address, once per request
+  and whatever the address holds (`writes._target_holds`, beside the address's documents;
+  a bulk call reads them before any write). A write that reaches its commit reads them
+  again under the claim (`writes._holds_under_claim`), whatever the address holds; one
+  that settles before its claim (`unchanged`, a guarded `conflict`) and a rebuild read
+  them once. Before the claim the write checks each live document it would remove that
+  the caller is not served, under either name, against them, before it is judged against
+  a kept version (`labels.refuse_over_other_side`) and before it embeds anything; before
+  the claim and again under it, a held source tag the write drops from a head under the
+  name it lands in that the caller is not served, live or deleted; and each removal
+  decides from the holds read under the claim, all of them before any is removed. Each
+  check takes the held set and the document's own source tags, with no read of either
+  name's heads, so no statement for holds depends on a document the caller is not served
+  or on the tags the write carries. A hidden document still changes the write's other
+  statements: a write that removes a hidden live document, under either name, sends the
+  removal's; under the claim a label set that a head at the address carries and that the
+  request's loader did not read is read by its id (`labels.with_capped_kept`), uncounted in
+  the request, so it adds only time; and a refusal over a held hidden deleted head comes
+  from `prepare_text`, after the head, verdict and link reads, where one over a held live
+  document comes before them. Holds that cannot be read refuse every such write 503
+  `HOLDS_UNREADABLE`, worded as the write's own hold check words it, and so does a target
+  with more active holds than the build takes (`MAX_ACTIVE_HOLDS`, [legal
+  holds](legal-holds.md#fail-closed)). A head that moved since the claim's read, or one
+  ClickHouse does not hold, answers 409 as the write's commit would (a `conflict` for a
+  write that sends `expected_revision`). A hidden document an erasure took meanwhile is
   gone with its marks and edges, and the write lands above its tombstone. A head stored
   there since the write read the address is judged under the claim as that read judges a
   head (`labels.over_other_side`), and one it refuses is never removed or written over in
