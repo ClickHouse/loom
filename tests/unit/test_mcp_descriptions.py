@@ -8,7 +8,8 @@ subtypes, `namespace.confirm_ontology` says what a confirmation records, and
 `namespace.try_ontology` what it shows; the `loom_op` catalog shows
 `namespace.export_ontology`'s first sentence uncut. `memory.delete`, `memory.clear` and
 `memory.apply` say the value they remove stays refused, and `memory.restore` that it
-reverses no delete, with its `if_superseded_by` kept on the compact profile."""
+reverses no delete, with its `if_superseded_by` kept on the compact profile. The
+`namespace.worklist` texts name the first kind of the worklist's fixed order."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import asyncio
 
 import pytest
 
+from server.memory.domain.worklist import KINDS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_op, mcp_tools
 from server.transport.mcp_descriptions import (
@@ -207,3 +209,15 @@ def test_the_compact_listing_keeps_the_refusal_and_the_restore_precondition() ->
     assert restore.endswith(
         "`if_superseded_by` restores only a row still retired behind that memory."
     )
+
+
+def test_the_worklist_texts_name_the_first_kind_of_the_fixed_order() -> None:
+    """Fails when `KINDS` is reordered and a `namespace.worklist` text still says the
+    fixed order starts with another kind. The core text names the first kind in a code
+    span; the assistant text, whose code spans name served fields alone, in words."""
+    first = KINDS[0].kind
+    core = TOOL_DESCRIPTIONS["namespace.worklist"]
+    assert f"a fixed order that starts with `{first}`" in core
+    words = first.replace("_", " ")
+    assistant = ASSISTANT_TOOL_DESCRIPTIONS["namespace.worklist"]
+    assert f"a fixed order that starts with the {words}" in assistant

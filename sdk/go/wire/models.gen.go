@@ -8862,6 +8862,7 @@ type DecisionSampleOutput struct {
 	BelowGate            *[]string                  `json:"below_gate,omitempty"`
 	ReportedAt           Optional[string]           `json:"reported_at,omitempty"`
 	CallerCounted        *int64                     `json:"caller_counted,omitempty"`
+	CallerUnchecked      *int64                     `json:"caller_unchecked,omitempty"`
 	PublicDefaultOrigins *[]string                  `json:"public_default_origins,omitempty"`
 }
 
@@ -26241,6 +26242,7 @@ type OriginFigures struct {
 type OriginProgress struct {
 	PrecisionDrawn    *int64 `json:"precision_drawn,omitempty"`
 	PrecisionReviewed *int64 `json:"precision_reviewed,omitempty"`
+	PrecisionUnread   *int64 `json:"precision_unread,omitempty"`
 	DocumentsDrawn    *int64 `json:"documents_drawn,omitempty"`
 	LinkedDrawn       *int64 `json:"linked_drawn,omitempty"`
 	Claimed           *int64 `json:"claimed,omitempty"`
