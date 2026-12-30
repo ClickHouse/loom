@@ -809,7 +809,8 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
 ) -> None:
     """A decision a rerun cannot split stays readable to the whole namespace once the
     copies retire. Fails when the switch's note leaves one out or its reason, or names one
-    a rerun of the split takes again."""
+    a rerun of the split takes again, or one left `unrecorded`, which rows of the mirror
+    decide."""
     _assign()
     left = {
         "decision:b": "refused",
@@ -817,6 +818,7 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
         "decision:c": "busy",
         "decision:d": "edited",
         "decision:e": "unread",
+        "decision:f": decision_narrowing.UNRECORDED,
     }
 
     async def split(

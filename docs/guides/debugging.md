@@ -39,14 +39,18 @@ Database counts are available to a request that can read the whole namespace and
 if the request finds a live mirror for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions)
 outside a private check or a lookup such as `memory.get_by_id` clears the row's namespace to
 report a missing ID. Loom also omits them for `audit.list` when the filters allow
-`memory.sensitive_read`, even if the page is empty, and for `memory.delete_version` when the
-key moved on after the caller's read or its recovery reads the key's head. They are omitted
-too when a read by key, id or working-memory block, at a past time too, runs under a label
-scope that can leave a version at the key out, when a list, a count or a search scans a
-namespace under a label scope that can leave a row out, and, in an org that may hold a
-labelled row, when a request reads the rows at a key whatever its caller reads, as a write
-reads a key's head or versions, or a search across namespaces under the Postgres memory
-authority or an entity type ends before it reaches one of them
+`memory.sensitive_read`, even if the page is empty, for `memory.delete_version` when the key
+moved on after the caller's read, its recovery reads the key's head or the key holds no head
+the caller is served, and for a delete of one version of a key of a searchable type
+(`memory.delete_version`, and the deletes `memory.apply` and `memory.set_from_messages` make
+at the version they read), whose put-back of the chunks that version shares reads rows the
+caller may not be served. They are omitted too for a read by key, id or working-memory
+block, at a past time too, under a label scope that can leave a version at the key out, and
+for a list, a count or a search that scans a namespace under a label scope that can leave a
+row out. In an org that may hold a labelled row they are omitted for every read by key, id
+or block, a write's read of a key's head or versions included, and for a search across
+namespaces under the Postgres memory authority or an entity type that ends before it reaches
+one of them: a labelled row is stored beside the rows of its namespace
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A missing run in a named namespace can still show counts.
 
@@ -69,18 +73,19 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`,
 `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
-namespace, `audit.list`, `memory.delete_version`, a label scope, a read at a key whatever
-its caller reads or a search that leaves a namespace unreached (above) is a held request,
-over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
-`out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
-`out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each refused
-statement and each connection checkout adds to the last two, so they grow with the
-statements. An admin of the namespace reads that row through `erasure.export`, and its bytes
-read would count rows its caller may not be admitted to. `latency_ms`,
-`out_provider_wait_ms`, the stage timings (`out_stage_ms`), `out_ch_share_wait_ms` and
-`out_ch_share_peak` stay. An operator finds a held request's statements in
-`system.query_log` by its request id ([below](#2-join-the-request-across-systems)). An
-absent entry reads as not recorded, never as 0.
+namespace, `audit.list`, `memory.delete_version`, a version delete, a label scope, a read
+at a key in an org that may hold a labelled row or a search that leaves a namespace
+unreached (above) is a held request, over HTTP and MCP alike. Its ledger row leaves out the
+statement figures: it has no `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`,
+`out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or
+`out_pg_wait_ms`. Each refused statement and each connection checkout adds to the last two,
+so they grow with the statements. An admin of the namespace reads that row through
+`erasure.export`, and its bytes read would count rows its caller may not be admitted to.
+`latency_ms`, `out_provider_wait_ms`, the stage timings (`out_stage_ms`),
+`out_ch_share_wait_ms` and `out_ch_share_peak` stay. An operator finds a held request's
+statements in `system.query_log` by its request id
+([below](#2-join-the-request-across-systems)). An absent entry reads as not recorded, never
+as 0.
 
 ## 2. Join the request across systems
 

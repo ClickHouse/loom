@@ -960,9 +960,9 @@ async def _evaluate(
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
         # A labelled copy is stored in the destination's shadow: a key held under
-        # either name is the destination's. Each row says whether the caller reads it,
-        # for the answer. Every row at the keys decides, one the caller is not served
-        # too: hold the figures back where such a row can be.
+        # either name is the destination's. Every row decides; each says whether the
+        # caller reads it, for the answer. rows_at_keys holds the figures back too, but
+        # not for an empty list; repo.copies below reads every row of both names.
         await request_work.withhold_store_parts_in(org)
         held = await memory_repo.rows_at_keys(
             org,

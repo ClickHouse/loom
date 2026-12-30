@@ -30,7 +30,6 @@ from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, curre
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import key_write_lock, pg_records
-from server.memory.store.reads import hold_figures_under
 from server.memory.store.sql import _SEQUENTIAL
 
 # The active records of a schema.
@@ -1041,12 +1040,12 @@ async def active_decision_records(
     Bind keys a slice at a time. Postgres reads the heads the namespace itself holds.
     With `own_rows`, read only the namespace's own records and exclude its derived
     shadow (`label_scope.without_shadows`), as `scoped_record_rows` does. The condition is
-    applied after the merge, so a scope that can leave a record out holds the request's
-    store figures back (`reads.hold_figures_under`)."""
+    applied after the merge, so the read holds the request's store figures back by its
+    scope (`request_work.withhold_store_parts_under`)."""
     scope = await label_scope.scope(org, [namespace])
     if own_rows:
         scope = label_scope.without_shadows(scope)
-    await hold_figures_under(org, scope)
+    await request_work.withhold_store_parts_under(org, scope)
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -1262,12 +1261,12 @@ async def _run_records(
     Under Postgres a record is current when a head holds it, and `departed` reads the keys
     and made times of the others from ClickHouse. The field rows are read by the names
     alone and name a record the request may not read too, whose state is then read and
-    dropped, so a scope that can leave a record out holds the request's store figures back
-    (`reads.hold_figures_under`)."""
+    dropped, so the read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME}
     rids = list(run_ids)
     label = await label_scope.scope(org, [namespace])
-    await hold_figures_under(org, label)
+    await request_work.withhold_store_parts_under(org, label)
     fields_sql = label_scope.fill(_RUN_FIELD_ROWS, label, params)
     fields = await query_all_sliced(
         ch, fields_sql, params | {"rids": rids, "lim": RUN_RECORDS_MAX * len(rids)}, "rids"
@@ -1472,9 +1471,9 @@ async def _in_scope(
     sql: str, org: str, namespace: str, keys: Sequence[str], scope: ReadFilters
 ) -> tuple[str, dict[str, Any]]:
     """A read of the decision rows at `keys` inside `scope` that the request's label scope
-    admits, and its parameters. The condition is applied after the merge, so a scope that
-    can leave a row out holds the request's store figures back
-    (`reads.hold_figures_under`)."""
+    admits, and its parameters. The condition is applied after the merge, so the read
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {
         "org": org,
         "schema": SCHEMA_NAME,
@@ -1484,7 +1483,7 @@ async def _in_scope(
     }
     sql = sql.replace("/*scope*/", scope_and(scope, params))
     label = await label_scope.scope(org, [namespace])
-    await hold_figures_under(org, label)
+    await request_work.withhold_store_parts_under(org, label)
     return label_scope.fill(sql, label, params), params
 
 

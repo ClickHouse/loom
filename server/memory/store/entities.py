@@ -11,7 +11,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import label_scope, naming, org_registry
+from server.core import label_scope, naming, org_registry, request_work
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -26,7 +26,7 @@ from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.key_slices import slice_where
 from server.memory.store.lifecycle import insert_versions_over_heads
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
-from server.memory.store.reads import hold_figures_under, memory_rows_by_identity_keys
+from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import (
     EMBEDDING_PERSISTED_COLS,
     IdentityKey,
@@ -451,12 +451,12 @@ async def held_entity_spellings(
     result, and the read stays on the `entities` skip index without a merge. It prunes by
     the names and applies the condition after, so the rows and bytes it reads grow with a
     row the condition leaves out, and a label scope that can leave one out holds the
-    request's store figures back (`reads.hold_figures_under`)."""
+    request's store figures back (`request_work.withhold_store_parts_under`)."""
     if not spellings:
         return set()
     params: dict[str, Any] = {"org": org, "spellings": list(spellings), "n": len(spellings)}
     label = await label_scope.scope(org, namespaces)
-    await hold_figures_under(org, label)
+    await request_work.withhold_store_parts_under(org, label)
     sql = label_scope.fill(
         """
         SELECT DISTINCT arrayJoin(arrayIntersect(entities, {spellings:Array(String)})) AS entity
