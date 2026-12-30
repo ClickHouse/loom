@@ -18,7 +18,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.app import after_write, private_notes
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
-from server.memory.domain.search_types import hit_row
+from server.memory.domain.search_types import hit_row, trace_row
 
 if TYPE_CHECKING:
     from server.memory.app.recall_credit import CreditDecision
@@ -94,6 +94,9 @@ def _build_trace_row(
         "source_class": str(getattr(input, "_query_class", "") or "asserted"),
         "returned_keys": [h.memory_key for h in hits],
         "returned_scores": [float(getattr(h, "rank_score", 0.0)) for h in hits],
+        # The row each key came from, so a later read judges the key by that row, where a
+        # labelled reader is served no hit that names none (`key_holders.trace_hits_read`).
+        "returned_rows": [trace_row(h, input.namespace) for h in hits],
         "top_k": int(input.top_k),
         "result_count": len(hits),
         "abstain": 1 if getattr(output, "abstain", False) else 0,

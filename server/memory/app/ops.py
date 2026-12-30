@@ -8,6 +8,7 @@ import json
 import logging
 import secrets
 import string
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 
@@ -57,7 +58,7 @@ from server.memory.store import (
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import kind_heads
-from server.memory.store.rows import identity_key
+from server.memory.store.rows import as_uuid, identity_key
 from server.memory.store.usage import (
     EVIDENCE_EVENT,
     HARM_EVENT,
@@ -894,14 +895,22 @@ async def handle_memory_assign_category(
 
 
 async def _recalled_rows(
-    input: MemoryOutcomeRunInput, keys: list[str], ch: Any
+    input: MemoryOutcomeRunInput, keys: list[str], ch: Any, *, ids: Collection[str] | None = None
 ) -> list[dict[str, Any]]:
-    """The namespace's own live rows at `keys`, any identity's, with their label columns,
-    that the request's label scope reads (`without_shadows`): each id an outcome is
-    recorded for. A row the caller may not read takes no credit, nor does a labelled row,
-    stored in the derived shadow: the outcome is recorded under the namespace named, where
-    the usage fold finds no memory of the shadow's."""
+    """The namespace's own live rows at `keys`, any identity's, or with `ids` only the rows
+    of those memories, with their label columns, that the request's label scope reads
+    (`without_shadows`): each id an outcome is recorded for. A row the caller may not read
+    takes no credit, nor does a labelled row, stored in the derived shadow: the outcome is
+    recorded under the namespace named, where the usage fold finds no memory of the
+    shadow's. `ids` that name no memory, no statement."""
     params: dict[str, Any] = {"org": input.org, "keys": keys}
+    of_ids = ""
+    if ids is not None:
+        params["ids"] = sorted({str(u) for i in ids if (u := as_uuid(i)) is not None})
+        if not params["ids"]:
+            return []
+        # The stored id, named by its table: a bare `memory_id` reads the alias selected.
+        of_ids = " AND memory.memory_id IN {ids:Array(UUID)}"
     own = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))
     names = label_scope.namespaces_sql(own, params)
     rows: list[dict[str, Any]] = await ch.query_all(
@@ -910,7 +919,7 @@ async def _recalled_rows(
                input_namespaces, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
+          AND memory_key IN {{keys:Array(String)}}{of_ids} AND tombstoned_at IS NULL
         """,
         params=params,
     )
@@ -926,10 +935,13 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     negative records a harm event per resolved memory (the memories a failed run relied on
     lose earned reinforcement, floored at
     their write-time base, never their cosine rank), matching memory.outcome. A run's
-    trace key the caller's label scope does not serve (`key_holders.keys_read`) is neither
-    credited nor counted in `keys_matched`, and only the namespace's own rows that scope
-    reads are credited and counted in `applied`: a labelled row, stored in the derived
-    shadow, takes none (`_recalled_rows`).
+    trace key none of whose hits the caller's label scope serves
+    (`key_holders.trace_hits_read`) is neither credited nor counted in `keys_matched`, and
+    of a run's keys only the rows their served hits came from, as the trace names them,
+    are credited and counted in `applied`, while they are the namespace's own live rows
+    that scope reads (`_recalled_rows`): a labelled row, stored in the derived shadow,
+    takes none, nor does another row at the key, nor a key whose hits the trace names no
+    row for (a search logged before the log named rows, a chunk, a summary).
     """
     import server.memory.store as memory_repo
     from server.core.ch import get_client
@@ -938,19 +950,23 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     # Prefer the explicit key set the caller recalled; fall back to the run's
     # recorded keys in the trace log when only a run_id is given.
     keys = [str(k) for k in (getattr(input, "memory_keys", None) or []) if k]
+    ids: set[str] | None = None
     if not keys and named(input.run_id):
         # A trace row lists every key its search served, whoever searched: a key the
         # caller's label scope does not serve now is neither credited nor counted, and
         # takes no place in the cut. The op holds no run row, so no start bounds the
-        # read: each page reads every row the namespace's trace log keeps.
-        keys, _ = await key_holders.run_keys_served(
+        # read: each page reads every row the namespace's trace log keeps. Only the rows
+        # the served hits came from take the outcome.
+        served = await key_holders.run_keys_served(
             input.org, input.namespace, input.run_id, int(input.max_keys), ch=ch
         )
+        keys = served.keys
+        ids = {h.memory_id for h in served.hits if h.namespace == input.namespace}
     keys = keys[: int(input.max_keys)]
     if not keys:
         return MemoryOutcomeRunOutput(applied=0, keys_matched=0, run_id=input.run_id)
 
-    id_rows = await _recalled_rows(input, keys, ch)
+    id_rows = await _recalled_rows(input, keys, ch, ids=ids)
     applied = 0
     event_type = {"positive": "evidence", "used": "used", "negative": "harm"}[input.outcome]
     # The labels belong to the run named (else the one the transport bound) and the

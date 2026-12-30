@@ -28131,6 +28131,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ledger_keyed_args.py` the marks; the mixed-version gate does not
       check this rule.
 
+1099. **A search trace row names the row each key came from, and a read judges each hit by
+      that row** (`533_search_trace_returned_rows.sql` adds
+      `loom.search_trace_log.returned_rows`, default `[]`; no setting, no wire field). N
+      writes, for each key of `returned_keys` and in its order, the namespace the hit's
+      row is stored in (a labelled row's derived shadow) and the memory id the search's
+      head read found, each '' where the search read none. N-1 writes no value, so its
+      rows hold `[]`. `memory.search_trace_log`, `run.get`, `run.complete` and
+      `memory.outcome_run` on N judge a hit by the row its trace row names
+      (`key_holders.trace_hits_read`), serve no hit of a row stored in another namespace,
+      and serve a hit with no row named, such as each hit of a row N-1 or a build before
+      533 logged and each recalled key a run's row stores, only to a reader whose labels
+      hide no row of the namespace and its shadow (`LabelScope.hides_none_of`), and then
+      while a row, chunk or summary is still stored at its key: a labelled reader is
+      served none, whichever rows are stored there. A row whose `returned_rows` does not
+      match its keys one for one is read as naming none. N-1 reads no `returned_rows` and
+      judges each key by its name, serving it while the reader reads any row at it, so
+      while both builds serve, a reader can be listed a key, or a key twice, on N-1 that N
+      leaves out, until N-1 stops serving. On N,
+      `memory.outcome_run` credits only the namespace's own rows the served hits came
+      from, as their trace rows name them, so a run whose hits N-1 logged credits none;
+      N-1 credits every row of the namespace at each served key. The column holds opaque
+      ids and namespace names and is erased with its row. A rollback leaves the column in
+      place, N-1 ignores it, and no step is needed.
+      `tests/unit/test_search_trace_row_identity.py`,
+      `tests/unit/test_search_trace_log_read.py`, `tests/unit/test_hidden_keys_sql.py`,
+      `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

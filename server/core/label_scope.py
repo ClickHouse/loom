@@ -1214,6 +1214,22 @@ class LabelScope:
         whatever the reader may see in them, scans it."""
         return self.summary_unread or self.shadows_only or bool(self.unheld.get(target))
 
+    def hides_none_of(self, target: str) -> bool:
+        """Whether the condition leaves out no row of `target` or its shadow that the
+        loader knows of: no removal, unread or unverified removal state leaves out a row,
+        the shadow's label sets were read whole, and the request reads each of them on
+        every writer's rows under any mode (none carries items, none is read on the
+        reader's own rows alone). A scope with no caller loads no set, so it hides none. A
+        set stored since the loaded copy was cached is not counted; a read under the
+        condition leaves its rows out."""
+        shadow = naming.shadow_of(target)
+        if self.leaves_out(target) or self.unheld.get(shadow) or self.removals_unverified:
+            return False
+        if self.shadows_unread or shadow in self.capped or self.own_only.get(shadow):
+            return False
+        readable = set(self.shadows.get(shadow, ())) - set(self.per_item.get(shadow, ()))
+        return set(self.loaded.get(shadow, ())) <= readable
+
     @property
     def reads_labels(self) -> bool:
         """Whether the condition reads a label column of the row (a removal, or the label

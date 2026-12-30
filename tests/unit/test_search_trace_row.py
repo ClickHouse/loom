@@ -59,6 +59,7 @@ def test_build_trace_row_captures_query_keys_scores_and_signals(_consented):
     assert row["query"] == "how to X"
     assert row["returned_keys"] == ["k1", "k2"]
     assert row["returned_scores"] == [0.9, 0.4]
+    assert row["returned_rows"] == [("", ""), ("", "")]
     assert row["top_k"] == 3
     assert row["result_count"] == 2
     assert row["abstain"] == 1
@@ -98,6 +99,36 @@ def test_no_row_filed_in_the_team_names_a_private_note(monkeypatch, _consented):
     assert _build_trace_row(at_home, out, emb, 1)["returned_keys"] == ["rule", "note"]
 
 
+def test_the_trace_row_names_the_row_each_key_came_from():
+    """Fails when a key's entry in `returned_rows` names another row than the one its hit
+    came from, or sits at another place than the key: the memory id the head read found,
+    with the namespace the row is stored in (a labelled row's derived shadow); the
+    namespace alone where the search read no id; another target's name for a hit of a row
+    stored there; nothing where the leg read no namespace."""
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="q", top_k=5)
+    hits = [
+        SimpleNamespace(
+            memory_key="k1", rank_score=0.9, row_namespace="ns~derived", _memory_id="id-1"
+        ),
+        SimpleNamespace(memory_key="k1", rank_score=0.8, namespace="ns", _memory_id="id-2"),
+        SimpleNamespace(memory_key="k2", rank_score=0.7, row_namespace="ns~derived"),
+        SimpleNamespace(memory_key="k3", rank_score=0.6, namespace="other"),
+        SimpleNamespace(memory_key="chunk:s1:3", rank_score=0.5, namespace="ns"),
+    ]
+    out = SimpleNamespace(results=hits, abstain=False, retrieval_risk="low")
+
+    row = _build_trace_row(inp, out, SimpleNamespace(model_name="m"), 1)
+
+    assert row["returned_keys"] == ["k1", "k1", "k2", "k3", "chunk:s1:3"]
+    assert row["returned_rows"] == [
+        ("ns~derived", "id-1"),
+        ("ns", "id-2"),
+        ("ns~derived", ""),
+        ("other", ""),
+        ("", ""),
+    ]
+
+
 def test_build_trace_row_defaults_on_empty():
     inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="q", top_k=5)
     out = SimpleNamespace(results=[], abstain=False, retrieval_risk="low")
@@ -107,6 +138,7 @@ def test_build_trace_row_defaults_on_empty():
 
     assert row["returned_keys"] == []
     assert row["returned_scores"] == []
+    assert row["returned_rows"] == []
     assert row["result_count"] == 0
     assert row["abstain"] == 0
     assert row["run_id"] == "-"  # run_id defaults to sentinel when unset

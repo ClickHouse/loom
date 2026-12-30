@@ -993,8 +993,8 @@ class RunRow(ProjectedRow):
     grade_ref: str = ""
     graded_at: str = ""
     # The memory_keys the run's client reported it used. Like `misled`, `likely_used` and
-    # a run.list row's `memories_written`, each key only while your labels read a row at it
-    # now.
+    # a run.list row's `memories_written`, empty when your labels may hide a row of the
+    # namespace, else each key only while every row stored at it is one you read.
     memories_used: list[str] = Field(default_factory=list)
     # The version the client named beside each key of `memories_used`, in the same
     # order, as decimal text ("0" = none named); empty when the report named no version

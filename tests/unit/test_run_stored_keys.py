@@ -1,13 +1,15 @@
 """run.get and run.list serve the memory keys a run's row stores (`memories_used` with its
-`used_versions`, `misled`, `likely_used`, and on run.list `memories_written`) only while the
-caller's labels read a row at each now.
+`used_versions`, `misled`, `likely_used`, and on run.list `memories_written`) by the rule of a
+key that names no row: none to a caller whose labels may hide a row of the namespace, and to
+any other each key only while every row stored at it is one the caller reads.
 
 A run's report and close store the keys their caller named or wrote; a later reader may
-read none of those rows: a labelled row in the derived shadow, a row under a removal, or
+not read those rows: a labelled row in the derived shadow, a row under a removal, or
 another writer's row in an own-rows scope. A hidden key answers as one the list never
 held: the answer, its counts, the statements counted on the request and the logs are
-those of a run whose list never named it. The handlers run against the scripted ClickHouse
-of `test_run_ledger`, with the label judgment faked at the store reads it makes.
+those of a run whose list never named it, and so are run.list's memory-activity fold, its
+`total` and its relied-on orders. The handlers run against the scripted ClickHouse of
+`test_run_ledger`, with the label judgment faked at the store reads it makes.
 """
 
 from __future__ import annotations
@@ -15,90 +17,87 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.memory.domain.decision_scope import item_key
 from server.tasks.api.models_run import RunGetInput, RunListInput
-from tests.unit.test_run_ledger import _FakeCH, _run_row
+from server.tasks.store import runs as runs_store
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.test_run_ledger import (
+    T0,
+    _counted_judgment,
+    _FakeCH,
+    _labels_hide,
+    _run_row,
+    env,  # noqa: F401 — the fixture `ledger` takes
+)
+
+
+@pytest.fixture
+def ledger(env: Any) -> Any:  # noqa: F811 — `test_run_ledger`'s fixture, imported above
+    """`test_run_ledger`'s scripted ClickHouse, usage events and run handlers."""
+    return env
+
 
 # A per-item decision's key: the judgment also reads whether the namespace holds a live
 # row at it the caller reads (`keys_held`), a read only such a key starts.
 ITEM = item_key("ci", "flaky retry", "channel-a")
-# The keys the caller's labels read no row of.
-HIDDEN = frozenset({"secret:used", "secret:misled", "secret:likely", "secret:wrote", ITEM})
+# The keys at which the caller's labels read no row.
+HIDDEN = {"secret:used", "secret:misled", "secret:likely", "secret:wrote", ITEM}
 
 
-@pytest.fixture
-def env(monkeypatch: pytest.MonkeyPatch) -> Any:
-    from server.tasks.app import run as h
-    from server.tasks.app import run_progress
-
-    fake = _FakeCH()
-
-    async def none_of(*_: Any, **__: Any) -> dict[str, Any]:
-        return {}
-
-    async def no_code(*_: Any, **__: Any) -> Any:
-        from server.tasks.api.models_run import RunCode
-
-        return RunCode()
-
-    async def no_questions(*_: Any, **__: Any) -> list[Any]:
-        return []
-
-    monkeypatch.setattr(run_progress, "decisions_for_runs", none_of)
-    monkeypatch.setattr(run_progress.run_links, "for_run", no_code)
-    monkeypatch.setattr(run_progress, "questions_for_run", no_questions)
-    monkeypatch.setattr(h, "_now", lambda: datetime(2026, 9, 11, 12, 0, 42, 500000))
-    with patch.object(h, "get_client", return_value=fake):
-        yield fake, h
-
-
-def _labels_hide(monkeypatch: pytest.MonkeyPatch, hidden: frozenset[str]) -> list[list[str]]:
-    """The caller's labels read a row at every key but `hidden`. Each store read the
-    judgment makes notes one statement, as the client notes each statement's summary,
-    which counts on the request only when the read runs outside private work. The keys of
-    each label read are kept."""
-    from server.core import request_work
+def _keys_judged(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The keys of each label read the judgment makes, kept beside what the fake already
+    installed for `hidden_keys` answers and counts."""
     from server.memory import store as memory_repo
-    from server.memory.store import HiddenKeys
 
-    asked: list[list[str]] = []
+    judged: list[list[str]] = []
+    answer = memory_repo.hidden_keys
 
-    def note() -> None:
-        request_work.note_ch_summary({"read_rows": 10, "read_bytes": 100, "elapsed_ns": 1000})
-
-    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
-        note()
-        asked.append(sorted(keys))
-        read = {k: [{"memory_key": k}] for k in keys if k not in hidden}
-        return HiddenKeys(hidden & set(keys), set(keys), read)
-
-    async def rows_at_keys(org: str, namespace: str, keys: Any, **_: Any) -> list[Any]:
-        note()
-        return [{"memory_key": k, "tombstoned_at": None} for k in keys if k not in hidden]
+    async def hidden_keys(org: str, namespace: str, keys: Any, **kw: Any) -> Any:
+        judged.append(sorted(keys))
+        return await answer(org, namespace, keys, **kw)
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
-    monkeypatch.setattr(memory_repo, "rows_at_keys", rows_at_keys)
-    return asked
+    return judged
 
 
-def _trace_on(monkeypatch: pytest.MonkeyPatch, keys: list[str]) -> None:
-    """The trace log is on and holds `keys` under the run."""
+def _reads_with_keys(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The name of each label read the judgment sends a statement for, kept beside what
+    the fake already installed answers: the store sends none for no key."""
     from server.memory import store as memory_repo
-    from server.settings import settings
 
-    monkeypatch.setattr(settings, "search_trace_log_enabled", True)
+    made: list[str] = []
+    for name in ("hidden_keys", "rows_at_keys"):
+        answer = getattr(memory_repo, name)
 
-    async def run_trace_keys(org: str, ns: str, run_id: str, after: str, limit: int, **_: Any):
-        return [k for k in keys if k > after][:limit]
+        async def read(org: str, namespace: str, keys: Any, *, _n=name, _a=answer, **kw: Any):
+            if keys:
+                made.append(_n)
+            return await _a(org, namespace, keys, **kw)
 
-    monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
+        monkeypatch.setattr(memory_repo, name, read)
+    return made
+
+
+def _may_hide(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller's labels may hide a row of `n`: the shadow holds a label set (9) they do
+    not read beside one they do (7)."""
+    scope = LabelScope(
+        targets=("n",), shadows={"n~derived": (7,)}, loaded={"n~derived": frozenset({7, 9})}
+    )
+    assert not scope.hides_none_of("n")
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
 
 
 def _report_row(used: list[str], versions: list[int], misled: list[str], likely: list[str]):
@@ -113,9 +112,9 @@ def _report_row(used: list[str], versions: list[int], misled: list[str], likely:
     )
 
 
-# Each case: the keys and versions a row stores beside the hidden ones, then those of the
-# same row had its report never named them. Versions are stored for every key or for none,
-# and a report whose kept keys name no version stores none.
+# Each case: a row whose report also names hidden keys, then the same row had its report
+# never named them. Versions are stored for every key or for none, and a report whose kept
+# keys name no version stores none.
 HELD_AND_NEVER = {
     "versions": (
         _report_row(
@@ -151,18 +150,18 @@ def _served(call: Any, caplog: pytest.LogCaptureFixture) -> tuple[Any, tuple[int
 @pytest.mark.parametrize("traced", [None, ["ci:flaky", "ci:trace"]], ids=["log-off", "log-on"])
 @pytest.mark.parametrize("case", list(HELD_AND_NEVER), ids=list(HELD_AND_NEVER))
 def test_run_get_serves_no_stored_key_the_callers_labels_hide(
-    env, monkeypatch, caplog, traced, case
+    ledger, monkeypatch, caplog, traced, case
 ) -> None:
     """Fails when run.get serves, in `memories_used`, `misled` or `likely_used`, a key the
-    run's report stored that the caller's labels read no row of now, or a version stored
-    beside such a key, or when its answer, statements or logs differ from those of the
-    run had its report never named the key. The stored keys are judged in the one read
+    run's report stored at which the caller's labels do not read every row, or a version
+    stored beside such a key, or when its answer, statements or logs differ from those of
+    the run had its report never named the key. The stored keys are judged in the one read
     that judges the run's recalled keys."""
-    fake, h = env
+    fake, _, h = ledger
     caplog.set_level(logging.DEBUG)
-    asked = _labels_hide(monkeypatch, HIDDEN)
-    if traced is not None:
-        _trace_on(monkeypatch, traced)
+    _labels_hide(monkeypatch, HIDDEN, traced)
+    made = _counted_judgment(monkeypatch, HIDDEN)
+    judged = _keys_judged(monkeypatch)
     answers = []
     for row in HELD_AND_NEVER[case]:
         fake.one.append(row)
@@ -178,11 +177,39 @@ def test_run_get_serves_no_stored_key_the_callers_labels_hide(
         stored["memories_misled"],
         stored["memories_likely_used"],
     )
-    # One judgment a call, of every key the row's report stores beside the trace's.
-    assert len(asked) == 2
+    # One label read a call, which holds every key the row's report stores.
+    assert made.count("hidden_keys") == len(judged) == 2
     reported = json.loads(held["metadata"])
     lists = (held["memories_used"], reported["memories_misled"], reported["memories_likely_used"])
-    assert {k for keys in lists for k in keys} <= set(asked[0])
+    assert {k for keys in lists for k in keys} - {ITEM} <= set(judged[0])
+
+
+def test_run_get_serves_no_stored_key_to_labels_that_may_hide_a_row(
+    ledger, monkeypatch, caplog
+) -> None:
+    """Fails when run.get serves a key the run's report stored to a caller whose labels may
+    hide a row of the namespace, or reads a row to judge it: such a key names no row, so
+    the rows stored at it cannot tell the caller whether the row it named is one they read.
+    The run answers as one whose report named none."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _may_hide(monkeypatch)
+    _counted_judgment(monkeypatch, set())
+    made = _reads_with_keys(monkeypatch)
+    answers = []
+    for row in (HELD_AND_NEVER["versions"][0], _report_row([], [], [], [])):
+        fake.one.append(row)
+        call = partial(h.handle_run_get, RunGetInput(org="o", namespace="n", run_id="r1"))
+        answers.append(_served(call, caplog))
+    assert answers[0] == answers[1]
+    run = answers[0][0]["run"]
+    assert (run["memories_used"], run["used_versions"], run["misled"], run["likely_used"]) == (
+        [],
+        [],
+        [],
+        [],
+    )
+    assert made == []
 
 
 def _page(fake: _FakeCH, rows: list[dict[str, Any]]) -> None:
@@ -201,27 +228,31 @@ def _listed_rows(hidden: bool) -> list[dict[str, Any]]:
     return [plain, named]
 
 
-@pytest.mark.parametrize(
-    "fields",
-    [
-        None,
-        ["run_id", "memories_used", "memories_written", "metadata"],
-        ["run_id", "used_versions"],
-        ["run_id", "misled", "likely_used"],
-    ],
-    ids=["whole", "dashboard", "versions", "signals"],
-)
+# Each projection, and the keys its page judgment reads: those of the lists it serves.
+LISTED = {
+    "whole": (None, {"ci:note", "ci:fix", "secret:wrote", "secret:misled", "secret:likely"}),
+    "dashboard": (["run_id", "memories_used", "memories_written", "metadata"], {"secret:wrote"}),
+    "versions": (["run_id", "used_versions"], {"ci:flaky", "secret:used"}),
+    "signals": (["run_id", "misled", "likely_used"], {"ci:bad", "secret:likely"}),
+}
+
+
+@pytest.mark.parametrize("case", list(LISTED), ids=list(LISTED))
 def test_run_list_serves_no_stored_key_the_callers_labels_hide(
-    env, monkeypatch, caplog, fields
+    ledger, monkeypatch, caplog, case
 ) -> None:
     """Fails when run.list serves, in `memories_used`, `used_versions`, `misled`,
-    `likely_used` or `memories_written`, a key a run's row stores that the caller's labels
-    read no row of now, or a version stored beside one, or when its answer, statements or
-    logs differ from those of a page whose rows never named such a key. A page's keys are
-    judged in one read, whatever its number of runs."""
-    fake, h = env
+    `likely_used` or `memories_written`, a key a run's row stores at which the caller's
+    labels do not read every row, or a version stored beside one, or when its answer,
+    statements or logs differ from those of a page whose rows never named such a key. A
+    page's keys are judged in one read, whatever its number of runs, and only those of the
+    lists its fields serve."""
+    fake, _, h = ledger
+    fields, judged_keys = LISTED[case]
     caplog.set_level(logging.DEBUG)
-    asked = _labels_hide(monkeypatch, HIDDEN)
+    _labels_hide(monkeypatch, HIDDEN)
+    made = _counted_judgment(monkeypatch, HIDDEN)
+    judged = _keys_judged(monkeypatch)
     answers = []
     for hidden in (True, False):
         _page(fake, _listed_rows(hidden))
@@ -233,19 +264,44 @@ def test_run_list_serves_no_stored_key_the_callers_labels_hide(
         assert [r["memories_written"] for r in runs] == [["ci:note"], ["ci:fix"]]
         assert [r["used_versions"] for r in runs] == [[], ["3", "0"]]
         assert [r["misled"] for r in runs] == [[], ["ci:bad"]]
-    # One judgment a page, of the keys of every list of every run on it.
-    assert len(asked) == 2
-    assert HIDDEN | {"ci:note", "ci:fix"} <= set(asked[0])
+    # One label read a page, of the keys of the lists it serves of every run on it.
+    assert made.count("hidden_keys") == len(judged) == 2
+    assert judged_keys <= set(judged[0])
+    if fields is not None and "misled" not in fields:
+        assert "secret:misled" not in judged[0]
 
 
-def test_run_list_judges_no_key_while_its_fields_leave_every_key_list_out(env, monkeypatch) -> None:
+def test_run_list_serves_no_stored_key_to_labels_that_may_hide_a_row(
+    ledger, monkeypatch, caplog
+) -> None:
+    """Fails when run.list serves a key a run's row stores to a caller whose labels may
+    hide a row of the namespace, or reads a row to judge one: every run on the page answers
+    as one whose lists are empty."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _may_hide(monkeypatch)
+    _counted_judgment(monkeypatch, set())
+    made = _reads_with_keys(monkeypatch)
+    answers = []
+    for rows in (_listed_rows(True), [_run_row(run_id="r2"), _run_row()]):
+        _page(fake, rows)
+        listed = RunListInput(org="o", namespace="n", fields=["run_id", "memories_used"])
+        answers.append(_served(partial(h.handle_run_list, listed), caplog))
+    assert answers[0] == answers[1]
+    assert [r["memories_used"] for r in answers[0][0]["runs"]] == [[], []]
+    assert made == []
+
+
+def test_run_list_judges_no_key_while_its_fields_leave_every_key_list_out(
+    ledger, monkeypatch
+) -> None:
     """Fails when run.list judges the keys a page stores, or waits for Postgres to, while
     the request's `fields` serve none of the lists that name them: the read would cost a
     statement on every page for nothing served."""
     from server.memory.app.search import pg_validation
 
-    fake, h = env
-    asked = _labels_hide(monkeypatch, HIDDEN)
+    fake, _, h = ledger
+    made = _counted_judgment(monkeypatch, HIDDEN)
     waits: list[Any] = []
 
     async def admit(org: str, namespaces: Any, *_: Any, **__: Any) -> bool:
@@ -257,11 +313,11 @@ def test_run_list_judges_no_key_while_its_fields_leave_every_key_list_out(env, m
     projected = RunListInput(org="o", namespace="n", fields=["run_id", "status", "metadata"])
     listed = asyncio.run(h.handle_run_list(projected))
     assert [r.run_id for r in listed.runs] == ["r2", "r1"]
-    assert (asked, waits) == ([], [])
+    assert (made, waits) == ([], [])
 
 
 @pytest.mark.parametrize("op", ["run.get", "run.list"])
-def test_run_reads_whose_wait_for_postgres_fails_answer_nothing(env, monkeypatch, op) -> None:
+def test_run_reads_whose_wait_for_postgres_fails_answer_nothing(ledger, monkeypatch, op) -> None:
     """Fails when run.get or run.list answers while the wait for Postgres before the
     judgment of a run's stored keys fails, or refuses only a run whose stored keys are
     hidden: either would serve keys judged by labels ClickHouse may not hold yet, or tell
@@ -269,7 +325,7 @@ def test_run_reads_whose_wait_for_postgres_fails_answer_nothing(env, monkeypatch
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
 
-    fake, h = env
+    fake, _, h = ledger
     _labels_hide(monkeypatch, HIDDEN)
 
     async def admit(*_: Any, **__: Any) -> bool:
@@ -286,3 +342,101 @@ def test_run_reads_whose_wait_for_postgres_fails_answer_nothing(env, monkeypatch
             call = h.handle_run_list(RunListInput(org="o", namespace="n"))
         with pytest.raises(ProjectionBehindError):
             asyncio.run(call)
+
+
+def _page_statement(fake: _FakeCH) -> str:
+    """The statement that paged the runs of the last run.list call: the one with an
+    ORDER BY."""
+    return [sql for _, sql, _ in fake.calls if "ORDER BY" in sql][-1]
+
+
+@pytest.mark.parametrize("hides", [False, True], ids=["hides-none", "may-hide"])
+def test_run_list_folds_counts_and_orders_by_the_lists_the_caller_is_served(
+    ledger, monkeypatch, hides
+) -> None:
+    """Fails when run.list's memory-activity fold, its `total` or a relied-on order reads
+    the stored lists for a caller whose labels may hide a row of the namespace: a run whose
+    lists hold only keys hidden from it would sit under `with`, be counted there and rank
+    first by `relied_on_desc`, telling of those keys, where its rows answer it empty. Such a
+    caller's page, count and order read every run's lists as empty; any other caller's read
+    them as stored. Whether the scope is read at all follows the request's filter and
+    order alone."""
+    fake, _, h = ledger
+    if hides:
+        _may_hide(monkeypatch)
+    asked: list[str] = []
+    judge = LabelScope.hides_none_of
+
+    def hides_none_of(self: LabelScope, target: str) -> bool:
+        asked.append(target)
+        return judge(self, target)
+
+    monkeypatch.setattr(LabelScope, "hides_none_of", hides_none_of)
+    expected = {
+        "with": runs_store.MEMORY_ACTIVE_UNSERVED if hides else runs_store.MEMORY_ACTIVE,
+        "without": runs_store.HOLLOW_UNSERVED if hides else runs_store.HOLLOW,
+    }
+    for activity, fold in expected.items():
+        _page(fake, [])
+        listed = RunListInput(org="o", namespace="n", memory_activity=activity, fields=["run_id"])
+        asyncio.run(h.handle_run_list(listed))
+        page = _page_statement(fake)
+        count = [sql for _, sql, _ in fake.calls if "count()" in sql][-1]
+        assert fold in page and fold in count
+        other = runs_store.MEMORY_ACTIVE if activity == "with" else runs_store.HOLLOW
+        assert hides is (other not in page)
+    for order, fallen in runs_store.UNSERVED_ORDERS.items():
+        _page(fake, [])
+        listed = RunListInput(org="o", namespace="n", order_by=order, fields=["run_id"])
+        asyncio.run(h.handle_run_list(listed))
+        used = runs_store.LIST_ORDERS[fallen if hides else order]
+        assert f"ORDER BY {used}" in " ".join(_page_statement(fake).split())
+    assert asked == ["n"] * 4
+    # A request whose filter, order and fields read no list reads nothing of the scope.
+    asked.clear()
+    _page(fake, [])
+    asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n", fields=["run_id"])))
+    assert asked == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_run_storing_only_hidden_keys_folds_and_ranks_as_one_storing_none() -> None:
+    """The folds and orders of a caller served no stored key, on the production table: a
+    closed run whose lists hold only keys hidden from the caller is not under `with`, is
+    under `without`, and is ranked by `relied_on_desc` by the keys it is served, none, as a
+    run storing no key is; the stored fold and order would list it under `with` and rank it
+    first. The page and its count agree."""
+    rows = [
+        # run_id, status, started, memories_used, memories_written, metadata
+        ("hidden-only", "completed", T0, "['secret:used']", "['secret:wrote']", "{}"),
+        ("none", "completed", T0 + timedelta(minutes=1), "[]", "[]", "{}"),
+        ("off", "completed", T0 + timedelta(minutes=2), "[]", "[]", '{"off_record":true}'),
+        ("open", "active", T0 + timedelta(minutes=3), "[]", "[]", "{}"),
+    ]
+    values = ", ".join(
+        f"('o', 'n', 'a', '{run_id}', 'g', '{status}', '{started:%Y-%m-%d %H:%M:%S}', {used},"
+        f" {written}, '{meta}')"
+        for run_id, status, started, used, written, meta in rows
+    )
+    ch = LocalCH(
+        ddl("agent_runs"),
+        "INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal, status, started_at,"
+        f" memories_used, memories_written, metadata) VALUES {values}",
+    )
+
+    def listed(fold: str, order: str = "started_desc") -> tuple[list[str], int]:
+        page = asyncio.run(
+            runs_store.list_runs(
+                ch, "o", "n", where=[fold], params={}, limit=10, offset=0, order_by=order
+            )
+        )
+        n = asyncio.run(runs_store.count_runs(ch, "o", "n", where=[fold], params={}))
+        return [r["run_id"] for r in page], n
+
+    assert listed(runs_store.MEMORY_ACTIVE_UNSERVED) == (["open", "off"], 2)
+    assert listed(runs_store.HOLLOW_UNSERVED) == (["none", "hidden-only"], 2)
+    assert listed(runs_store.MEMORY_ACTIVE) == (["open", "off", "hidden-only"], 3)
+    every = "1 = 1"
+    fallen = runs_store.UNSERVED_ORDERS["relied_on_desc"]
+    assert listed(every, fallen) == (["open", "off", "none", "hidden-only"], 4)
+    assert listed(every, "relied_on_desc")[0][0] == "hidden-only"
