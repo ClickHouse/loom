@@ -669,11 +669,12 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
 async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
     """The read of `account_handles` on the registry's head: each stored handle once, in
     byte order, one past the bound, as the ClickHouse statement answers them. The head
-    folds ASCII letters alone (`pg_registry.folded`), matched on its index key, then whole
-    (`pg_registry.equals`). Where a capital beyond ASCII may lower into `low`
-    (`ascii_case.like_pattern`), a handle longer in bytes than in characters whose fold
-    matches that pattern is read too, for the caller to fold: one that is another name
-    takes a place of the bound, as a handle the fold drops does under ClickHouse."""
+    folds ASCII letters alone (`pg_registry.folded`): a handle that fold makes `low` is
+    matched on its index key, then whole (`pg_registry.equals`). Where a capital beyond
+    ASCII may lower into `low` (`ascii_case.like_pattern`), a handle longer in bytes than
+    in characters whose fold matches that pattern is read too, for the caller to fold: one
+    that is another name takes a place of the bound, as a handle the fold drops does under
+    ClickHouse."""
     from server.core import pg
     from server.core.ascii_case import like_pattern
     from server.core.pg_registry import equals, folded
@@ -697,9 +698,9 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
     whose handle is `name` in any case, verified or not, with or without a contact email:
     what a subject revocation reaches by handle (`subject_revocation.revoke_in_org`). The
     first `WHOLE_TIE_ROWS` of them in that order, and whether the directory holds more:
-    either store answers each handle once, in order, one past the bound. Read past
-    another replica's write, in one decision statement, or under Postgres from the
-    registry's head (`_handles_in_postgres`); raises when the directory cannot be read."""
+    either store answers each handle once, in order, one past the bound. Read past another
+    replica's write, in one decision statement, or under Postgres from the registry's head
+    (`_handles_in_postgres`); raises when the directory cannot be read."""
     from server.core import pg
     from server.core.ch import decision_reads, get_client, own_write_reads
 
