@@ -10093,6 +10093,9 @@ fn default_grants_invite_output_expires_at() -> Option<String> {
 fn default_grants_invite_output_emailed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_grants_invite_output_signs_up() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_grants_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }

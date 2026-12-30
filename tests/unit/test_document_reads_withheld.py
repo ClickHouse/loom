@@ -67,6 +67,7 @@ class Store:
         for name in ("get_one", "known_uris", "document_heads", "ordinary_live_source_uris"):
             monkeypatch.setattr(documents_store, name, getattr(self, name))
         monkeypatch.setattr(documents_store, "revision_heads", self.revision_heads)
+        monkeypatch.setattr(documents_store, "head_reach", self.head_reach)
         monkeypatch.setattr(documents_store, "page_documents", self.page_documents)
         monkeypatch.setattr(chunks_store, "list_for_doc", self.list_for_doc)
 
@@ -100,6 +101,13 @@ class Store:
         self, org: str, namespace: str, uris: list[str], **_: Any
     ) -> dict[str, RevisionHead]:
         return {uri: RevisionHead(3, 30, 10) for uri in self._held("revision_heads", uris)}
+
+    async def head_reach(
+        self, org: str, namespace: str, uris: list[str], **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        row = {"version": 30, "revision": 3, "superseded_at": None, "namespace": namespace}
+        row |= {"label_set_id": 0, "input_namespaces": [], "reach_removed": []}
+        return {uri: row | {"source_uri": uri} for uri in self._held("head_reach", uris)}
 
     async def page_documents(
         self, org: str, addresses: list[tuple[str, str]], **_: Any
@@ -298,7 +306,7 @@ async def test_a_search_at_a_past_time_drops_a_hit_whose_source_passed_the_bound
     listed: list[list[str]] = []
 
     async def ingestions_at(
-        org: str, namespace: str, model: str, uris: list[str], *_: Any
+        org: str, namespace: str, model: str, uris: list[str], *_: Any, **__: Any
     ) -> list[dict[str, Any]]:
         listed.append(uris)
         return [

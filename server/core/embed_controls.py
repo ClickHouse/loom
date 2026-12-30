@@ -25,9 +25,10 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from server.core import runtime_overrides as ro
+from server.core.input_bounds import ClosedModel
 
 log = logging.getLogger("loom.embed_controls")
 
@@ -70,11 +71,9 @@ _controls: dict[str, Controls] = {}
 _unusable: set[tuple[str, ...]] = set()
 
 
-class ControlsInput(BaseModel):
+class ControlsInput(ClosedModel):
     """An org's controls as `/v1/admin/content_embedding.set` takes them and its override
     stores them, each left out at its default: the one check of both."""
-
-    model_config = ConfigDict(extra="forbid")
 
     # The org's share of each shard's embedding drain against the other orgs there.
     weight: float = Field(1.0, ge=0.01, le=1000, strict=True)

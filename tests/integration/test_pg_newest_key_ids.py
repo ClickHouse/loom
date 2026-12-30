@@ -1,7 +1,8 @@
 """The row a usage credit or a served row lands on, read from the Postgres authority's
 heads (`pg_memory.newest_live_ids`): the newest live head of each asked pair inside the
-reader's scope. A pick reads the asked key's copies through `memory_current_by_key`, never
-a scan of the namespace."""
+reader's scope, and inside the reader's label condition when the pick is given one. A pick
+reads the asked key's copies through `memory_current_by_key`, never a scan of the
+namespace."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_connection
@@ -97,6 +99,27 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
     }
 
 
+async def test_a_pick_under_a_label_condition_skips_a_newer_head_it_does_not_admit(
+    conn: Any,
+) -> None:
+    """Fails when the pick under the reader's label condition lands on the key's newest
+    head in the shadow, of a label set the reader does not read, rather than the older
+    head of the set it reads (`pg_memory._newest_admitted_heads`). With no condition the
+    newest head is picked."""
+    shadow = "n~derived"
+    admitted = await _head(
+        conn, shadow, ("a", "-", "-"), "k", "2026-01-01T10:00:00", label_set_id=7
+    )
+    hidden = await _head(conn, shadow, ("b", "-", "-"), "k", "2026-01-01T11:00:00", label_set_id=8)
+    label = LabelScope(targets=("n",), shadows={shadow: (7,)})
+    pairs = [(shadow, "k")]
+    picked = await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE, label=label)
+    assert ids(picked) == {(shadow, "k"): admitted}
+    assert ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE)) == {
+        (shadow, "k"): hidden
+    }
+
+
 async def _scans(conn: Any, statement: Statement, plan: str) -> list[dict[str, Any]]:
     """The plan nodes that read `memory_current` when a sent `statement` runs again under
     `plan`, checked to be index scans of `memory_current_by_key`."""
@@ -122,18 +145,24 @@ async def _ten_copies_of_each_key(conn: Any, monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])
+@pytest.mark.parametrize(
+    "label",
+    [None, LabelScope(targets=("n",), shadows={"n~derived": (7,)})],
+    ids=["unlabelled", "labelled"],
+)
 async def test_each_pair_reads_only_its_keys_copies(
-    conn: Any, plan: str, monkeypatch: pytest.MonkeyPatch
+    conn: Any, plan: str, label: LabelScope | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The read takes the copies of each asked key and no other head, under the custom plan
-    and under the generic one a cached statement may move to."""
+    and under the generic one a cached statement may move to, and so does the pick under a
+    reader's label condition (`pg_memory._newest_admitted_heads`)."""
     sent = await _ten_copies_of_each_key(conn, monkeypatch)
-    rows = await pg_memory.newest_live_ids("o", [("n", "k1"), ("n", "k2")], scope=WHOLE_NAMESPACE)
+    pairs = [("n", "k1"), ("n", "k2")]
+    rows = await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE, label=label)
     assert {r["memory_key"] for r in rows} == {"k1", "k2"}
     oldest = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
-    assert [
-        r["memory_key"] for r in await pg_memory.newest_live_ids("o", [("n", "k1")], scope=oldest)
-    ] == ["k1"]
+    rows = await pg_memory.newest_live_ids("o", [("n", "k1")], scope=oldest, label=label)
+    assert [r["memory_key"] for r in rows] == ["k1"]
     for statement, copies in zip(sent, (20, 10), strict=True):
         scans = await _scans(conn, statement, plan)
         # the ten copies of each asked key, read whether or not the scope keeps them
