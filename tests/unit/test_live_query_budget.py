@@ -446,6 +446,70 @@ async def test_a_fenced_plan_writes_only_the_rows_a_reply_can_hold(
     assert units.reply_chars(payload) + note <= 12_000
 
 
+@pytest.mark.parametrize("fmt", ["objects", "table"])
+@pytest.mark.parametrize(
+    ("columns", "beside"),
+    [
+        (("scenario", "owner"), "Ship on Friday"),
+        (("memory_key", "owner"), "deploy/order"),
+        (("owner_basis", "owner"), "asserted"),
+    ],
+    ids=["a_decision_s_row", "a_row_that_names_its_memory", "a_person_beside_a_basis"],
+)
+async def test_a_fenced_plan_counts_the_markers_around_a_row_s_people(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: RowsEngine,
+    held: MemoryHandles,
+    fmt: str,
+    columns: tuple[str, str],
+    beside: str,
+) -> None:
+    """A call whose rows name no class and hold a decision's people field: on a row that
+    holds a `scenario`, names its memory or names a basis, the fence wraps the person, in
+    rows of objects and in a table's. Over MCP the planner adds those markers to each
+    row's size, so the call keeps fewer rows than it does unfenced and the reply fits its
+    budget as it is sent. Fails when no person is fenced, or when the fenced reply is over
+    the budget."""
+    from server.memory.domain import prompt_fence
+
+    typed = (("id", "UInt64"), *((name, "String") for name in columns))
+    engine.results["people"] = [[1000 + i, beside, f"Ana Ruiz {i} " + "x" * 40] for i in range(900)]
+    serve(monkeypatch, engine, [ch_operation("people", columns=typed, params=())])
+    plain = await _ask(_call("people", format=fmt), chars=12_000)
+    out = await _ask(_call("people", format=fmt), chars=12_000, fenced=True)
+    [c], [unfenced] = out.calls, plain.calls
+    assert c.truncated and 0 < c.row_count < unfenced.row_count
+    payload, count = prompt_fence.fence_untrusted(out.model_dump(mode="json"), "0" * 8)
+    assert count == c.row_count
+    assert units.reply_chars(payload) + len(prompt_fence.UNTRUSTED_NOTE) + 1 <= 12_000
+
+
+@pytest.mark.parametrize("fmt", ["objects", "table"])
+async def test_a_fenced_plan_counts_the_markers_around_a_column_its_key_scopes(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles, fmt: str
+) -> None:
+    """A call whose rows name a copied class and hold a column the fence reads as text only
+    under `rows` (`excerpt`): the fence wraps it in rows of objects and in a table's, where
+    the class every row shares is lifted into `constants`. Over MCP the planner adds those
+    markers to each row's size, so the call keeps fewer rows than it does unfenced and the
+    reply fits its budget as it is sent. Fails when a row's excerpt is sent unfenced, or
+    when the fenced reply is over the budget."""
+    from server.memory.domain import prompt_fence
+
+    typed = (("id", "UInt64"), ("excerpt", "String"), ("source_class", "String"))
+    engine.results["notes"] = [
+        [1000 + i, f"Refunds {i} " + "x" * 40, "external"] for i in range(900)
+    ]
+    serve(monkeypatch, engine, [ch_operation("notes", columns=typed, params=())])
+    plain = await _ask(_call("notes", format=fmt), chars=12_000)
+    out = await _ask(_call("notes", format=fmt), chars=12_000, fenced=True)
+    [c], [unfenced] = out.calls, plain.calls
+    assert c.truncated and 0 < c.row_count < unfenced.row_count
+    payload, count = prompt_fence.fence_untrusted(out.model_dump(mode="json"), "0" * 8)
+    assert count == c.row_count
+    assert units.reply_chars(payload) + len(prompt_fence.UNTRUSTED_NOTE) + 1 <= 12_000
+
+
 async def test_fence_sizes_keep_the_unfenced_size_of_a_row_no_reply_can_hold() -> None:
     """A row is fenced to be measured only while the rows before it and it fit the budget
     unfenced, and the first always, whose size a refusal names: each such row adds what its
@@ -480,6 +544,55 @@ async def test_fence_sizes_keep_the_unfenced_size_of_a_row_no_reply_can_hold() -
             assert d.prefix[k] - d.prefix[reach] == unfenced[k] - unfenced[reach], (chars, k)
 
 
+@pytest.mark.parametrize(
+    "copied", [0, 1, 5], ids=["the_first_row", "the_second_row", "a_later_row"]
+)
+async def test_fence_sizes_count_a_table_s_fenced_constant_from_its_first_row_or_its_second(
+    copied: int,
+) -> None:
+    """A table whose rows share a title lifts it into `constants`, and the fence wraps it
+    there beside a copied row, not in the reply with no rows. Its markers are added to the
+    first row's size when the first row is the copied one, and from the second row on when
+    a later row is, before the copied row too: an upper bound for a reply that ends before
+    it. The first row's size, which a refusal names, is the same under every budget. No
+    row holds a fenced cell, so the sizes change by those markers alone, and the line that
+    says what the markers mean is counted for the constant alone."""
+    from server.live.domain import formats
+    from server.memory.domain import prompt_fence
+
+    columns = (("id", "UInt64"), ("title", "String"), ("source_class", "String"))
+    rows = [(i, "Refund policy", "external" if i == copied else "asserted") for i in range(50)]
+    table = jsonrows.table_of(columns, rows, exact=True)
+    constants = formats.constants_of(table)
+    assert constants == {"title": "Refund policy"}
+
+    def call() -> query._Done:
+        base = LiveCallResult(id="c0", op="team/events/many", status="ok")
+        d = query._Done(at=0, base=base, table=table, fmt="table", constants=constants)
+        sizes = formats.row_sizes(table, "table", constants)
+        d.prefix = list(itertools.accumulate(sizes, initial=0))
+        return d
+
+    unfenced = call().prefix
+    whole = query._written_cells(call(), len(rows))
+    fenced, count = prompt_fence.fence_untrusted(whole, "0" * 8)
+    assert count == 1 and fenced["rows"] == whole["rows"]
+    markers = units.reply_chars(fenced["constants"]) - units.reply_chars(constants)
+    assert markers > 0
+    for chars, reach in ((1, 1), (unfenced[10], 10), (unfenced[-1], len(rows))):
+        d = call()
+        # The copied row is fenced to be measured only when a reply of `chars` can hold it.
+        wraps = copied < reach
+        assert query._needs_note([d], chars, fence=True) is wraps
+        assert not query._needs_note([d], chars, fence=False)
+        assert query._add_fences([d], chars) is wraps
+        # The first row is charged for a constant it wraps itself, and a prefix of two rows
+        # or more for a constant any row written wraps.
+        free = min(copied, 1)
+        for k, size in enumerate(d.prefix):
+            assert size - unfenced[k] == (markers if wraps and k > free else 0), (chars, k)
+
+
 def _over_mcp(calls: list[dict[str, Any]], chars: int) -> ReplyBudget:
     """The budget of an MCP call of `calls` that sends `explain`, so its reply is sent
     whole with every value its dump holds, on a connection that lists no `loom_query`, so
@@ -510,6 +623,16 @@ def _over_mcp(calls: list[dict[str, Any]], chars: int) -> ReplyBudget:
     )
 
 
+async def _ask_over_mcp(
+    calls: list[dict[str, Any]], chars: int
+) -> tuple[LiveQueryOutput, ReplyBudget]:
+    """The answer to an MCP call of `calls` under `chars`, and the budget it was fitted to."""
+    budget = _over_mcp(calls, chars)
+    request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+    with read_envelope.bind_budget(budget):
+        return await query.handle_live_query(request), budget
+
+
 def _text_chars(out: LiveQueryOutput, budget: ReplyBudget) -> int:
     """The text block MCP writes for `out`, the transport's measure of the reply
     (`lean_results.tool_text`): its coverage sentence on a line before the JSON, and the
@@ -533,10 +656,7 @@ async def test_over_mcp_each_cut_calls_next_is_measured_as_loom_op_names_it(
 
     _serve(monkeypatch, engine, large=_rows(1000, 40))
     calls = [_call("large", id=f"c{i}") for i in range(16)]
-    budget = _over_mcp(calls, 30_000)
-    request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
-    with read_envelope.bind_budget(budget):
-        out = await query.handle_live_query(request)
+    out, budget = await _ask_over_mcp(calls, 30_000)
     for c in out.calls:
         _previewed(c, held)
     sent = budget.as_sent(out.model_dump(mode="json"))
@@ -560,10 +680,7 @@ async def test_over_mcp_the_coverage_line_before_the_json_is_measured(
     serve(monkeypatch, engine, [_op("large")], source=source)
     calls = [{"op": f"team/{source}/large", "params": {}, "format": "table"}]
     chars = 12_000
-    budget = _over_mcp(calls, chars)
-    request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
-    with read_envelope.bind_budget(budget):
-        out = await query.handle_live_query(request)
+    out, budget = await _ask_over_mcp(calls, chars)
     [c] = out.calls
     _previewed(c, held)
     assert out.coverage is not None and source in (out.coverage.summary or "")
@@ -586,7 +703,8 @@ async def test_over_mcp_a_csv_call_whose_cells_hold_a_fence_marker_counts_the_no
     that says what the markers mean before the JSON (`lean_results.tool_text`). Fails when
     the reply is measured without that line: the call fills its share to within the room a
     page keeps, and the line and the longest mentor hint then pass the budget. The measure
-    is the text MCP writes, and that text with the longest hint fits the budget."""
+    is the text MCP writes with each time it names at its widest, and the text it sends,
+    with the longest hint, fits the budget."""
     from server.memory.domain import prompt_fence
     from server.transport.lean_results import tool_text
 
@@ -595,17 +713,14 @@ async def test_over_mcp_a_csv_call_whose_cells_hold_a_fence_marker_counts_the_no
     _serve(monkeypatch, engine, large=[[1000 + i, f"{marker} {i}"] for i in range(2000)])
     calls = [_call("large", format="csv")]
     chars = 12_000
-    budget = _over_mcp(calls, chars)
-    request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
-    with read_envelope.bind_budget(budget):
-        out = await query.handle_live_query(request)
+    out, budget = await _ask_over_mcp(calls, chars)
     [c] = out.calls
     _previewed(c, held)
     sent = budget.as_sent(out.model_dump(mode="json"))
     assert prompt_fence.fence_untrusted(sent, "0" * 8)[1] == 0, "a csv text is not fenced"
     text = tool_text(LiveQueryOutput, sent)
     assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
-    assert query._measure(out, budget) == len(text)
+    assert query._measure(out, budget) == len(tool_text(LiveQueryOutput, query.widest_times(sent)))
     assert len(tool_text(LiveQueryOutput, {**sent, **_largest_hint()})) <= chars
 
 
@@ -627,19 +742,13 @@ async def test_over_mcp_a_csv_call_refused_for_a_marked_first_row_serves_it_at_i
     _serve(monkeypatch, engine, large=rows)
     calls = [_call("large", format="csv")]
 
-    async def ask(chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
-        budget = _over_mcp(calls, chars)
-        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
-        with read_envelope.bind_budget(budget):
-            return await query.handle_live_query(request), budget
-
-    out, _ = await ask(2000)
+    out, _ = await _ask_over_mcp(calls, 2000)
     [c] = out.calls
     assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
     assert c.rewrite is not None
     least = c.rewrite["min_reply_chars"]
     assert len(str(least)) == len("2000"), "the echoed reply_chars keeps its length"
-    out, budget = await ask(least)
+    out, budget = await _ask_over_mcp(calls, least)
     [c] = out.calls
     assert c.status == "ok" and c.row_count >= 1, (c.row_count, c.cut)
     assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least
@@ -674,19 +783,13 @@ async def test_over_mcp_a_refusal_counts_the_note_a_row_its_least_reaches_needs(
         serve(monkeypatch, engine, [ch_operation("copied", columns=columns, params=())])
         calls = [_call("copied", format="table")]
 
-    async def ask(chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
-        budget = _over_mcp(calls, chars)
-        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
-        with read_envelope.bind_budget(budget):
-            return await query.handle_live_query(request), budget
-
-    out, _ = await ask(2000)
+    out, _ = await _ask_over_mcp(calls, 2000)
     [c] = out.calls
     assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
     assert c.rewrite is not None
     least = c.rewrite["min_reply_chars"]
     assert len(str(least)) == len("2000"), "the echoed reply_chars keeps its length"
-    out, budget = await ask(least)
+    out, budget = await _ask_over_mcp(calls, least)
     [c] = out.calls
     assert c.status == "ok" and c.row_count >= 1, (c.status, c.rewrite)
     assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least
@@ -717,24 +820,394 @@ async def test_over_mcp_a_refusal_counts_no_note_when_no_row_its_least_reaches_n
         monkeypatch, engine, [ch_operation(n, columns=columns, params=()) for n in engine.results]
     )
 
-    async def ask(name: str, chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
-        calls = [_call(name, format="table")]
-        budget = _over_mcp(calls, chars)
-        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
-        with read_envelope.bind_budget(budget):
-            return await query.handle_live_query(request), budget
-
     leasts = {}
     for name in ("copied", "stated"):
-        out, _ = await ask(name, 2000)
+        out, _ = await _ask_over_mcp([_call(name, format="table")], 2000)
         [c] = out.calls
         assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
         assert c.rewrite is not None
         leasts[name] = c.rewrite["min_reply_chars"]
     assert leasts["copied"] - leasts["stated"] == units.NOTE_LINE_CHARS
-    out, budget = await ask("stated", leasts["stated"])
+    out, budget = await _ask_over_mcp([_call("stated", format="table")], leasts["stated"])
     [c] = out.calls
     assert c.status == "ok" and c.row_count >= 1, (c.status, c.rewrite)
     sent = budget.as_sent(out.model_dump(mode="json"))
     assert prompt_fence.fence_untrusted(sent, "0" * 8)[1] == 0, "nothing it serves is fenced"
     assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= leasts["stated"]
+
+
+_SHARED_COLUMN_SHAPES = [
+    "people_beside_a_row_that_names_its_memory",
+    "texts_beside_a_copied_first_row",
+    "texts_beside_a_copied_second_row",
+]
+
+
+def _serve_shared_columns(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, **shapes: str
+) -> None:
+    """Serve, under each name, an operation whose table lifts three columns into
+    `constants` that the fence wraps only beside a row, and whose first row is wide.
+    Either the rows name no class and each names its memory, so the people every row
+    shares are wrapped beside any of them; or one row is copied, the first or the
+    second, so the texts every row shares are wrapped beside that row alone. No cell of a
+    row is wrapped. Three constants, so that their markers are more than the reply with
+    no rows holds beyond the reply with one: the sentence on an empty result, in its
+    coverage and on the line before the JSON."""
+    operations = []
+    for name, shape in shapes.items():
+        if shape == "people_beside_a_row_that_names_its_memory":
+            names = ("memory_key", "decision_maker", "owner", "due_text")
+            shared = ["Ana Ruiz", "Li Wei", "Friday"]
+            beside = [f"deploy/order-{i}" for i in range(52)]
+        else:
+            copied = 0 if shape == "texts_beside_a_copied_first_row" else 1
+            names = ("source_class", "title", "description", "topic")
+            shared = ["Refunds", "The policy", "billing"]
+            # Two classes of one length, so the two shapes' rows are of the same sizes.
+            beside = ["external" if i == copied else "asserted" for i in range(52)]
+        typed = (("id", "UInt64"), *((column, "String") for column in (*names, "pad")))
+        engine.results[name] = [
+            [1000 + i, cell, *shared, "x" * 4000 if i == 0 else "y"]
+            for i, cell in enumerate(beside)
+        ]
+        operations.append(ch_operation(name, columns=typed, params=()))
+    serve(monkeypatch, engine, operations)
+
+
+@pytest.mark.parametrize("shape", _SHARED_COLUMN_SHAPES)
+async def test_over_mcp_a_refusal_s_least_serves_the_first_row_beside_fenced_constants(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles, shape: str
+) -> None:
+    """A table call whose first row passes the budget is refused with the least budget
+    that serves it. The fence wraps a constant of the table only beside a row: a person
+    beside a row that names its memory, a text beside a copied row. Fails when the least
+    leaves out the markers around the constants its first row has wrapped, which the
+    reply with no rows does not hold: sent back at that least, the filled reply is over
+    by them and the row is taken away again. Fails too when the first row is charged the
+    markers only a later row brings, so that the call is refused again at its own least.
+    At its least the call serves its first row, the line on the markers counted though
+    only constants are wrapped, and the text MCP writes fits beside the room a page
+    keeps."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+
+    _serve_shared_columns(monkeypatch, engine, shared=shape)
+    calls = [_call("shared", format="table")]
+    out, _ = await _ask_over_mcp(calls, 2000)
+    [c] = out.calls
+    assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
+    assert c.rewrite is not None
+    least = c.rewrite["min_reply_chars"]
+    assert len(str(least)) == len("2000"), "the echoed reply_chars keeps its length"
+    out, budget = await _ask_over_mcp(calls, least)
+    [c] = out.calls
+    assert c.status == "ok" and c.row_count >= 1, (c.status, c.row_count, c.rewrite)
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    fenced, count = prompt_fence.fence_untrusted(sent, "0" * 8)
+    # The second row is the copied one of its shape, and the reply holds the first alone.
+    wrapped = 0 if shape == "texts_beside_a_copied_second_row" else 3
+    assert count == wrapped, "only the constants its first row wraps are fenced"
+    assert fenced["calls"][0]["rows"] == sent["calls"][0]["rows"]
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least
+
+
+@pytest.mark.parametrize("shape", _SHARED_COLUMN_SHAPES)
+async def test_over_mcp_a_refusal_s_least_holds_one_row_and_one_character_less_is_refused(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles, shape: str
+) -> None:
+    """The least budget a refused table call names, whose constants the fence wraps
+    beside a row: at that least the reply holds one row, and at one character less the
+    call is refused with the same least. Fails when the least leaves out markers its
+    first row brings, or counts markers only a later row does."""
+    _serve_shared_columns(monkeypatch, engine, shared=shape)
+    calls = [_call("shared", format="table")]
+    out, _ = await _ask_over_mcp(calls, 2000)
+    [c] = out.calls
+    assert c.rewrite is not None
+    least = c.rewrite["min_reply_chars"]
+    out, _ = await _ask_over_mcp(calls, least)
+    [c] = out.calls
+    assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
+    out, _ = await _ask_over_mcp(calls, least - 1)
+    [c] = out.calls
+    assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
+    assert c.rewrite is not None and c.rewrite["min_reply_chars"] == least
+
+
+async def test_over_mcp_a_refusal_s_least_is_larger_by_the_markers_its_first_row_brings(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """Two table calls of the same sizes, under names of one length, share three texts
+    in `constants`, and one row of each is copied: the first row of one, the second of
+    the other. Refused under the same budget, the first names a least larger than the
+    second's by the markers around the three constants its first row has wrapped, and
+    by nothing else: the line on the markers is in both. Fails when the least counts
+    fewer characters than those markers, or more."""
+    from server.memory.domain import prompt_fence
+
+    _serve_shared_columns(
+        monkeypatch,
+        engine,
+        first="texts_beside_a_copied_first_row",
+        later="texts_beside_a_copied_second_row",
+    )
+    leasts = {}
+    for name in ("first", "later"):
+        out, _ = await _ask_over_mcp([_call(name, format="table")], 2000)
+        [c] = out.calls
+        assert c.rewrite is not None
+        leasts[name] = c.rewrite["min_reply_chars"]
+    out, budget = await _ask_over_mcp([_call("first", format="table")], leasts["first"])
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    fenced, count = prompt_fence.fence_untrusted(sent, "0" * 8)
+    assert count == 3
+    written, wrapped = sent["calls"][0]["constants"], fenced["calls"][0]["constants"]
+    markers = units.reply_chars(wrapped) - units.reply_chars(written)
+    assert leasts["first"] - leasts["later"] == markers > 0
+
+
+def _timed(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Each call reports the time `["ms"]` of the returned mapping holds, 7 at first, as a
+    run of that length does."""
+    took = {"ms": 7}
+    stats = query._stats
+
+    def timed(r: Any) -> Any:
+        found = stats(r)
+        return found and found.model_copy(update={"elapsed_ms": took["ms"]})
+
+    monkeypatch.setattr(query, "_stats", timed)
+    return took
+
+
+async def test_over_mcp_a_refusal_s_least_serves_the_first_row_whatever_time_the_call_takes(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A reply holds the time each call took, in its `stats.elapsed_ms` and in its
+    coverage leg's `ms`, and that time differs from run to run. A call refused in a run
+    of a few milliseconds names the least a run of any time names, and sent again with
+    it, in a run whose time is longer by four digits, answers its first row. Fails when
+    the reply with no rows is measured with the time of the refused run in either place:
+    the same call is then refused again, by the digits its time grew."""
+    took = _timed(monkeypatch)
+    _serve_shared_columns(monkeypatch, engine, shared="texts_beside_a_copied_second_row")
+    calls = [_call("shared", format="table")]
+    out, _ = await _ask_over_mcp(calls, 2000)
+    [refused] = out.calls
+    assert refused.stats is not None and refused.stats.elapsed_ms == 7
+    assert refused.rewrite is not None
+    took["ms"] = 70_000
+    out, _ = await _ask_over_mcp(calls, 2000)
+    assert out.calls[0].rewrite == refused.rewrite
+    out, _ = await _ask_over_mcp(calls, refused.rewrite["min_reply_chars"])
+    [c] = out.calls
+    assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
+    assert c.stats is not None and c.stats.elapsed_ms == 70_000
+
+
+@pytest.mark.parametrize("over_mcp", [True, False], ids=["mcp", "http"])
+@pytest.mark.parametrize("fmt", ["objects", "table", "csv"])
+async def test_a_refusal_s_least_is_the_same_whatever_time_the_call_takes(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: RowsEngine,
+    held: MemoryHandles,
+    fmt: str,
+    over_mcp: bool,
+) -> None:
+    """In each format, over MCP and over HTTP with a `reply_chars`, a refused call names
+    one least for a run of 7 ms and one of 70,000 ms, and sent again with it in the longer
+    run answers its first row."""
+    took = _timed(monkeypatch)
+    _serve(monkeypatch, engine, wide=_rows(3, 3000, first=3200))
+    calls = [_call("wide", format=fmt)]
+
+    async def ask(chars: int) -> LiveCallResult:
+        if over_mcp:
+            out, _ = await _ask_over_mcp(calls, chars)
+        else:
+            out = await _ask(*calls, chars=chars)
+        [c] = out.calls
+        return c
+
+    refused = await ask(1500)
+    assert (refused.status, refused.reason) == ("refused", "reply_budget_too_small")
+    assert refused.rewrite is not None
+    took["ms"] = 70_000
+    assert (await ask(1500)).rewrite == refused.rewrite
+    c = await ask(refused.rewrite["min_reply_chars"])
+    assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
+
+
+async def test_over_mcp_a_refusal_s_least_is_the_same_whatever_time_a_composite_call_beside_it_takes(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A composite call's entry names its run's time in its `stats`, in each part's
+    `elapsed_ms`, in the legs of its own coverage and of each part's, and in a search
+    part's answer: its `fallback_elapsed_ms`, and the `stage_ms` and `loop_lag_ms` of its
+    `retrieval_work`, which carry a fraction. A call refused beside it names one least
+    whatever those times were, and sent again with it answers its first row. Fails when
+    one of those places is measured as the run reports it."""
+    from server.live.api.models import CompositePart, LiveCallStats
+
+    took = _timed(monkeypatch)
+
+    def legs(name: str) -> read_envelope.Coverage:
+        leg = read_envelope.LegCoverage(leg=name, state="searched", hits=1, ms=took["ms"])
+        return read_envelope.present_coverage([leg], empty=False, view="summary")
+
+    def found() -> dict[str, Any]:
+        # A search's answer as `search.query` writes its memory section.
+        stages = {
+            "plan": took["ms"] / 10,
+            "vector_legs": took["ms"] / 2,
+            "total": float(took["ms"]),
+        }
+        work = {"embedding_calls": 1, "loop_lag_ms": took["ms"] / 100, "stage_ms": stages}
+        memory = {
+            "results": [{"id": "a"}],
+            "fallback_elapsed_ms": took["ms"],
+            "retrieval_work": work,
+        }
+        return {"memory": memory}
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        part = CompositePart(
+            id="lines",
+            kind="search",
+            status="ok",
+            coverage=legs("part:lines"),
+            elapsed_ms=took["ms"],
+            result=found(),
+        )
+        return LiveCallResult(
+            id="",
+            op=call.op or "",
+            status="ok",
+            parts=[part],
+            coverage=legs("part:lines"),
+            stats=LiveCallStats(elapsed_ms=took["ms"], upstream_calls=1),
+        )
+
+    _serve(monkeypatch, engine, wide=_rows(3, 3000, first=3200))
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    calls = [_call("wide"), {"op": "team/composite/weekly", "params": {}}]
+    out, _ = await _ask_over_mcp(calls, 2500)
+    refused, composite = out.calls
+    assert composite.parts is not None and composite.parts[0].elapsed_ms == 7
+    assert (refused.status, refused.reason) == ("refused", "reply_budget_too_small")
+    assert refused.rewrite is not None
+    took["ms"] = 70_000
+    out, _ = await _ask_over_mcp(calls, 2500)
+    assert out.calls[0].rewrite == refused.rewrite
+    out, _ = await _ask_over_mcp(calls, refused.rewrite["min_reply_chars"])
+    c, composite = out.calls
+    assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
+    assert composite.parts is not None and composite.parts[0].elapsed_ms == 70_000
+
+
+@pytest.mark.parametrize(
+    ("over_mcp", "empty"),
+    [(True, 1), (True, 2), (False, 0), (True, 5), (False, 5)],
+    ids=["mcp_one_empty", "mcp_two_empty", "http_alone", "mcp_five_empty", "http_five_empty"],
+)
+async def test_a_refusal_s_least_counts_the_coverage_legs_a_reply_with_a_row_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: RowsEngine,
+    held: MemoryHandles,
+    over_mcp: bool,
+    empty: int,
+) -> None:
+    """A coverage block ends with the sentence on an empty answer while no call holds a
+    row, and the sentence counts toward the block's bound. With the bound at the block of
+    a reply that holds a row, the reply with no rows cuts its legs to their names, and the
+    reply that holds the first row keeps their hits and times. Those outweigh the
+    sentence from four legs on over MCP, which writes the sentence twice, and from two on
+    over HTTP; below that the reply with no rows is the longer one. The least a refusal
+    names covers the reply in either form: sent again with it, the call answers its first
+    row, with every leg's time. Fails beside five empty calls when the reply with no rows
+    is measured with its own block alone: the first row is then taken off the reply sent
+    again. The planner's two measures of the reply with no rows are read as it takes
+    them: with fewer legs the reply's own block measures more, beside five the block of a
+    reply that holds a row does."""
+    took = _timed(monkeypatch)
+    took["ms"] = query.WIDEST_MS
+    none = tuple(f"none_{i}" for i in range(empty))
+    _serve(monkeypatch, engine, wide=_rows(3, 3000, first=3200), **dict.fromkeys(none, []))
+    calls = [_call("wide"), *(_call(name) for name in none)]
+
+    async def ask(chars: int) -> LiveQueryOutput:
+        if over_mcp:
+            out, _ = await _ask_over_mcp(calls, chars)
+            return out
+        return await _ask(*calls, chars=chars)
+
+    whole = await _ask(*calls, chars=None)
+    assert whole.coverage.summary.count(read_envelope.ABSENCE_SENTENCE) == 0
+    monkeypatch.setattr(
+        read_envelope, "SUMMARY_VIEW_MAX_CHARS", read_envelope._size(whole.coverage)
+    )
+    measures: list[int] = []
+    measure = query._measure
+
+    def recording(*args: Any, **kwargs: Any) -> int:
+        measures.append(measure(*args, **kwargs))
+        return measures[-1]
+
+    monkeypatch.setattr(query, "_measure", recording)
+    out = await ask(1500)
+    monkeypatch.setattr(query, "_measure", measure)
+    # The refused run measures the reply with no rows first: with its own block, then
+    # with the block a reply that holds a row writes.
+    own, with_a_row = measures[:2]
+    assert (with_a_row > own) is (empty == 5)
+    refused = out.calls[0]
+    assert (refused.status, refused.reason) == ("refused", "reply_budget_too_small")
+    assert refused.rewrite is not None
+    assert [leg.ms for leg in out.coverage.legs] == [None] * len(calls)
+    out = await ask(refused.rewrite["min_reply_chars"])
+    c = out.calls[0]
+    assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
+    assert [leg.ms for leg in out.coverage.legs] == [query.WIDEST_MS] * len(calls)
+
+
+def test_widest_times_widens_every_time_of_an_entry_and_leaves_its_rows() -> None:
+    """A number at the key `ms` or at one that ends in `_ms`, and each number of a
+    mapping there, is written as the widest, a whole one as a whole number and one with a
+    fraction with two decimals, at any depth, one below zero too. A number whose JSON is
+    longer than the widest's (one past six digits, an offset below zero, a mean that was
+    never rounded), a value that is no number and a cell of such a name under `rows` or
+    `constants` stay as written: the measure is never under what the reply writes."""
+    work = {"embedding_calls": 1, "loop_lag_ms": 0.36, "stage_ms": {"plan": 0.3, "total": 46.0}}
+    entry = {
+        "stats": {"elapsed_ms": 7, "rows_read": 3},
+        "coverage": {"legs": [{"leg": "live:team/events", "ms": 7, "hits": 1}]},
+        "parts": [{"elapsed_ms": 7, "result": {"fallback_elapsed_ms": 7, "retrieval_work": work}}],
+        "receipt": {"params": {"timeout_ms": 2_500_000, "strict_ms": True, "since_ms": "7"}},
+        "params": {"utc_offset_ms": -18_000_000, "skew_ms": -5},
+        "metadata": {"mean_ms": 41.66666666666667, "p50_ms": -0.5},
+        "rows": [{"ms": 7, "elapsed_ms": 7}],
+        "constants": {"ms": 7},
+        "ms": None,
+    }
+    widest, fraction = query.WIDEST_MS, query.WIDEST_MS + 0.99
+    work = {
+        "embedding_calls": 1,
+        "loop_lag_ms": fraction,
+        "stage_ms": {"plan": fraction, "total": fraction},
+    }
+    result = {"fallback_elapsed_ms": widest, "retrieval_work": work}
+    assert query.widest_times(entry) == {
+        "stats": {"elapsed_ms": widest, "rows_read": 3},
+        "coverage": {"legs": [{"leg": "live:team/events", "ms": widest, "hits": 1}]},
+        "parts": [{"elapsed_ms": widest, "result": result}],
+        "receipt": {"params": {"timeout_ms": 2_500_000, "strict_ms": True, "since_ms": "7"}},
+        "params": {"utc_offset_ms": -18_000_000, "skew_ms": widest},
+        "metadata": {"mean_ms": 41.66666666666667, "p50_ms": fraction},
+        "rows": [{"ms": 7, "elapsed_ms": 7}],
+        "constants": {"ms": 7},
+        "ms": None,
+    }
+    assert json.dumps(fraction) == "999999.99"

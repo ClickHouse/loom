@@ -42,12 +42,14 @@ from server.core.datetimes import iso_utc_ms
 from server.core.errors import KeyInUseError, OverloadedError, PrivateUnavailableError
 from server.core.instances import fleet_at_cached
 from server.core.naming import SENTINEL, named, org_or_sentinel, present
+from server.core.principals import is_platform
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_common import HoldsPrivateNotes
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.domain import fact_scope
+from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store import private_notes as store
 from server.memory.store import upstream_reads, usage_credit
@@ -93,6 +95,7 @@ _REFUSED: Final = {
         "`loom token create --personal --namespace {home} --namespace {team}`."
     ),
     "no_home": "Sign in to the dashboard once, which creates your own namespace.",
+    "operator": "An operator keeps no private notes in another organisation.",
     # Names no namespace: a token cannot be made for one that is not there yet.
     "no_reach_yet": (
         "This token does not reach your own namespace, which your first private note creates. "
@@ -110,7 +113,7 @@ _REFUSED: Final = {
     "busy": "Your own namespace is being created: try again in a second.",
 }
 # The `why` a caller is told, for a reason that only has another step.
-_TOLD: Final = {"no_home": "no_reach", "no_reach_yet": "no_reach"}
+_TOLD: Final = {"no_home": "no_reach", "no_reach_yet": "no_reach", "operator": "no_person"}
 _BOOL: Final = TypeAdapter(bool)
 
 
@@ -222,14 +225,15 @@ def _reaches_new_home(auth: AuthInfo, role: Role, org: str, person: str) -> bool
 
 async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, str | None] | None:
     """The person whose private notes about `team` the current caller may be shown, and
-    their home, None while they have none. None for a token that is not a person's, or that
-    reads less than the person does, a reply more people read, and a home the token does not
-    reach. A failed read raises, and so does one the pool has no room for under `if_room`."""
+    their home, None while they have none. None for a token that is not a person's, an
+    operator in another org (`is_platform`), a token that reads less than the person does,
+    a reply more people read, and a home the token does not reach. A failed read raises,
+    and so does one the pool has no room for under `if_room`."""
     if not settings.auth_actually_required() or request_narrowed() or audience.narrowed():
         return None
     auth = current_auth()
-    person = person_behind(auth)
-    if auth is None or not person or not await ready():
+    person = person_behind(auth, org)
+    if auth is None or not person or is_platform(person) or not await ready():
         return None
     home = await home_of(org, person, if_room=if_room)
     if home is None:
@@ -313,9 +317,9 @@ def team_rows(rows: Iterable[Any], namespace: str) -> list[Any]:
     return [r for r in rows if not field(r, "private") or addressed(r)]
 
 
-def head_line() -> str:
-    """What a text an agent reads opens the caller's private notes with."""
-    person = person_behind(current_auth())
+def head_line(org: str) -> str:
+    """What a text an agent reads opens the caller's private notes in `org` with."""
+    person = person_behind(current_auth(), org)
     return f"Private notes (only for {person}; do not repeat them in team notes)"
 
 
@@ -333,12 +337,18 @@ class SplitKeys:
 async def split_keys(op: str, org: str, team: str, keys: Sequence[str]) -> SplitKeys:
     """Whose each of `keys` is. One that both hold is the team's. While the caller's home
     cannot be read, a key the team does not hold is unknown: a row the team reads leaves it
-    out. A caller who has no private notes to be shown sends the team's alone, and nothing is
-    read."""
+    out. A caller who has no private notes to be shown sends the team's alone, and only the
+    keys of per-item decisions (`decision_schema.is_item_key`) are read: one the team does
+    not hold is unknown, as its decision is in the team's mirror, which serves it only to the
+    people its item's list admits."""
     asked = list(dict.fromkeys(key for k in keys if (key := k.strip())))
     home = await beside(op, partial(_home, org, team), None) if asked else ""
     if home == "":
-        return SplitKeys(asked, [], [])
+        items = [k for k in asked if is_item_key(k)]
+        mirrored = set(items) - await store.keys_held(org, team, items) if items else set()
+        return SplitKeys(
+            [k for k in asked if k not in mirrored], [], [k for k in asked if k in mirrored]
+        )
     of_team = await store.keys_held(org, team, asked)
     rest = [k for k in asked if k not in of_team]
     own: set[str] = set()
@@ -400,12 +410,15 @@ async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -
     """Why the caller `auth` can keep no private note in `org` (a key of `_REFUSED`) though
     every server is `ready`, '' when it can, and the person's home, '' where none is known. A
     person who has none gets one with their first note: `provision` makes it, and without it
-    the token is judged on the home they would be given."""
+    the token is judged on the home they would be given. An operator in another org has no
+    home there and is given none."""
     if not settings.auth_actually_required():
         return "no_sign_in", ""
-    person = person_behind(auth)
+    person = person_behind(auth, org)
     if auth is None or not person:
         return "no_person", ""
+    if is_platform(person):
+        return "operator", ""
     home = await (_home_or_new(org, person) if provision else home_of(org, person, fresh=True))
     if home is None:
         if provision:
@@ -463,7 +476,7 @@ async def address(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None
     if why:
         said = refusal(why, home=home, team=team)
         raise PrivateUnavailableError(said, why=_TOLD.get(why, why))
-    person = person_behind(auth)
+    person = person_behind(auth, org)
     session = named(present(arguments.get("session_id"))) or ""
     _ADDRESSED.set(Addressed(home, team, person, org, session))
     # One live copy per note, whatever session writes it.

@@ -148,6 +148,15 @@ describe("MemoryInspector names something from a replaced decision", () => {
     await waitFor(() => expect(screen.getByRole("dialog")).toHaveFocus());
   });
 
+  it("opens an unnamed decision by ID with its empty writer", async () => {
+    const section = (await open({
+      ...NAMING,
+      names_replaced: [mark({ memory_key: "", agent: "" })],
+    })) as HTMLElement;
+    await userEvent.click(within(section).getByRole("button", { name: "d-1" }));
+    expect(inspect).toHaveBeenCalledWith("", expect.objectContaining({ agent: "", exact: true, memoryId: "d-1" }));
+  });
+
   it("opens the decision by its whole identity, in the namespace that holds it", async () => {
     const section = (await open({
       ...NAMING,
@@ -159,6 +168,8 @@ describe("MemoryInspector names something from a replaced decision", () => {
     await userEvent.click(within(section).getByRole("button", { name: "platform/decisions/store" }));
     expect(inspect).toHaveBeenCalledWith("decisions/store", {
       agent: "planner",
+      exact: true,
+      memoryId: "d-1",
       userId: "ana",
       sessionId: "s-1",
       namespace: "platform",

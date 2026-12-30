@@ -899,7 +899,10 @@ def _published(value: Any, trace: str) -> Any:
     return _hydrate({**row, "value": served})
 
 
-@pytest.mark.skipif(local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+_BINARY = pytest.mark.skipif(local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+
+
+@_BINARY
 @pytest.mark.parametrize("shape", _RENDERED)
 def test_an_add_target_is_the_plans_own_write_as_a_clickhouse_read_serves_it(
     monkeypatch: pytest.MonkeyPatch, shape: str
@@ -975,15 +978,44 @@ def test_the_resume_read_finds_the_row_published_for_an_object_the_column_render
     assert len(asked) == 2
 
 
-@pytest.mark.parametrize("own", [True, False])
+def _read_after_the_write(monkeypatch: pytest.MonkeyPatch, head: Any) -> list[tuple[str, bool]]:
+    """Stubs the accept's write and its read of the written row: the write answers
+    version 8 and the hash it took, and the row's own read finds `head`. `memory.get`
+    fails: the accept serves nothing of the row. Answers the keys the read is asked."""
+    from server.core.hashing import served_content_sha256
+    from server.knowledge.app import corrections_apply
+
+    asked: list[tuple[str, bool]] = []
+
+    async def write(_: Any, item: dict[str, Any], __: Any) -> SimpleNamespace:
+        took = served_content_sha256(item["value"])
+        return SimpleNamespace(memory_id=MEMORY_ID, version=8, content_sha256=took)
+
+    async def readable(key: Any, *, exact: bool = False) -> Any:
+        asked.append((key.memory_key, exact))
+        return head
+
+    async def served(*_: Any, **__: Any) -> None:
+        raise AssertionError("the accept reads the written row through memory.get")
+
+    monkeypatch.setattr(corrections_apply, "_write", write)
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", readable)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", served)
+    return asked
+
+
+@pytest.mark.parametrize("head", ["own", "another writer's", "gone"])
 def test_a_definitions_promotion_names_the_hash_a_read_of_the_written_row_serves(
-    monkeypatch: pytest.MonkeyPatch, own: bool
+    monkeypatch: pytest.MonkeyPatch, head: str
 ) -> None:
     """A ClickHouse read serves `{"term": "ARR", "aliases": null}` without the null
     member, under another hash than `memory.set` answered. Fails when the accept's
     promotion names the written hash, which the promotion's own read does not serve, so
-    the item is refused with its row written; or when it names the hash of a head
-    another writer left at the key, which the promotion's own check is there to refuse."""
+    the item is refused with its row written; when it names the hash of a head another
+    writer left at the key, which the promotion's own check is there to refuse; when a
+    key that holds no row by the read ends the accept; when the accept finds the head
+    by more than the row's own read, which serves nothing; or when the outcome holds
+    the head's version, a copy's, in place of the one the write answered."""
     from server.core.hashing import served_content_sha256
     from server.knowledge.app import corrections_apply
     from server.memory.app import definition_review, promote
@@ -995,38 +1027,67 @@ def test_a_definitions_promotion_names_the_hash_a_read_of_the_written_row_serves
     stored = _stored({**governed, "value": value})
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
     took, served = served_content_sha256(value), served_content_sha256(rendered)
-    trace = "correction:c1:term" if own else "session:42"
+    trace = "correction:c1:term" if head == "own" else "session:42"
+    found = None
+    if head != "gone":
+        # A later version than the write's: a copy of the row keeps its text and trace.
+        found = ReadableRow(9, served, "-", "-", "-", "active", False, trace, took)
     approved: list[str] = []
 
     async def passes(*_: Any, **__: Any) -> None:
         return None
 
-    async def write(*_: Any) -> SimpleNamespace:
-        return SimpleNamespace(memory_id=MEMORY_ID, version=8, content_sha256=took)
-
-    async def exact(*_: Any, **__: Any) -> SimpleNamespace:
-        return _served(value=rendered, content_sha256=served, source_trace=trace)
-
-    async def readable(key: Any, *, exact: bool = False) -> Any:
-        return ReadableRow(8, served, "-", "-", "-", "active", False, trace, took)
-
     async def promoted(input: Any, **_: Any) -> SimpleNamespace:
         approved.append(input.approved_sha256)
         return SimpleNamespace(promotion_event="p1")
 
+    asked = _read_after_the_write(monkeypatch, found)
     monkeypatch.setattr(definition_review, "preflight", passes)
-    monkeypatch.setattr(corrections_apply, "_write", write)
-    monkeypatch.setattr(plans, "exact_row", exact)
-    monkeypatch.setattr("server.memory.app.handlers.readable_version", readable)
     monkeypatch.setattr(promote, "handle_memory_promote", promoted)
     monkeypatch.setattr(audit, "emit", passes)
     outcome = asyncio.run(corrections_apply._publish(row, stored, None))
-    assert approved == [served if own else took]
+    assert asked == [("definition/arr", True)]
+    assert approved == [served if head == "own" else took]
     assert (outcome["memory_id"], outcome["version"], outcome["content_sha256"]) == (
         MEMORY_ID,
         8,
         approved[0],
     )
+
+
+@pytest.mark.parametrize("shape", _RENDERED)
+def test_a_memory_items_outcome_holds_the_hash_a_read_of_the_written_row_serves(
+    monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """Fails when the outcome of an item that is no definition holds the hash
+    `memory.set` answered for a value the column renders otherwise: an accept that
+    resumes over the same row records the hash its head serves, so one field would
+    hold two hashes for one row, and the written one is none a read of the row
+    serves; or when it holds the head's version, a copy's, in place of the one the
+    write answered. A key another writer holds by the read keeps what the write
+    answered."""
+    from server.core.hashing import served_content_sha256
+    from server.knowledge.app import corrections_apply
+    from server.memory.app.handlers import ReadableRow
+
+    value, rendered = _RENDERED[shape]
+    stored = _stored({**_add("a", "pricing/new"), "value": value})
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    took, served = served_content_sha256(value), served_content_sha256(rendered)
+    own = ReadableRow(9, served, "-", "-", "-", "active", False, "correction:c1:a", took)
+    asked = _read_after_the_write(monkeypatch, own)
+    outcome = asyncio.run(corrections_apply._publish(row, stored, None))
+    assert asked == [("pricing/new", True)]
+    assert (outcome["state"], outcome["memory_id"], outcome["version"]) == (
+        "applied",
+        MEMORY_ID,
+        8,
+    )
+    assert outcome["content_sha256"] == served != took
+    other = ReadableRow(9, served, "-", "-", "-", "active", False, "session:42", "")
+    _read_after_the_write(monkeypatch, other)
+    outcome = asyncio.run(corrections_apply._publish(row, stored, None))
+    assert (outcome["version"], outcome["content_sha256"]) == (8, took)
 
 
 def test_a_row_read_without_its_text_is_the_plans_own_write_by_its_served_hash_alone() -> None:
@@ -1050,22 +1111,31 @@ def _read(value: Any, rendered: Any, trace: str, **columns: Any) -> Any:
     return memory_repo._hydrate({**row, "value": json.dumps(rendered)})
 
 
+@pytest.mark.parametrize(
+    "row_from", ["the object written out", pytest.param("the binary", marks=_BINARY)]
+)
 @pytest.mark.parametrize("shape", _RENDERED)
 def test_a_revise_target_is_the_plans_own_write_as_a_clickhouse_read_serves_it(
-    monkeypatch: pytest.MonkeyPatch, shape: str
+    monkeypatch: pytest.MonkeyPatch, shape: str, row_from: str
 ) -> None:
     """Fails when the read of a row by its id carries no hash of the value its stored
     text holds: the plan read then takes the row an accept published for a `revise` to
     a value the column renders otherwise for another writer's, and serves
-    `target_changed` over the plan's own write."""
+    `target_changed` over the plan's own write. The row serves the rendered object as
+    it is written out here and, with the `clickhouse` binary, as the binary renders
+    the stored text."""
     import server.memory.store as memory_repo
     from server.core.hashing import served_content_sha256
     from server.memory.app import handlers
 
     value, rendered = _RENDERED[shape]
     stored = _stored({**_item("price"), "value": value})
-    published = _read(value, rendered, "correction:c1:price")
+    if row_from == "the binary":
+        published = _published(value, "correction:c1:price")
+    else:
+        published = _read(value, rendered, "correction:c1:price")
     assert _canonical(published.value) == _canonical(rendered)
+    assert published.value_text == json.dumps(value)
 
     async def get_by_id(memory_id: str, **_: Any) -> Any:
         assert memory_id == MEMORY_ID
@@ -1747,16 +1817,17 @@ def test_a_report_resolves_only_over_a_procedure_row_a_procedure_write_goes_over
     async def get(_: Any) -> SimpleNamespace:
         return head
 
-    async def update(body: Any) -> None:
+    async def update(body: Any) -> dict[str, Any]:
         updates.append(
             (body.report_id, body.action, body.expected_version, body.resolution_revision)
         )
+        return {"resolution_revision": body.resolution_revision}
 
     async def emit(event_type: str, **_: Any) -> None:
         audited.append(event_type)
 
     monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
-    monkeypatch.setattr(reports_app, "handle_knowledge_reports_update", update)
+    monkeypatch.setattr(reports_app, "updated_report", update)
     monkeypatch.setattr(audit, "emit", emit)
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
     applied = rules.outcome("steps", rules.ITEM_APPLIED, version=7, memory_key="procedure_refund")
@@ -1770,6 +1841,40 @@ def test_a_report_resolves_only_over_a_procedure_row_a_procedure_write_goes_over
     assert line == {"report_id": "rep-1", "item": "", **(kept_open if reason else settled)}
     assert updates == ([] if reason else [("rep-1", "resolve", 2, "9")])
     assert audited == ([] if reason else ["knowledge.reports.update"])
+
+
+def test_a_failed_read_of_a_procedure_s_row_ends_the_report_phase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the report phase of an accept stores a line for a report on a
+    procedure whose row the store does not answer for: the read's error is a failure of
+    the store, not a refusal of a resolve, so it leaves the phase and the report record
+    is not called."""
+    from server.knowledge.app import corrections_apply
+    from server.knowledge.app import reports as reports_app
+
+    stored = _stored(_procedure("steps"))
+    stored["resolves"] = ["rep-1"]
+    updates: list[Any] = []
+
+    async def get(_: Any) -> SimpleNamespace:
+        raise ConnectionError("the store did not answer")
+
+    async def update(body: Any) -> dict[str, Any]:
+        updates.append(body)
+        return {"resolution_revision": body.resolution_revision}
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
+    monkeypatch.setattr(reports_app, "updated_report", update)
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    applied = rules.outcome("steps", rules.ITEM_APPLIED, version=7, memory_key="procedure_refund")
+    applied |= {"revision": 4, "digest": "0" * 16, "under_test": False}
+    report = {"report_id": "rep-1", "state": "open", "version": 2, "resolution_revision": ""}
+    report |= {"target_kind": "memory", "target_key": "procedure_refund"}
+    report |= {"agent": "cli", "user_id": "-", "session_id": "-"}
+    with pytest.raises(ConnectionError):
+        asyncio.run(corrections_apply._report_line(row, [stored], [applied], "rep-1", report))
+    assert updates == []
 
 
 def test_a_proposed_graph_this_build_refuses_is_no_row_s_graph() -> None:
@@ -1826,3 +1931,209 @@ def test_the_dry_run_of_a_revision_reads_the_row_s_steps_and_tags_as_the_revisio
     kept = _procedure_row(tags=["refunds"])
     write = plans._revision_write(correction, unnamed, kept)
     assert (write.tags, write.value["steps"]) == (["procedure", "refunds"], ["Ask", "Refund"])
+
+
+def _cited_in_the_shadow(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A reference to `doc` of `kb`, which a labelled write stored in the derived shadow
+    under a set the caller reads (`test_citation_check`), as a plan keeps it once the
+    quote check found it; the check's reads answered from there, its passages served
+    unmasked; and memory.get_by_id and memory.get serving the plan's target, each noting
+    the row it serves on the run's record as their reads do (`read_receipts.note_row`)."""
+    from server.memory.app import read_receipts
+    from tests.unit import test_citation_check as cc
+
+    docs = cc.Documents()
+    cc._labelled(docs)
+    cc._shadow_scope(monkeypatch, cc.LABELLED)
+    docs.install(monkeypatch)
+
+    async def unmasked(_org: str, checks: Any, *, written: bool) -> list[list[Any]]:
+        return [list(own) for own in checks]
+
+    async def read(*_: Any, **_named: Any) -> SimpleNamespace:
+        identity = {"agent": "-", "user_id": "-", "session_id": "-"}
+        row = _served(namespace=cc.NS, version=7, memory_key="pricing/plan", **identity)
+        row.label_set_id, row.reach_removed = 0, []
+        read_receipts.note_row(row)
+        return row
+
+    monkeypatch.setattr(plans.citation_passage, "masked", unmasked)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get_by_id", read)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", read)
+    found = {"namespace": cc.NS, "key": "doc", "version": 2, "sha256": cc.TEXT_SHA}
+    return _reference(**found, recheck=[cc.TOKEN])
+
+
+def _shadow_set() -> tuple[str, int]:
+    from tests.unit import test_citation_check as cc
+
+    return (cc.SHADOW, cc.LABELLED)
+
+
+def test_a_plan_read_records_the_set_of_a_shadow_document_it_quotes_beside_its_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the run's record of a plan read (`knowledge.corrections.get`, `open`,
+    `checkpoint`, `cancel`) lacks the set of a labelled document whose passage it serves:
+    the read of its `revise` target notes that row, after the quote check served the
+    passage, and a reply that notes a row records the noted rows' sets alone."""
+    from server.core import request_work
+    from tests.unit import test_citation_check as cc
+
+    item = _stored(_item("price"), _cited_in_the_shadow(monkeypatch))
+    row = {"org": cc.ORG, "namespace": cc.NS, "correction_id": "c1"}
+    with request_work.collect_served() as served:
+        (out,) = asyncio.run(plans.served(row, [item], {}, written=False))
+    assert [c["verdict"] for c in out["citations"]] == ["found"]
+    assert out["citations"][0]["passage"] and out["existing"] is not None
+    assert served.namespaces == {cc.NS}
+    assert _shadow_set() in served.label_sets
+
+
+def test_a_close_records_the_set_of_a_shadow_document_its_plan_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the run's record of a close that submits a plan lacks the set of the
+    labelled document its quote check served: the check runs before anything is noted,
+    and the plan the close then serves notes its `revise` target."""
+    from contextlib import asynccontextmanager
+
+    from server.core import request_work
+    from server.knowledge.api.models_corrections import Correction
+    from server.knowledge.app import corrections
+    from tests.unit import test_citation_check as cc
+
+    _cited_in_the_shadow(monkeypatch)
+    cited = {"ref": {"key": "doc", "version": 2}, "quote": cc.QUOTE}
+    asked = plans.asked(
+        cc.ORG, cc.NS, [CorrectionPlanItem.model_validate(_item("price", citations=[cited]))]
+    )
+    head = {"org": cc.ORG, "namespace": cc.NS, "correction_id": "c1", "state": "open"}
+    head |= {"result": "", "plan": "", "people": [], "report_ids": [], "inputs": "[]"}
+    head |= {"version": 1}
+    served_plans: list[list[dict[str, Any]]] = []
+
+    async def own(*_: Any) -> dict[str, Any]:
+        return dict(head)
+
+    @asynccontextmanager
+    async def claimed(*_: Any) -> Any:
+        yield dict(head)
+
+    async def target(_row: Any, item: dict[str, Any]) -> tuple[dict[str, Any], None]:
+        return {**item["target"], "memory_key": "pricing/plan"}, None
+
+    async def nothing(*_: Any, **_named: Any) -> None:
+        return None
+
+    async def served_to(row: dict[str, Any], _caller: Any, checks: Any, *, written: bool) -> Any:
+        items = rules.stored_items(row["plan"])
+        served_plans.append(await plans.served(row, items, {}, checks, written=written))
+        return Correction.model_construct()
+
+    monkeypatch.setattr(corrections, "_own", own)
+    monkeypatch.setattr(corrections, "_claimed", claimed)
+    monkeypatch.setattr(corrections, "write_version", nothing)
+    monkeypatch.setattr(corrections, "served_to", served_to)
+    monkeypatch.setattr(plans, "_target", target)
+    monkeypatch.setattr(plans, "_dry_run", nothing)
+    monkeypatch.setattr(plans.citations_app, "first_unshared", nothing)
+    caller = corrections.Caller(opener="human:p", person="p", admin=False)
+    with request_work.collect_served() as served:
+        asyncio.run(
+            corrections.close_correction(
+                cc.ORG, cc.NS, "c1", rules.RESULT, "fixed", caller, plan=asked
+            )
+        )
+    ((out,),) = served_plans
+    assert [c["verdict"] for c in out["citations"]] == ["found"]
+    assert served.namespaces == {cc.NS}
+    assert _shadow_set() in served.label_sets
+
+
+def test_an_accept_records_the_set_of_a_shadow_document_its_recheck_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the run's record of an accept lacks the set of the labelled document
+    its recheck served: the resume read of the `revise` target (`plans.exact_row`, a
+    memory.get) notes that row before the recheck runs."""
+    from server.core import request_work
+    from server.knowledge.app import corrections_apply
+    from tests.unit import test_citation_check as cc
+
+    item = _stored(_item("price"), _cited_in_the_shadow(monkeypatch))
+    row = {"org": cc.ORG, "namespace": cc.NS, "correction_id": "c1", "people": []}
+    row |= {"plan": rules.canonical([item]), "outcomes": "[]"}
+
+    async def not_written(*_: Any) -> tuple[None, bool]:
+        return None, False
+
+    async def same(row: dict[str, Any], *_: Any) -> dict[str, Any]:
+        return row
+
+    async def published(_row: Any, item: dict[str, Any], _head: Any) -> dict[str, Any]:
+        return {"item": item["item"], "state": "applied"}
+
+    async def nothing(*_: Any, **_named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(corrections_apply, "_found_again", not_written)
+    monkeypatch.setattr(corrections_apply, "_store", same)
+    monkeypatch.setattr(corrections_apply, "_settle_reports", same)
+    monkeypatch.setattr(corrections_apply, "_publish", published)
+    monkeypatch.setattr(corrections_apply.record_writes, "refuse_erased", nothing)
+    caller = SimpleNamespace(opener="human:p", person="p", admin=True)
+    with request_work.collect_served() as served:
+        _, checks = asyncio.run(corrections_apply._accept(row, caller, 0))
+    assert [check.answer.verdict for own in checks for check in own] == ["found"]
+    assert served.namespaces == {cc.NS}
+    assert _shadow_set() in served.label_sets
+
+
+def test_a_whole_namespace_item_citing_a_one_user_head_the_writer_does_not_read_is_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a correction item every reader of the namespace reads, citing a one-user
+    document under the namespace that a removal entry hides from the writer, at an address
+    that serves the writer nothing else, is refused `citation_not_shared`: the refusal
+    would tell the writer the document is there. The share check answers it as no
+    document, and the quote check, run whole, answers it `missing`, which refuses the item
+    with 422 `citation_unchecked`, as a citation of an address that holds nothing is."""
+    from server.core import label_scope
+    from tests.unit import test_citation_check as cc
+    from tests.unit.test_proposal_citations_write import REMOVAL
+
+    docs = cc.Documents()
+    docs.put("doc")
+    docs.heads[(cc.NS, "doc")]["reach_removed"] = [REMOVAL]
+    docs.install(monkeypatch)
+    alice = {"source_uri": "doc", "version": 10, "superseded_at": None, "namespace": cc.NS}
+    alice |= {"user_id": "alice", "label_set_id": 0, "input_namespaces": []}
+    alice |= {"reach_removed": [REMOVAL]}
+
+    async def share_heads(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
+        return {"doc": alice} if namespace == cc.NS and "doc" in keys else {}
+
+    async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={cc.NS: (REMOVAL,)})
+
+    async def target(_row: Any, item: dict[str, Any]) -> tuple[dict[str, Any], None]:
+        return {**item["target"], "memory_key": "pricing/plan"}, None
+
+    async def nothing(*_: Any, **_named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(plans.citations_app.documents_repo, "share_heads", share_heads)
+    monkeypatch.setattr(label_scope, "_loader", unheld)
+    monkeypatch.setattr(plans, "_target", target)
+    monkeypatch.setattr(plans, "_dry_run", nothing)
+    cited = {"ref": {"key": "doc", "version": 1}, "quote": cc.QUOTE}
+    item = CorrectionPlanItem.model_validate(_item("price", citations=[cited]))
+    asked = plans.asked(cc.ORG, cc.NS, [item])
+    row = {"org": cc.ORG, "namespace": cc.NS, "correction_id": "c1", "inputs": "[]"}
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(plans.checked(row, asked, admin=False, person="p"))
+    assert refused.value.status_code == 422
+    extra = refused.value.extra
+    assert extra["reason"] == "citation_unchecked"
+    assert (extra["check_reason"], extra["index"]) == ("missing", 0)

@@ -345,7 +345,10 @@ def test_the_kind_says_which_ops_answer_a_repeated_key_from_a_stored_answer(
         row = next(r for r in index.splitlines() if r.startswith(f"| [`{op.name}`]("))
         kinds[op.name] = row.split(" | ")[-3]
         # The kind ends at the next separator: the line goes on with the audit and listing.
-        on_line = re.search(r" · role `[a-z_]+` · (.+?)(?: · |$)", lines[op.name])
+        on_line = re.search(
+            r" · role `[a-z_]+`(?:, or `org_admin` of its own org)? · (.+?)(?: · |$)",
+            lines[op.name],
+        )
         assert on_line and on_line.group(1) == kinds[op.name], lines[op.name]
 
     said_to_replay = {name for name, kind in kinds.items() if kind in ("idempotent", "write")}
@@ -374,6 +377,23 @@ def test_the_kind_says_which_ops_answer_a_repeated_key_from_a_stored_answer(
         assert f"`{gen.NO_REPLAY_KIND}`" in text, f"docs/reference/{name}"
     http_api = (gen.REFERENCE / "http-api.md").read_text(encoding="utf-8")
     assert f"`{gen.WRITE_NO_REPLAY_KIND}`" in http_api, "docs/reference/http-api.md"
+
+
+def test_the_legend_names_each_op_that_keeps_no_answer_of_some_of_its_calls() -> None:
+    """The index's legend says an `idempotent` or `write` op answers a repeated key from
+    its stored answer, and names in brackets the calls of such an op that run again. Its
+    sentence is written by hand, so it fails here when an op declares that some of its
+    calls keep no answer (`keeps_answer`) and the legend does not name the op, and when
+    it names an op that declares none."""
+    from server.operations import registry
+
+    index = gen.render_operations()
+    columns = next(line for line in index.splitlines() if line.startswith("Columns: "))
+    run_again = columns.split("from its stored answer (", 1)[1].split(" run again)", 1)[0]
+    named = set(re.findall(r"`([a-z0-9_.]+)`", run_again)) & set(registry.OPERATIONS_BY_NAME)
+    declared = {op.name for op in registry.ALL_OPERATIONS if op.keeps_answer is not None}
+    assert declared, "the registry has ops that keep no answer of some of their calls"
+    assert named == declared, sorted(named ^ declared)
 
 
 def _mcp_serves_somewhere(op) -> bool:

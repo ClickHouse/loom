@@ -392,14 +392,14 @@ async def _generate_answer(
     precedent_shape: str,
 ) -> MemoryAskResult:
     reader = replace(reader, knowledge_block=block.text)
-    # A passage that may be a rolling source's copy: no text derived from it is kept past
-    # the request, so the answer stores no precedent and its calls skip the response cache.
+    # A passage of a rolling source's copy: no text derived from it is kept past the
+    # request, so the answer stores no precedent and its calls skip the response cache.
     try:
         rolling = bool(block.passages) and await any_rolling(
             str(run.search_input.org), block.passages
         )
     except Exception as e:  # noqa: BLE001 — an unread passage counts as rolling; the answer goes on
-        logger.warning("ask: rolling marks unread: %s", type(e).__name__)
+        logger.warning("ask: rolling check unread: %s", type(e).__name__)
         rolling = True
     if rolling:
         precedent_key = ""

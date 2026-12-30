@@ -11,9 +11,11 @@ import pytest
 from server.code.app import context as ctx_mod
 from server.code.app import index_status, repos
 from server.code.app import ingest as refresh_mod
+from server.code.app.index import packs, risk_fit
 from server.code.app.index import registry as reg_mod
 from server.code.domain.index.repos import RepoConfig
 from server.code.store import index as cr
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -225,6 +227,147 @@ async def test_index_status_reads_the_namespace_state_once_a_call(
     assert cold.git_head == "a" * 40 and reads == ["code-clickhouse"]
     await index_status.handle_code_index_status(CodeIndexStatusInput())
     assert reads == ["code-clickhouse"] * 2
+
+
+# A stored risk fit's state row: the fit counts 40 merged changes of the author `u1`.
+_FIT_ROW = {
+    "value": json.dumps({"authors": {"u1": [40, 4]}, "coef": {"churn": 0.1}, "n": 400}),
+    "detail": "n=400 positives=16 base_rate=0.04",
+    "updated_at": "2026-09-08 08:00:00",
+}
+
+
+class _FitRepo(_FakeRepo):
+    """A namespace whose state holds a stored risk fit beside the rows of `_STATE`."""
+
+    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+        return {**_STATE, risk_fit.STATE_KEY: dict(_FIT_ROW)}
+
+
+class _StoreCheck:
+    """In place of `packs.tracker_on_loom_store`: it answers `on_loom`, or raises `error`
+    when one is set; `asked` keeps the `(org, ns)` of each call."""
+
+    def __init__(self) -> None:
+        self.on_loom = True
+        self.error: Exception | None = None
+        self.asked: list[tuple[str, str]] = []
+
+    async def __call__(self, org: str, ns: str) -> bool:
+        self.asked.append((org, ns))
+        if self.error is not None:
+            raise self.error
+        return self.on_loom
+
+
+def _store_check(monkeypatch: pytest.MonkeyPatch) -> _StoreCheck:
+    check = _StoreCheck()
+    monkeypatch.setattr(packs, "tracker_on_loom_store", check)
+    return check
+
+
+@pytest.mark.asyncio
+async def test_index_status_answers_no_risk_fit_row_over_a_tracker_on_loom_s_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over a tracker binding on Loom's store the `state` map holds every row but the risk
+    fit's, and the store check is asked once a call. The kept status holds the row: once
+    the check answers an external binding, a call served from the same kept status answers
+    it as stored."""
+    from types import SimpleNamespace
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.core import ttl_cache
+    from tests.unit.clock_fake import ManualClock
+
+    seam = SimpleNamespace(monotonic=ManualClock(t=1000.0).monotonic)  # one instant: one status
+    monkeypatch.setattr(index_status, "time", seam)
+    monkeypatch.setattr(ttl_cache, "time", seam)
+    computed: list[str] = []
+    compute = index_status._repo_status
+
+    async def counted(cfg: Any, **read: Any) -> Any:
+        computed.append(cfg.namespace)
+        return await compute(cfg, **read)
+
+    monkeypatch.setattr(index_status, "CodeRepo", _FitRepo)
+    monkeypatch.setattr(index_status, "_repo_status", counted)
+    check = _store_check(monkeypatch)
+    ask = CodeIndexStatusInput()
+    for calls in (1, 2):
+        out = await index_status.handle_code_index_status(ask)
+        assert risk_fit.STATE_KEY not in out.state
+        assert out.state["git_head"] == _STATE["git_head"]
+        assert check.asked == [("clickhouse", "code-clickhouse")] * calls
+    check.on_loom = False
+    out = await index_status.handle_code_index_status(ask)
+    assert out.state[risk_fit.STATE_KEY] == _FIT_ROW
+    assert check.asked == [("clickhouse", "code-clickhouse")] * 3
+    assert computed == ["code-clickhouse"]
+
+
+@pytest.mark.asyncio
+async def test_index_status_answers_no_risk_fit_row_for_an_entry_another_instance_indexes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The status of an entry another Loom instance indexes is built from the call's own
+    state read, not from the kept status: over a tracker binding on Loom's store its
+    `state` map holds every row but the risk fit's, and the store check is asked once."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    async def kept(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the kept status was asked for an entry indexed elsewhere")
+
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-clickhouse", "indexer": "external"}]'
+    )
+    monkeypatch.setattr(index_status, "CodeRepo", _FitRepo)
+    monkeypatch.setattr(index_status, "_repo_status_cached", kept)
+    check = _store_check(monkeypatch)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert risk_fit.STATE_KEY not in out.state
+    assert out.state["git_head"] == _STATE["git_head"]
+    assert check.asked == [("clickhouse", "code-clickhouse")]
+
+
+@pytest.mark.asyncio
+async def test_a_store_check_that_fails_leaves_the_risk_fit_row_out_of_the_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store check that raises is answered as a binding on Loom's store: the `state` map
+    holds no risk fit row and the call carries the note of the failed check."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    monkeypatch.setattr(index_status, "CodeRepo", _FitRepo)
+    check = _store_check(monkeypatch)
+    check.error = RuntimeError("the binding was not read")
+    with degradations.unit():
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+        notes = degradations.current()
+    assert risk_fit.STATE_KEY not in out.state
+    assert out.state["git_head"] == _STATE["git_head"]
+    assert "tracker: store_unread (RuntimeError)" in notes
+    assert check.asked == [("clickhouse", "code-clickhouse")]
+
+
+@pytest.mark.asyncio
+async def test_a_brief_status_and_a_status_with_no_risk_fit_row_ask_no_store_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store check is asked only for a `state` map that holds the risk fit's row: a
+    brief answer, whose map is empty, and the full answer of a namespace with no stored
+    fit ask none."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    check = _store_check(monkeypatch)
+    monkeypatch.setattr(index_status, "CodeRepo", _FitRepo)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(brief=True))
+    assert out.state == {} and check.asked == []
+    index_status.reset_repo_status_cache()  # the next status is computed over the other state
+    monkeypatch.setattr(index_status, "CodeRepo", _FakeRepo)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert out.state["git_head"] == _STATE["git_head"]
+    assert risk_fit.STATE_KEY not in out.state and check.asked == []
 
 
 @pytest.mark.asyncio

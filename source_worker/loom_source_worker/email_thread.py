@@ -15,6 +15,7 @@ docs/guides/document-worker-as-a-service.md#shapes.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Final, Literal
 
 from ._syntax import canonical
@@ -25,6 +26,18 @@ FEATURE: Final = "email_thread_put"
 # The put status, and the count, of a thread whose mailbox the source's guard does not
 # admit: nothing of it is stored.
 MAILBOX_REFUSED: Final = "mailbox_refused"
+# The word of a claim answer's `server_features` that says the server, while every live
+# process runs the member check, checks each thread of a mirrored source against its
+# mailbox's member report: the last commit then carries `mailbox_members`, each thread's
+# put its mailbox's list, and a declared contract's terms `outside_bodies`.
+MAIL_TERMS: Final = "mail_terms"
+# The put statuses, and counts, of a mirrored source's thread the member check refuses:
+# its mailbox's latest report is missing or was of an incomplete listing, or its list
+# hashes otherwise than that report. The turn goes on, and the next pass sends the thread
+# again. A thread of a mailbox the turn's own listing did not complete is not sent, and
+# counts MEMBERS_UNKNOWN.
+MEMBERS_UNKNOWN: Final = "mailbox_members_unknown"
+ACCESS_MISMATCH: Final = "access_mismatch"
 # The headers that mark automated mail, by lower-cased name: the server's mail composer
 # reads these alone.
 AUTOMATED_HEADERS: Final = ("auto-submitted", "precedence", "x-autoreply", "x-autorespond")
@@ -85,6 +98,27 @@ def unreported(mailboxes: Any) -> list[dict[str, str]] | None:
     ]
 
 
+def members_sha256(emails: Any) -> str:
+    """The SHA-256 of a member list's addresses, stripped, lower-cased, distinct and
+    sorted, joined by newlines: the server's access-list form, which
+    `tests/fixtures/members_sha256_cases.json` holds equal on both sides."""
+    names = sorted({e.strip().lower() for e in emails if isinstance(e, str) and e.strip()})
+    return hashlib.sha256("\n".join(names).encode()).hexdigest()
+
+
+def member_report(address: str, members: tuple[str, ...] | None) -> dict[str, Any]:
+    """What a commit reports of a mailbox's member listing: its hash and size when it was
+    complete (`members` not None), never an address."""
+    if members is None:
+        return {"address": address, "members_sha256": "", "members_n": 0, "complete": False}
+    return {
+        "address": address,
+        "members_sha256": members_sha256(members),
+        "members_n": len(members),
+        "complete": True,
+    }
+
+
 def admitted(mailboxes: Any) -> frozenset[str] | None:
     """The mailboxes a claim answer's `mailboxes` names admitted, those it withholds for
     no rule; None when the answer names none, as a source that is no mail source."""
@@ -98,13 +132,18 @@ def admitted(mailboxes: Any) -> frozenset[str] | None:
 
 
 __all__ = [
+    "ACCESS_MISMATCH",
     "AUTOMATED_HEADERS",
     "FEATURE",
     "MAILBOX_REFUSED",
+    "MAIL_TERMS",
     "MEDIA_TYPE",
+    "MEMBERS_UNKNOWN",
     "Shape",
     "admitted",
     "kept_headers",
+    "member_report",
+    "members_sha256",
     "person",
     "record",
     "text_of",

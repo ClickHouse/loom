@@ -18,7 +18,7 @@ import inspect
 import json
 import logging
 import tracemalloc
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,6 +38,7 @@ from server.core.errors import (
     OverloadedError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.principals import actor_for
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
@@ -51,15 +52,21 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_push_turns, suite_checks
+from server.knowledge.app import (
+    catalog_admin,
+    collection_wide_ack,
+    conformance,
+    source_push_turns,
+    suite_checks,
+)
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
-from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list, email_thread, source_contract
+from server.knowledge.app.removal_audit import address_hmac, address_sha256
+from server.knowledge.domain import access_list, email_thread, exposure, source_contract
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -74,14 +81,15 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
 from server.knowledge.domain.source_unread import Summary
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
-from server.memory.domain import trust
 from server.memory.domain.labels import LabelSet
 from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
@@ -1170,6 +1178,9 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "acl_stale",
                 "withheld_n1",
                 "mailbox_refused",
+                "access_mismatch",
+                "mailbox_members_unknown",
+                "acl_too_large",
                 "fields_dropped",
                 "redactions_domain",
                 "redactions_mask",
@@ -1999,6 +2010,100 @@ def test_a_done_commit_stores_the_table_contract_shown_on_its_profile_alone(
             )
 
 
+def test_a_commit_reports_ignored_access_columns_from_any_commit_to_the_card(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit's report of what the table profile does with its access columns
+    is not passed on (`collection_wide_ack.table_reported`) from a progress commit as from
+    the last, when a report that names none is, or when the source's sync state stores it
+    beside the contract."""
+    reported: list[tuple[str, bool]] = []
+
+    async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) -> None:
+        reported.append((acl_columns, done))
+
+    monkeypatch.setattr(turns.collection_wide_ack, "table_reported", table_reported)
+    world.assign()
+    claim = _claim().claim
+    _commit(claim, 1, table_contract=_CONTRACT)
+    assert reported == []
+    ignoring = {**_CONTRACT, "acl_columns": "ignore"}
+    _commit(claim, 2, table_contract=ignoring)
+    _done(claim, 3, table_contract=ignoring)
+    assert reported == [("ignore", False), ("ignore", True)]
+    assert "acl_columns" not in world.detail()["table_contract"]
+
+
+def test_a_commit_reporting_ignored_access_columns_withholds_its_source_and_ends_the_turn(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    _acknowledgements_not_kept: Callable[[], Awaitable[bool]],
+) -> None:
+    """Fails when a progress commit whose table contract says the profile ignores the
+    table's access columns, of a source read collection-wide that declares `none` and holds
+    no acknowledgement, leaves the stored source row serving, or its card not recording
+    `ignore`, or when the turn goes on committing or uploading past the source row write.
+    The real commit, `collection_wide_ack.table_reported` and card write run over the
+    world's registry and an in-memory card table, read back after the commit."""
+    cards: dict[tuple[str, str, str], catalog_store.CardRow] = {}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {key: cards[key] for key in keys if key in cards}
+
+    async def next_version(*_: Any, **__: Any) -> int:
+        return len(cards) + 1
+
+    async def write_card(row: catalog_store.CardRow, **_: Any) -> None:
+        cards[(row["namespace"], row["card_key"], row["source_id"])] = row
+
+    async def insert_assigned_source(row: KnowledgeSource) -> None:
+        world.write(row)
+
+    monkeypatch.setattr(catalog_store, "read_cards", read_cards)
+    monkeypatch.setattr(catalog_store, "card_next_version", next_version)
+    monkeypatch.setattr(catalog_store, "write_card", write_card)
+    monkeypatch.setattr(source_store, "insert_assigned_source", insert_assigned_source)
+    monkeypatch.setattr(collection_wide_ack, "utc_now", lambda: world.now)
+    monkeypatch.setattr(catalog_store, "utc_now", lambda: world.now)
+    # The real fleet read, of a fleet where every live process keeps acknowledgements:
+    # the stamp withholds at once.
+    monkeypatch.setattr(collection_wide_ack, "keeping", _acknowledgements_not_kept)
+    world.fleet.add(exposure.COLLECTION_WIDE_ACK_MIGRATION)
+    declared = world.write(exposure.with_ack(world.assign(), rights={"value": exposure.NO_RIGHTS}))
+    assert collection_wide_ack.state(declared) is None
+    claim = _claim().claim
+    assert _commit(claim, 1, table_contract=_CONTRACT).status == "ok"
+    assert (world.rows["notes"], cards) == (declared, {})
+
+    _commit(claim, 2, table_contract={**_CONTRACT, "acl_columns": "ignore"})
+    stored = world.rows["notes"]
+    # The row as declared, stamped due from now and nothing else changed.
+    due = world.now.isoformat(timespec="microseconds")
+    stamped = exposure.with_ack(declared, due=due)
+    assert stored == dataclasses.replace(stamped, version=stored.version)
+    assert stored.version > declared.version and not stored.collection_wide_ack
+    assert collection_wide_ack.withheld(stored)
+    card = asyncio.run(catalog_admin.stored_card(stored))
+    assert card == catalog_store.card_row(
+        None,
+        ORG,
+        HOME,
+        "notes",
+        source_id=stored.source_id,
+        changes={"acl_columns": "ignore"},
+        actor=actor_for(WORKER, is_service_account=True),
+        version=1,
+    )
+    assert card is not None and card["acl_columns"] == "ignore"
+    assert asyncio.run(collection_wide_ack.stored_says(stored)).ignores_acl
+    # The source row write ended the turn: its next commit and its next upload are lost.
+    _lost(claim, 3, table_contract={**_CONTRACT, "acl_columns": "ignore"})
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim)
+    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (409, "CLAIM_LOST")
+    assert world.rows["notes"] == stored
+
+
 def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     """Fails when a worker's polls or commits draw the namespace's knowledge.add bucket,
     or one org's fleet is held to three namespaces' worth of polls."""
@@ -2158,6 +2263,8 @@ class _Library:
         # revision its chunks record.
         self.chunked: set[tuple[str, int]] = set()
         self.chunk_revisions: dict[tuple[str, int], int] = {}
+        # The classes the chunks of each set written here store.
+        self.chunk_classes: dict[tuple[str, int], set[str]] = {}
         self.writes = 0
         self.deletes: list[list[str]] = []
         self.audits: list[dict[str, Any]] = []
@@ -2181,8 +2288,10 @@ class _Library:
 
     def seed(self, source_id: str, document_id: str, **fields: Any) -> str:
         """A searchable copy of `document_id`, as an earlier turn uploaded it, in the
-        `partition` it names ('' for none)."""
+        `partition` it names ('' for none), under the class a copy stores unless
+        `fields` names another."""
         uri = assigned_uri(source_id, document_id)
+        fields.setdefault("source_class", "imported")
         metadata = {
             "source_document_id": document_id,
             "source_revision": fields.pop("revision", "r1"),
@@ -2241,6 +2350,7 @@ class _Library:
             chunk_set = (str(r["source_uri"]), int(r["doc_version"]))
             self.chunked.add(chunk_set)
             self.chunk_revisions[chunk_set] = int(json.loads(r["chunk_metadata"])["revision"])
+            self.chunk_classes.setdefault(chunk_set, set()).add(str(r.get("source_class", "")))
         return len(batch)
 
     async def bulk_delete(self, input: Any, **_: Any) -> None:
@@ -2322,8 +2432,10 @@ class _Library:
         row = self.docs.get(uri)
         if row is None:
             return None
-        bytes_sha256 = json.loads(row["metadata"]).get("source_bytes_sha256", "")
+        metadata = json.loads(row["metadata"])
+        bytes_sha256 = metadata.get("source_bytes_sha256", "")
         shown = {"actor": row["actor"], "title": row["title"], "bytes_sha256": bytes_sha256}
+        shown["derived_at"] = metadata.get("derived_at", "")
         return shown | self._shown(uri) | {"unfurl_json": str(row.get("unfurl_json") or "")}
 
     def _shown(self, uri: str) -> dict[str, Any]:
@@ -2340,6 +2452,7 @@ class _Library:
             # As JSONExtractString and JSONExtractUInt read them: '' and 0 for none.
             "item_type": str(metadata.get("source_item_type", "")),
             **{k: v if type(v := metadata.get(k)) is int else 0 for k in ("part", "parts")},
+            "uploaded": bool(metadata.get(MAIL_UPLOAD_KEY)),
             # As `has_live_chunks_sql` reads it: live chunks of the row's version or of
             # its revision, so a row written alone keeps its chunks.
             "searchable": any(
@@ -2470,6 +2583,35 @@ def test_same_put_twice_is_one_document(world: _World, library: _Library) -> Non
     assert library.writes == 3 and library.embedder.calls == 1
     assert _put(claim, _upload(text=TEXT + " Low water follows.", revision="r2")).status == "stored"
     assert library.writes == 5 and library.copies(src.source_id) == [uri]
+
+
+@pytest.mark.parametrize("held", ["derived", "asserted", ""])
+def test_a_put_of_the_text_a_copy_holds_under_another_class_is_written_whole(
+    world: _World, library: _Library, held: str
+) -> None:
+    """Fails when a new revision of the text a copy holds is written as the copy's row
+    alone while that row does not store `imported`: a row written alone keeps the class
+    it holds, so such a put is written whole, and the row and its chunks store the class
+    of a copy."""
+    src = world.assign()
+    claim = _claim().claim
+    uri = assigned_uri(src.source_id, "page-1")
+    assert _put(claim).status == "stored"
+    first = library.docs[uri]
+    assert (first["source_class"], library.chunk_classes[uri, first["version"]]) == (
+        "imported",
+        {"imported"},
+    )
+    first["source_class"] = held
+    assert _put(claim, _upload(revision="r2")).status == "stored"
+    row = library.docs[uri]
+    assert (row["content"], row["source_class"]) == (first["content"], "imported")
+    assert row["version"] > first["version"]
+    assert library.chunk_classes[uri, row["version"]] == {"imported"}
+    # The copy stores the class of a copy again: its next revision is the row alone.
+    writes = library.writes
+    assert _put(claim, _upload(revision="r3")).status == "unchanged"
+    assert library.writes == writes + 1 and library.docs[uri]["source_class"] == "imported"
 
 
 def test_a_put_after_a_cut_write_is_not_unchanged(world: _World, library: _Library) -> None:
@@ -2644,7 +2786,7 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
     # No token's subject maps to the sync's actor, whatever it is named.
     for subject in ("knowledge-source-sync", domain.SYNC_WORKER_ACTOR):
         for service in (True, False):
-            assert trust.actor_for(subject, is_service_account=service) != domain.SYNC_WORKER_ACTOR
+            assert actor_for(subject, is_service_account=service) != domain.SYNC_WORKER_ACTOR
 
 
 def test_an_inflating_payload_is_refused_at_the_bound(world: _World, library: _Library) -> None:
@@ -2829,6 +2971,18 @@ def _claims() -> dict[str, str]:
     while (answer := _claim()).status == "claimed":
         found[answer.source.name] = answer.claim
     return found
+
+
+def test_stored_leaves_out_a_copy_a_mail_upload_wrote(world: _World, library: _Library) -> None:
+    """Fails when `stored` lists a copy a mail upload wrote, which no upstream holds: the
+    worker's complete listing would report it absent and retire it."""
+    src = world.assign()
+    (claim,) = _claims().values()
+    library.seed(src.source_id, "page-1")
+    uploaded = library.seed(src.source_id, "mail/box.mbox#thread-0123456789abcdef")
+    metadata = json.loads(library.docs[uploaded]["metadata"])
+    library.docs[uploaded]["metadata"] = json.dumps({**metadata, MAIL_UPLOAD_KEY: "a" * 64})
+    assert [i.document_id for i in _stored(claim).items] == ["page-1"]
 
 
 def test_stored_reads_one_sources_key_range(world: _World, library: _Library) -> None:
@@ -3151,7 +3305,7 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
     ((event, subject),) = [
         (row["event_type"], row["subject"]) for row in library.audits if row["event_type"] != PUT
     ]
-    hashes = subject.pop("address_sha256s")
+    hashes = subject.pop("address_hmacs")
     assert subject.pop("pass_id").startswith("p_")
     assert (event, subject) == (
         "knowledge.delete",
@@ -3165,7 +3319,7 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         },
     )
     retired = {assigned_uri(src.source_id, f"page-{n}") for n in range(3)}
-    assert sorted(hashes) == sorted(map(address_sha256, retired))
+    assert sorted(hashes) == sorted(address_hmac(ORG, HOME, u) for u in retired)
     assert world.detail()["status"] == "revoked" and world.leases == {}
     # The row stays active, so the worker must not wait for it as it does for a removal.
     assert world.rows["notes"].active
@@ -3419,8 +3573,8 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 ) -> None:
     """Fails when the audit row of a commit, or of the retirement it asked for, names a
     document: its id, title, link, address or either content hash. The audit log outlives
-    an erasure of the namespace; the retirement keeps only the sha256 of the address, which
-    a document check matches."""
+    an erasure of the namespace; the retirement keeps only the keyed hash of the address
+    (`address_hmac`), which a document check matches."""
     src = world.assign()
     claim = _claim().claim
     sent = _upload("page-secret-id", source_link=LINK)
@@ -3457,7 +3611,7 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
         "reason": "reported",
         "mechanism": "feed",
         "profile_digest": DIGEST,
-        "address_sha256s": [address_sha256(uri)],
+        "address_hmacs": [address_hmac(ORG, HOME, uri)],
     }
     rows = json.dumps([subject, *library.audits], default=str)
     for secret in (

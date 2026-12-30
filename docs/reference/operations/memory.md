@@ -311,7 +311,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `retrieval_query` | `str` | The text retrieval actually embedded when the query carried an answer scaffold (option block, "reply with the letter", stamped date) that was split off for the synthesizer. |
 | `facets` | `list[str]` | Facet completion: on a count question, the attribute facets pulled (`age`, `location`) and how many in-scope memories they added to the synthesis window beyond similarity retrieval. |
 | `facet_memories_added` | `int` | In-scope memories the facet pull added to the window beyond similarity retrieval; 0 when it did not run. |
-| `consistency` | `Literal['', 'entailed', 'neutral', 'contradicted']` | Answer-vs-citation audit (LOOM_MEMORY_ASK_CONSISTENCY_CHECK): does the answer say what its cited memories say? "entailed" / "neutral" / "contradicted", "" when the check did not run. consistency_score is (1 + P_entail - P_contradict) / 2.… |
+| `consistency` | `Literal['', 'entailed', 'neutral', 'contradicted']` | Answer-vs-citation audit (LOOM_MEMORY_ASK_CONSISTENCY_CHECK): does the answer say what its cited memories say? "entailed" / "neutral" / "contradicted", "" when the check did not run. consistency_score is (1 + P_entail - P_contradict) / 2… |
 | `consistency_score` | `float` | (1 + P_entail - P_contradict) / 2, 0 to 1; 0 when the check did not run. |
 | `consistency_note` | `str` | The cited memory and phrase a contradiction turns on; empty otherwise. |
 | `identifier_chase_hops` | `int` | Identifier chase: hops walked from the question's identifiers through the identifiers the reached memories name, and the memories those hops added to the window. 0 / 0 when the question named no identifier or the reached memories named… |
@@ -388,7 +388,7 @@ The memories Loom retired on its own (the conflict resolver, `newest_wins`), new
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `since` | `datetime \| None` | `None` | Only records written at or after this time; unset, the last 30 days. |
 | `limit` | `int` | `50` | Retired memories per page, 1 to 200 (default 50). |
-| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page; unset, the newest page. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same `since` and filters as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -804,6 +804,7 @@ List the namespace's copy rules by id, or the one named.
 | --- | --- | --- |
 | `rules` | `list[CopyRule]` | The namespace's live rules ordered by `rule_id`, or the one named; empty when the namespace holds none. |
 | `unattended_runs_enabled` | `bool` | False while this deployment refuses scheduled and requested runs of copy rules (`LOOM_COPY_RULE_RUNS_ENABLED`); consents are stored either way. |
+| `project_rule_id` | `str` | The caller's one active project sharing rule. |
 
 ## `memory.copy_rule.run`
 
@@ -1480,6 +1481,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
 | `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
 | `namespace` | `str` | The caller's own namespace, on a private note of theirs that answers for a key the namespace asked holds no row of; left out of any other answer. |
+| `access` | `str` | `per_item` on a decision mined from a per-item source of the namespace asked: only the people the list of the item it governs from admits read it. |
 | `coverage` | `Coverage \| None` | What the answer covers and what it may leave out: the past-time block on an answer to a request that sent a time field, else the memory read and what the request's audience withheld. |
 | `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: a key whose row its label scope leaves out answers as one no row holds, and `left_out` counts the documents of such rows the caller's per-item check admits, 0 when… |
 | `unchanged` | `bool` | True when `if_version` matched the live row: id, version, type, class, `updated_at` and `pinned` below, no body. |
@@ -1583,6 +1585,7 @@ Fetch a memory by its UUID (not memory_key).
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
 | `omit_high_value` | `bool` | `False` | True answers a 'high' row without its value or hash, and audits no sensitive read. |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
+| `include_review_text` | `bool` | `False` | True requests the current decision's editable text if you can correct it. |
 | `with_entity_types` | `bool` | `False` | True also answers `entity_types`, as on memory.get. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1618,8 +1621,10 @@ Fetch a memory by its UUID (not memory_key).
 | `found` | `bool` | False when no live row carries this id in the org, its namespace is soft-deleted or the caller cannot read it, or the caller can read more than one holding it (a restored namespace keeps the ids; use memory.get by key). |
 | `coverage` | `Coverage \| None` | What the answer covers: the past-time block with a time field, else the memory read and what the request's audience withheld. |
 | `status` | `str \| None` | The lifecycle status of the version served; only with a time field. |
+| `review_text` | `DecisionReviewText \| None` | With include_review_text, the active record's text when the row still states it and the caller may correct it. |
 | `memory_id` | `str` | The id asked for; '' when not found. |
 | `namespace` | `str` | The namespace the op reads or writes. |
+| `access` | `str` | `per_item` on a decision mined from a per-item source: only the people the list of the item it governs from admits read it, and `namespace` names its collection. |
 | `agent` | `str` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | The session or conversation the row belongs to; `'-'` for none. |
@@ -1740,6 +1745,7 @@ Enumerate the version history of one memory_key.
 | `next_cursor` | `str \| None` | Present while older revisions remain: send it back as `cursor`, with the same identity, key, `since` and `until`. |
 | `coverage` | `Coverage \| None` | What the answer covers: the versions read and what the request's audience withheld. |
 | `decision_versions` | `list[DecisionVersionOut]` | A decision's versions, oldest said first, on a first page (no `cursor`) with no `since` or `until` that lists the decision's newest row; left out otherwise. |
+| `access` | `str` | `per_item` when the key is a decision mined from a per-item source of the namespace: only the people the list of the item it governs from admits read its history. |
 
 ## `memory.import`
 
@@ -2078,6 +2084,7 @@ List memory keys under this identity, optionally filtered.
 | `source_trace` | `str \| None` | `None` | Exact-match on source_trace — e.g. "conversation:&lt;thread_id>" to list the memories a given conversation produced. |
 | `limit` | `int` | `100` | At most this many entries; `truncated` says when more exist. |
 | `offset` | `int` | `0` | Page offset for paginated browsing (recency sort). |
+| `mirror_cursor` | `str \| None` | `None` | With `include_per_item: true`, where a recency list of the present folds the namespace's per-item decisions in, newest first, beside the namespace's own rows: '' on a first page, then the `next_mirror_cursor` of the page before, sent with… |
 | `count_only` | `bool` | `False` | The two counts (`total`, `today`) and the namespace version, no rows — for a caller that shows a number (the Setup page's namespace total). |
 | `preview_chars` | `int` | `2048` | The preview length the caller shows. |
 | `sort_by` | `Literal['recency', 'score']` | `'recency'` | `recency` (newest first) or `score` (the most helpful first, by what readers reported: use, citations and evidence, less harm; then the newest). |
@@ -2112,9 +2119,10 @@ List memory keys under this identity, optionally filtered.
 | `entries` | `list[_MemoryListEntry]` | The matching rows in the requested order; empty on an `unchanged` poll. |
 | `truncated` | `bool` | true when more rows matched than `limit`, or, on a list at another time, when the page ended before the end of the scope |
 | `rows_read` | `int` | Rows this page read from `offset`, those left out included: the next page's offset is `offset + rows_read`, which `len(entries)` understates when the authority dropped a row or a row's listed version was gone before its value was read. |
+| `next_mirror_cursor` | `str \| None` | With `mirror_cursor`, the `mirror_cursor` of the next page: where it folds the namespace's per-item decisions in from, beside its `offset`. |
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
-| `namespace_version` | `str` | The namespace's newest memory version (any agent, any status — every write moves it). |
+| `namespace_version` | `str` | The later of the namespace's newest memory version (any agent, any status) and the newest among the rows of its derived shadow the request may read: a write stored in the derived shadow for other readers alone does not move it. |
 | `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults, but a first page still carries the private notes below. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
@@ -2203,7 +2211,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `source_class` | `str` | Dry run only: `imported` or `external` when the source row's text was copied from outside Loom, `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's own text. |
 | `edges_carried` | `list[CarriedEdge]` | The `depends_on` and `derived_from` edges out of the old key, each copied to the new key with its write time and declaring author, or found there already. |
 | `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
-| `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
+| `old_edges_kept` | `bool` | True when the old key keeps the edges out of it because another live row the caller may read remains there, or because the write merged into a row the store already held. |
 | `rows_sharing_edges` | `int` | How many other live rows at the new key, among those the caller may read, rest on the carried edges. |
 
 ## `memory.move_to_team`
@@ -2550,7 +2558,7 @@ Resolve a memory's origin for user-facing provenance.
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `written_at` | `str` | The live version's `created_at`, as a string. |
 | `source_resource_id` | `str` | Caller-supplied pointer to the primary cited source (file/doc/URL). |
-| `links` | `list[MemoryProvenanceLink]` | Authored "derived_from"/etc. edges (memory.link) touching this memory. |
+| `links` | `list[MemoryProvenanceLink]` | The newest 50 authored links (memory.link) into or out of this key that the caller is served. |
 | `copied_from_namespace` | `str` | The namespace a copy wrote this key from (`memory.copy_to`, `memory.cross_promote`, a copy rule's run). |
 | `copied_from_memory_id` | `str` | The id of the memory the copy was made from; "" whenever `copied_from_namespace` is. |
 | `copied_from_key` | `str` | That memory's key while it is live there; "" otherwise. |

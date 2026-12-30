@@ -209,7 +209,7 @@ async def world(ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
             subject="ops@example.com",
             org=serving,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.WRITER, Role.PLATFORM_ADMIN),
             is_service_account=True,
         )
     )

@@ -1988,7 +1988,8 @@ async def test_a_503_writes_its_audit_row_and_the_worker_none(
         return ""
 
     monkeypatch.setattr(audit, "emit", record)
-    monkeypatch.setattr(hm, "current_auth", lambda: SimpleNamespace(subject="okf"))
+    caller = SimpleNamespace(subject="okf", org=_ID["org"], wields_platform_admin=False)
+    monkeypatch.setattr(hm, "current_auth", lambda: caller)
     rid = request_id_var.set("rid-1")
     try:
         if failure == "the check record":

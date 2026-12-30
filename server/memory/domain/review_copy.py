@@ -16,6 +16,7 @@ from typing import Final, NamedTuple
 
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
+    DRY_RUN,
     FIELDS,
     HASH,
     KEY_CHANGE,
@@ -23,6 +24,7 @@ from server.memory.domain.review_state import (
     NO_CHANGE,
     NO_PARTICIPANT_EMAILS,
     NO_PENDING_REVISION,
+    NO_REVIEWER,
     NOT_A_DECISION,
     NOT_PARTICIPANT,
     NOTHING_TO_WITHDRAW,
@@ -88,6 +90,11 @@ _DECIDE_NEEDS_WRITE = (
 _BEING_UPDATED: Final = (
     "Being updated from its remaining sources; review it after the update finishes."
 )
+_NO_REVIEWER: Final = (
+    "No eligible reviewer can read this decision. Check that a namespace writer, an admin "
+    "or a verified participant in the original discussion can read both the source item "
+    "and the namespace."
+)
 # (action, reason) -> the sentence, with {on_list} and {no_emails} from ORIGIN_WORDS and
 # {as_emails} naming the caller's own verified emails. Every pair allowed_actions returns,
 # plus (action, person_required) for each action decision.review takes: a call with no
@@ -123,6 +130,7 @@ REFUSAL_COPY: Final[dict[tuple[str, str], str]] = {
         "it is. Decline it, or make the change by correcting the decision."
     ),
     **{(action, REDERIVING): _BEING_UPDATED for action in REVIEW_ACTIONS},
+    **{(action, NO_REVIEWER): _NO_REVIEWER for action in REVIEW_ACTIONS},
 }
 _SEND_THE_LINK = (
     "You {took_part}, but fixing this decision needs write access to this namespace. Send "
@@ -162,6 +170,7 @@ ERROR_COPY: Final[dict[str, str]] = {
     ),
     FIELDS: "fields is taken only with action correct.",
     REASON: "reason is taken only with action reject.",
+    DRY_RUN: "dry_run is taken only with action correct.",
     USE_DECISION_REVIEW: (
         "A decision mined from a source's documents is marked wrong with "
         "decision.review (Mark as wrong… on the decision in the dashboard, or loom review "
@@ -178,6 +187,7 @@ ERROR_COPY: Final[dict[str, str]] = {
     ),
     REVISION_ID: "proposed_revision_id is taken, and needed, only with action accept or decline.",
     REDERIVING: _BEING_UPDATED,
+    NO_REVIEWER: _NO_REVIEWER,
 }
 # decision.review's 409: the decision holds other content than the hash the caller read.
 CHANGED: Final = "Someone changed this decision since you opened it"

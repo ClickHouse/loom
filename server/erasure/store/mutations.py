@@ -15,7 +15,7 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from server.core.ch import class_timeout_s, mutate_org, statement_timeout, write_limit_s
@@ -35,6 +35,8 @@ from server.erasure.store.predicates import (
     READ_NS_HAS_ANY,
     SHADOW_CLUSTERS_EQ,
     SHADOW_CLUSTERS_IN,
+    WINDOW_NS_HAS,
+    WINDOW_NS_HAS_ANY,
 )
 from server.erasure.store.rows import MutationRow
 from server.settings import settings
@@ -148,6 +150,12 @@ def recorded() -> datetime:
     holds it, so its first run and a resume read one value (the current second outside
     one)."""
     return (_RECORDED.get() or _now_naive().replace(tzinfo=UTC)).replace(microsecond=0)
+
+
+def recorded_before() -> datetime:
+    """The end of the second `recorded()` names: a Postgres count of the rows stamped up to
+    that second takes those before it."""
+    return recorded() + timedelta(seconds=1)
 
 
 def recorded_at() -> datetime:
@@ -765,12 +773,14 @@ def ns_list_predicate(where: str) -> str:
     """`namespace = {ns:String}` → `namespace IN {ns:Array(String)}`, inside a longer
     column name too (`memory_namespace`), and the same for a label item's `mirror` and a
     shadow's clusters (`SHADOW_CLUSTERS_EQ`); `has(namespaces_read, {ns:String})` →
-    `hasAny(namespaces_read, {ns:Array(String)})`."""
+    `hasAny(namespaces_read, {ns:Array(String)})`, and the same for a precedent's
+    `window_namespaces`."""
     return (
         where.replace(SHADOW_CLUSTERS_EQ, SHADOW_CLUSTERS_IN)
         .replace(NS_EQ, NS_IN)
         .replace(MIRROR_NS_EQ, MIRROR_NS_IN)
         .replace(READ_NS_HAS, READ_NS_HAS_ANY)
+        .replace(WINDOW_NS_HAS, WINDOW_NS_HAS_ANY)
     )
 
 

@@ -614,7 +614,6 @@ describe("Audit evidence pack tab", () => {
 
   it.each([
     ["an org admin", { authenticated: true, subject: "ana", org: "dev", roles: ["org_admin"] }],
-    ["a platform admin", { authenticated: true, subject: "ana", org: "dev", roles: ["platform_admin"] }],
     ["auth off", { authenticated: false }],
   ])("is shown to %s", (_, whoami) => {
     useStore.setState({ whoami: whoami as api.WhoAmI });
@@ -625,6 +624,7 @@ describe("Audit evidence pack tab", () => {
   it.each([
     ["a namespace admin", ["admin"]],
     ["a viewer", ["viewer"]],
+    ["a platform admin, an operations role", ["platform_admin"]],
   ])("is hidden from %s", (_, roles) => {
     useStore.setState({ whoami: { authenticated: true, subject: "ana", org: "dev", roles } });
     render(<Audit />);
@@ -1555,7 +1555,7 @@ describe("Audit previews and passes", () => {
       row(
         "worker:knowledge-source-retention",
         JSON.stringify({
-          address_sha256: "h",
+          address_hmac: "h",
           item_time: "2026-11-04T15:00:00",
           item_type: "meeting_transcript",
           cause,
@@ -1596,7 +1596,7 @@ describe("Audit previews and passes", () => {
       ...row(
         "worker:knowledge-source-sync",
         JSON.stringify({
-          address_sha256: `h-${namespace}`,
+          address_hmac: `h-${namespace}`,
           item_time: "2026-11-04T15:00:00",
           item_type: "meeting_transcript",
           cause: "store_deleted",

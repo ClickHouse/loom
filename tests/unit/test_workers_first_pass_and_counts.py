@@ -224,7 +224,7 @@ async def test_a_daily_worker_with_an_empty_table_runs_in_the_boot_tick_with_tri
         "tracker_links", 86400, _pass, owned_tables=(LINKS,), due_scope=lambda: SCOPE[:1]
     )
     assert (
-        sup.first_pass_delay(spec) == 82035.0
+        sup.boot_stagger(spec) == 82035.0
     )  # the stagger without the empty-table rule (hash of the worker's name; 27537 as `qa_links`)
     await _run_supervised(spec, 0.2)
     await store.flush()
@@ -237,7 +237,7 @@ async def test_a_daily_worker_with_an_empty_table_runs_in_the_boot_tick_with_tri
     assert row["namespace"] == "tracker-a"
 
 
-async def test_a_daily_worker_whose_table_is_held_keeps_its_stagger(
+async def test_a_daily_worker_whose_table_is_held_keeps_its_boot_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _FakeCH({"loom.qa_link_candidates": set(SCOPE)})

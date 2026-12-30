@@ -286,8 +286,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> None:
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def read_own_sets(org: str, actor: str, pairs: Any) -> set[tuple[str, int]]:
         return set(pairs) if actor == ME else set()

@@ -8,7 +8,9 @@ from typing import Any, Final
 
 from fastapi import HTTPException
 
+from server.core.listed_names import names_fit, quoted_name, quoted_names
 from server.memory.domain import record_constraints
+from server.memory.domain.record_constraints import quoted_value
 
 # Matched with `fullmatch`: a pattern ending in `$` passes a name with a final newline.
 FIELD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,63}")
@@ -34,13 +36,13 @@ def _coerce_bool(value: Any, field_name: str) -> bool:
     if isinstance(value, (int, float)):
         if value in (0, 1):
             return bool(value)
-        _bad_value(field_name, f"expected boolean, got number {value!r}")
+        _bad_value(field_name, f"expected boolean, got number {quoted_value(value)}")
     s = str(value).strip().lower()
     if s in TRUE_TOKENS:
         return True
     if s in _FALSE_TOKENS:
         return False
-    _bad_value(field_name, f"expected boolean, got {value!r}")
+    _bad_value(field_name, f"expected boolean, got {quoted_value(value)}")
     return False  # unreachable: _bad_value raises
 
 
@@ -55,11 +57,11 @@ def _coerce_number(value: Any, field_name: str, *, integer: bool) -> float:
         except (TypeError, ValueError):
             _bad_value(
                 field_name,
-                f"expected {'integer' if integer else 'number'}, got {value!r}",
+                f"expected {'integer' if integer else 'number'}, got {quoted_value(value)}",
             )
             return 0.0  # unreachable
     if integer and n != int(n):
-        _bad_value(field_name, f"expected integer, got {value!r}")
+        _bad_value(field_name, f"expected integer, got {quoted_value(value)}")
     return n
 
 
@@ -91,11 +93,15 @@ def coerce_record_value(
         return out_n
     s = "" if value is None else str(value)
     if enum_values and s not in set(enum_values):
+        # The enumeration is a schema's, of any length: listed together as an answer lists
+        # names, or counted.
+        listed = quoted_names(enum_values)
+        among = f"the field's {len(enum_values)} enum values" if listed is None else f"[{listed}]"
         raise HTTPException(
             status_code=400,
             detail={
                 "code": "ENUM_VIOLATION",
-                "message": f"field {field_name!r}: {s!r} not in {list(enum_values)}",
+                "message": f"field {field_name!r}: {quoted_value(s)} not in {among}",
                 "field": field_name,
             },
         )
@@ -131,19 +137,23 @@ def _check_record_fields(
     field_defs: list[dict[str, Any]],
     field_map: dict[str, dict[str, Any]],
 ) -> None:
-    """400 on a field the schema does not declare or a required field left out."""
+    """400 on a field the schema does not declare or a required field left out. The
+    undeclared names are the caller's: the message lists them together or counts them
+    (`quoted_names`), and `fields` holds them as sent while they can be listed
+    (`names_fit`). A required field's name is the schema's."""
     # Schema is enforced at write: reject undeclared fields; require declared-
     # required fields to be present (any state — an explicit 'unknown' counts).
     unknown_fields = [f for f in input.fields if f not in field_map]
     if unknown_fields:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": "UNKNOWN_FIELD",
-                "message": (f"fields not in schema {input.schema_name!r}: {unknown_fields}"),
-                "fields": unknown_fields,
-            },
-        )
+        listed = quoted_names(unknown_fields)
+        named = f"[{listed}]" if listed is not None else f"{len(unknown_fields)} of the fields sent"
+        detail: dict[str, Any] = {
+            "code": "UNKNOWN_FIELD",
+            "message": f"fields not in schema {quoted_name(input.schema_name)}: {named}",
+        }
+        if names_fit(unknown_fields):
+            detail["fields"] = unknown_fields
+        raise HTTPException(status_code=400, detail=detail)
     missing_required = [
         str(f["field_name"])
         for f in field_defs
@@ -155,7 +165,8 @@ def _check_record_fields(
             detail={
                 "code": "MISSING_REQUIRED_FIELD",
                 "message": (
-                    f"required fields missing for {input.schema_name!r}: {missing_required}"
+                    f"required fields missing for {quoted_name(input.schema_name)}: "
+                    f"{missing_required}"
                 ),
                 "fields": missing_required,
             },

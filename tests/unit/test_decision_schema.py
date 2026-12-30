@@ -1,12 +1,13 @@
 """The decision predicates: which rows are decisions, which are read whole, and which text
-is a decision key."""
+is a decision key or a per-item decision's key."""
 
 from __future__ import annotations
 
 import pytest
 
+from server.knowledge.domain.addresses import decision_address
 from server.memory.domain import decision_schema as schema
-from server.memory.domain.decision_scope import decision_key
+from server.memory.domain.decision_scope import Scope, decision_key, disambiguated, item_key
 
 # memory_type, tags, is_decision, is_whole_row
 ROWS = [
@@ -80,6 +81,50 @@ def test_is_decision_key(text: str, key: bool) -> None:
 
 def test_a_written_decision_key_is_a_decision_key() -> None:
     assert schema.is_decision_key(decision_key("deploy", "How releases roll out"))
+
+
+def test_a_per_item_key_carries_its_list_origin() -> None:
+    """Fails when a namespace decision's key, or a disambiguated one, reads as a per-item
+    decision's, or a per-item key, disambiguated or not, does not."""
+    base = decision_key("deploy", "How releases roll out")
+    item = item_key("deploy", "How releases roll out", "drive:folder-1")
+    scope = Scope(namespace="team", list_origin="drive:folder-1", store="mirror")
+    assert schema.is_item_key(item)
+    assert schema.is_item_key(disambiguated(item, scope))
+    assert not schema.is_item_key(base)
+    assert not schema.is_item_key(disambiguated(base, scope))
+    assert not schema.is_item_key(f"note:{'b' * 16}~{'b' * 16}")
+    assert not schema.is_item_key(f" {item}")
+
+
+def test_a_text_names_a_per_item_key_whole_or_within() -> None:
+    """Fails when a per-item key, alone, disambiguated, in a decision's address (its `:`
+    and its `~` percent-encoded, in either case), in a citation or in a sentence, does
+    not read as naming one, or a namespace decision's key, its address or a key in upper
+    case does."""
+    base = decision_key("deploy", "How releases roll out")
+    item = item_key("deploy", "How releases roll out", "drive:folder-1")
+    scope = Scope(namespace="team", list_origin="drive:folder-1", store="mirror")
+    address = decision_address("team", item)
+    for text in (
+        item,
+        disambiguated(item, scope),
+        address,
+        address.replace("%3A", "%3a"),
+        address.replace("~", "%7E"),
+        address.replace("~", "%7e"),
+        decision_address("team", item, "v1"),
+        f"memory:team/{item}",
+        f"what did {item} decide",
+    ):
+        assert schema.names_item_key(text), text
+    for text in (
+        base,
+        disambiguated(base, scope),
+        decision_address("team", base),
+        item.upper(),
+    ):
+        assert not schema.names_item_key(text), text
 
 
 # The people fields and the version keys a decision record holds, in the schema's order.

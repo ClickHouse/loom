@@ -2,15 +2,14 @@
 "The tenancy check and placement").
 
 The transports call `acted_for_and_held` for the org a verified call acts in, before
-anything is written: it draws the call's write deadline (`server.core.write_deadline`),
-then checks the subject the token acts for (`authz.check_acted_for`) on every deployment,
-then the cell (`ensure_held`). Only callers with no verified principal (the sign-ups, the
-agent claim, JIT sign-in, the CLI) call `ensure_held` alone, and `authz._check_restricted`,
-which runs after the gate's acted-for check. A route that admits only an org the cell
-holds (`is_held`) and then writes for it calls `check_registry` too. A request route that
-calls either alone draws the deadline first itself; the CLI, a worker and
-`code_answers.connection_binding`, which admits no call, draw none. With `LOOM_CELL`
-unset, under the ClickHouse authority with auth on, `ensure_held` refuses only an org the
+anything is written: it draws the call's write deadline (`server.core.write_deadline`), then
+checks the subject the token acts for (`authz.check_acted_for`) on every deployment, then
+the cell (`ensure_held`). Only callers with no verified principal (the sign-ups, the agent
+claim, JIT sign-in, the CLI) call `ensure_held` alone. A route that admits only an org the
+cell holds (`is_held`) and then writes for it calls `check_registry` too. A request route
+that calls either alone draws the deadline first itself; the CLI, a worker and
+`code_answers.connection_binding`, which admits no call, draw none. With `LOOM_CELL` unset,
+under the ClickHouse authority with auth on, `ensure_held` refuses only an org the
 deployment's own directory suspended (403 `ORG_SUSPENDED`). With `LOOM_CELL` set, it
 decides:
 
@@ -64,12 +63,10 @@ from server.core.errors import (
     DirectoryReconcilingError,
     DomainClaimedError,
     NotFoundError,
-    OrgDeleteGraceError,
     OrgExistsError,
     OrgMovingError,
     OrgNameRetiredError,
     OrgNotFoundError,
-    OrgNotSuspendedError,
     OrgSuspendedError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -315,7 +312,7 @@ def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str
 
     if isinstance(e, authz.ActedForRefused):
         return "the subject this token acts for is refused there"
-    return authz.unwielded_note("the token is for another org", authz.wielding_admits(auth), auth)
+    return authz.unwielded_note("the token is for another org", authz.holds_unwielded(auth), auth)
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
@@ -740,10 +737,6 @@ def _raise_router_refusal(
         raise OrgExistsError(reason, org)
     if status == 409 and code == "ORG_NAME_RETIRED":
         raise OrgNameRetiredError(org)
-    if status == 409 and code == "ORG_NOT_SUSPENDED":
-        raise OrgNotSuspendedError(reason, org)
-    if status == 409 and code == "ORG_DELETE_GRACE":
-        raise OrgDeleteGraceError(reason, org, str(answer.get("deletable_at", "")))
     if status == 409 and code == "CELL_FULL":
         raise CellFullError(reason)
     if status == 409 and code == "PRECONDITION_FAILED":

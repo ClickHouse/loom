@@ -61,6 +61,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import json
 import logging
 import time
@@ -74,7 +75,7 @@ from server.clients._vendor import CredentialRefused, TooLarge, VendorError
 from server.core import governance_journal, ifc, leases, org_quota, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc
-from server.core.document_formats import MEDIA_FORMATS, SERVER_FORMATS, read_format
+from server.core.document_formats import MAIL_FORMAT, MEDIA_FORMATS, TRANSCRIPT_FORMAT, read_format
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -144,6 +145,7 @@ from server.knowledge.domain import (
     transcript_upload,
     unfurl,
 )
+from server.knowledge.domain import mail_ingest as mail_rules
 from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.chunking import (
     Chunk,
@@ -176,6 +178,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.pg_documents import HeadMoved
+from server.memory.domain.provenance import kept_text_class
 from server.observability import metrics
 from server.observability.otel import traced
 from server.settings import settings
@@ -336,6 +339,23 @@ _OPTOUT_UNREAD = "Loom couldn't read the namespace's attribution opt-out list; r
 
 def _author(job: dict[str, Any]) -> dict[str, str]:
     return {c: str(job[c]) for c in datasets_repo.AUTHOR}
+
+
+def _stored_author(
+    job: dict[str, Any], prior: DocumentRow | None, parsed: Parsed
+) -> dict[str, str]:
+    """The author columns the job's document row, its chunks and its held values store
+    over `prior`: the job's, with the class of a write that keeps a live document's text
+    (`kept_text_class`) when `prior` is live and holds the parsed text, so an ingest of
+    the text a copied document holds stores no weaker class than it."""
+    author = _author(job)
+    if (
+        prior is not None
+        and prior.superseded_at is None
+        and prior.content == parsed.rendered.content
+    ):
+        author["source_class"] = kept_text_class(author["source_class"], prior.source_class)
+    return author
 
 
 def _now() -> datetime:
@@ -813,7 +833,7 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     own, fails `unsupported_format` before its original is read: media goes only to the
     transcribe worker."""
     opts = json.loads(job["options"] or "{}")
-    declared = str(opts.get("format") or "")
+    declared = _declared(job)
     if read_format(job["filename"], job["content_type"], declared) in MEDIA_FORMATS:
         raise JobFailed("unsupported_format", media.UNQUEUED_TEXT)
     data = await _original(job)
@@ -835,15 +855,83 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     return artifact, len(data)
 
 
+def _declared(job: dict[str, Any]) -> str:
+    """The format the job's options declare, as the build that queued it read its file
+    (`job_routes.job_declared_format`): a mail file an older build queued with none reads
+    as text."""
+    declared = str(json.loads(job["options"] or "{}").get("format") or "")
+    return job_routes.job_declared_format(job["filename"], job["content_type"], declared)
+
+
+def _job_format(job: dict[str, Any]) -> str:
+    """The format the job's file is read by: its declared format (`_declared`), else its
+    name's, else its media type's; '' for a name refused where an extractor is asked
+    (`unsupported_format`)."""
+    return read_format(job["filename"], job["content_type"], _declared(job))
+
+
 def _server_converts(job: dict[str, Any]) -> bool:
-    """Whether the server converts the job's file itself: an audio or video job's stored
-    transcript, or a file of `SERVER_FORMATS` by its declared format, else its name, else
-    its media type, so a job an older build queued with no format converts by its name."""
+    """Whether the server converts the job's file into one transcript itself: an audio or
+    video job's stored transcript, or a transcript file by its declared format, else its
+    name, else its media type, so a job an older build queued with no format converts by
+    its name. A mail file is threaded apart (`_run_mail`)."""
     if job.get("transcript_sha256"):
         return True
-    declared = str(json.loads(job["options"] or "{}").get("format") or "")
-    # '' for a name refused where an extractor is asked (`unsupported_format`)
-    return read_format(job["filename"], job["content_type"], declared) in SERVER_FORMATS
+    return _job_format(job) == TRANSCRIPT_FORMAT
+
+
+async def _run_mail(job: dict[str, Any]) -> str:
+    """A mail upload's run (`mail_ingest.run_mail_job`): its file threaded and each thread
+    written, the job then `ready`, or `partial` when a thread was refused or left past the
+    bound, its coverage counting threads. A mail source that cannot take the threads now
+    leaves the job waiting (`_busy_for`), the attempt refunded, and its next run composes
+    every thread again, HTML reads included, but writes again only what changed; a store
+    that asks it to slow down waits as long as asked; a cancel (`_cancelled`, read before
+    each thread) ends it `cancelled` with the threads written before it counted, and any
+    other failure ends as a job's does (`_after_failure`)."""
+    from server.knowledge.app import mail_ingest  # it builds on the source worker turns
+
+    busy_for = _busy_for(job)  # from the wait the job was taken after
+    job = await _save(
+        job,
+        state="processing",
+        stage=ingestions.PUBLISH,
+        format=MAIL_FORMAT,
+        attempts=int(job["attempts"]) + 1,
+    )
+    try:
+        data = await _original(job)
+        counts = await mail_ingest.run_mail_job(job, data, functools.partial(_cancelled, job))
+    except mail_rules.Cancelled as e:  # the threads written before it stay
+        return await _end(job, "cancelled", e.code, str(e), **_mail_counts(e.counts))
+    except media_sources.SourceBusy:
+        return await _wait(job, app_media.Wait(media.Waits.SOURCE_BUSY, _now() + busy_for))
+    except media_sources.Deferred as e:
+        until = _now() + timedelta(seconds=e.retry_after_s)
+        return await _wait(job, app_media.Wait(media.Waits.RATE_LIMITED, until))
+    except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
+        return await _after_failure(job, e)
+    state = "ready" if counts.complete else "partial"
+    await _save(
+        job,
+        state=state,
+        stage="",
+        **_mail_counts(counts),
+        error_code="",
+        error_message="",
+        failure_class="",
+    )
+    log.info("knowledge_ingest: mail job %s wrote %d threads", job["ingestion_id"], counts.kept)
+    return state
+
+
+def _mail_counts(counts: mail_rules.Counts) -> dict[str, Any]:
+    """The columns that record what a mail job made of its threads, which its status
+    reads: its coverage, in threads, and its warnings."""
+    return {
+        "coverage": json.dumps(counts.coverage(), sort_keys=True),
+        "warnings": counts.warnings(),
+    }
 
 
 def _converted(job: dict[str, Any], data: bytes) -> tuple[transcript_upload.Converted, str]:
@@ -1369,7 +1457,8 @@ def _chunk_rows(
     """The new version's chunk rows, embedded with the model that counted them, each
     written by `author_kind`; a chunk of a passage a person shows to agents (`visible`,
     which the row keeps) is not hidden. Each carries the label of `prior`, the row the
-    version replaces, which the version keeps."""
+    version replaces, which the version keeps, and the class the document row stores
+    over it (`_stored_author`)."""
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = parsed.embedder
@@ -1398,7 +1487,7 @@ def _chunk_rows(
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
         now=now,
-        author=_author(job),
+        author=_stored_author(job, prior, parsed),
         author_kinds=[author_kind] * len(parsed.chunks),
         head=prior,
     )
@@ -1467,7 +1556,7 @@ async def _publish(
                 row, route="knowledge.ingest", actor=row["actor"], prior=prior, keys_digest=""
             )
             await _current(job)  # a deleted job writes no document row
-            values = await _insert_held(job, parsed, revision, now)
+            values = await _insert_held(job, parsed, revision, now, prior)
             in_flight = True
             try:
                 landed = await _insert_landing(row, prior, parsed.admission, values)
@@ -1493,11 +1582,12 @@ async def _publish(
 
 
 async def _insert_held(
-    job: dict[str, Any], parsed: Parsed, revision: int, at: datetime
+    job: dict[str, Any], parsed: Parsed, revision: int, at: datetime, prior: DocumentRow | None
 ) -> screening.HeldWrite:
     """The held rows of the values the version's text holds (`screening.held_rows`), put
     in before the document row, since a person's list of held values joins on its
-    revision; taken back when their own insert fails."""
+    revision; taken back when their own insert fails. They store the author the document
+    row stores over `prior` (`_stored_author`)."""
     values = await screening.held_write(
         await screening.held_rows(
             parsed.screened,
@@ -1506,7 +1596,7 @@ async def _insert_held(
             source_uri=job["source_uri"],
             revision=revision,
             chunk_of=_chunk_of(parsed),
-            author=_author(job),
+            author=_stored_author(job, prior, parsed),
             actor=str(job["actor"]),
             at=at,
         )
@@ -1628,11 +1718,11 @@ def _document_row(
 ) -> DocumentInsertRow:
     """The loom.documents row the job publishes over `prior`: its extracted text and the
     spans of the passages the original hid, original and artifact, at `version` and
-    `revision`, written by `author_kind`."""
+    `revision`, written by `author_kind`, under the class `_stored_author` gives."""
     checked = parsed.artifact.attrs.get("hidden_checked") is True
     sha, content_type, filename = _served_original(job)
     return documents_repo.build_document_row(
-        **_author(job),
+        **_stored_author(job, prior, parsed),
         prior=prior,
         org=job["org"],
         namespace=job["namespace"],
@@ -1882,7 +1972,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
     finished (a pass cancelled at its deadline, a process that died) did not
     count its failure. An audio or video job waiting for its transcript runs its
     transcribe stage (`_transcribe`); a source media job with its transcript writes it as
-    the source's copy (`_write_source`). A job whose extractor service a run of this process
+    the source's copy (`_write_source`); a mail upload writes one document a thread
+    (`_run_mail`). A job whose extractor service a run of this process
     found down since the worker read it (the queue leaves out a job of a route held
     before, `ingest_jobs.due`) waits out that hold with no call and no attempt counted
     (`_route_held`)."""
@@ -1894,6 +1985,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
         return await _write_source(job)
     if (route_hold := _route_held(job)) is not None:
         return await _hold(job, _HELD_ROUTE_TEXT, route_hold, refund=False)
+    if _job_format(job) == MAIL_FORMAT:
+        return await _run_mail(job)
     job = await _save(
         job, state="processing", stage=ingestions.PARSE, attempts=int(job["attempts"]) + 1
     )

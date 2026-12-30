@@ -86,6 +86,61 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   failing, look for a writer inserting one row per statement (`system.query_log` grouped
   by `log_comment`, [query attribution](./monitoring.md#logs-traces-and-query-attribution)).
 
+### Reads fail with code 289, REPLICA_IS_NOT_IN_QUORUM
+
+- **Symptom:** on self-hosted ClickHouse replicas, every sequentially consistent read of one
+  table fails on every replica with
+  `Replica doesn't have part '<part>' which was successfully written to quorum`. An org's
+  deletion can end `stuck`, and the workers that read the table fail each pass.
+- **Cause:** a delete emptied the last part that a quorum insert wrote to a partition, and
+  ClickHouse removed the part while Keeper still named it. `loom migrate` prevents this by
+  setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
+  inserts (`TABLES` in `server/core/schema/quorum_parts.py`). It leaves out one partitioned
+  by org: `loom.namespaces` of a deployment that changed from the ClickHouse authority to
+  Postgres, where each deletion of an org with rows written since the change causes the
+  error. It repairs no table already in that state.
+- **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
+  no partition key). Count the rows it still holds on each replica, without
+  `select_sequential_consistency`:
+
+  ```sql
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+- **Fix:** the next quorum insert into the partition repairs it. To repair it now, stop every
+  Loom server and worker first: a row written between the count and the drop would be dropped
+  with the partition, and a row deleted while it is inserted again would come back. Then run a
+  sequential read and the count again on each replica:
+
+  ```sql
+  SELECT count() FROM loom.<table> SETTINGS select_sequential_consistency = 1;
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+  Go on only when every read still answers 289. Drop the partition when every count is 0:
+
+  ```sql
+  ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
+  ```
+
+  When it holds rows, insert one of them again. A `ReplacingMergeTree` table merges the copy
+  away; `run_reads` and `security_canaries` keep it until its TTL, and `authority_copy` until
+  its marker is deleted:
+
+  ```sql
+  INSERT INTO loom.<table> SELECT * FROM loom.<table> WHERE _partition_id = '<id>' LIMIT 1
+  SETTINGS insert_quorum = 'auto', insert_quorum_parallel = 0, async_insert = 0,
+           insert_deduplicate = 0;
+  ```
+
+  Then run `loom migrate` and start the servers and workers again. Without it the next
+  delete can bring the error back: a boot with no pending migration file does not set
+  `remove_empty_parts`. A boot that applied its files and stopped at a table setting
+  (`setting:<name>` in its error) has none pending when it starts again, so it needs
+  `loom migrate` too. `loom doctor` names each table that `loom migrate` has still to set
+  on its `remove_empty_parts` line. Neither covers a `loom.namespaces` partitioned by org,
+  so the deletion of an org can bring the error back there: repeat the repair then.
+
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
 - **Symptom:** write-heavy operations (`memory.set`, `run.*`, `conversation.append`)
@@ -693,6 +748,89 @@ lists the checks that prove a call reached the intended provider.
   process with `off` never runs them, and one outside the deployment runs none under
   `auto`. Set `on` only on a ClickHouse no deployment uses: it runs its own copy and takes
   no lease. During an upgrade an older build leaves the lease to a live newer one.
+
+## Erasure
+
+### A user erasure fails with "person_keys that name the user"
+
+- **Symptom:** under the Postgres authority a user erasure stays `failed`, and
+  `loom erasure status <erasure id>` prints its reason, for a report or for a correction:
+
+  ```text
+  Failure: pg_reports.delete: BACKEND_UNAVAILABLE: 1 report of a page holds person_keys that name the user while none of its names does; the server log names it
+  Failure: pg_corrections.delete: BACKEND_UNAVAILABLE: 1 correction of a page holds person_keys that name the user while none of its names does; the server log names it
+  ```
+
+  With several such rows on a page the text counts them. The `erasure.failed` audit row
+  holds the same text as `error`. After 5 attempts the reason starts with
+  `max_attempts (5) exceeded; last:` and the `erasure.abandoned` audit row holds the text
+  as `last_error`. `loom erasure-re-verify --id <erasure id>` prints the first 160
+  characters of the reason on its `last:` line.
+
+- **Cause:** a report or a correction holds a key in `person_keys` that names the user
+  while none of its names does. A newer build wrote it, under a name this build does not
+  read, or the row is corrupt. A user's pages find their rows by those keys, so the row
+  would match every page: the step deletes and clears the other rows of the page that
+  read it and then fails
+  ([person keys](../architecture/knowledge-reports.md#person-keys),
+  [corrections](../architecture/corrections.md#erasure)).
+- **Check:** the log of the process that ran the attempt names each such row by its
+  namespace and id, as many as one line holds: for a run of the recovery worker
+  `docker logs loom-workers 2>&1 | grep 'person_keys that name the user'`, and
+  `loom-server` for the request's own run. Read the row's names beside its keys in a psql
+  session on `LOOM_PG_DSN`:
+
+  ```sql
+  SELECT reporter, user_id, assignee, reason_by, written_by, person_keys
+  FROM loom.knowledge_reports
+  WHERE org = '<org>' AND namespace = '<namespace>' AND report_id = '<report id>';
+  SELECT people, user_id, decided_by, person_keys
+  FROM loom.corrections
+  WHERE org = '<org>' AND namespace = '<namespace>' AND correction_id = '<correction id>';
+  ```
+
+  The statements list the names this build reads, so both causes print the same: a key
+  that names the user and no name that does. The reason and the log line read the same
+  too. Take the row as a newer build's when a build newer than this one has served the
+  database and the row holds that key's name, in any letter case, in a column the
+  statements do not list (`SELECT *` with the same `WHERE` prints every column).
+  Otherwise the row is corrupt. A row taken as a newer build's can be corrupt too: this
+  build stores `actor` and a correction's `opened_by`, each as `<kind>:<subject>`, and
+  keys neither, so the name there does not show that a newer build keyed it. Whichever
+  column holds the name, take the row as corrupt once the erasure fails on it the same
+  way on the newest build that has served the database.
+
+  That a newer build has served the database shows in the deploy history and in what that
+  build left. This build's boot log says `schema is newer than this build` or
+  `Postgres schema has migrations this build does not carry`, each with the migration
+  files this build lacks, when the newer build carried one; a new column of either table
+  comes with a Postgres file. `loom.instances`, in the same psql session, holds a row for
+  each running process with its `build_commit` and its `schema_version`, the number of
+  its build's last ClickHouse migration, and keeps the newest row of each schema version
+  after its process is gone: a row with a `schema_version` above this build's is a newer
+  build's. `loom.audit_log` rows in ClickHouse hold the `build_commit` of the build that
+  wrote them. A build run from source writes an empty `build_commit`.
+
+  Neither a boot log without those lines nor a table without such a row shows that no
+  newer build has served the database. A newer build with no migration this build lacks
+  leaves no line. One with no ClickHouse migration this build lacks writes this build's
+  `schema_version`, whatever Postgres files it carries: the table has no column for
+  those, and the boot log line is what names them. Such a build's row names it by
+  `build_commit` alone, and the workers leader deletes the row an hour after its last
+  heartbeat. Where the deploy history does not rule a newer build out, take a report or a
+  correction that holds the key's name in a column the statements do not list as a newer
+  build's.
+
+- **Fix:** for a newer build's row, change nothing on this build and run the erasure on a
+  build that reads the name. Keys set from the names this build reads would leave that
+  name out, so the erasure would complete here while the row names the user. For a
+  corrupt row, set `person_keys` to the keys of its names as the newest build that has
+  served the database reads them; a later write of the row through its own op on that
+  build sets them too. `lower()` over the name columns as declared lowers ASCII letters
+  alone, so take the key of a name beyond ASCII from the server's function
+  ([person keys](../architecture/knowledge-reports.md#person-keys)). The erasure then
+  completes at the recovery worker's next run, or, once recovery has stopped retrying it,
+  with `loom erasure-re-verify --id <erasure id> --resume`.
 
 ## Host
 

@@ -7,8 +7,11 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { listMine } from "../api";
+import { getNamespace, listMine } from "../api";
+import type { TeamPromotion } from "../api/admin";
 import { setCopyRule, type CopyRule, type CopyRuleConditions } from "../api/copyRules";
+import { CopyButton } from "../components/CopyButton";
+import { contributionInstructions, LESSONS, PROJECT_LESSONS, validPromotion } from "../lib/teamRules";
 import { toast } from "../components/Toast";
 import { Alert, fieldError } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -29,7 +32,7 @@ import {
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
-import { isCollectionName } from "../lib/namespace";
+import { isCollectionName, isOwnPlace } from "../lib/namespace";
 import { isOpAbsent } from "../lib/opAbsent";
 import { useIdentity } from "../lib/state";
 import { SelectionField } from "../views/admin/SuiteSelection";
@@ -67,6 +70,7 @@ interface Refusal {
 
 export function CopyRuleDialog({
   rule,
+  guided = false,
   rules,
   onClose,
   onSaved,
@@ -75,12 +79,30 @@ export function CopyRuleDialog({
   rule: CopyRule | null;
   /** The namespace's listed rules: a new rule takes a name none of them has. */
   rules: readonly CopyRule[];
+  guided?: boolean;
   onClose: () => void;
   /** The rule as the server stored it. */
   onSaved: (rule: CopyRule) => void;
 }) {
   const identity = useIdentity();
   const id = useId();
+  const [topic, setTopic] = useState<string>(LESSONS[0].topic);
+  const [prefix, setPrefix] = useState<string>(LESSONS[0].key_prefix);
+  const [publish, setPublish] = useState(false);
+  const [suggestion, setSuggestion] = useState<TeamPromotion | null>(null);
+  useEffect(() => {
+    if (!guided) return;
+    const stop = new AbortController();
+    getNamespace({ org: identity.org, namespace: identity.namespace }, { signal: stop.signal })
+      .then((ns) => {
+        const rule = ns?.proposal_policy?.promotion;
+        if (!stop.signal.aborted) setSuggestion(rule && rule.topic !== PROJECT_LESSONS.topic ? rule : null);
+      })
+      .catch(() => {
+        // A member can still prepare a paused rule without the team settings.
+      });
+    return () => stop.abort();
+  }, [guided, identity.org, identity.namespace]);
   const [name, setName] = useState(rule?.rule_id ?? "");
   const [source, setSource] = useState(rule?.from_namespace ?? "");
   // Revise is offered only for a rule whose stored conditions the page could word, so
@@ -111,6 +133,7 @@ export function CopyRuleDialog({
             (r) =>
               r.status !== "pending" &&
               r.namespace !== identity.namespace &&
+              (!guided || !r.kind || r.kind === "memory") &&
               r.kind !== "collection" &&
               r.kind !== "personal" &&
               !isCollectionName(r.namespace),
@@ -128,9 +151,16 @@ export function CopyRuleDialog({
     return () => {
       live = false;
     };
-  }, [adding, identity.org, identity.namespace]);
+  }, [adding, guided, identity.org, identity.namespace]);
 
-  const conditions = toConditions(form);
+  const conditions = guided
+    ? {
+        memory_type: "semantic",
+        key_prefix: prefix,
+        tags_all: ["share-with-team", topic, ...(publish ? ["auto-publish"] : [])],
+      }
+    : toConditions(form);
+  const invalidLesson = guided && !validPromotion({ topic, key_prefix: prefix, min_passes: 2, min_contributors: 1 });
   const days = form.days.trim();
   // The name is checked as it is typed.
   const nameError = !adding
@@ -168,7 +198,8 @@ export function CopyRuleDialog({
 
   const save = async () => {
     setChecked(true);
-    if (busy || name === "" || source === "" || nameError || daysError || servedError || groupError) return;
+    if (busy || invalidLesson || name === "" || source === "" || nameError || daysError || servedError || groupError)
+      return;
     setBusy(true);
     setRefusal(null);
     try {
@@ -179,7 +210,8 @@ export function CopyRuleDialog({
         conditions,
         enabled: rule?.enabled ?? false,
       });
-      if (adding) toast("Saved paused. Enable it when you are ready to run it.");
+      if (guided) toast("Saved paused. Check the matches before scheduling.");
+      else if (adding) toast("Saved paused. Enable it when you are ready to run it.");
       else if (answer.revised) toast(`${name} saved at revision ${fmtInt(answer.rule.revision)}`);
       else toast(`${name} is unchanged`, "info");
       onSaved(answer.rule);
@@ -201,7 +233,7 @@ export function CopyRuleDialog({
     <Modal
       open
       onOpenChange={(open) => !open && !busy && onClose()}
-      title={adding ? "Add copy rule" : "Revise copy rule"}
+      title={guided ? "Share team lessons" : adding ? "Add copy rule" : "Revise copy rule"}
       className="w-full max-w-[640px]"
     >
       <form
@@ -212,6 +244,17 @@ export function CopyRuleDialog({
           void save();
         }}
       >
+        {guided && (
+          <p className="text-sm">
+            Choose a source you control. Only matching lessons go to <strong>{identity.namespace}</strong>.
+          </p>
+        )}
+        {guided && isOwnPlace(source) && (
+          <p className="text-sm text-text-muted" role="status">
+            This rule reads your home on your behalf. Team readers can see the full matching text in review. Choose a
+            separate source to keep your home out of scheduled reads.
+          </p>
+        )}
         <TextField
           id={`${id}name`}
           label="Name"
@@ -221,7 +264,7 @@ export function CopyRuleDialog({
             setRefusal(null);
           }}
           readOnly={!adding}
-          placeholder="runbooks"
+          placeholder={guided ? "my-investigations" : "runbooks"}
           {...fieldError(`${id}name-error`, nameError || refused("name"))}
         />
         {adding ? (
@@ -231,6 +274,19 @@ export function CopyRuleDialog({
             value={source || undefined}
             onSelect={(v) => {
               setSource(v);
+              setPublish(false);
+              if (guided && !name) {
+                const suggestion = "lessons-" + topic;
+                const unique = rules.some((r) => r.rule_id === suggestion)
+                  ? suggestion + "-" + (rules.length + 1)
+                  : suggestion;
+                setName(
+                  unique
+                    .toLowerCase()
+                    .replace(/[^a-z0-9_-]/g, "-")
+                    .slice(0, 64),
+                );
+              }
               setRefusal(null);
             }}
             disabled={sources === null}
@@ -268,105 +324,234 @@ export function CopyRuleDialog({
             </p>
           </div>
         )}
-        <fieldset className="m-0 min-w-0 space-y-3 border-0 p-0">
-          <legend className="mb-1 p-0 text-sm font-semibold">Conditions</legend>
-          <p className="m-0 text-xs text-text-muted">A memory is selected when it meets every condition set here.</p>
-          {/* A schedule is consented to for one revision: changed conditions end it. */}
-          {rule !== null && scheduled(rule) && <p className="m-0 text-xs text-text-muted">{REVISE_ENDS_SCHEDULE}</p>}
-          <Select
-            id={`${id}type`}
-            label="Type"
-            value={form.type || ANY_TYPE}
-            onSelect={(v) => set({ type: v === ANY_TYPE ? "" : v })}
-          >
-            <Select.Item value={ANY_TYPE}>Any type</Select.Item>
-            {types.map((t) => (
-              <Select.Item key={t} value={t}>
-                {t}
-              </Select.Item>
-            ))}
-          </Select>
-          <TextField
-            id={`${id}prefix`}
-            label="Key starts with"
-            value={form.keyPrefix}
-            onChange={(v) => set({ keyPrefix: v })}
-            maxLength={LIMITS.text}
-            className="font-mono"
-            placeholder="runbooks/"
-          />
-          <SelectionField
-            label="Has all of these tags"
-            addLabel="Add a tag it must have"
-            one="tag"
-            max={LIMITS.text}
-            names={form.tagsAll}
-            onAdd={(tag) => set({ tagsAll: [...form.tagsAll.filter((t) => t !== tag), tag] })}
-            onRemove={(tag) => set({ tagsAll: form.tagsAll.filter((t) => t !== tag) })}
-          />
-          <SelectionField
-            label="Has any of these tags"
-            addLabel="Add a tag it may have"
-            one="tag"
-            max={LIMITS.text}
-            names={form.tagsAny}
-            onAdd={(tag) => set({ tagsAny: [...form.tagsAny.filter((t) => t !== tag), tag] })}
-            onRemove={(tag) => set({ tagsAny: form.tagsAny.filter((t) => t !== tag) })}
-          />
-          <Checkbox label="Pinned only" checked={form.pinned} onCheckedChange={(c) => set({ pinned: c === true })} />
-          <Checkbox
-            label="Verified by another person only"
-            checked={form.verified}
-            onCheckedChange={(c) => set({ verified: c === true })}
-          />
-          <NumberField
-            id={`${id}days`}
-            label="Updated in the last (days)"
-            value={form.days}
-            onChange={(v) => set({ days: v })}
-            min={1}
-            max={LIMITS.days}
-            step={1}
-            {...fieldError(`${id}days-error`, daysError)}
-          />
-          <TextField
-            id={`${id}agent`}
-            label="From agent"
-            value={form.agent}
-            onChange={(v) => set({ agent: v })}
-            maxLength={LIMITS.text}
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <NumberField
-              id={`${id}served-readers`}
-              label="Served to at least (readers)"
-              value={form.servedReaders}
-              onChange={(v) => {
-                set({ servedReaders: v });
-                setRefusal(null);
+        {guided ? (
+          <div className="space-y-3">
+            {suggestion && (suggestion.topic !== topic || suggestion.key_prefix !== prefix) && (
+              <div className="flex flex-wrap items-center gap-2 text-sm break-words">
+                <span>
+                  The team’s publication rule uses <code>{suggestion.key_prefix}</code> and{" "}
+                  <code>{suggestion.topic}</code>.
+                </span>
+                <Button
+                  htmlType="button"
+                  type="secondary"
+                  onClick={() => {
+                    setPublish(false);
+                    setTopic(suggestion.topic);
+                    setPrefix(suggestion.key_prefix);
+                  }}
+                >
+                  Use team topic
+                </Button>
+              </div>
+            )}
+            <Select
+              label="What to share"
+              value={LESSONS.find((x) => x.topic === topic && x.key_prefix === prefix)?.topic ?? "custom"}
+              options={[
+                ...LESSONS.map((x) => ({ value: x.topic, label: x.label })),
+                { value: "custom", label: "Custom topic" },
+              ]}
+              onSelect={(value) => {
+                const preset = LESSONS.find((x) => x.topic === value);
+                setPublish(false);
+                setTopic(preset?.topic ?? "");
+                setPrefix(preset?.key_prefix ?? "");
               }}
-              min={1}
-              max={LIMITS.readers}
-              step={1}
-              {...fieldError(`${id}served-error`, servedShown || refused("served"))}
             />
-            <NumberField
-              id={`${id}served-days`}
-              label="in the last (days)"
-              value={form.servedDays}
-              onChange={(v) => {
-                set({ servedDays: v });
-                setRefusal(null);
-              }}
-              min={1}
-              max={LIMITS.servedDays}
-              step={1}
-              aria-invalid={servedShown || refused("served") ? true : undefined}
-              aria-describedby={servedShown || refused("served") ? `${id}served-error` : undefined}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <TextField
+                id={id + "path"}
+                label="Key starts with"
+                value={prefix}
+                onChange={(v) => {
+                  setPublish(false);
+                  setPrefix(v);
+                }}
+                placeholder="runbooks/"
+              />
+              <TextField
+                id={id + "topic"}
+                label="Topic tag"
+                value={topic}
+                onChange={(v) => {
+                  setPublish(false);
+                  setTopic(v);
+                }}
+                placeholder="runbook"
+              />
+            </div>
+            <Checkbox
+              label="Only contribute lessons marked for automatic publication"
+              checked={publish}
+              onCheckedChange={(v) => setPublish(v === true)}
             />
+            <div aria-live="polite" className="space-y-2 rounded-lg border border-border p-3 text-sm break-words">
+              {invalidLesson ? (
+                <p>
+                  Give a key path ending in / and a separate topic tag using letters, digits, dots, hyphens or
+                  underscores.
+                </p>
+              ) : (
+                <>
+                  <p>
+                    <strong>Propose to {identity.namespace}</strong> · Semantic memories under <code>{prefix}</code>{" "}
+                    with all of these tags
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {conditions.tags_all?.map((tag) => (
+                      <code key={tag} className="text-xs">
+                        {tag}
+                      </code>
+                    ))}
+                  </div>
+                  <p className="text-text-muted">
+                    {publish
+                      ? suggestion?.topic === topic && prefix.startsWith(suggestion.key_prefix)
+                        ? "The team’s publication rule can make these copies live after passing grades."
+                        : "No matching publication rule was found. Copies stay in review until a matching rule is active."
+                      : "An admin decides these copies. This rule never publishes them automatically."}{" "}
+                    Team readers can inspect proposals.
+                  </p>
+                  <p className="text-text-muted">
+                    Other lessons stay at the source. Keep names, customer data and secrets out of shared facts.
+                  </p>
+                </>
+              )}
+            </div>
+            {!invalidLesson && name && source && !nameError && (
+              <div className="flex flex-wrap gap-2">
+                <CopyButton
+                  className="shrink-0"
+                  label="Copy agent instructions"
+                  text={contributionInstructions(
+                    identity.org,
+                    identity.namespace,
+                    source,
+                    prefix,
+                    conditions.tags_all ?? [],
+                  )}
+                />
+                <CopyButton
+                  className="shrink-0"
+                  label="Copy rule JSON"
+                  text={JSON.stringify(
+                    {
+                      org: identity.org,
+                      namespace: identity.namespace,
+                      rule_id: name,
+                      from_namespace: source,
+                      enabled: false,
+                      conditions,
+                    },
+                    null,
+                    2,
+                  )}
+                />
+              </div>
+            )}
           </div>
-          {checked && groupError && <Alert role="alert" state="danger" text={groupError} />}
-        </fieldset>
+        ) : (
+          <fieldset className="m-0 min-w-0 space-y-3 border-0 p-0">
+            <legend className="mb-1 p-0 text-sm font-semibold">Conditions</legend>
+            <p className="m-0 text-xs text-text-muted">A memory is selected when it meets every condition set here.</p>
+            {/* A schedule is consented to for one revision: changed conditions end it. */}
+            {rule !== null && scheduled(rule) && <p className="m-0 text-xs text-text-muted">{REVISE_ENDS_SCHEDULE}</p>}
+            <Select
+              id={`${id}type`}
+              label="Type"
+              value={form.type || ANY_TYPE}
+              onSelect={(v) => set({ type: v === ANY_TYPE ? "" : v })}
+            >
+              <Select.Item value={ANY_TYPE}>Any type</Select.Item>
+              {types.map((t) => (
+                <Select.Item key={t} value={t}>
+                  {t}
+                </Select.Item>
+              ))}
+            </Select>
+            <TextField
+              id={`${id}prefix`}
+              label="Key starts with"
+              value={form.keyPrefix}
+              onChange={(v) => set({ keyPrefix: v })}
+              maxLength={LIMITS.text}
+              className="font-mono"
+              placeholder="runbooks/"
+            />
+            <SelectionField
+              label="Has all of these tags"
+              addLabel="Add a tag it must have"
+              one="tag"
+              max={LIMITS.text}
+              names={form.tagsAll}
+              onAdd={(tag) => set({ tagsAll: [...form.tagsAll.filter((t) => t !== tag), tag] })}
+              onRemove={(tag) => set({ tagsAll: form.tagsAll.filter((t) => t !== tag) })}
+            />
+            <SelectionField
+              label="Has any of these tags"
+              addLabel="Add a tag it may have"
+              one="tag"
+              max={LIMITS.text}
+              names={form.tagsAny}
+              onAdd={(tag) => set({ tagsAny: [...form.tagsAny.filter((t) => t !== tag), tag] })}
+              onRemove={(tag) => set({ tagsAny: form.tagsAny.filter((t) => t !== tag) })}
+            />
+            <Checkbox label="Pinned only" checked={form.pinned} onCheckedChange={(c) => set({ pinned: c === true })} />
+            <Checkbox
+              label="Verified by another person only"
+              checked={form.verified}
+              onCheckedChange={(c) => set({ verified: c === true })}
+            />
+            <NumberField
+              id={`${id}days`}
+              label="Updated in the last (days)"
+              value={form.days}
+              onChange={(v) => set({ days: v })}
+              min={1}
+              max={LIMITS.days}
+              step={1}
+              {...fieldError(`${id}days-error`, daysError)}
+            />
+            <TextField
+              id={`${id}agent`}
+              label="From agent"
+              value={form.agent}
+              onChange={(v) => set({ agent: v })}
+              maxLength={LIMITS.text}
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <NumberField
+                id={`${id}served-readers`}
+                label="Served to at least (readers)"
+                value={form.servedReaders}
+                onChange={(v) => {
+                  set({ servedReaders: v });
+                  setRefusal(null);
+                }}
+                min={1}
+                max={LIMITS.readers}
+                step={1}
+                {...fieldError(`${id}served-error`, servedShown || refused("served"))}
+              />
+              <NumberField
+                id={`${id}served-days`}
+                label="in the last (days)"
+                value={form.servedDays}
+                onChange={(v) => {
+                  set({ servedDays: v });
+                  setRefusal(null);
+                }}
+                min={1}
+                max={LIMITS.servedDays}
+                step={1}
+                aria-invalid={servedShown || refused("served") ? true : undefined}
+                aria-describedby={servedShown || refused("served") ? `${id}served-error` : undefined}
+              />
+            </div>
+            {checked && groupError && <Alert role="alert" state="danger" text={groupError} />}
+          </fieldset>
+        )}
         {revises && !groupError && (
           <p role="status" className="m-0 text-sm text-text-muted">
             Saving raises the rule to revision {fmtInt((rule?.revision ?? 0) + 1)}.
@@ -378,7 +563,7 @@ export function CopyRuleDialog({
             Cancel
           </Button>
           <Button type="primary" htmlType="submit" loading={busy}>
-            {adding ? "Add copy rule" : "Save changes"}
+            {guided ? "Save paused and preview" : adding ? "Add copy rule" : "Save changes"}
           </Button>
         </ModalFooter>
       </form>

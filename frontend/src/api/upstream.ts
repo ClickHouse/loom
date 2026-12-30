@@ -168,7 +168,7 @@ export async function listUpstreamChanges(
       namespace: scope.namespace,
       kinds: [KIND],
       limit: 100,
-      ...(opts.upstreamKey ? { upstream_key: opts.upstreamKey } : {}),
+      ...(opts.upstreamKey != null ? { upstream_key: opts.upstreamKey } : {}),
     },
     opts.signal,
   );

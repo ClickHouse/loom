@@ -191,11 +191,12 @@ class PerItemScope:
     # per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read checks its rows' items where no document is served, as its request
-    # serves none or it serves no row (`checking_rows`), or while a request that serves its
-    # own per-item rows alone (`Rows.OWN`) checks the items of the label sets it reads
-    # (`namespace_labels._readable_item_sets`): `source_access.prepare` marks no mirror, and
-    # `namespace_labels._note_taken` notes only the sets that carry no items; the read notes
-    # what it serves.
+    # serves none or it serves no row (`checking_rows`), while a count of an assistant
+    # answer's cut reads the rows its request serves (`coverage_tally.apart`), or while a
+    # request that serves its own per-item rows alone (`Rows.OWN`) checks the items of the
+    # label sets it reads (`namespace_labels._readable_item_sets`): `source_access.prepare`
+    # marks no mirror, and `namespace_labels._note_taken` notes only the sets that carry no
+    # items; the read notes what it serves.
     checks_rows: bool = False
     # The `(shadow, label set id)` pairs a read under `checking_rows` checks the items of;
     # None for every set.
@@ -394,6 +395,28 @@ def bound(scope: PerItemScope, *, carries: bool = True) -> Iterator[None]:
                 outer.left_out |= held.left_out
                 outer.left_out_rows += held.left_out_rows
                 outer.clamped |= held.clamped & outer.scope.clamp
+
+
+@contextmanager
+def deciding() -> Iterator[None]:
+    """Inside the block, what the reads count or leave out and the limits they name carry to
+    no answer: for a step that decides which of the rows it reads an answer serves, whose
+    answer notes what the rows it serves need (`audit_label.answered`). A count that failed
+    inside still marks the request (`note_uncounted`), so the answer names no count rather
+    than one too exact. The block reads under the request's scope and the limits it read;
+    nothing changes outside a bound request."""
+    outer = _bound.get()
+    if outer is None:
+        yield
+        return
+    held = _Bound(outer.scope, limits=outer.limits, answers=outer.answers)
+    token = _bound.set(held)
+    try:
+        yield
+    finally:
+        _bound.reset(token)
+        if held.uncounted:
+            note_uncounted()
 
 
 def current() -> PerItemScope:

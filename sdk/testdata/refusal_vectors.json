@@ -682,6 +682,29 @@
       }
     },
     {
+      "name": "public_grants_off",
+      "kind": "http",
+      "status": 403,
+      "body": {
+        "detail": {
+          "code": "AUTH_INSUFFICIENT",
+          "message": "refused: public_grants_off",
+          "reason": "public_grants_off",
+          "category": "auth",
+          "retryable": false,
+          "next_step": "An org admin turns the org's public grants on (`org.set_public_grants`)."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "public_grants_off",
+        "code": "AUTH_INSUFFICIENT",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
       "name": "alias_taken",
       "kind": "http",
       "status": 409,

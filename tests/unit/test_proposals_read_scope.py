@@ -162,6 +162,6 @@ async def test_the_policy_counts_the_whole_namespace(monkeypatch: pytest.MonkeyP
     with acting_as(principal("admin", org="o", namespaces=("n",), read_user_id="u")):
         assert request_scope() == _OWN_USER
         decided = await proposals.apply_policy("o", "n", ["trial"], ch=ch)
-    assert decided == [
+    assert [(d.memory_key, d.decision, d.counts) for d in decided] == [
         ("trial", "reject", proposals.GradedCounts(passes=0, fails=2, last_graded_at=_GRADED))
     ]

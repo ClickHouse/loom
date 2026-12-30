@@ -71,6 +71,7 @@ from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_mirror_name, is_reserved_name, named, target_of
 from server.core.past_time import record_bound_ns
+from server.core.principals import subject_in
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
@@ -582,6 +583,16 @@ def row_label(row: Any) -> dict[str, Any]:
 
 
 @_never_fails
+def note_served_rows_aside(rows: Iterable[Any]) -> None:
+    """Note each row a shared read serves on the run's record beside the rows its reply
+    notes, with the label columns its read selected (`row_label`,
+    `request_work.note_served_aside`): whichever rows the reply notes, and in whatever
+    order, the record takes these rows' sets."""
+    for row in rows:
+        request_work.note_served_aside(str(row_field(row, "namespace")), **row_label(row))
+
+
+@_never_fails
 def note_served_rows(rows: Iterable[Any]) -> None:
     """Note each row a page serves, a model or a row dict, on the run's record with the
     label columns its read selected (`row_label`, `request_work.note_served_row`), so a
@@ -1017,10 +1028,11 @@ def _reset_for_tests() -> None:
     _unrecorded, _raised = 0, 0
 
 
-def _caller_subject(auth: AuthInfo | None) -> str:
-    """The subject of the request's token `auth`, '' with authentication off: the `actor`
-    a receipt names, and the caller a request match (`recorded`) is made for."""
-    return str(getattr(auth, "subject", "") or "")
+def _caller_subject(auth: AuthInfo | None, org: str) -> str:
+    """Who the request's token `auth` is in `org` (`subject_in`: `platform:<subject>` for an
+    operator in another org), '' with authentication off: the `actor` a receipt names, and
+    the caller a request match (`recorded`) is made for."""
+    return subject_in(auth, org) if auth is not None else ""
 
 
 async def recorded(
@@ -1032,7 +1044,7 @@ async def recorded(
     reads nothing and matches nothing. A failed read raises."""
     if not settings.read_receipts_enabled or not items:
         return set()
-    caller = _caller_subject(auth_context.current_auth())
+    caller = _caller_subject(auth_context.current_auth(), org)
     return await store.request_items(org, namespace, request_id, caller, items)
 
 
@@ -1041,15 +1053,16 @@ def _principal_recorded(auth: AuthInfo | None) -> bool:
     the bot behind it, the person it reads for and its audience (`_principal`) and no
     other party, so they tell its reads from another caller's only when no other party
     stands behind it (the cases below)."""
-    from server.auth import agents, answer_tokens, unmapped_person
+    from server.auth import agents, answer_tokens, reach, unmapped_person
     from server.observability.genai import admitted_identity
 
     # A trusted caller naming an unmapped person reads for them, whichever user it names:
     # its receipts name that person (`_person`).
     if unmapped_person.person():
         return False
-    # The transports record a request that names no user as the token's subject; one that
-    # names another user files its receipts under that user (`_read_as`).
+    # The transports record a request that names no user as the token's subject as it is
+    # in the org (`op_audit_actor`); one that names another user, the member who shares an
+    # operator's handle included, files its receipts under that user (`_read_as`).
     named_user = named(admitted_identity().get("user_id"))
     if auth is None:
         return named_user is None
@@ -1065,7 +1078,7 @@ def _principal_recorded(auth: AuthInfo | None) -> bool:
     # when minted from a delegation token: its receipts would file the assistant's reads
     # as the caller's own. An end user's agent and a token that reads as an end user or
     # under a read scope read for that end user.
-    return named_user in (None, auth.subject) and not (
+    return named_user in (None, subject_in(auth, reach.org_of(auth))) and not (
         answer_tokens.is_answer_token(auth)
         or unnamed_creator
         or unnamed_bearer
@@ -1122,7 +1135,11 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
         return 0
     with own_write_reads():
         return await store.cursor_watermark(
-            org, namespace, CODE_CATCH_UP, item_key, _caller_subject(auth_context.current_auth())
+            org,
+            namespace,
+            CODE_CATCH_UP,
+            item_key,
+            _caller_subject(auth_context.current_auth(), org),
         )
 
 
@@ -1231,8 +1248,9 @@ def _principal(auth: AuthInfo | None, bound: Reach | None) -> _Principal:
     (`_audience`)."""
     from server.auth import agents
 
+    org = bound.org if bound is not None else str(getattr(auth, "org", "") or "")
     return _Principal(
-        actor=_caller_subject(auth),
+        actor=_caller_subject(auth, org),
         bot=as_valid_unicode(agents.bot_of(auth)),
         person=as_valid_unicode(_person(auth, bound)),
         audience=_audience(bound),
@@ -1278,10 +1296,10 @@ def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) ->
         scope = request_scope()
     except (AuthInsufficientError, IdentityIncompleteError):
         return "", ""
-    # A transport traces a request that names no user under the token's subject. That is
-    # `actor` on the receipt: a read made as no end user says so. A request that names
-    # the token's own subject as its user, on an op whose input has no `user_id`, is
-    # filed under `-` too: the two are one string when the receipt is built.
+    # A transport traces a request that names no user under the token's subject as it is
+    # in the org. That is `actor` on the receipt: a read made as no end user says so. A
+    # request that names the token's own subject as its user, on an op whose input has no
+    # `user_id`, is filed under `-` too: the two are one string when the receipt is built.
     traced_user = named(named_to_transport.get("user_id"))
     user_id = (
         named(getattr(input, "user_id", None))
@@ -1594,9 +1612,9 @@ def timeline_items(input: Any, out: Any) -> list[Item]:
 
 
 def related_items(input: Any, out: Any) -> list[Item]:
-    """memory.related: each related row, in the namespace read, at the version its read
-    noted."""
-    return keyed_items((input.namespace, hit.memory_key) for hit in out.results)
+    """memory.related: each related row, in the namespace it is stored in (`hit_row`, a
+    derived shadow's included), at the version its read noted."""
+    return keyed_items(hit_row(hit, input.namespace) for hit in out.results)
 
 
 def inspect_items(input: Any, out: Any) -> list[Item]:

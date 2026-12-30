@@ -1,16 +1,31 @@
 """Unit tests for the write-side validation gate on memory.record.write.
 
 Covers the type/enum coercion that RAISES on a mismatch instead of a
-`float(value or 0)` silent zero, and the explicit-unknown rule that a
-non-'value' state never records a concrete value. Pure functions — no CH.
+`float(value or 0)` silent zero, the explicit-unknown rule that a
+non-'value' state never records a concrete value, and the refusals of an
+undeclared field and of a missing required one, which name the schema as
+one quoted name. A refusal lists the undeclared fields together by the rule
+for a listed name or counts them, and quotes a value it refuses cut as an
+error's text is. A write refused for a value sends no statement that changes
+a row: those cases run through the record write handler, at a key and with no
+key, and through the write of a closed version, over a recording ClickHouse
+fake. The coercion cases are pure functions — no CH.
 """
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
+from unittest.mock import patch
+
 import pytest
 from fastapi import HTTPException
 
+from server.memory.api.models_records import MemoryRecordWriteInput
+from server.memory.app import records
 from server.memory.domain.record_values import _coerce_bool, _coerce_number, coerce_record_value
+from tests.unit.ch_fake import RecordingCH
 
 
 def test_non_value_states_store_no_concrete_value() -> None:
@@ -65,3 +80,280 @@ def test_enum_violation_raises() -> None:
     ) == ("coffee", 0.0, False)
     with pytest.raises(HTTPException):
         coerce_record_value("tea", "string", field_name="cat", enum_values=["coffee", "lunch"])
+
+
+# The fields of the schema `_refused` writes to.
+_DECLARED = [
+    {"field_name": "total", "field_type": "number", "required": True},
+    {"field_name": "note", "field_type": "string", "required": False},
+]
+
+
+_Write = Callable[[MemoryRecordWriteInput], Awaitable[Any]]
+
+
+def _attempt(
+    fields: dict[str, Any],
+    *,
+    schema: str = "invoice",
+    declared: list[dict[str, Any]] | None = None,
+    key: str = "",
+    write: _Write = records.handle_memory_record_write,
+) -> tuple[HTTPException | None, RecordingCH]:
+    """A record write of `fields` at `key` to the active schema `schema`, which declares
+    `declared` (`_DECLARED` when None), through `write`: its refusal, None when it was
+    stored, and the client it ran over."""
+    held = _DECLARED if declared is None else declared
+
+    async def active_schema(org: str, namespace: str, name: str) -> tuple[Any, ...]:
+        return "s1", held, {str(f["field_name"]): f for f in held}, ""
+
+    ch = RecordingCH(strict=False)
+    record = MemoryRecordWriteInput(
+        org="o", namespace="n", schema_name=schema, memory_key=key, fields=fields
+    )
+    refusal = None
+    with (
+        patch.object(records, "_active_schema", new=active_schema),
+        patch.object(records, "get_client", return_value=ch),
+    ):
+        try:
+            asyncio.run(write(record))
+        except HTTPException as refused:
+            refusal = refused
+    return refusal, ch
+
+
+def _refused(
+    fields: dict[str, Any], *, schema: str = "invoice", declared: list[dict[str, Any]] | None = None
+) -> HTTPException:
+    """The refusal of a record write of `fields` to the active schema `schema`, which
+    declares `declared` (`_DECLARED` when None), through the record write handler."""
+    refusal, _ch = _attempt(fields, schema=schema, declared=declared)
+    assert refusal is not None, "the write was stored"
+    return refusal
+
+
+def _changes(ch: RecordingCH) -> list[tuple[str, str]]:
+    """The statements `ch` was sent that change a row, in order: an insert with its table,
+    an executed statement with its first three words."""
+    return [
+        (s.kind, s.table or " ".join(s.sql.split()[:3]))
+        for s in ch.calls
+        if s.kind in ("insert", "execute")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("names", "listed", "carried"),
+    [
+        pytest.param(["extra", "more"], "['extra', 'more']", True, id="ordinary"),
+        pytest.param(["it's", 'a "b"'], r"['it\x27s', 'a \x22b\x22']", True, id="quote"),
+        pytest.param(["plan\ufe0f"], r"['plan\ufe0f']", True, id="variation-selector"),
+        # Each quote mark is four bytes as the text writes it and three as a listed name.
+        pytest.param(["'" * 512], "1 of the fields sent", True, id="quoted-form-past-the-bound"),
+        pytest.param(["extra", ""], "2 of the fields sent", False, id="empty"),
+        pytest.param(
+            ["e" * 1_100, "f" * 1_100], "2 of the fields sent", False, id="past-the-bound-together"
+        ),
+    ],
+)
+def test_an_undeclared_field_refusal_lists_the_fields_together_or_counts_them(
+    names: list[str], listed: str, carried: bool
+) -> None:
+    """Fails when the refusal of fields the schema does not declare writes their names
+    outside `quoted_names`: the message lists them together between brackets, each quoted
+    with a quote mark and a character that renders as nothing written as its escape, or
+    counts them when they cannot be listed together. `fields` holds the names as sent
+    while they can be listed together (`names_fit`), and is left out otherwise."""
+    refused = _refused({name: {"value": 1} for name in names})
+    assert refused.status_code == 400
+    assert refused.detail == {
+        "code": "UNKNOWN_FIELD",
+        "message": f"fields not in schema 'invoice': {listed}",
+    } | ({"fields": names} if carried else {})
+
+
+@pytest.mark.parametrize(
+    ("enumeration", "listed"),
+    [
+        pytest.param(["coffee", "lunch"], "['coffee', 'lunch']", id="ordinary"),
+        pytest.param(["it's", 'a "b"'], r"['it\x27s', 'a \x22b\x22']", id="quote"),
+        pytest.param(["plan\ufe0f"], r"['plan\ufe0f']", id="variation-selector"),
+        pytest.param(
+            ["e" * 1_100, "f" * 1_100], "the field's 2 enum values", id="past-the-bound-together"
+        ),
+        pytest.param([f"value-{n}" for n in range(500)], "the field's 500 enum values", id="many"),
+    ],
+)
+def test_an_enumeration_refusal_lists_the_values_together_or_counts_them(
+    enumeration: list[str], listed: str
+) -> None:
+    """Fails when the refusal of a value outside a field's enumeration writes the
+    enumeration whole however long it is, or outside `quoted_names`: the message lists the
+    enum values together between brackets, each quoted with a quote mark and a character
+    that renders as nothing written as its escape, or counts them when they cannot be
+    listed together."""
+    declared = [{"field_name": "f", "field_type": "string", "enum_values": enumeration}]
+    refused = _refused({"f": {"value": "tea"}}, declared=declared)
+    assert refused.status_code == 400
+    assert refused.detail == {
+        "code": "ENUM_VIOLATION",
+        "message": f"field 'f': 'tea' not in {listed}",
+        "field": "f",
+    }
+
+
+# A caller's value past the bound on an error's text, and how a refusal quotes it: cut,
+# with `…` as its last character (`cut_text`).
+_LONG = "v" * 600
+_LONG_CUT = "'" + "v" * 498 + "…"
+_BOOLEAN, _NUMBER, _INTEGER = ({"field_type": t} for t in ("boolean", "number", "integer"))
+_ENUM = {"field_type": "string", "enum_values": ["coffee", "lunch"]}
+_PATTERN = {"field_type": "string", "constraints": {"pattern": r"^PR-\d+$"}}
+_VALUE, _ENUMERATION, _CONSTRAINT = "BAD_FIELD_VALUE", "ENUM_VIOLATION", "CONSTRAINT_VIOLATION"
+
+
+@pytest.mark.parametrize(
+    ("declared", "value", "code", "told"),
+    [
+        pytest.param(_BOOLEAN, "maybe", _VALUE, "expected boolean, got 'maybe'", id="boolean"),
+        pytest.param(
+            _BOOLEAN, _LONG, _VALUE, f"expected boolean, got {_LONG_CUT}", id="boolean-long"
+        ),
+        pytest.param(_BOOLEAN, 7, _VALUE, "expected boolean, got number 7", id="boolean-number"),
+        pytest.param(
+            _BOOLEAN,
+            10**600,
+            _VALUE,
+            f"expected boolean, got number 1{'0' * 498}…",
+            id="boolean-number-long",
+        ),
+        pytest.param(_NUMBER, "abc", _VALUE, "expected number, got 'abc'", id="number"),
+        pytest.param(_NUMBER, _LONG, _VALUE, f"expected number, got {_LONG_CUT}", id="number-long"),
+        pytest.param(_INTEGER, "1.5", _VALUE, "expected integer, got '1.5'", id="integer"),
+        pytest.param(
+            _INTEGER,
+            "0" * 600 + ".5",
+            _VALUE,
+            f"expected integer, got '{'0' * 498}…",
+            id="integer-long",
+        ),
+        pytest.param(_ENUM, "tea", _ENUMERATION, "'tea' not in ['coffee', 'lunch']", id="enum"),
+        pytest.param(
+            _ENUM, _LONG, _ENUMERATION, f"{_LONG_CUT} not in ['coffee', 'lunch']", id="enum-long"
+        ),
+        pytest.param(
+            _PATTERN, "7", _CONSTRAINT, r"'7' does not match pattern '^PR-\\d+$'", id="pattern"
+        ),
+        pytest.param(
+            _PATTERN,
+            _LONG,
+            _CONSTRAINT,
+            rf"{_LONG_CUT} does not match pattern '^PR-\\d+$'",
+            id="pattern-long",
+        ),
+    ],
+)
+def test_a_refused_value_is_quoted_within_the_bound_on_an_errors_text(
+    declared: dict[str, Any], value: Any, code: str, told: str
+) -> None:
+    """Fails when the refusal of a field's value quotes the value whole however long it
+    is: the message quotes a value of at most 500 characters as written, and a longer one
+    cut with `…` as its last character, so the text that follows it (an enumeration, a
+    pattern) is still told."""
+    refused = _refused({"f": {"value": value}}, declared=[{"field_name": "f"} | declared])
+    assert refused.status_code == 400
+    assert refused.detail == {"code": code, "message": f"field 'f': {told}", "field": "f"}
+
+
+# What each record write sends that changes a row: the record write handler at a key, which
+# supersedes the key's active record first; the handler with no key; and the write of a
+# closed version, which a decision's history places beside the active record.
+_SUPERSEDE = ("execute", "INSERT INTO loom.memory_records")
+_RECORD, _FIELDS = ("insert", "loom.memory_records"), ("insert", "loom.memory_record_fields")
+_WRITES: dict[str, tuple[_Write, str, list[tuple[str, str]]]] = {
+    "key": (records.handle_memory_record_write, "k1", [_SUPERSEDE, _RECORD, _FIELDS]),
+    "no-key": (records.handle_memory_record_write, "", [_RECORD, _FIELDS]),
+    "closed-version": (records.write_closed_record, "k1", [_RECORD, _FIELDS]),
+}
+
+
+@pytest.mark.parametrize("through", list(_WRITES))
+def test_a_stored_record_write_sends_its_statements_to_the_recorded_client(through: str) -> None:
+    """Fails when the statements of a record write stop reaching the client the refusal
+    cases below read, which would leave them holding nothing: a write at a key supersedes
+    the key's active record, and each write inserts the record and its field rows."""
+    write, key, sent = _WRITES[through]
+    refusal, ch = _attempt(
+        {"f": {"value": "yes"}}, declared=[{"field_name": "f"} | _BOOLEAN], key=key, write=write
+    )
+    assert refusal is None
+    assert sorted(_changes(ch)) == sorted(sent)
+
+
+@pytest.mark.parametrize("through", list(_WRITES))
+@pytest.mark.parametrize(
+    ("declared", "value", "code"),
+    [
+        pytest.param(_BOOLEAN, "maybe", _VALUE, id="type"),
+        pytest.param(_ENUM, "tea", _ENUMERATION, id="enum"),
+        pytest.param(_PATTERN, "7", _CONSTRAINT, id="constraint"),
+    ],
+)
+def test_a_write_refused_for_a_value_sends_no_statement_that_changes_a_row(
+    through: str, declared: dict[str, Any], value: Any, code: str
+) -> None:
+    """Fails when a record write checks its values after a statement that changes a row:
+    the caller reads a refusal while the key's active record is superseded, or while a
+    record row is stored that holds the refused value and has no field rows."""
+    write, key, _sent = _WRITES[through]
+    refusal, ch = _attempt(
+        {"f": {"value": value}}, declared=[{"field_name": "f"} | declared], key=key, write=write
+    )
+    assert refusal is not None, "the write was stored"
+    assert refusal.detail["code"] == code
+    assert _changes(ch) == []
+
+
+# A schema's name and how a refusal writes it (`quoted_name`): an ordinary one, one that
+# holds a quote mark, and one past the bound on a listed name.
+_SCHEMA_NAMES = [
+    pytest.param("invoice", "'invoice'", id="ordinary"),
+    pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+    pytest.param("i" * 2_047, "(name not shown)", id="past-the-bound"),
+]
+
+
+@pytest.mark.parametrize(("schema", "written"), _SCHEMA_NAMES)
+def test_an_undeclared_field_refusal_names_the_schema_as_one_quoted_name(
+    schema: str, written: str
+) -> None:
+    """Fails when the refusal of a field the schema does not declare writes the schema's
+    name outside `quoted_name`: the message holds it whole between single quotes with a
+    quote mark written as its escape, or says the name is not shown. The fields beside
+    it read as the list the answer's `fields` holds."""
+    refused = _refused({"total": {"value": 1}, "extra": {"value": 2}}, schema=schema)
+    assert refused.status_code == 400
+    assert refused.detail == {
+        "code": "UNKNOWN_FIELD",
+        "message": f"fields not in schema {written}: ['extra']",
+        "fields": ["extra"],
+    }
+
+
+@pytest.mark.parametrize(("schema", "written"), _SCHEMA_NAMES)
+def test_a_missing_required_field_refusal_names_the_schema_as_one_quoted_name(
+    schema: str, written: str
+) -> None:
+    """Fails when the refusal of a record that leaves a required field out writes the
+    schema's name outside `quoted_name`: the message holds it whole between single quotes
+    with a quote mark written as its escape, or says the name is not shown. The fields
+    beside it read as the list the answer's `fields` holds."""
+    refused = _refused({}, schema=schema)
+    assert refused.status_code == 400
+    assert refused.detail == {
+        "code": "MISSING_REQUIRED_FIELD",
+        "message": f"required fields missing for {written}: ['total']",
+        "fields": ["total"],
+    }

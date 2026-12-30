@@ -3,6 +3,8 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { getMemoryById } from "../../api";
 import { toast, toastError } from "../../components/Toast";
 import { useMounted } from "../../lib/hooks";
+import type { ListedOriginal } from "../../lib/place";
+import { matchesMemoryId, sameMemoryOwner } from "../../lib/useMemoryById";
 import { useIdentity, useStore } from "../../lib/state";
 import { queueReadSignal } from "./queueReadSignal";
 
@@ -23,6 +25,9 @@ export function MemoryKey({
   focusKey,
   memoryId,
   memKey,
+  agent,
+  userId,
+  listedOriginal,
   beginLookup,
   kind,
   primary,
@@ -34,6 +39,11 @@ export function MemoryKey({
   kind?: "retired" | "replacement";
   memoryId: string;
   memKey?: string;
+  /** The writer from the list, including an unnamed writer. */
+  agent?: string;
+  /** A merge preview fixes the user, but may span several sessions. */
+  userId?: string;
+  listedOriginal?: ListedOriginal;
   beginLookup: () => AbortSignal;
 }) {
   const { org, namespace } = useIdentity();
@@ -61,14 +71,7 @@ export function MemoryKey({
         toast("This copy is no longer available. Check the other sources in this group.", "info");
         return;
       }
-      if (
-        !row.found ||
-        row.namespace !== namespace ||
-        row.memory_id !== memoryId ||
-        typeof row.memory_key !== "string" ||
-        (memKey !== undefined && row.memory_key !== memKey) ||
-        typeof row.agent !== "string"
-      ) {
+      if (!matchesMemoryId(row, namespace, memoryId, memKey)) {
         toast(
           memKey
             ? `Couldn't match this ID to one memory. In Memories, look up ${memKey} in this namespace and check the ID.`
@@ -77,8 +80,16 @@ export function MemoryKey({
         );
         return;
       }
+      if (
+        (agent !== undefined && row.agent !== agent) ||
+        (userId !== undefined && !sameMemoryOwner({ user_id: row.user_id }, { user_id: userId }))
+      ) {
+        toast("The writer changed. Refresh the list and compare the memories again.", "error");
+        return;
+      }
       inspect(row.memory_key, {
         memoryId,
+        listedOriginal,
         agent: row.agent,
         userId: row.user_id,
         sessionId: row.session_id,

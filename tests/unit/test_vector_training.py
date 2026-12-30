@@ -519,14 +519,14 @@ async def test_a_servers_processes_take_the_training_lock_one_at_a_time(
     # Another process holds it: the training waits.
     other = os.open(path, os.O_RDWR | os.O_CREAT)
     file_lock.lock_exclusive(other)
-    waiting = asyncio.create_task(vt._training_lock())
+    waiting = asyncio.create_task(vt.training_lock())
     await asyncio.sleep(0.05)
     assert not waiting.done()
     os.close(other)
     held = await asyncio.wait_for(waiting, 1)
     assert _locked(path)
     # A wait cancelled while another holds it leaves nothing held.
-    second = asyncio.create_task(vt._training_lock())
+    second = asyncio.create_task(vt.training_lock())
     await asyncio.sleep(0.05)
     second.cancel()
     await asyncio.gather(second, return_exceptions=True)
@@ -547,8 +547,9 @@ async def test_a_cancelled_trainings_k_means_holds_the_lock_until_its_thread_end
         raise vt.Stopped()
 
     monkeypatch.setattr(vector_lists, "train", train)
-    lock = await vt._training_lock()
-    task = asyncio.create_task(vt._k_means(_trainer(), lock, np.zeros((1, 2), np.int8), 1, 1))
+    lock = await vt.training_lock()
+    drawn = np.zeros((1, 2), np.int8)
+    task = asyncio.create_task(vt._k_means(_trainer().raise_if_stopped, lock, drawn, 1, 1))
     await asyncio.to_thread(started.wait, 5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -616,6 +617,61 @@ async def test_a_training_holds_the_lock_for_its_sample_and_k_means_alone(
         ("recompute", False),
     ]
     assert [table for table, _ in shard.done] == ["vector_centres", "vector_centres"]
+
+
+async def test_the_cutovers_training_codes_nothing_and_holds_the_lock_for_its_sample_and_k_means(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the cutover's first training of a slice re-lists or recomputes (its
+    caller codes and then recomputes), or holds the lock past its k-means."""
+    path = _lock_path(monkeypatch, tmp_path)
+    seen: list[tuple[str, bool]] = []
+    _fake_steps(monkeypatch, lambda name: seen.append((name, _locked(path))))
+    shard = _Shard()
+    assert await vt.train_uncoded(shard, ENTRY, "m", 5000) == 1  # type: ignore[arg-type]
+    assert seen == [("sample", True), ("k-means", True)]
+    assert not _locked(path)
+    centres, complete = shard.done
+    assert centres[0] == complete[0] == "vector_centres"
+    assert [(r["generation"], r["complete"], r["rows"]) for r in complete[1]] == [(1, 1, 5000)]
+
+
+async def test_the_cutovers_training_cancelled_in_k_means_holds_the_lock_until_its_thread_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a cancelled await of the cutover's k-means lets the training lock go while
+    its thread still holds the sample."""
+    path = _lock_path(monkeypatch, tmp_path)
+    started, finish = threading.Event(), threading.Event()
+
+    async def width(*_a: Any) -> int:
+        return 2
+
+    async def sample(*_a: Any, **_k: Any) -> np.ndarray:
+        return np.ones((40, 2), dtype=np.int8)
+
+    def train(*_a: Any, **_k: Any) -> vector_lists.Trained:
+        started.set()
+        finish.wait(5)
+        raise RuntimeError("ended")
+
+    monkeypatch.setattr(store, "width", width)
+    monkeypatch.setattr(store, "sample", sample)
+    monkeypatch.setattr(vector_lists, "train", train)
+    shard = _Shard()
+    task = asyncio.create_task(vt.train_uncoded(shard, ENTRY, "m", 5000))  # type: ignore[arg-type]
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert _locked(path)
+    finish.set()
+    for _ in range(100):
+        if not _locked(path):
+            break
+        await asyncio.sleep(0.01)
+    assert not _locked(path)
+    assert shard.done == []
 
 
 def _sample_only(monkeypatch: pytest.MonkeyPatch, sample: Any) -> None:
@@ -731,3 +787,38 @@ async def test_a_growth_training_clears_its_spaces_raise_one_written_while_it_ra
     cleared = [r["pass"] for table, rows in shard.done for r in rows if r.get("cleared")]
     assert tables[-1] == ("pass_marks" if grown else "vector_centres")
     assert cleared == ([store.probes_pass("m")] if grown else [])
+
+
+async def test_a_restored_slice_keeps_each_models_newest_complete_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The backup copied m's complete row of generation 2 and n's codes of a generation 1
+    # whose complete row it missed.
+    found = [
+        vector_lists.Generation("m", 1, True, AT),
+        vector_lists.Generation("m", 2, True, AT),
+        vector_lists.Generation("m", 3, False, AT),
+        vector_lists.Generation("n", 1, False, AT),
+    ]
+    kept: list[tuple[str, str, int]] = []
+
+    async def generations(*_a: Any) -> list[vector_lists.Generation]:
+        return found
+
+    async def centres_but(_c: Any, _o: int, _n: int, model: str, generation: int) -> None:
+        kept.append(("centres", model, generation))
+
+    async def codes_but(_c: Any, _o: int, _n: int, model: str, generation: int) -> None:
+        kept.append(("codes", model, generation))
+
+    monkeypatch.setattr(store, "generations", generations)
+    monkeypatch.setattr(store, "delete_centres_but", centres_but)
+    monkeypatch.setattr(store, "delete_codes_but", codes_but)
+    entry = Entry("acme", "docs", 7, 9, (ShardRange(0, 0, 1),), "restoring", 1, 1, (), ("m", "n"))
+    await vt.keep_complete(object(), entry)  # type: ignore[arg-type]
+    assert kept == [
+        ("centres", "m", 2),
+        ("codes", "m", 2),
+        ("centres", "n", vector_lists.UNTRAINED),
+        ("codes", "n", vector_lists.UNTRAINED),
+    ]

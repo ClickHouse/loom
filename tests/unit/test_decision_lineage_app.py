@@ -4,6 +4,7 @@ do to their decisions."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -634,6 +635,7 @@ class _Marks:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, edges: list[LineageEdge]) -> None:
         self.edges = edges
         self.pages: list[tuple[str, str]] = []
+        self.suffixes: list[str] = []
         self.by_documents: list[list[str]] = []
         self.sets: list[tuple[list[LineageEdge], dict[str, Any]]] = []
         self.short = 0
@@ -643,11 +645,13 @@ class _Marks:
         monkeypatch.setattr(decision_sources, "set_edge_state", self.set_edge_state)
 
     async def edges_of_source(
-        self, org: str, namespace: str, name: str, *, after: Any, limit: int
+        self, org: str, namespace: str, name: str, *, after: Any, limit: int, uri_suffix: str
     ) -> list[LineageEdge]:
         self.pages.append(after)
+        self.suffixes.append(uri_suffix)
         mine = sorted(
-            (e for e in self.edges if e.source_name == name), key=lambda e: (e.key[4], e.source_uri)
+            (e for e in self.edges if e.source_name == name and e.source_uri.endswith(uri_suffix)),
+            key=lambda e: (e.key[4], e.source_uri),
         )
         return [e for e in mine if (e.key[4], e.source_uri) > after][:limit]
 
@@ -661,6 +665,20 @@ class _Marks:
     async def set_edge_state(self, edges: Any, **kw: Any) -> int:
         self.sets.append((list(edges), kw))
         return sum(e.key[4] not in self.lost for e in edges) - self.short
+
+
+def _holding(
+    *held: str, asked: list[list[str]] | None = None
+) -> Callable[[Sequence[str]], Awaitable[list[str]]]:
+    """A reader of a page's holds that answers those of `held` among the addresses asked,
+    and records each call's addresses in `asked`."""
+
+    async def reader(uris: Sequence[str]) -> list[str]:
+        if asked is not None:
+            asked.append(list(uris))
+        return [u for u in uris if u in held]
+
+    return reader
 
 
 def _cited(key: str, uri: str = "a.md", **over: Any) -> LineageEdge:
@@ -683,7 +701,7 @@ async def test_mark_source_stamps_markable_edges_by_state_and_kept_by(
         ],
     )
     out = await decision_lineage.mark_source(
-        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: u == "held.md"
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=_holding("held.md")
     )
     assert (out.marked, out.held, out.complete) == (3, ["held.md"], True)
     groups = [([e.key[4] for e in edges], kw) for edges, kw in marks.sets]
@@ -704,7 +722,7 @@ async def test_mark_source_pages_by_key_and_narrows_to_addresses(
     monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
     marks = _Marks(monkeypatch, [_cited(f"decision:{n}", f"{n}.md") for n in range(5)])
     out = await decision_lineage.mark_source(
-        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: False
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=_holding()
     )
     assert (out.marked, out.complete, out.after) == (5, True, ("decision:4", "4.md"))
     assert marks.pages == [("", ""), ("decision:1", "1.md"), ("decision:3", "3.md")]
@@ -715,11 +733,187 @@ async def test_mark_source_pages_by_key_and_narrows_to_addresses(
         "drive",
         cause="rolling_expired",
         pass_id="p2",
-        held=lambda u: False,
+        held=_holding(),
         uris=["2.md"],
     )
     assert marks.by_documents == [["2.md"]]
     assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:2"]]
+
+
+async def test_mark_source_asks_for_the_holds_once_a_page_with_the_addresses_it_would_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reader of the holds is asked once a page, beside its writes, with the sorted
+    distinct addresses of the edges the page would write, and not at all for a page with
+    no edge to write."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 3)
+    _Marks(
+        monkeypatch,
+        [
+            _cited("decision:1", "b.md"),
+            _cited("decision:2", "a.md"),
+            _cited("decision:3", "a.md"),
+            _cited("decision:4", "c.md", cause="source_removed"),  # a privacy cause stands
+            _cited("decision:5", "d.md", state="kept"),  # a kept edge is not markable
+            _cited("decision:6", "a.md"),
+            _cited("decision:7", "e.md", state="kept"),
+        ],
+    )
+    asked: list[list[str]] = []
+    out = await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=_holding(asked=asked)
+    )
+    assert asked == [["a.md", "b.md"], ["a.md"]]
+    assert (out.marked, out.held, out.complete) == (4, [], True)
+
+
+async def test_mark_source_leaves_a_page_whose_reader_answers_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page whose reader of the holds answers None is left unwritten and ends the pages:
+    the position stays past the last page written whole, where the next call resumes."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 1)
+    marks = _Marks(monkeypatch, [_cited("decision:1", "1.md"), _cited("decision:2", "2.md")])
+    answers: list[list[str] | None] = [[], None]
+
+    async def reader(uris: Sequence[str]) -> list[str] | None:
+        return answers.pop(0)
+
+    out = await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=reader
+    )
+    assert (out.marked, out.held, out.complete, out.after) == (
+        1,
+        [],
+        False,
+        ("decision:1", "1.md"),
+    )
+    assert marks.pages == [("", ""), ("decision:1", "1.md")]
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1"]]
+    marks.sets.clear()
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p2",
+        held=_holding(),
+        after=out.after,
+    )
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:2"]]
+    assert (out.complete, out.after) == (True, ("decision:2", "2.md"))
+
+
+async def test_mark_source_answers_no_address_of_a_page_whose_reader_answers_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page the reader of the holds leaves answers none of its addresses, as held or as
+    left to the cascade: the next call reads the page again and answers them then."""
+    marks = _Marks(
+        monkeypatch,
+        [
+            _cited("decision:1"),
+            _cited("decision:2", "marked.md", cause="optout", kept_by="pinned"),
+        ],
+    )
+
+    async def reader(uris: Sequence[str]) -> None:
+        return None
+
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=reader,
+        due=lambda e: True,
+    )
+    assert (out.held, out.pending, out.complete, out.after) == ([], [], False, ("", ""))
+    assert marks.sets == []
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p2",
+        held=_holding(),
+        due=lambda e: True,
+    )
+    assert (out.marked, out.pending, out.complete) == (1, ["marked.md"], True)
+
+
+async def test_mark_source_keeps_what_the_pages_before_a_left_page_answered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The addresses the pages written whole answered, as held or as left to the cascade,
+    stay answered when the reader of the holds leaves a later page."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    marks = _Marks(
+        monkeypatch,
+        [
+            _cited("decision:1", "held.md"),
+            _cited("decision:2", "marked.md", cause="optout", kept_by="pinned"),
+            _cited("decision:3"),
+        ],
+    )
+    answers: list[list[str] | None] = [["held.md"], None]
+
+    async def reader(uris: Sequence[str]) -> list[str] | None:
+        return answers.pop(0)
+
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=reader,
+        due=lambda e: True,
+    )
+    assert (out.held, out.pending) == (["held.md"], ["marked.md"])
+    assert (out.complete, out.after) == (False, ("decision:2", "marked.md"))
+    assert marks.sets == []
+
+
+async def test_mark_source_in_a_mirror_takes_the_copies_its_suffix_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stamp given a mirrored source's suffix takes an edge citing another
+    source's copy of the same name, by the pages or by the addresses: in a mirror a
+    document is its source's by the id its address ends in, never by its name."""
+    marks = _Marks(monkeypatch, [_cited("decision:1", "a.md#s1"), _cited("decision:2", "a.md#s0")])
+    out = await decision_lineage.mark_source(
+        "o",
+        "acl-mirror",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=_holding(),
+        uri_suffix="#s1",
+    )
+    assert (out.marked, out.complete) == (1, True) and marks.suffixes == ["#s1"]
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1"]]
+    marks.sets.clear()
+    await decision_lineage.mark_source(
+        "o",
+        "acl-mirror",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p2",
+        held=_holding(),
+        uris=["a.md#s1", "a.md#s0"],
+        uri_suffix="#s1",
+    )
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1"]]
+    assert marks.suffixes == ["#s1"]  # the addresses alone are read, by no page
+    # With no suffix, every address of the source's name is its own, as in a namespace.
+    marks.sets.clear()
+    await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p3", held=_holding()
+    )
+    assert marks.suffixes == ["#s1", ""]
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1", "decision:2"]]
 
 
 async def test_mark_source_stops_between_pages_once_told_to(
@@ -733,7 +927,7 @@ async def test_mark_source_stops_between_pages_once_told_to(
         "drive",
         cause="rolling_expired",
         pass_id="p1",
-        held=lambda u: False,
+        held=_holding(),
         stop=lambda: len(marks.pages) == 2,
     )
     # Each page read is stamped whole; the next call resumes past the last one.
@@ -746,7 +940,7 @@ async def test_mark_source_stops_between_pages_once_told_to(
         "drive",
         cause="rolling_expired",
         pass_id="p2",
-        held=lambda u: False,
+        held=_holding(),
         after=out.after,
     )
     assert (out.marked, out.complete) == (1, True)
@@ -762,7 +956,7 @@ async def test_mark_source_stops_at_a_page_written_short_and_resumes_at_it(
     marks = _Marks(monkeypatch, [_cited(f"decision:{n}", f"{n}.md") for n in range(5)])
     marks.lost = {"decision:2"}
     out = await decision_lineage.mark_source(
-        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: False
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=_holding()
     )
     assert (out.marked, out.complete, out.after) == (3, False, ("decision:1", "1.md"))
     assert marks.pages == [("", ""), ("decision:1", "1.md")]
@@ -774,12 +968,12 @@ async def test_a_short_stamp_is_incomplete_and_a_cause_must_be_a_privacy_one(
     marks = _Marks(monkeypatch, [_cited("decision:1")])
     marks.short = 1
     out = await decision_lineage.mark_source(
-        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: False
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=_holding()
     )
     assert (out.marked, out.complete) == (0, False)
     with pytest.raises(ValueError, match="privacy cause"):
         await decision_lineage.mark_source(
-            "o", "docs", "drive", cause="source_retired", pass_id="p1", held=lambda u: False
+            "o", "docs", "drive", cause="source_retired", pass_id="p1", held=_holding()
         )
     # A due stamp turns kept edges live, which only a provider's terms may do.
     with pytest.raises(ValueError, match="provider's terms"):
@@ -789,7 +983,7 @@ async def test_a_short_stamp_is_incomplete_and_a_cause_must_be_a_privacy_one(
             "drive",
             cause="optout",
             pass_id="p1",
-            held=lambda u: False,
+            held=_holding(),
             due=lambda e: True,
         )
 
@@ -817,17 +1011,21 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
             _cited("decision:9", "stamped.md", cause="rolling_expired"),  # the terms decide
         ],
     )
+    asked: list[list[str]] = []
     out = await decision_lineage.mark_source(
         "o",
         "docs",
         "drive",
         cause="rolling_expired",
         pass_id="p1",
-        held=lambda u: u == "held.md",
+        held=_holding("held.md", asked=asked),
         due=lambda e: e.source_uri != "later.md",
     )
     assert (out.marked, out.restated, out.held, out.complete) == (1, 2, ["held.md"], True)
     assert out.pending == ["marked.md"]
+    # The kept edges it would turn live are asked about with the edge it would stamp; the
+    # edge left to the cascade, those not yet due and the one already stamped are not.
+    assert asked == [["a.md", "held.md"]]
     groups = [([e.key[4] for e in edges], kw) for edges, kw in marks.sets]
     assert groups == [
         (["decision:1"], dict(state="live", cause="rolling_expired", kept_by="", pass_id="p1")),
@@ -836,7 +1034,7 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
     # Without `due`, a kept edge stays as it is.
     marks.sets.clear()
     out = await decision_lineage.mark_source(
-        "o", "docs", "drive", cause="rolling_expired", pass_id="p2", held=lambda u: False
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p2", held=_holding()
     )
     assert (out.restated, out.pending) == (0, [])
     assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1", "decision:2"]]

@@ -133,7 +133,7 @@ def records_of_versions(
     head_from = _run_start(ordered, seen, live)
     out: list[str] = []
     for r in records:
-        stated = _statement_hashes(r.record_json, r.schema)
+        stated = statement_hashes(r.record_json, r.schema)
         states_redacted = bool(stated & hashes)
         if (
             head_from is not None
@@ -175,7 +175,7 @@ def versions_of_records(
     for v in ordered:
         if is_content_hash(seen[v]):
             by_hash.setdefault(seen[v], []).append(v)
-    stated = {r.record_id: _statement_hashes(r.record_json, r.schema) for r in records}
+    stated = {r.record_id: statement_hashes(r.record_json, r.schema) for r in records}
     claimed = set().union(*stated.values())
     # Each version no record states goes to its first record: the earliest stamped in
     # its span.
@@ -209,7 +209,7 @@ def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int | None)
     return start
 
 
-def _statement_hashes(record_json: str, schema: str) -> set[str]:
+def statement_hashes(record_json: str, schema: str) -> set[str]:
     """The content hashes a row of the `schema` kind written from the record's fields can
     carry, hashed as `memory.set` hashes a value: a decision's statement as decided and as
     proposed (the stage is on the row's tag, not the record), another kind's `row_text`.

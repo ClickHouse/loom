@@ -26,11 +26,14 @@ tests/integration/test_content_search_pg.py runs a search on ClickHouse and Post
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import contextlib
+import os
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -57,6 +60,7 @@ from server.knowledge.domain.access_groups import (
     HeadTerms,
 )
 from server.knowledge.domain.content_postings import Hit, ScopeStats, TermRead, TermStats
+from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.content_search import Fused, Ranked
 from server.knowledge.domain.content_vectors import code_scores, int8_of, sign_code
 from server.knowledge.domain.vector_lists import Candidate, Rescored, Slice, SliceStats
@@ -884,7 +888,7 @@ async def test_a_process_with_too_few_answers_of_a_shard_does_not_hedge_there(
         return str(client.name)
 
     for _ in range(3):
-        assert await app.hedged(1, app.CANDIDATES, run) == "pooled-1"
+        assert await app.hedged(1, app.CANDIDATES, run, [9]) == "pooled-1"
     assert sent == ["pooled-1"] * 3 and not hedging["fresh"]
     # Another kind, and another shard, keep their own times.
     assert _p(1, app.PAGE) is None and _p(2, app.CANDIDATES) is None
@@ -902,7 +906,7 @@ async def test_a_statement_past_the_shards_p95_is_sent_again_and_the_loser_is_ki
         await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
         return str(client.name)
 
-    assert await app.hedged(1, app.CANDIDATES, run) == "fresh-1"
+    assert await app.hedged(1, app.CANDIDATES, run, [9]) == "fresh-1"
     await _drain()
     assert hedging["killed"] == [("pooled-1", ids["pooled-1"])]
     assert hedging["fresh"][0].disconnected
@@ -915,9 +919,30 @@ async def test_a_statement_past_the_shards_p95_is_sent_again_and_the_loser_is_ki
         await asyncio.sleep(0.05 if client.name.startswith("pooled") else 5)
         return str(client.name)
 
-    assert await app.hedged(1, app.CANDIDATES, slow_hedge) == "pooled-1"
+    assert await app.hedged(1, app.CANDIDATES, slow_hedge, [9]) == "pooled-1"
     await _drain()
     assert hedging["killed"] == [("fresh-1", ids["fresh-1"])]
+
+
+async def test_a_statement_and_its_hedge_name_the_namespaces_they_read(
+    hedging: dict[str, Any],
+) -> None:
+    """The metering worker splits a statement's CPU over the namespaces its `log_comment`
+    names (docs/architecture/content-shards.md#metering): the first statement and its hedge
+    both send them after the request's tag."""
+    _timed(1, app.CANDIDATES, 0.01, 0.01, 0.01)
+    comments: dict[str, str] = {}
+
+    async def run(client: Any, query_id: str) -> str:
+        comments[client.name] = ch.query_settings()["log_comment"]
+        await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
+        return str(client.name)
+
+    with ch.query_tag("knowledge.search req_1"):
+        assert await app.hedged(1, app.CANDIDATES, run, [9, 4, 9]) == "fresh-1"
+    await _drain()
+    tag = "knowledge.search req_1 ns=4,9"
+    assert comments == {"pooled-1": tag, "fresh-1": tag}
 
 
 async def test_a_failed_statement_waits_for_its_hedge(hedging: dict[str, Any]) -> None:
@@ -930,7 +955,7 @@ async def test_a_failed_statement_waits_for_its_hedge(hedging: dict[str, Any]) -
         await asyncio.sleep(0.1)
         return str(client.name)
 
-    assert await app.hedged(1, app.PAGE, run) == "fresh-1"
+    assert await app.hedged(1, app.PAGE, run, [9]) == "fresh-1"
     await _drain()
 
 
@@ -947,7 +972,7 @@ async def test_a_hedges_statements_take_the_requests_query_ids(
         await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
         return str(client.name)
 
-    assert await app.hedged(1, app.RESCORE, run) == "fresh-1"
+    assert await app.hedged(1, app.RESCORE, run, [9]) == "fresh-1"
     await _drain()
     assert ids == ["req-1:1:a", "req-1:2:b"]
     assert hedging["killed"] == [("pooled-1", "req-1:1:a")]
@@ -959,7 +984,7 @@ async def test_a_hedges_statements_take_the_requests_query_ids(
         ids.append(query_id)
         return query_id
 
-    assert len(await app.hedged(2, app.RESCORE, quick)) == 32
+    assert len(await app.hedged(2, app.RESCORE, quick, [9])) == 32
 
 
 async def test_the_segments_statement_is_timed_as_its_own_kind(
@@ -1208,10 +1233,12 @@ class _Search:
         self.asked: list[tuple[str, int]] = []
         self.done: list[tuple[str, int]] = []
         self.offered = 0
+        self.offered_shards: list[list[int]] = []
         self.shares: dict[int, float] = {}
         self.lists: dict[int, int] = {}
         self.unreadable: set[int] = set()
         self.stats_reads = 0
+        self.unembedded: dict[int, int] = {}
         self.lexical = False
         self.resolved = 0
         app.reset()
@@ -1243,7 +1270,14 @@ class _Search:
         async def slice_stats(client: Any, org_id: int, models: Any, scope: Any, **kw: Any) -> Any:
             await act("plan", _shard_of(client))
             return {
-                ns: SliceStats(ns, m, 0, 1000, int(1000 * self.shares.get(ns, 1.0)))
+                ns: SliceStats(
+                    ns,
+                    m,
+                    0,
+                    1000,
+                    int(1000 * self.shares.get(ns, 1.0)),
+                    unembedded=self.unembedded.get(ns, 0),
+                )
                 for ns, m in models.items()
             }
 
@@ -1282,6 +1316,7 @@ class _Search:
 
         def offer(*args: Any, **kw: Any) -> int:
             self.offered += 1
+            self.offered_shards.append(sorted(args[2]))
             return 0
 
         from server.embedding import content as content_embedding
@@ -1467,6 +1502,91 @@ async def test_the_source_key_read_answers_by_the_deadline(
     assert lost.cut and not lost.failed
 
 
+class _HeldKeys:
+    """The page stage's reads for two candidates whose source keys are gone, one on each of
+    shards 1 and 2, which legal holds keep through `held_keys` rows: each shard's read
+    waits `delays[shard]` and fails for a shard of `failing`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.document = DocumentKey(os.urandom(32))
+        self.delays: dict[int, float] = {}
+        self.failing: set[int] = set()
+        self.opened: list[tuple[int, DocumentKey]] = []
+        head = {"wrapped_key": "AB", "source_id": "s", "key_no": 1, "title": "t", "tags": []}
+        enc = base64.b64encode(b"sealed").decode()
+        rows = [(0, 0, 4, 1, enc, False, "", 0)]
+        self.page = [_fused(1), replace(_fused(2), shard=2, key=(NS + 1, _doc(2), 102, 0))]
+        self.checked = {
+            f.key: app._Checked(f.shard, {**head, "source_uri": f"doc://{f.shard}"}, rows)
+            for f in self.page
+        }
+        self.by_ns = {NS: _entry("docs", NS, 1), NS + 1: _entry("more", NS + 1, 2)}
+
+        @contextlib.asynccontextmanager
+        async def connection() -> Any:
+            yield None
+
+        async def read_keys(_conn: Any, _org: str, _refs: Any) -> dict[Any, Any]:
+            return {}
+
+        async def search_client(shard_id: int) -> int:
+            return shard_id
+
+        async def held_document_keys(entry: Entry, shard: int, versions: Any) -> dict[Any, Any]:
+            await asyncio.sleep(self.delays.get(shard, 0))
+            if shard in self.failing:
+                raise ConnectionError("the shard is down")
+            return {v: self.document for v in versions}
+
+        def opened(_rows: Any, key: DocumentKey, _org_id: int, ns_id: int, *_a: Any) -> list[Any]:
+            self.opened.append((ns_id, key))
+            return []
+
+        monkeypatch.setattr(pg, "connection", connection)
+        monkeypatch.setattr(app.source_keys, "read_keys", read_keys)
+        monkeypatch.setattr(content_directory, "search_client", search_client)
+        monkeypatch.setattr(app.shard_holds, "held_document_keys", held_document_keys)
+        monkeypatch.setattr(app.segments, "opened", opened)
+        monkeypatch.setattr(app.segments, "window_text", lambda _opened, _i: "kept")
+
+    async def hits(self, lost: app._Lost, wait_s: float = 5.0) -> list[str]:
+        at = asyncio.get_running_loop().time() + wait_s
+        found, _ = await app._hits("acme", self.page, self.checked, self.by_ns, lost, at)
+        return sorted(h.namespace for h in found.values())
+
+
+async def test_a_version_a_document_hold_keeps_opens_through_its_held_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = _HeldKeys(monkeypatch)
+    lost = app._Lost()
+    assert await held.hits(lost) == ["docs", "more"]
+    assert sorted(held.opened) == [(NS, held.document), (NS + 1, held.document)]
+    assert not lost.cut and not lost.failed
+
+
+async def test_a_held_key_read_past_the_deadline_loses_its_shards_versions_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = _HeldKeys(monkeypatch)
+    held.delays[2] = 5.0
+    lost = app._Lost()
+    started = asyncio.get_running_loop().time()
+    assert await held.hits(lost, wait_s=0.2) == ["docs"]
+    assert asyncio.get_running_loop().time() - started < 2.0
+    assert lost.cut and not lost.failed
+
+
+async def test_a_held_key_read_that_fails_loses_its_shards_versions_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = _HeldKeys(monkeypatch)
+    held.failing.add(2)
+    lost = app._Lost()
+    assert await held.hits(lost) == ["docs"]
+    assert lost.failed and not lost.cut
+
+
 @pytest.mark.parametrize("kind", ["rescore", "completion", "page", "follow_up"])
 async def test_a_shard_that_fails_after_its_candidates_loses_its_part_alone(
     monkeypatch: pytest.MonkeyPatch, kind: str
@@ -1586,6 +1706,25 @@ async def test_term_statistics_failed_or_late_send_each_shard_its_vector_leg_alo
     assert _reasons(answer) == [("input_unavailable" if failed else "deadline", "partial")]
     # The vector leg lost nothing: its rescoring is still a recall sample.
     assert fakes.offered == 1
+
+
+async def test_a_whole_org_search_offers_the_recall_check_the_shards_its_slices_read_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shard 1 reads the org's lists, which its slices' recall does not measure: the
+    recall check is offered shard 2's slices alone."""
+    from server.knowledge.app import org_lists
+
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("ops", NS + 1, 2)])
+
+    async def search_lists(org_id: int, model: str, query: Any, **kw: Any) -> Any:
+        return (5,), frozenset({(1, NS)})
+
+    monkeypatch.setattr(org_lists, "search_lists", search_lists)
+    await fakes.search(whole_org=True)
+    sent = {shard: params for shard, params in fakes.sent}
+    assert sent[1]["org_lists"] == [5] and "org_lists" not in sent[2]
+    assert fakes.offered_shards == [[2]]
 
 
 async def test_late_term_statistics_run_on_and_the_next_search_plans_from_them(
@@ -1813,6 +1952,25 @@ async def test_a_lost_completion_keeps_the_rescorings_recall_sample(
     fakes.fail = {"rescore"}
     await fakes.search()
     assert fakes.offered == 1
+
+
+async def test_a_search_names_the_namespaces_whose_chunks_wait_for_a_vector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count rides the slice's plan read, kept with it: the search reads no queue row
+    and adds nothing to its candidate statement."""
+    entries = [_entry("docs", NS, 1), _entry("wiki", NS + 1, 2), _entry("notes", NS + 2, 1)]
+    fakes = _Search(monkeypatch, entries)
+    fakes.unembedded = {NS + 1: 40, NS + 2: 1}
+    answer = await fakes.search()
+    assert [(c.reason, c.state, c.namespaces) for c in answer.coverage] == [
+        (app.UNEMBEDDED, "partial", ["notes", "wiki"])
+    ]
+    assert all("unembedded" not in str(params) for _, params in fakes.sent)
+    # Every chunk embedded: nothing named.
+    fakes.unembedded = {}
+    app.reset()
+    assert (await fakes.search()).coverage == []
 
 
 # A restoring namespace, and one moved to a newer generation.

@@ -53,6 +53,7 @@ from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.errors import ANSWER_BOUNDS, AssistantUpstreamError
 from server.core.read_envelope import LegCoverage
+from server.knowledge.app import coverage_tally
 from server.live.app import engines
 from server.llm import agent as models
 from server.llm import endpoint_posture
@@ -1265,6 +1266,7 @@ async def run(
     options: AskOptions = NO_OPTIONS,
     members: tuple[str, ...] = (),
     destination: reach.Audience = reach.SELF,
+    audience_cut: coverage_tally.AnswerCut | None = None,
     check: Callable[[str], Awaitable[Checked]],
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for, over
@@ -1279,7 +1281,9 @@ async def run(
     carry text no namespace names (`endpoint_posture.UNNAMED`). An answer whose token is
     bound to an audience that narrows what the asker reads, its `destination`, neither
     plans nor offers a read that audience's gate refuses, and its model reads no tool
-    result the audience may not read (`Tools`). `reader_digest` names who
+    result the audience may not read (`Tools`); each of its tool calls counts, apart from
+    its result, what that audience cut from the asker's set (`audience_cut`, `Tools`).
+    `reader_digest` names who
     the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
     An answer whose catalogue lists live operations it may run is offered `live.query`
     too (`_mode`), whose requests never wait past the answer's wrap-up threshold
@@ -1354,6 +1358,7 @@ async def run(
         ends=state.ends,
         live=options.live,
         include_per_item=per_item_scope.current().requested,
+        audience_cut=audience_cut,
     )
     state.receipts, state.calls = tools.receipts, tools.calls
     if options.live is False:

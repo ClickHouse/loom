@@ -222,16 +222,16 @@ def _served_with_people(model: type[BaseModel], named: str, record_class: str) -
 
 def test_a_row_model_that_carries_a_records_people_names_the_records_copied_class():
     """Every model that serves a memory row of any type with a decision's people names a
-    class, and names the copied class of the record the people come from. The models that
-    name none are the two whose people the prompt fence reads by no class of the row: a
-    pack's guidance entry on any class, a conflict row beside its basis. Fails for a model
-    that serves the people under its row's class, and for a listed model that names no
-    class and is not one of the two."""
+    class, and names the copied class of the record the people come from. The model that
+    names none is the one whose people the prompt fence reads by no class of the row, on
+    any class: a pack's guidance entry. A conflict row names the copied class of its
+    memory and of a record that stores one, and a record that stores no class is read by
+    its row's, so the fence reads a conflict row's people beside any basis and with none
+    too (`test_untrusted_fence.py` holds the fields that tell it the row). Fails for a
+    model that serves the people under its row's class, and for a listed model that names
+    no class and is not that one."""
     from server.memory.api.models_trust import DecisionPeopleFields
-    from server.memory.domain.prompt_fence import (
-        UNCLASSED_PEOPLE_UNDER,
-        UNTRUSTED_ANY_CLASS_FIELDS_UNDER,
-    )
+    from server.memory.domain.prompt_fence import UNTRUSTED_ANY_CLASS_FIELDS_UNDER
 
     found = reachable(ALL_OPERATIONS)
     unclassed, listings = [], []
@@ -254,6 +254,6 @@ def test_a_row_model_that_carries_a_records_people_names_the_records_copied_clas
         # A list entry leaves out a class it does not name.
         written_in_loom = _served_with_people(model, "", "asserted").get("source_class", "")
         assert written_in_loom == ("imported" if listing else ""), name
-    assert sorted(unclassed) == ["ContextUseGuidance", "_ConflictRow"]
+    assert sorted(unclassed) == ["ContextUseGuidance"]
     assert sorted(listings) == ["InspectRow", "WorklistItem"]
-    assert "use_guidance" in UNTRUSTED_ANY_CLASS_FIELDS_UNDER and "rows" in UNCLASSED_PEOPLE_UNDER
+    assert "use_guidance" in UNTRUSTED_ANY_CLASS_FIELDS_UNDER

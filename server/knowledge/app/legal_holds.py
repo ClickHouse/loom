@@ -187,6 +187,18 @@ async def _active_holds(org: str, namespace: str) -> list[Hold]:
     return _holds_of(rows)
 
 
+# not a setting: an org.delete answer's bound on the holds it names
+ORG_HOLDS_LISTED = 1000
+
+
+async def active_in_org(org: str) -> list[tuple[str, str]]:
+    """The org's active holds, as (namespace, hold id), by namespace and number, at most
+    ORG_HOLDS_LISTED: what org.delete names, since an org's deletion takes them with it."""
+    with sequential_reads():
+        rows = await store.active_in_org(org, ORG_HOLDS_LISTED)
+    return [(str(r["namespace"]), hold_label(int(r["hold_no"]))) for r in rows]
+
+
 def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
     """One namespace's active hold rows, parsed. HoldsUnreadable on more active holds
     than this build takes, or a row it cannot parse."""
@@ -920,13 +932,14 @@ async def _refuse_table_ttl(org: str, namespace: str) -> None:
 
 
 async def _refuse_key_step(org: str, namespace: str) -> None:
-    """Under the Postgres authority, refuse a placement while an erasure of a content
-    namespace the hold would keep is between its hold read and its key deletion
-    (`content_directory.begin_key_step`): it reads the holds under this directory row."""
+    """Under the Postgres authority, refuse a placement, or an update that adds targets,
+    while an erasure of a content namespace the hold would keep is between its hold read
+    and its key deletion (`content_directory.begin_key_step`): it reads the holds under this
+    directory row."""
     if pg.enabled() and await pg_legal_holds.in_key_step(org, namespace):
         raise ErasureRunningError(
-            "an erasure of this namespace is running: place the hold once it finishes "
-            "(erasure.status)"
+            "an erasure of this namespace is running: place the hold or add its targets once "
+            "it finishes (erasure.status)"
         )
 
 
@@ -1518,7 +1531,14 @@ async def handle_knowledge_legal_hold_update(
                 updated_at=naive_utc_now_ms(),
                 version=_version(hold),
             )
-            await store.write(hold_row(hold))
+            if add and pg.enabled():
+                # Added targets keep content documents as a placement's do: written under
+                # its claim, refused while a content erasure reads the holds.
+                async with _directory_row(org, ns):
+                    await _refuse_key_step(org, ns)
+                    await store.write(hold_row(hold))
+            else:
+                await store.write(hold_row(hold))
     if not changed:
         # A hold write whose record write failed fails the call, and the next pass of the
         # release leg records the stored row. The repeat of an update that changes nothing
@@ -1656,10 +1676,10 @@ async def _org_wide_scope(org: str) -> _ListScope:
     namespaces it holds no grant for, the repositories an org admin's reach does not cover
     and the collections it may not read."""
     auth = auth_context.current_auth()
-    if auth is not None and not authz.org_wide_admin(auth, org):
+    if auth is not None and not authz.org_reach(auth, org):
         raise AuthInsufficientError(
             "Listing legal holds across namespaces needs an org admin of org "
-            f"{quoted_name(org)} signed in itself, or a platform admin"
+            f"{quoted_name(org)} signed in itself"
         )
     scope = await auth_context.every_namespace_scope(org)
     if not scope.accessible:

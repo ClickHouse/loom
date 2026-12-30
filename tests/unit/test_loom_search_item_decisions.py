@@ -93,10 +93,10 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "registry_fail": None,
     }
 
-    async def item_mirrors(org: str, collections: list[str]) -> dict[str, str]:
+    async def item_mirror(org: str, collection: str) -> str:
         if world["registry_fail"] is not None:
             raise world["registry_fail"]
-        return {c: world["mirror"] for c in collections if world["mirror"]}
+        return str(world["mirror"])
 
     async def search(mem_input: Any, namespace: str, checked: Any = None, **kw: Any) -> Any:
         world["searched"].append((namespace, mem_input.top_k, kw.get("dropped")))
@@ -131,9 +131,9 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         ]
 
     monkeypatch.setattr(
-        item_decisions.source_access, "serves_copies", lambda names: world["serves"]
+        decision_mirror.source_access, "serves_copies", lambda names: world["serves"]
     )
-    monkeypatch.setattr(decision_mirror, "item_mirrors", item_mirrors)
+    monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
     monkeypatch.setattr(decision_mirror, "active_decision_records", records)
     monkeypatch.setattr(decision_mirror, "any_decision_record", holds)
     monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
@@ -214,11 +214,12 @@ def test_a_refused_near_duplicate_does_not_keep_the_admitted_decision_from_answe
     assert not out.abstain and "top_similarity=0.80, margin=0.80" in out.calibration_explanation
 
 
-def test_only_the_admitted_decisions_merged_are_recorded_as_exposed(
+def test_no_decision_merged_from_the_mirror_is_recorded_as_exposed(
     mirror: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a decision a reader is served from the mirror is missing from the exposure
-    ledger, is filed under the mirror, or a refused one (P) is recorded."""
+    """Fails when a decision the section serves from the mirror (Q) is recorded in the
+    exposure ledger, under the namespace, whose admins read the ledger's counts and whom
+    Q's item list may leave out, or under the mirror, or a refused one (P) is recorded."""
     from server.memory.app import exposure_ledger
 
     exposed: list[tuple[str, list[str]]] = []
@@ -227,8 +228,70 @@ def test_only_the_admitted_decisions_merged_are_recorded_as_exposed(
         "record_exposure",
         lambda **row: exposed.append((row["namespace"], row["keys"])),
     )
-    _fold(_output([_hit("decision:a", 0.85, "eng")]))
-    assert exposed == [("eng", [Q])]
+    out = _fold(_output([_hit("decision:a", 0.85, "eng")]))
+    assert Q in [h.memory_key for h in out.results] and exposed == []
+
+
+def test_a_marked_section_credits_recall_for_its_own_rows_and_none_from_the_mirror(
+    mirror: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the memory section of a request marked as reading the namespace's mirror
+    credits recall for the decision it serves from the mirror (Q) or for one the mirror's
+    search ranked (P), or credits none for the namespace's own row served beside them,
+    which is credited while the request is marked, as any search's rows are. Both searches
+    are the real memory.search."""
+    from server.memory.app.loom_search import repo_decisions
+    from server.memory.app.search import handle_memory_search, telemetry
+    from server.memory.domain.search_types import SearchHit
+    from tests.unit.memory_search_fakes import install_search_fakes
+
+    def stored(key: str, sim: float) -> SearchHit:
+        return SearchHit(
+            memory_key=key,
+            memory_type="decision",
+            content_excerpt=f"text of {key}",
+            distance=1 - sim,
+            rank_score=sim,
+        )
+
+    fakes = install_search_fakes(monkeypatch)
+    fakes.hits_by_ns["eng"] = [stored("decision:a", 0.85)]
+    fakes.hits_by_ns[MIRROR] = [stored(P, 0.9), stored(Q, 0.8)]
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
+        # As a plan that binds the namespace's mirrored source marks the request.
+        assert request_work.mark_mirrored()
+        return SimpleNamespace(marked=True, failed=False, unread=False)
+
+    async def closes_the_loop(inp: Any) -> Any:
+        return SimpleNamespace(credited=True, disclosure=None)
+
+    credited: list[tuple[str, list[str], bool]] = []
+
+    def credit(inp: Any, hits: list[Any]) -> None:
+        keys = [h.memory_key for h in hits]
+        credited.append((inp.namespace, keys, request_work.mirror_marked()))
+
+    monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
+    monkeypatch.setattr(
+        item_decisions, "search_repo_decisions", repo_decisions.search_repo_decisions
+    )
+    monkeypatch.setattr(telemetry, "_recall_credit_decision", closes_the_loop)
+    monkeypatch.setattr(telemetry, "_schedule_recall_credit", credit)
+
+    async def section() -> MemorySearchOutput:
+        with request_work.bind(request_work.RequestWork()):
+            # Marked before the home search starts, as by the request's knowledge leg, so
+            # its credit is written while the request is marked.
+            assert request_work.mark_mirrored()
+            return await item_decisions.with_item_decisions(BASE, handle_memory_search(BASE))
+
+    out = asyncio.run(section())
+    assert [(h.memory_key, h.access) for h in out.results] == [
+        ("decision:a", ""),
+        (Q, "per_item"),
+    ]
+    assert credited == [("eng", ["decision:a"], True)]
 
 
 def test_each_admitted_decision_is_noted_as_a_read_of_its_item(mirror: dict[str, Any]) -> None:

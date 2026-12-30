@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import ch_errors, content_directory, pg
+from server.core import ch, ch_errors, content_directory, pg
 from server.core.content_directory import Entry, Resolution
 from server.core.label_scope import LabelScope
 from server.core.naming import is_mirror_name
@@ -30,13 +30,13 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import content_postings, content_seal, grep_match, segments
 from server.knowledge.domain import shard_reads as domain
 from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
-from server.knowledge.domain.content_seal import SourceKey, doc_address
+from server.knowledge.domain.content_seal import DocumentKey, SourceKey, doc_address
 from server.knowledge.domain.grep_match import DocText, Found, Mode
 from server.knowledge.domain.hidden_text import ServedPassage
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.shard_reads import Window
+from server.knowledge.store import shard_holds, source_keys
 from server.knowledge.store import shard_reads as store
-from server.knowledge.store import source_keys
 from server.knowledge.store.content_search import HeadCheck
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
 from server.memory.domain.provenance import fenced_class
@@ -165,20 +165,54 @@ async def _source_keys(
         return await source_keys.read_keys(conn, org, refs)
 
 
+def _version_of(head: Mapping[str, Any]) -> tuple[bytes, int]:
+    return bytes.fromhex(str(head["doc_key_hex"])), int(head["content_version"])
+
+
+def _document_key(
+    head: Mapping[str, Any],
+    source: SourceKey | None,
+    held: Mapping[tuple[bytes, int], DocumentKey],
+) -> DocumentKey | None:
+    """A version's document key: unwrapped under its source key, stored or kept by a legal
+    hold, else the key a hold's `held_keys` row keeps (`held`); None when its head holds no
+    key or neither opens it (erased)."""
+    if not head["wrapped_key"]:
+        return None
+    if source is None:
+        return held.get(_version_of(head))
+    wrap_key, _ = content_seal.subkeys(source)
+    return content_seal.unwrap(wrap_key, bytes.fromhex(str(head["wrapped_key"])))
+
+
+async def _held_keys(
+    entry: Entry, heads: Sequence[Mapping[str, Any]], keys: Mapping[Any, SourceKey]
+) -> dict[tuple[bytes, int], DocumentKey]:
+    """The document keys `held_keys` rows keep for each of `heads` of `entry` that holds a
+    key whose source key was not read, by its shard: a version a document hold keeps."""
+    missing: dict[int, set[tuple[bytes, int]]] = {}
+    for h in heads:
+        if h["wrapped_key"] and _key_ref(entry.namespace, h) not in keys:
+            version = _version_of(h)
+            missing.setdefault(entry.shard_of(version[0]), set()).add(version)
+    found: dict[tuple[bytes, int], DocumentKey] = {}
+    for shard_id, versions in missing.items():
+        c = await content_directory.search_client(shard_id)
+        found |= await shard_holds.held_document_keys(entry, c, versions)
+    return found
+
+
 def _opened(
     entry: Entry,
     head: Mapping[str, Any],
     rows: Sequence[Mapping[str, Any]],
-    source: SourceKey | None,
+    document_key: DocumentKey | None,
 ) -> list[Segment] | None:
-    """A version's segments, opened under its document key: None when its head holds no
-    key or its source key was deleted (both erased), or its rows are not each of its chunks
-    once from 0, so the version reads as missing."""
+    """A version's segments, opened under its document key: None when it has none (erased),
+    or its rows are not each of its chunks once from 0, so the version reads as missing."""
     found = [r for r in rows if r["chunk_count"]]
-    if not head["wrapped_key"] or source is None or not found:
+    if document_key is None or not found:
         return None
-    wrap_key, _ = content_seal.subkeys(source)
-    document_key = content_seal.unwrap(wrap_key, bytes.fromhex(str(head["wrapped_key"])))
     doc_key = bytes.fromhex(str(head["doc_key_hex"]))
     opened = segments.opened(
         [_segment_row(r) for r in found],
@@ -201,7 +235,8 @@ async def _mirror_kept(
         return False
     client = await content_directory.search_client(shard)
     group = bytes(row["newest_group"])
-    lists = await access_scope.group_lists(client, entry.org_id, entry.ns_id, [group])
+    with ch.namespaces_tag([entry.ns_id]):
+        lists = await access_scope.group_lists(client, entry.org_id, entry.ns_id, [group])
     copy = {b"": MirroredCopy(group, str(row["newest_checked_at"]))}
     admitted = await access_scope.mirror_admitted(plan, entry.namespace, copy, lists, shown=False)
     return b"" in admitted
@@ -253,7 +288,10 @@ async def get(
         [entry] = held
         sql, params = store.get_sql(entry.org_id, entry.ns_id, doc_key, scope, check, pick)
         return await hedged(
-            shard, GET_KIND, lambda client, qid: store.run(client, sql, params, store.keyed(qid))
+            shard,
+            GET_KIND,
+            lambda client, qid: store.run(client, sql, params, store.keyed(qid)),
+            [e.ns_id for e in held],
         )
 
     read = await store.read_shards(
@@ -271,7 +309,8 @@ async def get(
         return ContentGet(None, coverage)
     ref = _key_ref(namespace, head)
     keys = await _source_keys(org, {ref} if head["wrapped_key"] else set())
-    opened = _opened(entry, head, rows, keys.get(ref))
+    held = await _held_keys(entry, [head], keys)
+    opened = _opened(entry, head, rows, _document_key(head, keys.get(ref), held))
     if opened is None:
         return ContentGet(None, coverage)
     text = hidden_reads.counted(
@@ -377,6 +416,7 @@ async def list_page(
             shard,
             LIST_KIND,
             lambda client, qid: store.run(client, sql, params, store.keyed(qid, in_order=True)),
+            [e.ns_id for e in held],
         )
 
     read = await store.read_shards(org, resolution, statement)
@@ -514,6 +554,7 @@ async def _narrow(
             shard,
             GREP_TERMS_KIND,
             lambda client, qid: store.run(client, sql, params, store.keyed(qid, seconds=seconds)),
+            [e.ns_id for e in held],
         )
 
     read = await store.read_shards(g.org, g.resolution, statement)
@@ -575,6 +616,7 @@ async def _sizes(
             lambda client, qid: store.run(
                 client, sql, params, store.keyed(qid, in_order=True, seconds=seconds)
             ),
+            [e.ns_id for e in held],
         )
 
     def shards(e: Entry) -> set[int]:
@@ -616,6 +658,7 @@ async def _texts(g: _Grep, kept: Sequence[_Key]) -> list[_Doc]:
             shard,
             GREP_KIND,
             lambda client, qid: store.run(client, sql, params, store.keyed(qid, seconds=seconds)),
+            [e.ns_id for e in held],
         )
 
     def shards(e: Entry) -> set[int]:
@@ -652,10 +695,19 @@ async def _doc_texts(g: _Grep, docs: Sequence[_Doc]) -> list[DocText]:
     rows are not all there is passed over and not counted."""
     refs = {_key_ref(d.entry.namespace, d.head) for d in docs if d.head["wrapped_key"]}
     keys = await _source_keys(g.org, refs)
+    by_ns: dict[str, list[_Doc]] = {}
+    for d in docs:
+        by_ns.setdefault(d.entry.namespace, []).append(d)
+    held = {
+        ns: await _held_keys(named[0].entry, [d.head for d in named], keys)
+        for ns, named in by_ns.items()
+    }
     include = g.check.include_hidden
     out = []
     for d in docs:
-        opened = _opened(d.entry, d.head, d.rows, keys.get(_key_ref(d.entry.namespace, d.head)))
+        source = keys.get(_key_ref(d.entry.namespace, d.head))
+        document_key = _document_key(d.head, source, held[d.entry.namespace])
+        opened = _opened(d.entry, d.head, d.rows, document_key)
         if opened is None:
             out.append(DocText(d.entry.namespace, d.uri, b"", hit=False, counted=False))
             continue

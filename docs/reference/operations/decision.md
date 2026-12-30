@@ -117,6 +117,25 @@ BEFORE deciding, ask what was decided in similar situations: semantic search ove
 | `precedents` | `list[DecisionRow]` | Active past decisions of every namespace searched, the most similar decision statement first, `top_k` in all. |
 | `embedding_model` | `str` | The embedder the underlying memory search used; '' on a page. |
 
+## `decision.purge_orphaned`
+
+Delete a collection's orphaned decisions by the hash a dry run counted.
+
+`POST /v1/decision.purge_orphaned` · not served over MCP · role `admin` · write · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The collection whose orphaned decisions are purged: per-item decisions no list admits anyone to, since no live item of their list origin is left. |
+| `preview_sha256` | `str` | `''` | The hash the dry run answered; '' asks for the dry run, which deletes nothing. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `count` | `int` | The orphaned decisions of the collection, the first 10,000 by memory id. |
+| `capped` | `bool` | True when more than 10,000 are orphaned: a purge takes the first 10,000. |
+| `preview_sha256` | `str` | The hash of the counted set: send it back as `preview_sha256` to purge that set. |
+| `queued` | `int` | The decisions handed to the decision cascade, which deletes each with every version and copy across its passes; 0 on a dry run. |
+
 ## `decision.record`
 
 Record a DECISION as a first-class object — call it whenever you choose between options that matter later (a vendor, a design, a fix, a rollback).
@@ -196,6 +215,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `reason` | `str` | `''` | reject only (refused with another action: reason): why it is wrong (at most 500 characters), shown to writers of the namespace. |
 | `note` | `str` | `''` | A note kept with the review (at most 500 characters), shown to writers of the namespace. |
 | `proposed_revision_id` | `str` | `''` | accept and decline only, and required there (refused otherwise: proposed_revision_id): the `proposed_revision_id` of the decision's pending revision. |
+| `dry_run` | `bool` | `False` | correct only (refused with another action: dry_run): check whether the correction's text may be stored and what it changes, and answer as the decision stands, storing and recording nothing; the blacklist and the version's other checks run… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -209,14 +229,16 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `content_sha256` | `str` |  |
 | `status` | `str` | The decision's status: active, or rejected after a reject. |
 | `confirmation` | `Confirmation` | The decision's confirmation after the action. |
-| `review_id` | `str` | The review record written, or for a repeat the record that stands; '' when none (a decline, which writes none). |
+| `review_id` | `str` | The review record written, or for a repeat the record that stands; '' when none (a decline or a dry run, which write none). |
 | `actor` | `str` | Who that record names: `human:<subject>` for a person, `process:<subject>` for a service account, whose confirm is recorded as a process's check. |
 | `check_flags_reviewed` | `int` | How many open check flags this confirm or correction marked as checked. |
 | `sha256_before` | `str` | The content_sha256 the action was taken on (the hash you sent; for withdraw and decline, the row's hash when it was read). |
 | `participant` | `bool` | True when you took part in the item the decision was mined from: one of your verified emails or verified aliases is among its people's recorded emails, or one of your person keys among theirs or its speaker's. |
 | `reopened` | `bool` | True when this withdraw reopened a decision marked wrong. |
 | `as_admin` | `bool` | True when a namespace admin's withdraw undid another person's mark. |
-| `stored_people` | `DecisionPeopleOut \| None` | After confirm, correct and accept: the decision's people fields as its record now stores them, each with its basis, and which of them name no person (`unlinked`); null otherwise. |
+| `review_rule` | `Literal['', 'writer', 'participant']` | On a per-item decision, what let you review it: `writer` (you write its collection) or `participant` (you took part in the item it governs from); the list of that item admits you either way. '' for a confirm you make as a person who took… |
+| `stored_people` | `DecisionPeopleOut \| None` | After confirm, correct and accept: the decision's people fields as its record now stores them, each with its basis, and which of them name no person (`unlinked`); null otherwise and for a dry run. |
+| `dry_run` | `bool` | Echoes the input's dry_run: nothing was stored, and the other fields describe the decision as it stands, its people fields left out (`stored_people` is null). |
 
 ## `decision.review_queue`
 
@@ -234,7 +256,7 @@ The decisions of `namespace` that wait for a reviewer, newest first; with marked
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document'] \| None` | `None` | Only decisions mined from that kind of source: meeting, chat, email, issue or document. |
-| `kind` | `Literal['proposed_revision', 'unconfirmed', 'people_lead', 'owner_inactive'] \| None` | `None` | Only decisions that wait for this: proposed_revision (a change a later statement made to a confirmed decision), unconfirmed (a mined decision no person confirmed), people_lead (an owner or decision maker no person confirmed) or… |
+| `kind` | `Literal['proposed_revision', 'returned', 'unconfirmed', 'people_lead', 'owner_inactive', 'owner_unadmitted'] \| None` | `None` | Only decisions that wait for this: proposed_revision (a change a later statement made to a confirmed decision), returned (a kept version the collection's other sources stated again when its source stopped being read by the whole collection… |
 | `source` | `str` | `''` | Only decisions mined from this source's documents (its name); '' lists every source. |
 | `has_check_flags` | `bool \| None` | `None` | true: only decisions with check flags not yet checked; false: only those with none. |
 | `needs_evidence` | `bool \| None` | `None` | true: only decisions a steward asked evidence for; false: only those without. |
@@ -252,9 +274,11 @@ The decisions of `namespace` that wait for a reviewer, newest first; with marked
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[QueueRow]` | Newest said first; with marked_wrong, newest mark first. |
-| `total` | `int` | About how many decisions the filters select, all pages: an upper bound, since a page drops the rows it finds confirmed or changed since the count was read. |
+| `total` | `int` | About how many decisions the filters select: of the namespace's own all pages, an upper bound, and of its per-item decisions those the mirror rows this page read admit, a floor. |
 | `participant_items` | `int` | Of `total`, those participant_mine keeps: mined from items you took part in (matched by your verified emails and verified aliases, or by your person keys), owned or decided by you, or confirmed by you; 0 with marked_wrong. |
-| `older_total` | `int` | When a window is set and the first page holds nothing: about how many decisions the same filters select outside the window (window_days 0 lists them); 0 otherwise. |
+| `older_total` | `int` | When a window is set on a view of a kind it bounds (every kind but owner_inactive and owner_unadmitted, which list every date) and the first page holds nothing and names no next_cursor: about how many decisions the same filters select… |
+| `no_reviewer_count` | `int` | To an admin of the namespace, on a first page naming no kind, memory_key or source_uri: how many of its per-item decisions no person their item's list admits may review, at any date and whatever the other filters. |
+| `no_reviewer_capped` | `bool` | True when `no_reviewer_count` is above 0 and more per-item decisions follow the 1,000 read: the count is then a floor. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
 | `degraded` | `list[str]` | Reads that failed and what they left out, as "&lt;plane>: &lt;effect>" notes. |
 

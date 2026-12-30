@@ -36,7 +36,7 @@ import math
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import numpy as np
 
@@ -99,7 +99,24 @@ class Generation:
     completed: datetime = _NO_TIME
 
 
-def _newest_of[T](found: Iterable[T], generation: Callable[[T], int]) -> T | None:
+class GenerationLike(Protocol):
+    """What the generation helpers read of a generation: a slice's (`Generation`) or an
+    org's set's (`knowledge.store.org_lists.GenerationState`)."""
+
+    @property
+    def model(self) -> str: ...
+
+    @property
+    def generation(self) -> int: ...
+
+    @property
+    def complete(self) -> bool: ...
+
+    @property
+    def rows(self) -> int: ...
+
+
+def newest_of[T](found: Iterable[T], generation: Callable[[T], int]) -> T | None:
     """The one of `found` of the newest `generation`, None for none."""
     best: T | None = None
     for item in found:
@@ -108,21 +125,21 @@ def _newest_of[T](found: Iterable[T], generation: Callable[[T], int]) -> T | Non
     return best
 
 
-def newest_complete(found: Iterable[Generation], model: str) -> Generation | None:
+def newest_complete[G: GenerationLike](found: Iterable[G], model: str) -> G | None:
     """The generation of `model`'s space a batch assigns against and a search reads: the
     newest complete one, None for none. An incomplete one is never read."""
     complete = (g for g in found if g.model == model and g.complete)
-    return _newest_of(complete, lambda g: g.generation)
+    return newest_of(complete, lambda g: g.generation)
 
 
 def newest_lists(complete: Iterable[tuple[int, int]]) -> int:
     """The lists of the newest of a slice's complete generations, given as (generation,
     lists): those a search plans its probes by, 0 for none."""
-    newest = _newest_of(complete, lambda g: g[0])
+    newest = newest_of(complete, lambda g: g[0])
     return 0 if newest is None else newest[1]
 
 
-def training(found: Iterable[Generation], model: str) -> Generation | None:
+def training[G: GenerationLike](found: Iterable[G], model: str) -> G | None:
     """The generation of `model`'s space a training builds, which a batch codes into beside
     the newest complete one: the newest incomplete one newer than it, None for none. A
     stopped training's generation counts until the next training deletes it."""
@@ -135,17 +152,17 @@ def training(found: Iterable[Generation], model: str) -> Generation | None:
         and not g.complete
         and (done is None or newer(g.generation, done.generation))
     )
-    return _newest_of(building, lambda g: g.generation)
+    return newest_of(building, lambda g: g.generation)
 
 
-def next_generation(done: Generation | None) -> int:
+def next_generation(done: GenerationLike | None) -> int:
     """The generation a training builds after `done`, the newest complete one. Generation 0
     is the untrained slice's, whose one list is `UNTRAINED_LIST`, so a training never builds
     it: trained generations run from 1 to 255, then wrap to 1."""
     return 1 if done is None else done.generation % (GENERATIONS - 1) + 1
 
 
-def due(rows: int, done: Generation | None, *, exhaustive_rows: int, growth: float) -> bool:
+def due(rows: int, done: GenerationLike | None, *, exhaustive_rows: int, growth: float) -> bool:
     """Whether a slice's space whose current generation holds `rows` code rows has grown
     enough to train: one with no complete generation once it passes `exhaustive_rows`; a
     trained one once it holds `growth` times the rows its generation was trained on, which
@@ -411,7 +428,8 @@ class SliceStats:
     """What a search plans a slice's probes by: the lists of its serving model's newest
     complete generation (0: none), its code rows and the caller's readable rows as the
     bitmaps count them, both upper bounds, and the probes the recall check raised it to
-    (0: none)."""
+    (0: none). Beside them, kept with them, its chunks without a vector under that model as
+    `metering` counts them, which a search's coverage names (0: none)."""
 
     ns_id: int
     model: str
@@ -419,6 +437,7 @@ class SliceStats:
     rows: int
     readable: int
     raised: int = 0
+    unembedded: int = 0
 
     @property
     def share(self) -> float:
@@ -645,6 +664,7 @@ __all__ = [
     "Centres",
     "ChunkVector",
     "Generation",
+    "GenerationLike",
     "Key",
     "RecallWindow",
     "Rescored",
@@ -669,6 +689,7 @@ __all__ = [
     "newer",
     "newest_complete",
     "newest_lists",
+    "newest_of",
     "next_generation",
     "plan",
     "probes",

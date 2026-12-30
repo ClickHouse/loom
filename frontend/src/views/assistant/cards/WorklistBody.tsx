@@ -20,7 +20,7 @@ import { DegradedNotes } from "../../../components/ui/DegradedNotes";
 import { ListTime } from "../../../components/ui/ListTime";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
-import { ORIGIN_WORDS } from "../../../lib/decisionWords";
+import { ORIGIN_WORDS, ORPHANS_MAX } from "../../../lib/decisionWords";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
 import { useAbortableEffect } from "../../../lib/hooks";
@@ -186,7 +186,33 @@ const dueSource = (label: string, act: string): KindSpec => ({
 });
 
 const KINDS: Record<string, KindSpec> = {
+  // A bot's binding to a team on a source, whose accountable person is no active person of
+  // the org, named by the team: the Library's document sources, where an admin names
+  // another accountable person in the source's details, or removes the binding.
+  accountable_person_needed: {
+    label: "Bindings that need an accountable person",
+    link: (e) => ({
+      view: "knowledge",
+      query: { sources: "open" },
+      name: `Open Document sources to name an accountable person for ${e.label} on ${e.target_key}`,
+    }),
+    name: (e) => e.label,
+    fact: (e) => `bot ${e.ref} on source ${e.target_key}`,
+  },
   acknowledgement_due: dueSource("Sources due an acknowledgement", "acknowledge"),
+  // A memory agents ask a person to change, named by its key, with the newest change asked
+  // for after its state: the Review queue's Suggestions tab, where a writer accepts or
+  // rejects each change. The tab has no address for one memory.
+  change_request: {
+    label: "Change requests",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "suggestions" },
+      name: `Open the change request for ${e.target_key} in the Review queue`,
+    }),
+    name: (e) => e.target_key,
+    stateWords: () => "Waiting for a person",
+  },
   // A chat channel a source's follow item found that waits for its notice, or a read one
   // that waits for the notice that names decision mining: the Library's document sources,
   // where an admin confirms it in the source's details.
@@ -279,6 +305,39 @@ const KINDS: Record<string, KindSpec> = {
     fact: (e) =>
       e.open_count === undefined ? null : `${fmtInt(e.open_count)} open decision${e.open_count === 1 ? "" : "s"}`,
   },
+  // A collection whose per-item decisions no one can read, the item each came from no longer
+  // listed: the Decisions tab, where an admin deletes them. A purge takes at most
+  // ORPHANS_MAX.
+  decision_orphaned: {
+    label: "Orphaned decisions to delete",
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat" },
+      name: "Open the orphaned decisions in the Review queue",
+    }),
+    stateWords: () => "No one can read them",
+    fact: (e) =>
+      e.state === "capped"
+        ? `More than ${fmtInt(ORPHANS_MAX)} decisions`
+        : e.open_count === undefined
+          ? null
+          : `${fmtInt(e.open_count)} decision${e.open_count === 1 ? "" : "s"}`,
+  },
+  // A collection's private decisions whose owner its item's list no longer admits, named by
+  // no one: the Decisions tab filtered to them, where a reviewer reassigns each owner.
+  decision_owner_unadmitted: {
+    label: "Decisions whose owner lost access",
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat", kind: "owner_unadmitted" },
+      name: "Open the decisions whose owner lost access in the Review queue",
+    }),
+    stateWords: () => "Owner can't read them",
+    fact: (e) =>
+      e.open_count === undefined
+        ? null
+        : `${e.state === "capped" ? "At least " : ""}${fmtInt(e.open_count)} decision${e.open_count === 1 ? "" : "s"}`,
+  },
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
   evidence_changed: { label: "Evidence changed", opens: "drawer" },
@@ -339,6 +398,19 @@ const KINDS: Record<string, KindSpec> = {
     }),
     // The state is the producer, in the Learnings tab's words.
     stateWords: learningSource,
+  },
+  // A kind or a link Loom suggested for a memory, named by the memory's key, with what is
+  // suggested after its state: the Review queue's Suggestions tab, where a writer accepts
+  // or rejects it. The tab lists a memory's suggestions together and has no address for one.
+  link_suggestion: {
+    label: "Link suggestions",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "suggestions" },
+      name: `Open the suggestions for ${e.target_key} in the Review queue`,
+    }),
+    name: (e) => e.target_key,
+    stateWords: () => WAITING_FOR_REVIEW,
   },
   live_operation: {
     label: "Proposed operations",

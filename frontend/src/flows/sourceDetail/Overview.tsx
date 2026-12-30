@@ -246,6 +246,8 @@ export function Overview({
                 <MailboxList mailboxes={detail.mailboxes} />
               </MetaRow>
             )}
+            {/* A mail source's terms, in the server's words. */}
+            {!!detail.mail_terms_line && <MetaRow label={ASSIGNED_ROWS.terms}>{detail.mail_terms_line}</MetaRow>}
           </>
         ) : hidden ? (
           <MetaRow label="Reads">{unavailable}</MetaRow>

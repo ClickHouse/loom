@@ -43,8 +43,8 @@ async def run_pass() -> dict[str, Any]:
         except LeaseBusy:
             pass  # another host is linking them
         except Exception as e:  # a linking failure never stops the recheck
-            # LeaseLost among them: the queue lease lapsed; the next pass reads on from the
-            # cursors last written
+            # LeaseLost or EntryLockLost among them: the queue lease lapsed; the next pass
+            # reads on from the cursors last written
             log.exception("memory_code_links: linking failed")
             result.errors.append(f"link: {e!r}")
             pass_context.note_failure(e, "link")

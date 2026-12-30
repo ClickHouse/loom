@@ -16,7 +16,7 @@ trains generation g+1 under that bucket's lease (`train`):
    watermark in it, and stops if the namespace's directory row, read from Postgres, is not
    `active`. It deletes what a stopped training left: every generation but g.
 2. Spherical k-means on a sample of the slice's vectors, one sample at a time across the
-   server's processes (`_training_lock`), its small lists merged, inserted in one insert;
+   server's processes (`training_lock`), its small lists merged, inserted in one insert;
    then it waits the send bound, so every batch that read the generations before g+1's
    centres were visible has landed. Every later batch codes into both.
 3. The re-list: each chunk whose newest generation-g row has no g+1 row at the same or a
@@ -215,7 +215,7 @@ async def _build(
         list_rows=settings.content_list_rows,
         sample_rows=settings.content_training_sample_rows,
     )
-    lock = await _training_lock()
+    lock = await training_lock()
     try:
         drawn = await store.sample(
             t.shard,
@@ -235,10 +235,10 @@ async def _build(
     if not len(drawn):
         os.close(lock)
         return
-    trained = await _k_means(t, lock, drawn, lists, target)
+    trained = await _k_means(t.raise_if_stopped, lock, drawn, lists, target)
     del drawn
     with t.sending():
-        await t.shard.insert("vector_centres", _centre_rows(t, model, target, trained))
+        await t.shard.insert("vector_centres", _centre_rows(t.entry, model, target, trained))
     # Every batch that read the generations before these centres were visible lands
     # within the send bound; every later one codes into both generations.
     await asyncio.sleep(rmt_carry.send_bound_s())
@@ -264,7 +264,7 @@ async def _build(
     await _keep_only(t, model, target, centres=done is not None, codes=True)
 
 
-async def _training_lock() -> int:
+async def training_lock() -> int:
     """The server's training lock, held until the descriptor returned is closed: one
     sample and k-means at a time across the server's processes, since each holds its
     sample and about half as much again, by a lock on a file they share
@@ -286,11 +286,11 @@ async def _training_lock() -> int:
 
 
 async def _k_means(
-    t: Trainer, lock: int, drawn: np.ndarray, lists: int, target: int
+    stop: Callable[[], None], lock: int, drawn: np.ndarray, lists: int, target: int
 ) -> vector_lists.Trained:
     """`vector_lists.train` of `drawn` in a thread, which a cancel does not end: it runs on
-    to its next stop check holding the sample, so the training lock (`lock`) goes when the
-    thread ends, not when the await does."""
+    to its next `stop` check holding the sample, so the training lock (`lock`) goes when
+    the thread ends, not when the await does."""
     job = asyncio.ensure_future(
         asyncio.to_thread(
             vector_lists.train,
@@ -298,7 +298,7 @@ async def _k_means(
             lists,
             min_rows=settings.content_list_min_rows,
             seed=target,
-            stop=t.raise_if_stopped,
+            stop=stop,
         )
     )
     job.add_done_callback(lambda done: _unlock(lock, done))
@@ -314,11 +314,11 @@ def _unlock(lock: int, job: asyncio.Future[vector_lists.Trained]) -> None:
 
 
 def _centre_rows(
-    t: Trainer, model: str, generation: int, trained: vector_lists.Trained
+    entry: content_directory.Entry, model: str, generation: int, trained: vector_lists.Trained
 ) -> list[dict[str, object]]:
     """`trained`'s centres as `vector_centres` rows of `generation`: each fine centre under
     its list id with its coarse list's, and each coarse centre."""
-    org_id, ns_id = t.entry.org_id, t.entry.ns_id
+    org_id, ns_id = entry.org_id, entry.ns_id
     rows = []
     coarse_rows = np.zeros(len(trained.coarse), dtype=np.int64)
     np.add.at(coarse_rows, trained.parents, trained.rows)
@@ -352,6 +352,53 @@ def _centre_rows(
             )
         )
     return rows
+
+
+async def train_uncoded(
+    client: ch.ContentShardClient, entry: content_directory.Entry, model: str, rows: int
+) -> int | None:
+    """Train the first generation of a slice that holds `rows` vectors under `model` and
+    no code row yet, its centres and its complete row, from a sample of its vectors, as a
+    training's step 2 does: the content tier's cutover, which codes every vector after it
+    (`cover`) and then recomputes the centres (`recompute`). No writer codes into the slice
+    meanwhile, so nothing is re-listed. The generation trained, None for a slice with no
+    vector."""
+    org_id, ns_id = entry.org_id, entry.ns_id
+    dim = await store.width(client, org_id, ns_id, model)
+    if dim is None or not rows:
+        return None
+    lists = vector_lists.lists_for(
+        rows,
+        list_rows=settings.content_list_rows,
+        sample_rows=settings.content_training_sample_rows,
+    )
+    target = vector_lists.next_generation(None)
+    lock = await training_lock()
+    try:
+        drawn = await store.sample(
+            client,
+            org_id,
+            ns_id,
+            model,
+            dim=dim,
+            rows=min(settings.content_training_sample_rows, lists * ivf.SAMPLE_PER_CLUSTER),
+            of=rows,
+            seed=target,
+        )
+    except BaseException:
+        os.close(lock)
+        raise
+    if not len(drawn):
+        os.close(lock)
+        return None
+    trained = await _k_means(ivf.going_on, lock, drawn, lists, target)
+    del drawn
+    await client.insert("vector_centres", _centre_rows(entry, model, target, trained))
+    await client.insert(
+        "vector_centres",
+        [store.complete_row(org_id, ns_id, model, target, len(trained.fine), rows)],
+    )
+    return target
 
 
 async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int) -> None:
@@ -646,6 +693,23 @@ async def _keep_only(
         await store.delete_codes_but(t.shard, org_id, ns_id, model, generation)
 
 
+async def keep_complete(client: ch.ContentShardClient, entry: content_directory.Entry) -> None:
+    """A restored slice's spaces before its namespace serves: under each model only the
+    newest generation whose complete row the restore brought back (generation 0's one
+    list for a space with none), every other generation's centres and code rows deleted.
+    A backup copies `vector_centres` and `vector_codes` at different times, and a training
+    writes both outside any batch, so the restored tables can disagree on the newest
+    complete generation; `cover` then codes what the kept one lacks. Run while the restore
+    holds the namespace's writer leases, so no batch codes meanwhile."""
+    org_id, ns_id = entry.org_id, entry.ns_id
+    found = await store.generations(client, org_id, ns_id)
+    for model in _models(entry):
+        done = vector_lists.newest_complete(found, model)
+        kept = UNTRAINED if done is None else done.generation
+        await store.delete_centres_but(client, org_id, ns_id, model, kept)
+        await store.delete_codes_but(client, org_id, ns_id, model, kept)
+
+
 # -- coverage -------------------------------------------------------------------------------
 
 
@@ -708,6 +772,7 @@ __all__ = [
     "Trainer",
     "check",
     "cover",
+    "keep_complete",
     "live_training",
     "lowest_bucket",
     "recompute",
@@ -715,4 +780,5 @@ __all__ = [
     "relist",
     "run",
     "train",
+    "training_lock",
 ]

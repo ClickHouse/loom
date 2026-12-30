@@ -264,8 +264,10 @@ def test_counted_and_outcome_print_what_is_not_zero() -> None:
 def test_the_retirement_worker_keeps_its_two_readings_and_prints_no_outcome_line() -> None:
     """Fails when the retirement worker's two sentences misname a count, when an entry
     with neither key prints a sentence of zeros (it would read as passes that ran and
-    counted nothing), when one key hides the other, or when its outcome line repeats the
-    counts its sentences already say."""
+    counted nothing), when one key hides the other, when its outcome line repeats the
+    counts its sentences already say, or when what a narrowed source's split left is
+    missing from a pass that counted some, printed as zeros under one that did not, or
+    a count of one is worded as many."""
     entry = ANSWER["workers"][RETIRE]
     assert cli.worker_lines(RETIRE, entry) == LINES[7:10]
     bare = {**OK, "source": "store", "detail": json.dumps(COUNTS)}
@@ -282,6 +284,20 @@ def test_the_retirement_worker_keeps_its_two_readings_and_prints_no_outcome_line
         "expired; 2688 passes"
     ]
     assert len(cli.count_lines({"counts": COUNTS})) == 1
+    unnarrowed = {**COUNTS, "narrowed_for_a_person": 0, "narrowed_unasked": 0}
+    assert len(cli.count_lines({"counts": unnarrowed})) == 1
+    narrowed = cli.count_lines({"counts": {**unnarrowed, "narrowed_for_a_person": 3}})
+    assert narrowed[1] == (
+        "last pass, narrowed sources: 3 kept decisions left for a person, "
+        "0 documents left unasked to be mined again"
+    )
+    assert cli.count_lines({"counts": {**unnarrowed, "narrowed_unasked": 5}})[1].endswith(
+        "0 kept decisions left for a person, 5 documents left unasked to be mined again"
+    )
+    one = {**unnarrowed, "narrowed_for_a_person": 1, "narrowed_unasked": 1}
+    assert cli.count_lines({"counts": one})[1].endswith(
+        "1 kept decision left for a person, 1 document left unasked to be mined again"
+    )
     # No other worker prints the sentences.
     assert cli.worker_lines("aging", {**OK, "counts": COUNTS}) == [
         "aging: healthy, last run 2026-03-01T12:00:00+00:00, pass ok"

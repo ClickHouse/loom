@@ -3,9 +3,12 @@
 // in the server's words and saves no refused mailbox; a refused save names each refused
 // mailbox; a server a release behind, which answers no verdicts, gets no save the review
 // would describe as guarded; and after a pass the source's card lists each mailbox with its
-// evidence's text.
+// evidence's text. The review and the card show the server's terms line unchanged, a mail
+// source reads per thread unless every reader is picked and confirmed, and the sender
+// options are sent only when they differ from the server's defaults. Its Upload opens the
+// page's upload for mail exported as files.
 // The texts come from the server's own table (sdk/testdata/refusals/mail_guard.json), never
-// from this file.
+// from this file; the terms lines below stand for any text the server answers.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { post } from "../api";
@@ -18,11 +21,13 @@ import { repositoryText } from "../test/opNames";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
 import {
+  EMPTY_MAIL,
   mailboxesOf,
   mailboxRefusals,
   mailFields,
   mailUnapplied,
   MAIL_WORDS,
+  sendersLine,
   type MailDraft,
 } from "./MailSourceFields";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
@@ -78,10 +83,10 @@ const verdicts = () => [
   },
 ];
 
-function serve(preview: () => unknown, assign: () => unknown = () => ({})) {
+function serve(preview: () => unknown, assign: () => unknown = () => ({}), lists = "pending") {
   const byPath: Record<string, () => unknown> = {
     "/v1/connection.list": () => ({ connections: [] }),
-    "/v1/ops.capabilities": () => ({ access_lists: "pending" }),
+    "/v1/ops.capabilities": () => ({ access_lists: lists }),
     [PREVIEW]: preview,
     [ASSIGN]: assign,
   };
@@ -281,13 +286,174 @@ describe("a mail source from Add a source", () => {
   });
 });
 
+describe("a mail source's Upload at Add", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, sessionExpired: false });
+  });
+
+  async function mailChosen(onUploadMail?: () => void) {
+    serve(() => ({}));
+    render(
+      <AddSourceDialog
+        open
+        onOpenChange={vi.fn()}
+        {...NS}
+        label="Support"
+        noun="namespace"
+        onAdded={vi.fn()}
+        onAssigned={vi.fn()}
+        onUploadMail={onUploadMail}
+      />,
+    );
+    await userEvent.click(screen.getByRole("radio", { name: "A worker subject's connection" }));
+    await userEvent.click(await screen.findByRole("radio", { name: new RegExp(`^${MAIL_WORDS.mail}`) }));
+  }
+
+  // Fails when "Mailbox or list archive" offers no way to the upload of mail exported as
+  // files, when the way does not open the page's upload, or when it is offered where the
+  // page has no upload to open.
+  it("opens the page's upload for mail exported as files", async () => {
+    const onUploadMail = vi.fn();
+    await mailChosen(onUploadMail);
+    const upload = screen.getByRole("button", { name: MAIL_WORDS.upload });
+    expect(upload).toHaveAccessibleDescription(MAIL_WORDS.uploadNote);
+    expect(await axeViolations(document.body)).toEqual([]);
+    await userEvent.click(upload);
+    expect(onUploadMail).toHaveBeenCalledTimes(1);
+    expect(sent(ASSIGN)).toEqual([]);
+    cleanup();
+    await mailChosen();
+    expect(screen.queryByRole("button", { name: MAIL_WORDS.upload })).toBeNull();
+  });
+});
+
+describe("a mail source's terms and readers at Add", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, sessionExpired: false });
+  });
+
+  const plan = (over: Record<string, unknown> = {}) => ({
+    name: "help",
+    source_id: "",
+    created: true,
+    changed: true,
+    access_rule: { reader_policy: "source_permission_checked", stores_copy: true, later_matches: false },
+    stores_copy: true,
+    includes_later_matches: false,
+    item_count: 1,
+    mailboxes: [{ ...verdicts()[0], verdict: "pending" }],
+    ...over,
+  });
+  const UNKNOWN = "Terms: known after the worker's first pass";
+  const ADMIN_LIMIT = "At most 7 days (your limit); the provider's terms are known after the worker's first pass";
+
+  // Fails when the review words the terms itself, or leaves out the line the preview
+  // answered.
+  it("the review shows the preview's terms line unchanged", async () => {
+    for (const line of [UNKNOWN, ADMIN_LIMIT]) {
+      serve(() => plan({ mail_terms_line: line }), undefined, "enforced");
+      await mailForm();
+      type(text(MAIL_WORDS.mailboxes), SHARED);
+      await review();
+      expect(await screen.findByText(line)).toBeInTheDocument();
+      expect(await axeViolations(document.body)).toEqual([]);
+      cleanup();
+      vi.clearAllMocks();
+    }
+  });
+
+  // Fails when a mail source is not read per thread by default, or when one an admin makes
+  // readable by everyone is saved without the preview's confirmation.
+  it("reads per thread by default, and every reader only once confirmed", async () => {
+    const hash = "c".repeat(64);
+    serve(
+      () => plan({ readers: 3, preview_sha256: hash }),
+      () => ({ name: "help", source_id: "s-1", created: true, changed: true, mailboxes: [] }),
+      "enforced",
+    );
+    await mailForm();
+    type(text(MAIL_WORDS.mailboxes), SHARED);
+    expect(screen.getByRole("radio", { name: "Only the people each document's list names" })).toBeChecked();
+    await review();
+    expect(sent(PREVIEW)[0].access).toBe("mirrored");
+    await userEvent.click(screen.getByRole("radio", { name: "Everyone in this namespace" }));
+    await review();
+    expect(sent(PREVIEW).at(-1)?.access).toBe("namespace");
+    expect(await screen.findByText(MAIL_WORDS.wide(3, "repository"))).toBeInTheDocument();
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(sent(ASSIGN)).toHaveLength(1));
+    expect(sent(ASSIGN)[0]).toMatchObject({ access: "namespace", preview_sha256: hash });
+  });
+
+  // Fails when a sender option the admin picked is not sent with the assignment.
+  it("sends the sender options picked", async () => {
+    serve(() => plan());
+    await mailForm();
+    type(text(MAIL_WORDS.mailboxes), SHARED);
+    await userEvent.click(screen.getByRole("radio", { name: new RegExp(`^${MAIL_WORDS.externalOmit}`) }));
+    type(text(MAIL_WORDS.exclusions), "@example.org");
+    await userEvent.click(screen.getByRole("checkbox", { name: MAIL_WORDS.attachmentNames }));
+    await review();
+    expect(sent(PREVIEW).at(-1)).toMatchObject({
+      external_senders: "omit_bodies",
+      sender_exclusions: ["@example.org"],
+      attachment_names: "off",
+    });
+    expect(sent(PREVIEW).at(-1)).not.toHaveProperty("automated_senders");
+  });
+
+  // Fails when a review a server that runs the guard but not the sender rules answered can
+  // be saved: it would store the source with the default rules in place of those picked.
+  it("saves nothing whose sender options the server did not apply", async () => {
+    serve(() => plan({ ignored_args: ["sender_exclusions"] }));
+    await mailForm();
+    type(text(MAIL_WORDS.mailboxes), SHARED);
+    type(text(MAIL_WORDS.exclusions), "@example.org");
+    await review();
+    expect(
+      await screen.findByText("Not applied by this server: the sender exclusions. Try again after the upgrade."),
+    ).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+    expect(sent(ASSIGN)).toEqual([]);
+  });
+
+  // Fails when a save that dropped the sender options is reported as assigned, which tells
+  // the admin the source keeps only what they picked.
+  it("says a save was added without the sender options it dropped", async () => {
+    serve(
+      () => plan(),
+      () => ({ ...plan(), source_id: "s-1", ignored_args: ["external_senders", "attachment_names"] }),
+    );
+    await mailForm();
+    type(text(MAIL_WORDS.mailboxes), SHARED);
+    await userEvent.click(screen.getByRole("radio", { name: new RegExp(`^${MAIL_WORDS.externalOmit}`) }));
+    await userEvent.click(screen.getByRole("checkbox", { name: MAIL_WORDS.attachmentNames }));
+    await review();
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls).toEqual([
+      [
+        "Added without the outside-sender rule and the attachment-names setting. Set them on help once every Loom process runs this release.",
+        "error",
+        { stays: true },
+      ],
+    ]);
+  });
+});
+
 describe("a mail source's card", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
   });
 
-  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
   const LIST = "news@example.com";
   const ROOM = "room@example.com";
   const verdict = (address: string, over: Record<string, unknown>) => ({
@@ -323,7 +489,7 @@ describe("a mail source's card", () => {
       refusal: refusalText("user_mailbox", ROOM),
     }),
   ];
-  const detail = (mailboxes?: unknown[]): KnowledgeSourceDetail => ({
+  const detail = (mailboxes?: unknown[], terms?: string): KnowledgeSourceDetail => ({
     name: "help",
     kind: "mcp",
     credential_mode: "worker",
@@ -349,6 +515,7 @@ describe("a mail source's card", () => {
       error: "",
     },
     ...(mailboxes ? { mailboxes: mailboxes as KnowledgeSourceDetail["mailboxes"] } : {}),
+    ...(terms ? { mail_terms_line: terms } : {}),
   });
 
   async function openCard(answer: KnowledgeSourceDetail) {
@@ -388,6 +555,23 @@ describe("a mail source's card", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  // Fails when the card words a source's terms itself, or leaves out the line the entry
+  // answered: under the provider's terms, and under an admin's limit.
+  it("shows the entry's terms line unchanged", async () => {
+    const lines = [
+      "Copies kept 7 days under the provider's terms; mined decisions purge with them. " +
+        "Outside senders' bodies are not stored under the provider's terms",
+      "Copies kept 7 days (your limit); mined decisions purge with them",
+    ];
+    for (const line of lines) {
+      await openCard(detail(PASSED(), line));
+      const row = screen.getByText("Terms", { selector: "dt" }).nextElementSibling as HTMLElement;
+      expect(row.textContent).toBe(line);
+      expect(await axeViolations(document.body)).toEqual([]);
+      cleanup();
+    }
+  });
+
   // Fails when a source the server answers no mailboxes for (any other source, or a
   // caller who is no namespace admin) shows a Mailboxes row.
   it("shows no mailbox row when the server answers none", async () => {
@@ -398,11 +582,34 @@ describe("a mail source's card", () => {
 
 describe("the mail fields", () => {
   const draft = (over: Partial<MailDraft> = {}): MailDraft => ({
+    ...EMPTY_MAIL,
     on: true,
     mailboxes: SHARED,
-    attestations: {},
-    ack: false,
     ...over,
+  });
+
+  // Fails when a sender option at the server's default is sent: a source that keeps the
+  // defaults must save while a replica is a release behind, which refuses the fields.
+  it("send each sender option only when it is not the default", () => {
+    expect(mailFields(draft())).toEqual({ shape: "email_thread", mailboxes: [SHARED] });
+    expect(
+      mailFields(
+        draft({
+          external: "omit_bodies",
+          exclusions: "@Example.org\nbot@example.net\n",
+          automated: "include",
+          attachmentNames: false,
+        }),
+      ),
+    ).toEqual({
+      shape: "email_thread",
+      mailboxes: [SHARED],
+      external_senders: "omit_bodies",
+      sender_exclusions: ["@example.org", "bot@example.net"],
+      automated_senders: "include",
+      attachment_names: "off",
+    });
+    expect(mailFields(draft({ exclusions: "example.org" }))).toBeNull();
   });
 
   it("send nothing for a source of documents, and nothing while a field is wrong", () => {
@@ -424,5 +631,16 @@ describe("the mail fields", () => {
     expect(mailUnapplied(mail, {})).toBe(true);
     expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["mailbox_credential_ack"] })).toBe(true);
     expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["paused"] })).toBe(false);
+    // A server that runs the guard but not the sender rules ignores only those.
+    expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["external_senders", "attachment_names"] })).toBe(false);
+  });
+
+  it("word the sender rules a save was added without", () => {
+    expect(sendersLine(["attachment_names"], "help")).toBe(
+      "Added without the attachment-names setting. Set it on help once every Loom process runs this release.",
+    );
+    expect(sendersLine(["sender_exclusions"])).toBe(
+      "Not applied by this server: the sender exclusions. Try again after the upgrade.",
+    );
   });
 });

@@ -5,10 +5,11 @@ the op's other records keep only as a keyed hash.
 org, namespace or secret in it, and `erasure.export` hands those rows to a namespace admin
 and an org admin. A `grants.resolve` audit row keeps the addresses a call asked about only
 as hashes keyed by the root secret and bound to the namespace (`resolve_spelling_hmac`), a
-removal's row its requester's address bound to the namespace, an alias's rows its person
-and address and an SSO connection's row an address, each bound to the org, a suite's audit
-row its cases' text only as a keyed hash, a crawl's proof its people only as keyed
-hashes, and a public grant's dry-run record and audit row its preview hash only keyed
+removal's row its requester's address and an exclusion's or a document check's document
+addresses, each bound to the namespace, an alias's rows its person and address and an SSO
+connection's row an address, each bound to the org, a suite's audit row its cases' text
+only as a keyed hash, a crawl's proof its people only as keyed hashes, and a public
+grant's dry-run record and audit row its preview hash only keyed
 (`public_previews.keyed`). Were those values in the digest, a reader of the export would test a guessed value
 against every call offline, and so with the id `person.alias_confirm` names, an unkeyed
 hash of the alias's address (`alias_rows.alias_id`). So the input marks each such field
@@ -67,6 +68,9 @@ _RULE = {"kind": "document", "value": {"address": "https://drive/9"}, "reason": 
 # hidden: its row keeps the org alone, so it has no digest.
 _ADDRESSES = ("ada@example.com", "bob@example.com")
 _PERSONS = ("robin@example.com", "lee@example.com")
+# Two document addresses: an exclusion's lists and a document check name them, and their
+# audit rows keep each only as a keyed hash (`removal_audit.address_hmac`).
+_DOCS = ("https://drive.example.com/file/d/1", "https://drive.example.com/file/d/2")
 _CRAWL = {
     "directory_subject": "reader@example.com",
     "subjects": [{"type": "person", "email": "ada@example.com"}],
@@ -134,6 +138,10 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
     ),
     ("knowledge.source.remove", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
     ("knowledge.source.exclude", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
+    ("knowledge.source.exclude", "add", {**_SCOPE, "name": "people"}, ([_DOCS[0]], [_DOCS[1]])),
+    ("knowledge.source.exclude", "remove", {**_SCOPE, "name": "people"}, ([_DOCS[0]], [*_DOCS])),
+    ("audit.list", "document", {**_SCOPE, "event_type": "knowledge.source.exclude"}, _DOCS),
+    ("audit.mirror_purges", "document", {**_SCOPE, "limit": 20}, _DOCS),
     (
         "knowledge.source.set_rules",
         "add",
@@ -278,6 +286,7 @@ _KEYED_HASHES = frozenset(
         "server.observability.audit.keyed",
         "server.knowledge.app.suites.keyed_hash",
         "server.knowledge.app.crawl_sources.audit_hash",
+        "server.knowledge.app.removal_audit._scoped_hmac",
     }
 )
 # Each function that calls one of `_KEYED_HASHES`: the arguments, as (op, field), whose
@@ -292,11 +301,20 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("person.alias_add", "person"),
         ("person.alias_remove", "person"),
     ],
+    # Through `address_hmac`, which keys an address by its sha256.
+    "server.knowledge.app.removal_audit:sha256_hmac": [
+        ("knowledge.source.exclude", "add"),
+        ("knowledge.source.exclude", "remove"),
+        ("audit.list", "document"),
+        ("audit.mirror_purges", "document"),
+    ],
     "server.knowledge.app.removal_audit:requester_hmac": [
         ("knowledge.source.remove", "requester"),
         ("knowledge.source.exclude", "requester"),
         ("knowledge.source.set_rules", "add"),
     ],
+    "server.knowledge.app.removal_audit:_scoped_hmac": "the hash `sha256_hmac` and "
+    "`requester_hmac` share, whose callers this list names",
     "server.knowledge.app.suites:publish_audit_subject": [("knowledge.suites.publish", "cases")],
     "server.knowledge.app.suite_drafts:add_draft_audit_subject": [
         ("knowledge.suites.add_draft", "case")
@@ -306,6 +324,9 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("knowledge.source.update", "crawl_options"),
     ],
     "server.identity.store.public_previews:keyed": [("grants.create", "preview_sha256")],
+    "server.memory.app.decision_mirror:item_hmac": "the address of the item a per-item "
+    "decision governs from, which the server reads from the decision's record; no op "
+    "takes it",
     "server.auth.scim:_flag_collateral": "the subject a SCIM deprovisioning revoked, which "
     "the server resolved; a SCIM route writes no ledger row",
     "server.auth.scim:_audit": "the subjects of a SCIM user row, which the server resolved; "
@@ -377,11 +398,11 @@ def _keyed_hash_callers() -> Iterator[str]:
 
 
 def test_every_argument_an_audit_row_keys_is_ledger_hidden() -> None:
-    """Fails when a function under `server/` calls `audit.keyed`, `suites.keyed_hash` or
-    `crawl_sources.audit_hash` and this file does not say whose argument it hashes, when
-    such an argument is not marked `LEDGER_HIDDEN`, or when an op whose argument is keyed
-    unmarked writes a ledger row that keeps arguments: the ledger row of the call would
-    hold an unkeyed digest of the value the audit row keys."""
+    """Fails when a function under `server/` calls `audit.keyed`, `suites.keyed_hash`,
+    `crawl_sources.audit_hash` or `removal_audit._scoped_hmac` and this file does not say
+    whose argument it hashes, when such an argument is not marked `LEDGER_HIDDEN`, or when
+    an op whose argument is keyed unmarked writes a ledger row that keeps arguments: the
+    ledger row of the call would hold an unkeyed digest of the value the audit row keys."""
     assert sorted(_keyed_hash_callers()) == sorted({**_KEYED_CALLERS, **_KEYED_PAYLOAD_FREE})
     for op_name in _KEYED_PAYLOAD_FREE.values():
         assert OPERATIONS_BY_NAME[op_name].retains_no_payload, op_name

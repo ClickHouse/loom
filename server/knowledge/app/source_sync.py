@@ -139,10 +139,12 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import AbstractAsyncContextManager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import Any, Literal, overload
+from typing import Any, Literal, Protocol, overload
 from uuid import UUID
 
 from server.auth.directory import ClassificationUnavailable
@@ -225,6 +227,7 @@ from server.knowledge.domain import (
     source_fields,
     transcripts,
 )
+from server.knowledge.domain import content_backpressure as backpressure
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, HeldDocument, held_record
@@ -233,6 +236,7 @@ from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
+from server.knowledge.domain.permission_feeds import DriveReads
 from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_containers import (
     CONTAINER_ID_MAX,
@@ -321,6 +325,11 @@ log = logging.getLogger("loom.knowledge.source_sync")
 PENDING_OLDEST = "follow_pending_oldest"
 
 WORKER = "knowledge_source_sync"
+# True through the turn of a source in a content namespace, set once by `_sync_one`, which
+# knows the pass's content namespaces: `_source_full` reads it, so such a source holds any
+# number of documents, its org's quotas holding them
+# (docs/architecture/content-shards.md#quotas).
+_in_content_namespace: ContextVar[bool] = ContextVar("source_sync_in_content", default=False)
 # The worker whose turns start from a request marker; a prompt turn is recorded under it.
 REQUEST_WORKER = "knowledge_source_requests"
 # The share of the pass deadline after which no new source is started.
@@ -914,9 +923,13 @@ class PassResult:
     # it within half the sync interval on a workers pod (`_turned_lately`), held its
     # upstream after the pass read the source (`_upstream_held` on `_turn_start`'s fresh
     # read), or held the namespace's sources lease past the turn's wait at its start
-    # (`StartBusy`). Each counts neither way: the sync leg serves its org only through
-    # another source (`run_sync`).
+    # (`StartBusy`); and sources in content namespaces whose org's backlog paused them or
+    # whose org's turn slots were all held (`ContentGate`). Each counts neither way: the
+    # sync leg serves its org only through another source (`run_sync`).
     left_to_others: set[str] = field(default_factory=set)
+    # Sources in content namespaces whose turn did not start this pass: their org's
+    # embedding or extraction backlog passed its bound (`ContentGate.pauses`).
+    paused: int = 0
     # The pass bound stopped the pass before every source, or every file of one, was
     # handled; `cut_reason` is which of its two bounds did first (CUT_DOCUMENTS or
     # CUT_TIME). Set by `cut_on` alone.
@@ -939,6 +952,42 @@ class LegTime:
     turn's copy of the pass (`_turn_pass`) spends the same seconds."""
 
     left: float = 0.0
+
+
+class ListingFeed(Protocol):
+    """The permission feed a mirror turn's listing goes with, for a source whose evidence is
+    a feed (`permission_feeds.TurnFeed`): before the listing's first page the feed is
+    drained and a cursor taken, the turn's state keeps the cursor of the running cycle of
+    list reads, and a landed listing row dates the feed; `notes` holds what the turn
+    notes."""
+
+    notes: list[str]
+
+    async def before_listing(
+        self, token: Credential, detail: Mapping[str, Any], out_of_time: Callable[[], bool]
+    ) -> None: ...
+
+    def keep(self, kind_state: dict[str, Any]) -> None: ...
+
+    async def listed(self, started_at: datetime) -> None: ...
+
+
+class ContentGate(Protocol):
+    """What a pass does for its sources in content namespaces (`content_sync`, which the
+    sync and request workers pass): which of them are in one, the orgs whose backlogs pause
+    their turns, one of an org's turn slots, held for a turn (False when every one is held),
+    and the permission feed a mirror turn's listing goes with, which reads through the turn's
+    own `reads` (None for a mirror that is not a content namespace)."""
+
+    async def placed(self, sources: Iterable[KnowledgeSource]) -> set[tuple[str, str]]: ...
+
+    async def pauses(self, orgs: Collection[str]) -> dict[str, backpressure.Pause]: ...
+
+    def turn_slot(self, org: str) -> AbstractAsyncContextManager[bool]: ...
+
+    async def turn_feed(
+        self, src: KnowledgeSource, mirror: str, reads: DriveReads, started: datetime
+    ) -> ListingFeed | None: ...
 
 
 @dataclass
@@ -978,6 +1027,18 @@ class Pass:
     # old, `github_boards.step`), so the next pass still turns the source
     # (`prompt_synced_at`, `_turned_lately`).
     prompt: bool = False
+    # How the pass treats its sources in content namespaces; None places none in one. Then
+    # the (org, namespace) of its sources that are content namespaces
+    # (`ContentGate.placed`), and the orgs whose turn slots this process found all held,
+    # whose other sources start no turn until one of the org's turns here ends.
+    content_gate: ContentGate | None = None
+    content: set[tuple[str, str]] = field(default_factory=set)
+    slots_full: set[str] = field(default_factory=set)
+    # In the request worker's pass, the (org, namespace) whose placement its prompt turns
+    # read, and the orgs whose backlogs they read, each with its pause (None for none):
+    # each read once a pass, however many markers name them.
+    placed_read: set[tuple[str, str]] = field(default_factory=set)
+    backlogs: dict[str, backpressure.Pause | None] = field(default_factory=dict)
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -1007,7 +1068,12 @@ def _budget() -> PassBudget:
 
 
 async def run_sync(
-    *, org: str = "", namespace: str = "", only: str = "", full: bool = False
+    *,
+    org: str = "",
+    namespace: str = "",
+    only: str = "",
+    full: bool = False,
+    content_gate: ContentGate | None = None,
 ) -> PassResult:
     """One pass over every active source, or over one namespace's (`org`,
     `namespace`, and `only` one source by name). `full` records a full sync request
@@ -1024,13 +1090,18 @@ async def run_sync(
     freshness from the states it read (`source_freshness.publish`). The pass first
     refreshes the mirror readiness answer under its period (`mirror_readiness.serving`),
     which its hold reads: while the switch is on and it is not green, the connected and
-    crawl sources wait as an upstream-held one does (`_readiness_held`)."""
+    crawl sources wait as an upstream-held one does (`_readiness_held`). With a
+    `content_gate`, a source in a content namespace waits while its org's embedding or
+    extraction backlog passes its bound, the pause recorded on it (`_unpaused`), and its
+    turn holds one of its org's turn slots (`_sync_one`); a source in any other namespace
+    has neither."""
     await mirror_readiness.serving()
     result = PassResult()
     run = Pass(
         budget=_budget(),
         left=int(settings.knowledge_source_sync_documents_per_turn),
         leg_time=LegTime(ARCHIVE_LEG_MAX_S),
+        content_gate=content_gate,
     )
     deployment_wide = leader.runs_deployment_part()
     if deployment_wide:
@@ -1083,6 +1154,7 @@ async def run_sync(
         if _upstream_held(_detail_of(details, s), now) or _readiness_held(s)
     }
     usable = [s for s in usable if _cursor_of(s) not in held_back and _released(details, s)]
+    usable = await _unpaused(usable, run, details, result)
     mirrored = [s for s in usable if _mirrored(s)]
     if mirrored:
         # Until a third of the pass's start window; the namespace sources then have the
@@ -1105,7 +1177,7 @@ async def run_sync(
     # deployment lease's holder: its loop runs on should the lease move to this pod, and its
     # next pass, which then takes the work, comes an interval later, not an idle interval.
     # Asked last, since the delete requests cost a read.
-    busy = order or mirrored or result.retired or held_back or lately
+    busy = order or mirrored or result.retired or held_back or lately or result.paused
     if not busy and (deployment_wide or not await _holder_work(ready, details)):
         pass_context.mark_idle()
     return result
@@ -1220,6 +1292,59 @@ def _upstream_held(detail: dict[str, Any], now: datetime) -> bool:
     return str(detail.get("requested_at") or "") == str(read or "")
 
 
+async def _unpaused(
+    usable: list[KnowledgeSource],
+    run: Pass,
+    details: dict[str, dict[str, Any]],
+    result: PassResult,
+) -> list[KnowledgeSource]:
+    """`usable` without the sources in content namespaces (`run.content`, read here) whose
+    org's backlog pauses their turns (`ContentGate.pauses`): each has its pause recorded on
+    it (`_record_pause`) and is counted in `result` as paused and left to other passes. All
+    of them without a gate. A mirrored source is never paused: its copies' reads need a
+    permission listing younger than `knowledge_source_acl_stale_seconds`, which a paused
+    turn would let lapse."""
+    gate = run.content_gate
+    if gate is None:
+        return usable
+    run.content = await gate.placed(usable)
+    placed = [s for s in usable if (s.org, s.namespace) in run.content and not _mirrored(s)]
+    found = await gate.pauses({s.org for s in placed}) if placed else {}
+    paused: set[str] = set()
+    for src in placed:
+        if (pause := found.get(src.org)) is not None:
+            paused.add(_cursor_of(src))
+            await _record_pause(src, pause, _detail_of(details, src))
+    result.paused = len(paused)
+    result.left_to_others |= paused
+    return [s for s in usable if _cursor_of(s) not in paused]
+
+
+async def _record_pause(
+    src: KnowledgeSource, pause: backpressure.Pause, detail: Mapping[str, Any]
+) -> None:
+    """Record `pause` in the source's sync state, whose detail the pass read as `detail`,
+    under the namespace's sources lease, unless it already records a pause for the same
+    backlog; the next turn that runs drops it (`_record_turn`). A source removed or replaced
+    since gets none. A record that fails is logged: the turn waits all the same."""
+    stored = detail.get(backpressure.PAUSE_KEY)
+    if isinstance(stored, dict) and stored.get("reason") == pause.reason:
+        return
+    log.info("knowledge_source_sync: %s waits for its org's %s", _cursor_of(src), pause.reason)
+    try:
+        async with source_ops.sources_lease(src.org, src.namespace):
+            with sequential_reads():
+                fresh = await _registered(src)
+            if fresh is None:
+                return
+            state = await source_ops._read_state(fresh)
+            await source_ops._update_state(
+                fresh, state, {backpressure.PAUSE_KEY: pause.stored(_now_iso())}
+            )
+    except Exception as e:  # noqa: BLE001 — a pause's record must not stop the pass
+        log.warning("knowledge_source_sync: the pause of %s unrecorded: %s", _cursor_of(src), e)
+
+
 async def _sync_order(
     order: list[KnowledgeSource], rest: list[KnowledgeSource], run: Pass, result: PassResult
 ) -> None:
@@ -1275,11 +1400,15 @@ async def _sync_mirrored(
     the bound) keeps its request, and going first on it would starve the rest. Up to
     `knowledge_source_worker_turn_concurrency` worker copy turns run at once; a native
     mirrored source's turn runs alone, once those in flight finish. Their archive import
-    legs spend the pass's leg time, as the namespace sources' do."""
+    legs spend the pass's leg time, and their turns in content namespaces hold their orgs'
+    turn slots, as the namespace sources' do."""
     run = Pass(
         budget=_mirrored_phase(whole.budget),
         left=int(settings.knowledge_source_mirror_documents_per_pass),
         leg_time=whole.leg_time,
+        content_gate=whole.content_gate,
+        content=whole.content,
+        slots_full=whole.slots_full,
     )
 
     def synced_at(src: KnowledgeSource) -> str:
@@ -1542,7 +1671,53 @@ async def _sync_one(
     """One source's turn. In the request worker's pass (`run.prompt`): `src` carries the
     marker's org, namespace and name alone, and NoPromptTurn says the turn did not
     start (`_prompt_start`). `lease_wait_s`: how long its start and its state write wait
-    for the namespace's sources lease."""
+    for the namespace's sources lease.
+
+    With the pass's content gate, a source in a content namespace turns only while it holds
+    one of its org's turn slots (`ContentGate.turn_slot`); with every slot held its turn
+    does not start, nor does any other of the org's in this process until one of the org's
+    turns here ends. A prompt turn, which the pass's read of the content namespaces and the
+    backlogs did not reach, reads both for its own source, once a pass for each namespace
+    and org (`Pass.placed_read`, `Pass.backlogs`), and one its org's backlog pauses does not
+    start; a prompt turn that does not start for either waits a request gap, its marker
+    kept. A pass never pauses a mirrored source (`_unpaused`), which no prompt turn serves
+    (`_prompt_start`)."""
+    gate = run.content_gate
+    if gate is None:
+        return await _sync_kind(src, run, result, lease_wait_s=lease_wait_s)
+    pair = (src.org, src.namespace)
+    if run.prompt and pair not in run.placed_read:
+        run.placed_read.add(pair)
+        run.content |= await gate.placed([src])
+    if pair not in run.content:
+        return await _sync_kind(src, run, result, lease_wait_s=lease_wait_s)
+    gap_s = float(settings.knowledge_source_sync_request_gap_seconds)
+    if run.prompt:
+        if src.org not in run.backlogs:
+            run.backlogs[src.org] = (await gate.pauses([src.org])).get(src.org)
+        if run.backlogs[src.org] is not None:
+            raise NoPromptTurn(wait_s=gap_s)
+    if src.org not in run.slots_full:
+        async with gate.turn_slot(src.org) as held:
+            if held:
+                token = _in_content_namespace.set(True)
+                try:
+                    return await _sync_kind(src, run, result, lease_wait_s=lease_wait_s)
+                finally:
+                    _in_content_namespace.reset(token)
+                    run.slots_full.discard(src.org)
+        run.slots_full.add(src.org)
+    if run.prompt:
+        raise NoPromptTurn(wait_s=gap_s)
+    log.debug("knowledge_source_sync: %s waits for a turn slot of its org", _cursor_of(src))
+    result.left_to_others.add(_cursor_of(src))
+    return None
+
+
+async def _sync_kind(
+    src: KnowledgeSource, run: Pass, result: PassResult, *, lease_wait_s: float
+) -> TurnResult | None:
+    """`_sync_one`'s turn, a mirrored one in the mirror's private scope."""
     if not _mirrored(src):
         return await _sync_turn(src, run, result, lease_wait_s=lease_wait_s)
     result.private_work = True
@@ -1834,7 +2009,7 @@ async def _kind_turn(
             item_links_write.tally_into(links),
             source_profile.pass_profiles(run.profiles),
         ):
-            turn = await _turn_of(src)(src, await _read_held(src, state), run)
+            turn = await _content_turn_of(src, run)(src, await _read_held(src, state), run)
             await media_sources.count_pending(src, turn)
             await revalidation.run_phase(src, state, run, turn)
             # The unchanged copies whose links are behind, from their stored rows, then
@@ -2242,6 +2417,17 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
     return _turn
 
 
+def _content_turn_of(src: KnowledgeSource, run: Pass) -> Callable[..., Awaitable[TurnResult]]:
+    """`_turn_of(src)`, except that a folder source in a content namespace reads its changes
+    from the store's change list (`source_sync_content`)."""
+    turn = _turn_of(src)
+    if turn is _turn and (src.org, src.namespace) in run.content:
+        from server.knowledge.app import source_sync_content  # it imports this module
+
+        return source_sync_content.turn
+    return turn
+
+
 async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, str]:
     """The sync state a turn runs on, with its record of held files read against the
     required regression suites once: one read for every recorded text, and none for a
@@ -2324,13 +2510,28 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnR
     copies due before their window ends (`rolling_turn`), those an incremental listing
     left out among them (`rederive_unlisted`), and purges the versions below each address
     it wrote (`purging`)."""
+    return await folder_turn(src, state, run, full=full_listing_due(state), step=_folder_turn)
+
+
+# A folder turn's listing, writes and retirements, from its sync state's detail and stamp.
+FolderStep = Callable[[KnowledgeSource, dict[str, Any], str, Pass, TurnResult], Awaitable[None]]
+
+
+async def folder_turn(
+    src: KnowledgeSource, state: dict[str, str], run: Pass, *, full: bool, step: FolderStep
+) -> TurnResult:
+    """A folder source's turn from its sync state `state`, around its listing `step`
+    (`_folder_turn`, or a content namespace's change list in `source_sync_content`): the
+    file waits and the rolling clock first (`start_waits`, `rolling_turn`), the step under
+    `purging`, then the revoked-token clock (`rolling_revocation`). `full`: whether the
+    turn lists every file."""
     detail = json_object(state.get("detail", ""))
     turn = TurnResult()
-    turn.full = full_listing_due(state)
+    turn.full = full
     start_waits(turn, detail)
     await rolling_turn(src, detail, turn)
     async with purging(src, turn):
-        await _folder_turn(src, detail, state.get("state_value", ""), run, turn)
+        await step(src, detail, state.get("state_value", ""), run, turn)
     await rolling_revocation(src, detail, turn)
     return turn
 
@@ -2388,17 +2589,34 @@ async def _folder_turn(
     src: KnowledgeSource, detail: dict[str, Any], stamp: str, run: Pass, turn: TurnResult
 ) -> None:
     """`_turn`'s listing, writes and retirements."""
-    # Files whose stored copy the picture check flags but whose conversion changes
-    # nothing (a definition in a code sample): file id -> the revision checked.
-    checked = detail.get(_PICTURES_CHECKED)
-    checked = checked if isinstance(checked, dict) else {}
     listed_at = datetime.now(UTC)
     opened = await open_listing(
         src, turn, run, modified_after="" if turn.full else stamp, check_items=turn.full
     )
-    if opened is None:
-        return
-    token, listing, files = opened
+    if opened is not None:
+        await handle_listing(src, detail, *opened, run, turn, listed_at=listed_at)
+
+
+async def handle_listing(
+    src: KnowledgeSource,
+    detail: dict[str, Any],
+    token: Credential,
+    listing: gdrive_items.Listing,
+    files: list[dict[str, Any]],
+    run: Pass,
+    turn: TurnResult,
+    *,
+    listed_at: datetime,
+    every_copy: bool = False,
+) -> bool:
+    """A folder turn's writes and retirements of the `files` its listing (`open_listing`,
+    begun at `listed_at`) found, newest first; whether a bound stopped none of the writes. A
+    full turn, and one asked for `every_copy`, reads every stored copy (`turn.copies`), any
+    other turn the copies at the listed addresses alone."""
+    # Files whose stored copy the picture check flags but whose conversion changes nothing
+    # (a definition in a code sample): file id -> the revision checked.
+    checked = detail.get(_PICTURES_CHECKED)
+    checked = checked if isinstance(checked, dict) else {}
     # Only a whole listing of items the account still sees, every folder walked,
     # says what is absent; past a cut walk only the store's word on a file retires it.
     trusted = turn.full and turn.complete and not listing.walk_cut
@@ -2423,7 +2641,7 @@ async def _folder_turn(
     # A rolling source's incremental turn reads every copy when it looks for the due
     # ones it did not list (`sweep_rolling`).
     sweep = sweep_rolling(turn, detail)
-    listed_uris = None if turn.full or sweep else [source_uri_of(f) for f in files]
+    listed_uris = None if turn.full or sweep or every_copy else [source_uri_of(f) for f in files]
     stored = await stored_copies_with_room(src, turn, pictures=turn.full, listed=listed_uris)
     stopped = False
     for f in files:
@@ -2445,6 +2663,7 @@ async def _folder_turn(
         listed = {k: v for k, v in addresses.items() if v.startswith("https://")}
         gone = functools.partial(file_gone, token, listing=listing, turn=turn)
         await retire_absent(src, listed, gone, run, turn)
+    return not stopped
 
 
 ROLLING_LOOKUPS_PER_TURN = 200  # not a setting: file reads one turn spends on unlisted due copies
@@ -2741,11 +2960,13 @@ async def open_listing(
     modified_after: str = "",
     fields: str = gdrive.LISTED,
     check_items: bool = True,
+    lister: Callable[[Credential], Awaitable[gdrive_items.Listing]] | None = None,
 ) -> tuple[Credential, gdrive_items.Listing, list[dict[str, Any]]] | None:
     """A folder turn's token, listing and listed files with valid ids, newest first
     (`newest_first`), after checking (with `check_items`) that the account still sees every
     item; None when the turn must write nothing (a credential that does not open, a failed
-    listing, the pass running out), with the reason on `turn`."""
+    listing, the pass running out), with the reason on `turn`. `lister` lists in place of
+    `gdrive_items.list_items`, given the token."""
     try:
         try:
             token = await gdrive_items.drive_token(src, deadline=run.budget.stop_after)
@@ -2760,14 +2981,17 @@ async def open_listing(
             return None
         if src.credential_mode == "shared":
             turn.token_answer = "ok"
-        listing = await gdrive_items.list_items(
-            token,
-            src.items,
-            include_in(src.config),
-            modified_after=modified_after,
-            fields=fields,
-            out_of_time=run.budget.exhausted,
-        )
+        if lister is not None:
+            listing = await lister(token)
+        else:
+            listing = await gdrive_items.list_items(
+                token,
+                src.items,
+                include_in(src.config),
+                modified_after=modified_after,
+                fields=fields,
+                out_of_time=run.budget.exhausted,
+            )
     except mirror_readiness.NotServing:
         raise  # a wait for mirror readiness, no refused credential (`_sync_turn`)
     except (ValidationError, TimeoutError):
@@ -2888,7 +3112,11 @@ def index_with_room(turn: TurnResult, copies: list[dict[str, str]]) -> dict[str,
 
 async def _source_full(src: KnowledgeSource, turn: TurnResult) -> bool:
     """Whether the source holds its bound, so a new item is held back unfetched: from
-    the turn's read of every copy, else from one count a turn."""
+    the turn's read of every copy, else from one count a turn; never in a content
+    namespace, where a sync reads its stored copies by key and the writer's batch checks
+    its org's quotas, so nothing is counted."""
+    if _in_content_namespace.get():
+        return False
     if turn.room is _Unread.UNREAD:
         turn.room = max(0, turn.bound - await store.count_documents(src.org, *home(src)))
     return turn.room <= 0
@@ -3023,16 +3251,44 @@ def valid_stamp(stamp: str) -> bool:
     return gdrive.valid_stamp(stamp)
 
 
-def _visibility_checks(
-    items: list[dict[str, Any]],
-) -> Iterator[tuple[Callable[[Credential, str], Awaitable[Any]], str]]:
-    for item in items:
-        if item["type"] == "folder":
-            yield gdrive.require_folder, item["id"]
-        elif item["type"] == "shared_drive":
-            yield gdrive.require_drive, item["id"]
-        elif item["type"] == "filter" and "in" in item:
-            yield gdrive.require_folder, item["in"]
+def _visibility_check(
+    item: dict[str, Any],
+) -> tuple[Callable[[Credential, str], Awaitable[Any]], str] | None:
+    """The check that the account still sees `item`'s folder or shared drive, and its id;
+    None for an item that names neither."""
+    if item["type"] == "folder":
+        return gdrive.require_folder, item["id"]
+    if item["type"] == "shared_drive":
+        return gdrive.require_drive, item["id"]
+    if item["type"] == "filter" and "in" in item:
+        return gdrive.require_folder, item["in"]
+    return None
+
+
+async def _check_items(
+    token: Credential, items: list[dict[str, Any]], out_of_time: Callable[[], bool]
+) -> dict[int, Any] | None:
+    """By item index, the answer of the check that the account still sees each folder and
+    shared drive item (a filter's `in` folder too), or the exception it raised: each folder
+    checked once, `_CHECKS_AT_ONCE` at a time, up to the first batch in which one fails.
+    None when the pass runs out first. A check that met mirror readiness not green raises
+    its `mirror_readiness.NotServing`."""
+    named = {n: c for n, item in enumerate(items) if (c := _visibility_check(item))}
+    checks = list(dict.fromkeys(named.values()))  # each folder once
+    answers: dict[tuple[Any, str], Any] = {}
+    for start in range(0, len(checks), _CHECKS_AT_ONCE):
+        if out_of_time():
+            return None
+        batch = checks[start : start + _CHECKS_AT_ONCE]
+        found = await asyncio.gather(*(r(token, i) for r, i in batch), return_exceptions=True)
+        answers.update(zip(batch, found, strict=True))
+        errors = [a for a in found if isinstance(a, BaseException)]
+        for e in errors:
+            if isinstance(e, mirror_readiness.NotServing):
+                raise e  # a wait for mirror readiness, no failed check (`_sync_turn`)
+        if errors:
+            break
+    return {n: answers[check] for n, check in named.items() if check in answers}
 
 
 async def _items_visible(
@@ -3042,34 +3298,26 @@ async def _items_visible(
     out_of_time: Callable[[], bool],
 ) -> bool:
     """Whether the turn may go on after checking that the account still sees every folder
-    and shared drive its items name (a filter's `in` folder too): a lost folder lists
-    empty rather than refused. False on a rate limit, a 401 or the pass running out (the
-    turn writes nothing); True after any other failed check, which leaves the turn
-    failed, so it writes what it listed and retires nothing. A check that met mirror
-    readiness not green raises its `mirror_readiness.NotServing`."""
-    checks = list(dict.fromkeys(_visibility_checks(items)))  # each folder once
-    for start in range(0, len(checks), _CHECKS_AT_ONCE):
-        if out_of_time():
-            turn.mark(TurnMark.PASS_BOUND, bound=CUT_TIME)
+    and shared drive its items name (`_check_items`): a lost folder lists empty rather than
+    refused. False on a rate limit, a 401 or the pass running out (the turn writes nothing);
+    True after any other failed check, which leaves the turn failed, so it writes what it
+    listed and retires nothing."""
+    answers = await _check_items(token, items, out_of_time)
+    if answers is None:
+        turn.mark(TurnMark.PASS_BOUND, bound=CUT_TIME)
+        return False
+    errors = [a for a in answers.values() if isinstance(a, BaseException)]
+    if any(isinstance(e, gdrive.RateLimited) for e in errors):
+        turn.fail("rate_limited", "rate_limited")
+        return False
+    for e in errors:
+        if not isinstance(e, gdrive.VendorError):
+            raise e
+        if e.status == 401:
+            turn.fail("credential_invalid", client_error(e))
             return False
-        batch = checks[start : start + _CHECKS_AT_ONCE]
-        answers = await asyncio.gather(*(r(token, i) for r, i in batch), return_exceptions=True)
-        errors = [a for a in answers if isinstance(a, BaseException)]
-        for e in errors:
-            if isinstance(e, mirror_readiness.NotServing):
-                raise e  # a wait for mirror readiness, no failed check (`_sync_turn`)
-        if any(isinstance(e, gdrive.RateLimited) for e in errors):
-            turn.fail("rate_limited", "rate_limited")
-            return False
-        for e in errors:
-            if not isinstance(e, gdrive.VendorError):
-                raise e
-            if e.status == 401:
-                turn.fail("credential_invalid", client_error(e))
-                return False
-        if errors:
-            turn.fail("failed", client_error(errors[0]))
-            return True
+    if errors:
+        turn.fail("failed", client_error(errors[0]))
     return True
 
 
@@ -5070,6 +5318,8 @@ async def _write_state(
                 src, read, turn, current, mirror_row, unfollowed=unfollowed, stale=stale
             )
         detail = json_object(current.get("detail", ""))
+        # A turn ran: no backlog keeps it waiting (`_record_pause`).
+        detail.pop(backpressure.PAUSE_KEY, None)
         now = _now_iso()
         if served(src):
             _count_hints(detail, _trigger(read_detail, turn), turn.changed)
@@ -5768,9 +6018,11 @@ __all__ = [
     "ends_ok",
     "fetch_refused",
     "file_gone",
+    "folder_turn",
     "forget_files",
     "full_due",
     "give_up",
+    "handle_listing",
     "hold_entry",
     "hold_for_checks",
     "hold_for_quota",

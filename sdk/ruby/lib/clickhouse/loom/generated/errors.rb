@@ -710,6 +710,11 @@ module ClickHouse
       CODE = "INVALID_SCOPE"
     end
 
+    # `INVITE_EMAIL_MISMATCH`: Server code
+    class InviteEmailMismatch < Error
+      CODE = "INVITE_EMAIL_MISMATCH"
+    end
+
     # `KEY_HOLDS_FACT`: Server code
     class KeyHoldsFact < Error
       CODE = "KEY_HOLDS_FACT"
@@ -995,11 +1000,6 @@ module ClickHouse
       CODE = "ORDER_RECENT_NEEDS_A_WORD"
     end
 
-    # `ORG_DELETE_GRACE`: HTTP 409. 409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago, with no `immediate` (docs/architecture/cells.md, "Deleting an org").
-    class OrgDeleteGrace < Error
-      CODE = "ORG_DELETE_GRACE"
-    end
-
     # `ORG_EXISTS`: HTTP 409. 409 — `org.create` or a sign-up names an org that already exists here (docs/architecture/cells.md, "The org directory").
     class OrgExists < Error
       CODE = "ORG_EXISTS"
@@ -1030,12 +1030,7 @@ module ClickHouse
       CODE = "ORG_NOT_PLACED"
     end
 
-    # `ORG_NOT_SUSPENDED`: HTTP 409. 409 — `org.delete` names an org that is not suspended: a platform admin suspends an org with org.update before deleting it (docs/architecture/cells.md, "Deleting an org").
-    class OrgNotSuspended < Error
-      CODE = "ORG_NOT_SUSPENDED"
-    end
-
-    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a first cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
+    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
     class OrgRegistryRequired < Error
       CODE = "ORG_REGISTRY_REQUIRED"
     end
@@ -1380,7 +1375,7 @@ module ClickHouse
       CODE = "SELF_SERVICE_OFF"
     end
 
-    # `SELF_SIGNUP_DISABLED`: Server code
+    # `SELF_SIGNUP_DISABLED`: HTTP 404. 404 — a sign-up (`POST /v1/auth/self-signup` or `/v1/auth/agent-signup`) makes no account: self-signup is off, or the invitation link sent with it admits no sign-up.
     class SelfSignupDisabled < Error
       CODE = "SELF_SIGNUP_DISABLED"
     end
@@ -1863,6 +1858,7 @@ module ClickHouse
       "INVALID_IDENTIFIER" => InvalidIdentifier,
       "INVALID_LINK_RULES" => InvalidLinkRules,
       "INVALID_SCOPE" => InvalidScope,
+      "INVITE_EMAIL_MISMATCH" => InviteEmailMismatch,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KEY_IN_USE" => KeyInUse,
       "KEY_TAKEN" => KeyTaken,
@@ -1920,14 +1916,12 @@ module ClickHouse
       "ONE_REPO_REQUIRED" => OneRepoRequired,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
-      "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
       "ORG_MOVING" => OrgMoving,
       "ORG_NAME_RETIRED" => OrgNameRetired,
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,
-      "ORG_NOT_SUSPENDED" => OrgNotSuspended,
       "ORG_REGISTRY_REQUIRED" => OrgRegistryRequired,
       "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
       "ORG_SIGNUP_DISABLED" => OrgSignupDisabled,

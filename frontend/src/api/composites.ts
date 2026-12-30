@@ -3,6 +3,7 @@
 // server models of server/knowledge/api/models_composite.py.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import type { AppliedOption } from "./knowledge";
 
 type Ns = Pick<Identity, "org" | "namespace">;
 
@@ -60,6 +61,9 @@ export interface CompositeEntry {
 export interface CompositeListOutput {
   composites: CompositeEntry[];
   truncated?: boolean;
+  /** Names `include_pending` when the request asked for pending versions and the server did
+   *  not take the caller as the namespace's admin. */
+  applied?: AppliedOption[];
 }
 
 /** One part's validation against the op it calls. */

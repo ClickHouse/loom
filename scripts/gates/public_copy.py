@@ -48,6 +48,7 @@ BANNED_DIGESTS = frozenset(
         "5e83c7a75d7380f4",
         "621f3b25c4fdc3b2",
         "62698bd32fbc0530",
+        "678022bdfa02332a",
         "6ca571903658b54a",
         "711988538eb118ed",
         "72cfcb785d9cfe9f",

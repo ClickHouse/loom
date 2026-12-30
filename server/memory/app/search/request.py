@@ -86,7 +86,7 @@ async def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
         return input, 0
     role = auth.effective_role(input.org, input.namespace)
     if role is None:
-        role = max(auth.wielded_roles, default=None)
+        role = max(auth.tenant_roles, default=None)
     if role is None:
         return input, 0
     top_k = int(getattr(input, "top_k", 0) or 0)

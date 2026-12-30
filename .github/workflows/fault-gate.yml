@@ -16,6 +16,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/fault-gate.yml
+      - deploy/clickhouse-config/system_logs.xml
       - dev/ci_start_postgres.sh
       - dev/clickhouse-shard/**
       - dev/docker-compose.ch-replicas-2.yml
@@ -26,8 +27,10 @@ on:
       - tests/integration/_lineage.py
       - tests/integration/_lite_server.py
       - tests/integration/_replicated_database.py
+      - tests/integration/_session_protection.py
       - tests/integration/_speakers.py
       - tests/integration/_stores.py
+      - tests/integration/_tls_pair.py
   workflow_dispatch:
     inputs:
       seed:
@@ -69,12 +72,12 @@ jobs:
         # Each timeline's budget (schedule.py) under its job's timeout; each phase fails
         # the run past its own bound first.
         include:
-          - profile: postgres # 173 minutes
-            timeout: 200
-          - profile: clickhouse # 157 minutes
-            timeout: 185
-          - profile: content # 89 minutes
-            timeout: 105
+          - profile: postgres # 344 minutes
+            timeout: 360
+          - profile: clickhouse # 335 minutes
+            timeout: 360
+          - profile: content # 332 minutes
+            timeout: 360
     timeout-minutes: ${{ matrix.timeout }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -96,7 +99,10 @@ jobs:
       - name: Install Loom from uv.lock (dev, code extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-        run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          # The worker package, beside the server: the leakage file's unfurl case runs its sync.
+          uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
       - name: Run the gate
         env:
           EVENT: ${{ github.event_name }}

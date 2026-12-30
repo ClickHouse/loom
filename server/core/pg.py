@@ -175,8 +175,9 @@ HEARTBEAT_CONNECTIONS = 1
 
 
 def _reserved_now() -> int:
-    """The pool's reserved connections in force: none while LOOM_TENANT_POOL_RESERVE is 0,
-    and none in the workers child or a command, where no request runs."""
+    """The pool's reserved connections in force: none where the pools keep no tenant reserve
+    (`tenant_pool.reserve_fraction`): at 0, in the workers child or a command, and in a
+    process that serves no traffic."""
     return RESERVED_CONNECTIONS if tenant_pool.reserve_fraction() > 0 else 0
 
 
@@ -691,9 +692,10 @@ async def _pool_for_loop() -> Any:
                     settings.pg_dsn,
                     min_size=settings.pg_pool_min_size,
                     # A server process can open the 2 reserved connections, which its
-                    # places use only while LOOM_TENANT_POOL_RESERVE is above 0, one for
-                    # its latch proofs (`latch_proof_place`) and one for its instance
-                    # heartbeat (`heartbeat_place`), which only a server process runs.
+                    # places use only where the tenant reserve is in force
+                    # (`_reserved_now`), one for its latch proofs (`latch_proof_place`) and
+                    # one for its instance heartbeat (`heartbeat_place`), which only a
+                    # server process runs.
                     max_size=settings.pg_pool_max_size
                     + (
                         RESERVED_CONNECTIONS + LATCH_PROOF_CONNECTIONS + HEARTBEAT_CONNECTIONS
@@ -783,6 +785,12 @@ DEAD_CLIENT_CHECKS = {
     "client_connection_check_interval": "10s",
 }
 
+# Every Loom session counts and renders time in UTC, as Loom's ClickHouse sessions do
+# (`ch.py`, `session_timezone`), whatever zone the server, the database or the role
+# names: a day of an interval is then 24 hours, so a bound of N days in a statement is
+# the window a ClickHouse statement counts for it.
+UTC_SESSION = {"TimeZone": "UTC"}
+
 
 def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
     """The startup parameters of every Loom session, pooled or not."""
@@ -797,6 +805,7 @@ def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
         # take longer than running it, on every execution.
         "jit": "off",
         **DEAD_CLIENT_CHECKS,
+        **UTC_SESSION,
     }
 
 

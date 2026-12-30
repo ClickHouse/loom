@@ -76,6 +76,31 @@ def _head_labels(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(copy_freshness, "served", served)
 
 
+# The read of the heads `knowledge.get` serves (`documents.head_reach`), and of the label
+# columns apart (`documents.label_hidden`).
+_SERVED = "superseded_at, namespace, revision"
+# The read of every head with its user and label columns (`documents.share_heads`).
+_SHARE = "superseded_at, namespace, user_id"
+_LABELS = "SELECT source_uri, version, label_set_id"
+
+
+def _served_head(
+    *, revision: int = 1, text_bytes: int = 19, entries: tuple[str, ...] = (ENTRY,)
+) -> dict[str, Any]:
+    """The live head at URI under NS as the read of the heads served finds it."""
+    return {
+        "source_uri": URI,
+        "version": 3,
+        "superseded_at": None,
+        "namespace": NS,
+        "revision": revision,
+        "label_set_id": 0,
+        "input_namespaces": [],
+        "reach_removed": [*entries],
+        "content_bytes": text_bytes,
+    }
+
+
 def _revision_heads(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -84,11 +109,14 @@ def _revision_heads(
     entries: tuple[str, ...] = (ENTRY,),
 ) -> RecordingCH:
     """ClickHouse holds a live head at URI, at `revision` and `text_bytes`, carrying
-    `entries`, and no source withholds it: what a read of heads without text, or of the
-    live versions alone, finds."""
+    `entries`, and no source withholds it: what a read of the heads served, of heads
+    without text, of their label columns, or of the live versions alone, finds."""
     head = {"source_uri": URI, "version": 3, "revision": revision, "text_bytes": text_bytes}
-    labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [*entries]}
-    ch = RecordingCH().on("content.size AS text_bytes", [head | {"deleted": 0}])
+    labels = {"source_uri": URI, "version": 3, "revision": revision, "namespace": NS}
+    labels |= {"label_set_id": 0, "input_namespaces": [], "reach_removed": [*entries]}
+    served_head = _served_head(revision=revision, text_bytes=text_bytes, entries=entries)
+    ch = RecordingCH().on(_SERVED, [served_head])
+    ch.on("content.size AS text_bytes", [head | {"deleted": 0}])
     ch.on("reach_removed", [labels]).on("SELECT source_uri, version FROM", [head])
     ch.install(monkeypatch)
 
@@ -179,7 +207,7 @@ async def test_a_citation_of_a_hidden_head_is_unchecked_as_missing(
     ref = CitationRef(namespace=NS, key=URI, version=head.revision)
     citing = [citations._Pending(index=0, ref=ref, needle="quarterly", token="")]
     answers: dict[int, Any] = {}
-    await citations._compared(ORG, {NS: [citations._Document(NS, URI, 0, 0, citing)]}, answers)
+    await citations._compared(ORG, {NS: [citations._Document(NS, NS, URI, 0, 0, citing)]}, answers)
     assert answers[0].verdict == ("unchecked" if unheld else "found")
     assert (answers[0].reason == "missing") is unheld
 
@@ -311,8 +339,8 @@ async def test_a_citation_of_a_hidden_head_is_missing_whatever_its_revision_or_s
 ) -> None:
     """The identifier read answers before the text is read: a hidden head that the
     citation names at another revision, or one past the size bound, answers as missing
-    too, so no answer says the document exists or how large it is. The label columns are
-    read only while the condition leaves rows of the namespace out."""
+    too, so no answer says the document exists or how large it is: its size rides the
+    read of the heads served, as do its label columns, and nothing is read apart."""
     from server.knowledge.app import citations
 
     async def readable(*_a: Any, **_k: Any) -> bool:
@@ -326,7 +354,8 @@ async def test_a_citation_of_a_hidden_head_is_missing_whatever_its_revision_or_s
     needed = await citations._identified(ORG, {NS: [pending]}, answers)
     citations._within_budget(needed, answers)
     assert answers[0].reason == ("missing" if unheld else visible)
-    assert bool(ch.statements("reach_removed")) is unheld
+    assert len(ch.statements(_SERVED)) == 1 and not ch.statements(_LABELS)
+    assert not ch.statements("content.size AS text_bytes")
 
 
 async def test_a_search_at_a_past_time_keeps_no_hit_of_a_hidden_head(
@@ -357,7 +386,7 @@ async def test_a_search_at_a_past_time_keeps_no_hit_of_a_hidden_head(
         at,  # type: ignore[arg-type]
         "m",
         [hit],
-        SimpleNamespace(absent=set()),  # type: ignore[arg-type]
+        past_time._Restores([]),
     )
     assert (kept, set(heads)) == (([], set()) if unheld else ([hit], {URI}))
 
@@ -373,7 +402,7 @@ async def test_the_passages_a_run_was_served_of_a_hidden_head_answer_as_never_st
         ingested = datetime(2026, 1, 1)
         return [
             {"source_uri": u, "doc_version": v, "chunk_idx": i, "content": "The plan."}
-            | {"named": 1, "user_id": "-", "ingested_at": ingested}
+            | {"named": 1, "user_id": "-", "ingested_at": ingested, "namespace": NS}
             for u, v, i in passages
         ]
 
@@ -524,7 +553,10 @@ def _hashed_heads(monkeypatch: pytest.MonkeyPatch, *, user_id: str = "-") -> Rec
         "reach_removed": [ENTRY],
     }
     labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [ENTRY]}
+    shared = {**_served_head(), "user_id": user_id}
     ch = RecordingCH().on("content_sha256, user_id", [head])
+    ch.on(_SERVED, lambda _sql, params: [_served_head()] if params["ns"] == NS else [])
+    ch.on(_SHARE, lambda _sql, params: [shared] if params["ns"] == NS else [])
     ch.on("label_set_id", lambda _sql, params: [labels] if params["ns"] == NS else [])
     ch.install(monkeypatch)
 
@@ -538,14 +570,16 @@ def _hashed_heads(monkeypatch: pytest.MonkeyPatch, *, user_id: str = "-") -> Rec
 async def test_a_hidden_head_is_missing_from_stewardship_and_proposal_sources(
     unheld: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The heads with their stored hash that schema checks, suite pins and a proposal's
-    sources read (`document_reads.document_heads`), and those stewardship reads
+    """The heads with their stored hash that schema checks and suite pins read
+    (`document_reads.document_heads`), those stewardship reads
     (`document_reads.document_heads_split`), which shares only the served-head read
-    (`served_heads`) with it: a hidden head reads as no live document, and stewardship
-    leaves its target out, as one it holds no item for, rather than reading it `missing`. A
-    proposal's sources read the label columns only while the condition leaves rows of the
-    namespace out; stewardship judges an address under the namespace and its derived shadow,
-    whose rows any scope may leave out, so it reads them under each name."""
+    (`served_heads`) with it, and the heads `knowledge.get` serves that a proposal's sources
+    read (`source_claims.served_document_heads`): a hidden head reads as no live document, and
+    stewardship leaves its target out, as one it holds no item for, rather than reading it
+    `missing`. A proposal's sources read the label columns with the heads served;
+    `document_heads` reads them only while the condition leaves rows of the namespace out;
+    stewardship judges an address under the namespace and its derived shadow, whose rows
+    any scope may leave out, so it reads them under each name."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.knowledge.app import document_reads
     from server.memory.app import proposal_sources, stewardship
@@ -553,7 +587,8 @@ async def test_a_hidden_head_is_missing_from_stewardship_and_proposal_sources(
     ch = _hashed_heads(monkeypatch)
     found = await proposal_sources._documents(ORG, NS, [URI], WHOLE_NAMESPACE)
     assert set(await document_reads.document_heads(ORG, NS, [URI])) == found
-    assert len(ch.statements("label_set_id")) == (2 if unheld else 0)
+    assert len(ch.statements(_SERVED)) == 1
+    assert len(ch.statements(_LABELS)) == (1 if unheld else 0)
     heads = await stewardship._document_heads(ORG, NS, [URI])
     if unheld:
         assert heads == {} and found == set()
@@ -594,19 +629,22 @@ async def test_a_deleted_hidden_document_stays_hidden_from_stewardship(
     assert heads == ({} if unheld else {URI: rules.ABSENT})
 
 
-async def test_a_shared_write_citing_one_users_hidden_head_is_refused(
+async def test_a_shared_write_citing_one_users_head_is_refused_only_when_the_writer_reads_it(
     unheld: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whether a row every reader of the namespace reads may cite an address is decided
-    on every head: one user's document is refused whether or not the writer may read it,
-    and no label read is sent."""
+    on every head, read whatever the writer may read: one user's document is refused when
+    the writer reads it, and one an entry hides from the writer answers as no document,
+    as the check answers it missing, on the label columns read beside the heads, with no
+    label read apart."""
     from server.knowledge.api.models_citations import Citation
     from server.knowledge.app import citations
 
     ch = _hashed_heads(monkeypatch, user_id="alice")
     cited = Citation.model_validate({"ref": {"key": URI, "version": 1}, "quote": "plan"})
-    assert await citations.first_unshared(ORG, NS, [cited]) == 0
-    assert not ch.statements("label_set_id")
+    assert await citations.first_unshared(ORG, NS, [cited]) == (None if unheld else 0)
+    assert [s.params["ns"] for s in ch.statements(_SHARE)] == [NS, f"{NS}~derived"]
+    assert not ch.statements(_LABELS)
 
 
 _MODEL = "acme-embed"

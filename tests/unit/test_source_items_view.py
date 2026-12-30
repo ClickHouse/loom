@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, reach
+from server.auth import reach
 from server.core import ch
 from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
@@ -94,15 +94,14 @@ class _FailingPlan(_Plan):
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The count rows by namespace (`rows`; an exception raises), the plan `prepare`
-    answers, the caller's platform role, the mirrored sources' own sync states (`states`;
-    an exception raises), and the reads made."""
+    answers, the mirrored sources' own sync states (`states`; an exception raises), and
+    the reads made."""
     state: dict[str, Any] = {
         "rows": {
             MIRROR: [_row(MIRROR, SECRET, MEMBER, 2), _row(MIRROR, SECRET, OTHER, 3)],
             NS: [_row(NS, SECRET, "", 4), _row(NS, QUIET, "", 1)],
         },
         "plan": _Plan(lists=[MEMBER]),
-        "platform": False,
         "read": [],
         "prepared": 0,
         "states": {},
@@ -137,7 +136,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(catalog, "_read_stats", read_stats)
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
-    monkeypatch.setattr(authz, "is_platform_admin", lambda auth: state["platform"])
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     return state
 
@@ -178,24 +176,11 @@ async def test_a_namespace_admin_who_is_not_a_member_sees_names_and_no_count(wor
     assert view.documents == {} and view.shows_follow_names is True
 
 
-async def test_a_platform_admin_sees_every_channel_counted_over_every_copy(world) -> None:
-    world["plan"] = _Plan(bound=False)
-    world["platform"] = True
-    view = await _view(MEMBERS)
-    assert view.visibility == {SECRET: "full", QUIET: "full"}
-    assert view.documents == {SECRET: 5, QUIET: 0}
-    # Its counts are every row's: no access list is judged for it.
-    assert world["plan"].asked == []
-
-
-async def test_a_platform_admin_s_read_narrowed_to_an_audience_counts_only_the_copies_that_admit_it(
+async def test_a_read_narrowed_to_an_audience_counts_only_the_copies_that_admit_it(
     world,
 ) -> None:
-    """Fails when a platform admin's read narrowed to an audience shows a channel no
-    copy admits the caller to, or counts one over the copies that do not admit it. The
-    bound plan is the stand-in the fixture answers for `prepare`: no request narrowed to
-    an audience prepares one."""
-    world["platform"] = True
+    """Fails when a read narrowed to an audience shows a channel no copy admits the caller
+    to, or counts one over the copies that do not admit it."""
     audience = reach.Audience("group", name="g", sent="group:g")
     with reach.bound(reach.Reach(org=ORG, audience=audience)):
         member = await _view(MEMBERS)
@@ -296,10 +281,8 @@ async def test_an_attested_source_shows_every_reader_the_channels_it_reads_alone
     assert (reader.listing_state, reader.shows_follow_names) == ("", False)
     admin = await _view(ATTESTED, admin=True, channels=channels)
     assert admin.visibility[WAITING] == "name_only" and WAITING not in admin.documents
-    world["platform"] = True
-    assert (await _view(ATTESTED, channels=channels)).visibility[WAITING] == "full"
     # No mirror holds its copies: no plan is prepared and no mirror is read.
-    assert world["prepared"] == 0 and world["read"] == [NS, NS, NS]
+    assert world["prepared"] == 0 and world["read"] == [NS, NS]
 
 
 async def test_each_source_of_private_channels_is_asked_for_its_own_admin(world) -> None:
@@ -421,11 +404,6 @@ async def test_an_offer_of_a_propose_item_is_named_to_an_admin_and_hidden_from_o
             "C0SEEDED06": "full",
         }
         assert view.documents == {SECRET: 4, QUIET: 1, "C0SEEDED06": 0}
-    world["platform"] = True
-    seen = await source_items_view.read(
-        ORG, NS, [proposing], admin=_unasked, admin_role=_unasked_role, op="op"
-    )
-    assert seen.view(proposing, channels).visibility[WAITING] == "name_only"
 
 
 def test_channels_and_items_are_projected_as_their_view_says() -> None:
@@ -505,7 +483,6 @@ async def _team_view(src: KnowledgeSource, *, admin: bool = False) -> ItemsView:
     [
         ("member", {"T-SEC": "full", "T-OPS": "hidden"}, {"T-SEC": 2}),
         ("admin", {"T-SEC": "name_only", "T-OPS": "name_only"}, {}),
-        ("platform", {"T-SEC": "full", "T-OPS": "full"}, {"T-SEC": 5, "T-OPS": 0}),
         ("other", {"T-SEC": "hidden", "T-OPS": "hidden"}, {}),
     ],
 )
@@ -517,7 +494,6 @@ async def test_each_viewer_sees_a_mirrored_tracker_s_teams_by_the_catalogue_s_ru
         _team_row(MIRROR, "T-SEC", OTHER, 3),
     ]
     world["plan"] = _Plan(lists=[MEMBER] if viewer == "member" else [])
-    world["platform"] = viewer == "platform"
     view = await _team_view(TRACKER, admin=viewer == "admin")
     assert (view.visibility, view.documents) == (visibility, documents)
     assert view.listing_state == "fresh"

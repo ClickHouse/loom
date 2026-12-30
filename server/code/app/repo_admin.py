@@ -127,7 +127,7 @@ from server.core.naming import (
     reserved_for_sso,
     sent_name_refusal,
 )
-from server.core.principals import EVERYONE, GROUP
+from server.core.principals import EVERYONE, GROUP, subject_in
 from server.memory.app.provenance import writer_actor
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -167,7 +167,7 @@ def _require_platform_admin() -> None:
             "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
         raise AuthInsufficientError(
-            authz.unwielded_note(message, authz.wielding_admits(auth), auth)
+            authz.unwielded_note(message, authz.holds_unwielded(auth), auth)
         )
 
 
@@ -409,25 +409,25 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
     auth = current_auth()
     if identity and not _is_platform_admin(auth):
         raise AuthInsufficientError(
-            authz.unwielded_note(refusal, authz.wielding_admits(auth), auth)
+            authz.unwielded_note(refusal, authz.holds_unwielded(auth), auth)
         )
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
 
 
-def _require_reach_admin(named: bool) -> None:
-    """`org_readable` is the deployment's to decide, as the operator's configuration treats
-    it: only a platform admin (`_is_platform_admin`) names it (`named`), whatever
-    LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else is refused, before any
-    remote job."""
+def _require_reach_admin(named: bool, org: str) -> None:
+    """`org_readable` lets every member of the org read the index, an access decision the
+    org's own admins make: only an org admin of `org` (`authz.org_reach`) names it
+    (`named`), whatever LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else, a
+    platform admin included, is refused before any remote job. A call without a principal
+    names it only where auth is off."""
+    if not named:
+        return
     auth = current_auth()
-    if named and not _is_platform_admin(auth):
-        raise AuthInsufficientError(
-            authz.unwielded_note(
-                "org_readable: a platform admin's to set", authz.wielding_admits(auth), auth
-            )
-        )
+    admitted = not settings.auth_actually_required() if auth is None else authz.org_reach(auth, org)
+    if not admitted:
+        raise AuthInsufficientError("org_readable: an org admin's to set")
 
 
 async def _reuse_from(org: str, namespace: str) -> str:
@@ -651,8 +651,12 @@ async def _register(
     from server.code.app.index.registry import sync_maintainers
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
+    from server.identity.app.registration import refuse_platform_creator
 
-    subject = current_caller()[0] or auth_off_subject()
+    auth = current_auth()
+    subject = subject_in(auth, org) if auth is not None and auth.subject else auth_off_subject()
+    # Its creator administers the entry (`_store_entry`).
+    refuse_platform_creator(subject)
     async with _branch_claimed(org, repo, git_remote, branch, by_path, trunk=trunk):
         # A branch added from an entry holds that entry's account claim too, as each change
         # of the entry's access and its removal do. The two are taken by name
@@ -1147,9 +1151,9 @@ def unnamed_add_row() -> dict[str, Any]:
 
 
 def _require_reach(input: CodeRepoAddInput) -> None:
-    """What an add names of its reach, before any remote job: a platform
-    admin's (`_require_reach_admin`), never an org-readable restricted repository."""
-    _require_reach_admin(input.org_readable)
+    """What an add names of its reach, before any remote job: an org admin's
+    (`_require_reach_admin`), never an org-readable restricted repository."""
+    _require_reach_admin(input.org_readable, input.org)
     if input.org_readable and input.classification == "restricted":
         raise ValidationError(
             "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
@@ -1288,9 +1292,15 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
 
 @pg_registry.landing_keeps(_skipped_branches)
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
+    from server.auth.single_user import acting_subject
+    from server.identity.app.registration import refuse_platform_creator
+
     require_code_intel()
     _require_self_service()
     _require_platform_admin()
+    # Before any remote job or lookup, on both paths: an operator in another org creates
+    # nothing there (`_register` refuses a branch add the same way).
+    refuse_platform_creator(acting_subject(input.org))
     if input.indexer == "external":
         return await _add_external(input)
     if present(input.index_namespace):
@@ -1474,7 +1484,7 @@ async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
         raise ValidationError(
             f"send at least one of {', '.join(_UPDATABLE)}", reason="nothing_to_change"
         )
-    _require_reach_admin(input.org_readable is not None)
+    _require_reach_admin(input.org_readable is not None, input.org)
     await reg.refresh_db_repos(force=True)
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
@@ -2258,7 +2268,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
-    _require_reach_admin(input.org_readable)
+    _require_reach_admin(input.org_readable, input.org)
     listed, src, current, stem = await _branch_source(input)
     reuse_from = (
         input.namespace
@@ -3404,13 +3414,13 @@ async def _inheritance_widening_refusal(
         refused = AuthInsufficientError(str(gate))
         refused.__cause__ = gate
         return refused
-    if not await maintainers.holds_own_admin(get_client(), org, namespace, auth.subject):
+    if not await maintainers.holds_own_admin(get_client(), org, namespace, subject_in(auth, org)):
         return AuthInsufficientError(
             f"turning on the trunk's readers of {quoted_name(namespace)} needs an admin grant "
             "of your own there (a copy that does not come from one of the repository's "
             "operator entries does not count)"
         )
-    if not authz.org_wide_admin(auth, org):
+    if not authz.org_reach(auth, org):
         return AuthInsufficientError(
             f"{quoted_name(namespace)} is restricted: an org admin who holds a direct admin "
             "grant on it turns on its trunk's readers"
@@ -3424,7 +3434,7 @@ async def may_turn_on_inheritance(auth: AuthInfo | None, org: str, namespace: st
     which the rule makes too, comes first: it reads nothing."""
     if auth is None:
         return True  # auth off: no principal to hold a grant
-    if not authz.org_wide_admin(auth, org):
+    if not authz.org_reach(auth, org):
         return False
     try:
         refused = await _inheritance_widening_refusal(auth, org, namespace, hides_answer=False)

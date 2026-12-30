@@ -20,7 +20,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import pg, pg_groups
+from server.core import pg, pg_groups, replicas
 from server.core.ch_params import FIELD_BYTES
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as index_build
@@ -30,7 +30,7 @@ from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as cost_app
 from server.insights.domain.usage_measures import GIB, Prices, estimated_cost, merge_measures
 from server.insights.store import cost as cost_store
-from server.insights.store import usage, usage_measures
+from server.insights.store import usage_measures
 from server.observability.cost_accumulator import _Accumulator
 from server.settings import settings
 from tests.fixtures.ledger_rows import event_row, insert_sql
@@ -632,7 +632,7 @@ def test_an_every_replica_read_sends_its_external_table(
 
     monkeypatch.setattr(settings, "ch_cluster", "c")
     asyncio.run(
-        usage.on_every_replica(
+        replicas.on_every_replica(
             _Client(),  # type: ignore[arg-type]
             "SELECT 1 FROM {source}",
             "system.query_log",

@@ -551,6 +551,27 @@ def test_list_projection_reads_the_question_columns() -> None:
 
 
 @pytest.mark.asyncio
+async def test_imported_claim_needs_review_even_from_the_owner(fake: FakeRepo) -> None:
+    await _register(fake)
+    incoming = wire.TaskCreateInput(
+        **_caller("private", "private-bot"),
+        inbox="private-bot",
+        kind="todo",
+        title="Pending work",
+        idempotency_key="same-work",
+    )
+    first = await transitions.submit_task(incoming, require_review=True)
+    assert first.created and first.task.status == "triage"
+    assert not first.task.owner and first.task.lease_until is None
+    assert first.task.attempt == 0 and first.task.fence == 0
+    assert fake.events[-1]["to_status"] == "triage"
+    retry = await transitions.submit_task(incoming, require_review=True)
+    assert not retry.created and retry.task.task_id == first.task.task_id
+    pull = wire.TaskPullInput(**_caller("private", "private-bot"), inbox="private-bot")
+    assert not (await transitions.handle_task_pull(pull)).tasks
+
+
+@pytest.mark.asyncio
 async def test_a_foreign_poster_lands_in_triage_and_the_owner_lands_in_todo(fake: FakeRepo) -> None:
     await _register(fake)
     out = await _post(fake)
@@ -815,14 +836,18 @@ async def test_accept_moves_to_todo_and_a_poster_cannot_self_accept(
     await _register(fake)
     t = (await _post(fake)).task
     # the poster's own token: refused
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "sa:public-bot")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "sa:public-bot"
+    )
     with pytest.raises(HTTPException) as e:
         await transitions.handle_task_accept(
             wire.TaskAcceptInput(**_caller("private", "x"), task_id=t.task_id)
         )
     assert e.value.detail["code"] == "TASK_SELF_ACCEPT"
     # a person on the owner side: accepted, with an edit on the way in
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "human:alice"
+    )
     out = await transitions.handle_task_accept(
         wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, priority=1)
     )
@@ -847,7 +872,9 @@ async def test_accept_refuses_constraints_that_take_the_brief_past_its_cap(
     # accepted brief is exactly at the cap.
     text = "x" * (wire.TASK_OBJECT_MAX_BYTES - 16 - 19)
     t = (await _post(fake, brief={"objective": text})).task
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "human:alice"
+    )
     events = len(fake.events)
     with pytest.raises(HTTPException) as e:
         await transitions.handle_task_accept(
@@ -887,7 +914,9 @@ async def test_accept_names_a_stored_brief_already_past_its_cap(
     t = (await _post(fake)).task
     big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
     fake.tasks[t.task_id]["brief"] = json.dumps(big)
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "human:alice"
+    )
     events = len(fake.events)
     with pytest.raises(HTTPException) as e:
         await transitions.handle_task_accept(
@@ -965,11 +994,13 @@ async def test_a_task_and_an_inbox_stored_past_the_caps_still_serve(
 
     poster = "sa:" + "p" * wire.POSTER_MAX_CHARS
     fake.inboxes[(ORG, "private-bot")]["posters"] = ["sa:public-bot", poster]
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": poster)
+    patch_handlers(monkeypatch, "_caller_subject", lambda _org, fallback="": poster)
     posted = (await _post(fake, from_subject="")).task
     assert fake.tasks[posted.task_id]["from_subject"] == poster
     fake.tasks[posted.task_id]["brief"] = json.dumps(big)
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "human:alice"
+    )
     moved = await transitions.handle_task_reassign(
         wire.TaskReassignInput(
             **_caller("private", "alice"),

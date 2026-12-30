@@ -308,7 +308,9 @@ async def sweep_pattern(
     # Each match is judged by the caller's label scope: one it may not read is removed
     # too, and never answered or announced.
     reader = await label_scope.scope(org, None if scoped is None else [scoped])
-    served = label_scope.namespaces_sql(reader, params)
+    served = label_scope.namespaces_sql(
+        label_scope.without_requested(reader), params, table="loom.memory"
+    )
     # The rows the match reads: the namespace's and its derived shadow's (`sweep_where`).
     await pg_validation.admit(
         org, None if scoped is None else naming.key_names(scoped), owed=pg_memory.MEMORY_ROW

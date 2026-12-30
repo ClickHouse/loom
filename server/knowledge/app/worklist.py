@@ -19,10 +19,12 @@ from typing import Any
 from server.core.ch import own_write_reads
 from server.core.datetimes import parse_iso_aware, to_naive_utc, utc_now
 from server.core.error_summary import error_summary
+from server.core.field_classes import MASKED, Cut
 from server.knowledge.app import (
     collection_wide_ack,
     copy_freshness,
     drafts,
+    field_masking,
     mining_view,
     observed_cadence,
     slack_sources,
@@ -51,7 +53,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
 from server.knowledge.store import sources as sources_store
 from server.memory.app.provenance import acting_actor
-from server.memory.domain.provenance import is_pipeline_actor
+from server.memory.domain.provenance import copied_of, is_pipeline_actor
 from server.memory.domain.worklist import (
     ACCOUNTABLE_PERSON_NEEDED,
     ACKNOWLEDGEMENT_DUE,
@@ -277,6 +279,12 @@ _PROPOSED = _Waiting(
 )
 
 
+# The class a channel entry's label is read by: the channel's name, or its id while no
+# name was read, as its workspace gave them. The sync stores every copy it writes of the
+# channel, the name in its metadata, as `imported`.
+CHANNEL_LABEL_CLASS = "imported"
+
+
 async def _channels(
     org: str, namespace: str, limit: int, waiting: _Waiting, *, mining: bool = False
 ) -> tuple[int, bool, list[Entry]]:
@@ -290,7 +298,8 @@ async def _channels(
     of the kind): one no sync turn has taken yet, or a confirmed offer's. The count
     is exact: a namespace holds few Slack sources, each with a bounded set of channels. An
     entry names the source, the channel's id and name and when it began to wait; never a
-    message."""
+    message. Its label is the workspace's text, so it names `CHANNEL_LABEL_CLASS`, by which
+    a reader fences the label."""
     # A confirmation another replica just wrote leaves the list on the next read.
     with own_write_reads():
         slack = [
@@ -342,6 +351,7 @@ async def _channels(
             state=state,
             label=f"#{name or cid}"[:LABEL_CHARS],
             waiting_since=to_naive_utc(at),
+            source_class=CHANNEL_LABEL_CLASS,
         )
         for at, source, cid, name, state in rows[:limit]
     ]
@@ -510,9 +520,9 @@ async def _due_sources(
     them. The kind's listing role already asked the caller for admin, the role that
     acknowledges or declares. An entry names the source, its state (`ack_due`,
     `declaration_due` or `withheld`) and, in its label, its deadline; never what it
-    holds. A source assigned to a worker due only for the mail its card names counts once
-    the stamp pass gave it a deadline. The count is exact: one read of the namespace's
-    sources."""
+    holds. A source assigned to a worker due only for what its card says (its mail or
+    ignored access columns) counts once the stamp pass gave it a deadline. The count is
+    exact: one read of the namespace's sources."""
     rows: list[tuple[datetime, str, str, datetime]] = []
     # An acknowledgement a person just stored counts on the next read.
     with own_write_reads():
@@ -588,10 +598,15 @@ async def stale_sections(
     """The namespace's document sections with an open mark that alarms (one whose open
     parts are all back to the text is left out): the count up to `STALE_COUNT_CAP`, and
     at most `limit` of them, the oldest alarm first. Every reader of the namespace is
-    answered the same. An entry holds the document's address, the mark's id and worst
-    state, and the section's address; no commit, author, path or name of the code. A
-    withheld document's sections are neither counted nor listed: both statements leave
-    them out, so they take no place of the count or the page."""
+    answered the same by this read, and `masked_for_request` then masks each label for
+    the request. An entry holds the document's address, the mark's id and worst
+    state, and the section's address; no commit, author, path or name of the code. That
+    address spells headings, so an entry that quotes one names the copied class they are
+    read by (`_heading_class`), by which a reader fences the label: the live document's
+    for a label its section index spelled from the live text, and `imported` for any
+    other, which spells the path the mark stored or an index of another text. A withheld
+    document's sections are neither counted nor listed: both statements leave them out,
+    so they take no place of the count or the page."""
     held = await copy_freshness.withheld(org, [namespace])
     counted = await document_marks.open_count(org, namespace, STALE_COUNT_CAP + 1, exclude=held.sql)
     total, capped = min(counted, STALE_COUNT_CAP), counted > STALE_COUNT_CAP
@@ -601,6 +616,20 @@ async def stale_sections(
     keys = sorted({(namespace, str(r["source_uri"])) for r in rows})
     indexes = await document_parses.section_index(org, keys)
     lookups = {k[1]: SectionLookup(from_record(r["sections"])) for k, r in indexes.items()}
+    labels = [_section_label(lookups.get(str(r["source_uri"])), r) for r in rows]
+    # The heads of the documents whose headings a label spells: the marks read above name
+    # no withheld copy.
+    quoting = sorted(
+        {str(r["source_uri"]) for r, (label, _) in zip(rows, labels, strict=True) if label}
+    )
+    heads = await documents_repo.head_columns(
+        org, namespace, quoting, ("source_class", "content_sha256"), deleted=False
+    )
+
+    def label_class(uri: str, indexed: bool) -> str | None:
+        # A label the index did not spell is read by no index.
+        return _heading_class(heads.get(uri), indexes.get((namespace, uri)) if indexed else None)
+
     entries = [
         Entry(
             kind=STALE_SECTION,
@@ -611,17 +640,51 @@ async def stale_sections(
             ref=str(r["mark_id"]),
             revision=None,
             state=str(r["worst_state"]),
-            label=_section_label(lookups.get(str(r["source_uri"])), r),
+            label=label or WHOLE_DOCUMENT,
             waiting_since=r["since"],
+            source_class=label_class(str(r["source_uri"]), indexed) if label else None,
         )
-        for r in rows
+        for r, (label, indexed) in zip(rows, labels, strict=True)
     ]
     return total, capped, entries
 
 
-def _section_label(lookup: SectionLookup | None, row: dict[str, Any]) -> str:
-    address = section_address(str(row["section_key"]), row["section_path"], lookup)
-    return address[:LABEL_CHARS] if address else WHOLE_DOCUMENT
+def _section_label(lookup: SectionLookup | None, row: dict[str, Any]) -> tuple[str, bool]:
+    """The section's address as an entry's label holds it, '' for the document level, and
+    whether `lookup`, the document's section index, spelled it: a section the index does
+    not hold is named by the path its mark stored (`section_address`)."""
+    key = str(row["section_key"])
+    label = section_address(key, row["section_path"], lookup)[:LABEL_CHARS]
+    return label, bool(label) and lookup is not None and lookup.section(key) is not None
+
+
+def _heading_class(
+    head: Mapping[str, Any] | None, index: document_parses.SectionIndexRow | None
+) -> str | None:
+    """The copied class the headings a label spells are read by. A label spelled from
+    `index`, the section index of the text the live `head` holds
+    (`document_parses.is_current`: the same hash, or the same version for a record stored
+    without one), is read by the document's class: `imported` or `external` as the
+    document stores it, `imported` for one that stores no class Loom knows
+    (`provenance.copied_of`), and None for a document written in Loom. Any other label
+    names `imported`: one spelled from the path its mark stored (`index` None), from an
+    index of another text than the head's, or of a document with no live row. The class
+    the head stores describes the live text only, and those headings may be an earlier
+    text's."""
+    if head is None or index is None:
+        return "imported"
+    parsed_from: document_parses.TextStamp = {
+        "content_sha256": index["content_sha256"],
+        "doc_version": index["doc_version"],
+        "tombstoned_at": None,  # `section_index` reads live records only
+    }
+    if not document_parses.is_current(
+        parsed_from,
+        content_sha256=str(head.get("content_sha256") or ""),
+        version=int(head["version"]),
+    ):
+        return "imported"
+    return copied_of(str(head.get("source_class") or "")) or None
 
 
 async def document_drafts_waiting(
@@ -657,6 +720,71 @@ async def document_drafts_waiting(
         for r in rows
     ]
     return total, False, entries
+
+
+async def masked_for_request(org: str, namespace: str, entries: list[Entry]) -> list[Entry]:
+    """`entries` with the texts of each stale section masked for the request under its
+    document (`field_masking.mask_texts`), as an outline of the document masks a
+    heading: the label that spells headings, and of each open draft the change note and
+    the section addresses it clears. Each is a whole value but a label that fills
+    LABEL_CHARS: that one may end inside a value, so it is masked as a text cut at its
+    end, in a values read of its own. It runs in each call, after the kind's read: one
+    read of the kind answers the calls of every caller, and the field classes a request
+    reads are its own. Where the classes cannot be read each such text reads MASKED
+    whole, noted; it never fails the worklist."""
+    stale = [e for e in entries if e.kind == STALE_SECTION and (_cut_label(e) or _whole_texts(e))]
+    if not stale:
+        return entries
+    keys = [(namespace, e.target_key) for e in stale]
+    labels, whole = [_cut_label(e) for e in stale], [_whole_texts(e) for e in stale]
+    try:
+        labels = await field_masking.mask_texts(
+            org, list(zip(keys, labels, strict=True)), "outline", cut=Cut.END
+        )
+        whole = await field_masking.mask_texts(org, list(zip(keys, whole, strict=True)), "outline")
+    except field_masking.FieldClassesUnavailable as unread:
+        degradations.partial("namespace.worklist", "field_classes_unread", unread)
+        labels, whole = ([[MASKED] * len(texts) for texts in part] for part in (labels, whole))
+    served = {
+        id(e): _with_texts(e, [*label, *rest])
+        for e, label, rest in zip(stale, labels, whole, strict=True)
+    }
+    return [served.get(id(e), e) for e in entries]
+
+
+def _cut_label(entry: Entry) -> list[str]:
+    """The label of a stale section's entry when it fills LABEL_CHARS, where
+    `_section_label` cuts a longer address; none for a shorter label, which is whole."""
+    return [entry.label] if len(entry.label) >= LABEL_CHARS else []
+
+
+def _whole_texts(entry: Entry) -> list[str]:
+    """The texts of a stale section's entry that spell its document whole: the label,
+    unless `_cut_label` holds it or it is the fixed words of a mark on the whole
+    document, then each open draft's change note and the section addresses it clears,
+    in order."""
+    texts = [] if entry.label == WHOLE_DOCUMENT or _cut_label(entry) else [entry.label]
+    for draft in entry.open_drafts or ():
+        texts += [draft.change_note, *(address for _mark_id, address in draft.clears)]
+    return texts
+
+
+def _with_texts(entry: Entry, texts: list[str]) -> Entry:
+    """`entry` with `texts` in place of its `_cut_label` and `_whole_texts`, in that
+    order."""
+    left = iter(texts)
+    label = entry.label if entry.label == WHOLE_DOCUMENT else next(left)
+    waiting = entry.open_drafts
+    if waiting is not None:
+        waiting = tuple(
+            replace(
+                d,
+                change_note=next(left),
+                clears=tuple((mark_id, next(left)) for mark_id, _address in d.clears),
+            )
+            for d in waiting
+        )
+    return replace(entry, label=label, open_drafts=waiting)
 
 
 async def with_open_drafts(

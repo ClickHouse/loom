@@ -56,7 +56,7 @@ def shares(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
             raise RuntimeError("grant map unreadable")
         return grant_cache.GrantMap(ranks=_GRANTS.get(subject, {}))
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(sharing, "tree", tree)
     monkeypatch.setattr(sharing, "groups_of", no_groups)
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)

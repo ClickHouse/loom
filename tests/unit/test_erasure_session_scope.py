@@ -8,6 +8,7 @@ namespace's open session saga keeps in use. CH-free but for the clickhouse-local
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,11 @@ from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers, ledger_reads, replay, saga
 from server.erasure.app.saga_steps import PG_AUTHORITY_STEPS, SESSION_STEPS
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
-from server.erasure.domain.ledger_sql import UNFINISHED_REACHING, unfinished_reaching_params
+from server.erasure.domain.ledger_sql import (
+    UNFINISHED_REACHING,
+    UNFINISHED_SINCE,
+    unfinished_reaching_params,
+)
 from server.erasure.domain.scopes import (
     SESSION_SHADOW_TABLES,
     SESSION_TABLES,
@@ -283,7 +288,7 @@ class _PgLedger:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         # Only a session's value is read as JSON, inside its own CASE branch.
-        assert "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2" in sql
+        assert "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $7" in sql
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
 
 
@@ -366,6 +371,84 @@ async def test_an_org_fence_can_leave_an_abandoned_saga_out(tmp_path: Path) -> N
 
     assert await unfinished(False) == ["gone", "retry"]
     assert await unfinished(True) == ["retry"]
+
+
+def test_the_fence_bound_subtracts_the_margin_before_the_conversion() -> None:
+    """A completed erasure is compared with the reader's start less the clock margin, one
+    number of seconds that is never below the epoch, converted once."""
+    assert (
+        "completed_at >= fromUnixTimestamp(greatest({since:Int64} - {margin:UInt32}, 0))"
+        in UNFINISHED_SINCE
+    )
+    assert "INTERVAL" not in UNFINISHED_SINCE
+    assert UNFINISHED_SINCE in UNFINISHED_REACHING
+
+
+# The clock margin the cases below read with.
+_MARGIN_S = 60
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("from_completion", "start_s", "read"),
+    [
+        (False, 0, True),  # a reader from the epoch reads every completed erasure
+        (False, _MARGIN_S - 1, True),  # a start below the margin too
+        (True, _MARGIN_S, True),  # completed at the start less the margin
+        (True, _MARGIN_S + 1, False),  # completed a second before that
+    ],
+)
+async def test_a_completed_erasure_is_read_from_the_start_less_the_margin(
+    tmp_path: Path, from_completion: bool, start_s: int, read: bool
+) -> None:
+    """Fails when a fence statement leaves out an erasure that completed at or after its
+    reader's start less the margin, a start at the epoch included, or keeps one that
+    completed before it."""
+    # Stamped from the real clock, ten minutes back: a merge drops a row past the ledger's
+    # TTL, which no clock seam reaches.
+    completed_s = int(time.time()) - 600
+    since_s = start_s + (completed_s if from_completion else 0)
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests"
+        " (id, org, scope_type, scope_value, requester, status, requested_at, completed_at,"
+        " version) VALUES (generateUUIDv4(), {org:String}, 'user_id', 'carol', 'r',"
+        " 'completed', fromUnixTimestamp({at:Int64}), fromUnixTimestamp({at:Int64}), 2)",
+        {"org": ORG, "at": completed_s},
+    )
+    expected = ["carol"] if read else []
+    since = await erasure_ledger.unfinished_since(
+        ORG,
+        since_s,
+        _MARGIN_S,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert [r["scope_value"] for r in since] == expected
+    reaching = await erasure_ledger.unfinished_reaching(
+        ORG,
+        NS,
+        None,
+        since_s,
+        _MARGIN_S,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert [r["scope_value"] for r in reaching] == expected
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(("since_s", "bound_s"), [(0, 0), (_MARGIN_S - 1, 0), (100, 40)])
+async def test_the_fence_bound_is_an_instant_of_the_ledger_columns_type(
+    since_s: int, bound_s: int
+) -> None:
+    """The bound, the text a completion is compared with: a `DateTime`, the type under the
+    ledger's `Nullable(DateTime)` column, at the start less the margin and at the epoch for a
+    start below the margin."""
+    bound = UNFINISHED_SINCE.partition("completed_at >= ")[2][:-1]
+    rows = await LocalCH().query_all(
+        f"SELECT toTypeName({bound}) AS type, toUnixTimestamp({bound}) AS seconds",
+        {"since": since_s, "margin": _MARGIN_S},
+    )
+    assert rows == [{"type": "DateTime", "seconds": bound_s}]
 
 
 async def test_a_session_saga_never_holds_back_a_collection_write() -> None:

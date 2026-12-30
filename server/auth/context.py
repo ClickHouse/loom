@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -25,13 +26,13 @@ from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of, one_of
 from server.core.label_scope import LabelScope
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
-from server.core.principals import COLLECTION_PREFIX
+from server.core.principals import COLLECTION_PREFIX, subject_in
 from server.core.read_envelope import principal_set_digest
 
 if TYPE_CHECKING:
     from server.auth.authz import CachedGate
     from server.auth.fanout import Fanout
-    from server.auth.jwt import AuthInfo, AuthorizationClaims
+    from server.auth.jwt import AuthInfo
     from server.core.grant_cache import GrantMap
     from server.operations.base import Role
 
@@ -43,6 +44,13 @@ current_auth_var: ContextVar[AuthInfo | None] = ContextVar(
 
 def current_auth() -> AuthInfo | None:
     return current_auth_var.get()
+
+
+def caller_in(org: str) -> str:
+    """Who the request's token is in `org` (`subject_in`), as the rows it writes there name
+    it; '' with no token or one that names no subject."""
+    auth = current_auth()
+    return subject_in(auth, org) if auth is not None and auth.subject else ""
 
 
 def current_caller() -> tuple[str, str | None]:
@@ -69,14 +77,6 @@ def caller_org(auth: Any) -> str | None:
     if settings.effective_identity_provider() == "single-user":
         return settings.self_signup_org
     return None
-
-
-def process_caller(auth: AuthorizationClaims) -> bool:
-    """Whether a program, not a person, makes `auth`'s calls: a service account's token,
-    and a delegation token, which its bot (`act`) carries for the person in `subject`.
-    Such a caller writes and decides as a process (`provenance.writer_actor`), so no check
-    that tells a person from an agent takes a bot for the person it reads as."""
-    return auth.is_service_account or bool(auth.act)
 
 
 def quota_key_for(auth: AuthInfo | None) -> str:
@@ -117,8 +117,8 @@ def principal_of(auth: AuthInfo | None) -> str:
         audience=bound.audience.wire() if bound is not None else "",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
         read_claims=_tagged(
-            # what every check counts: a platform_admin the principal does not wield itself
-            # counts as writer, and as org_admin on an org host
+            # what every check counts: a platform_admin the principal does not wield itself,
+            # or wields on an org host, counts as nothing
             roles=",".join(sorted({r.name.lower() for r in auth.wielded_roles})),
             # an org admin reaches past its claim only on a token its principal uses itself
             principal_own=auth.principal_own,
@@ -191,6 +191,44 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     set_quota_key(quota_key_for(auth))
 
 
+@contextmanager
+def request_memos_apart() -> Iterator[None]:
+    """Inside the block, each memo `set_current_auth` binds for the request is one of the
+    block's own, and the request's are bound again at its end. A read inside starts from a
+    copy of the fan-outs, the creator grants, the repository answers, the caller's reach
+    of each label namespace and the login handles the request holds, and from empty label
+    scopes, gate checks and item loads, which hold running reads and locks; the item loads
+    share the request's `ApartLoads`. For work whose reads the rows a caller may not read
+    decide (a write's citation, `namespace_labels.citing`): no later read of the request
+    takes an answer read inside, so none runs fewer statements for it."""
+    labels = namespace_labels
+    reads, scopes = labels.reads_memo.get(), labels.scope_memo.get()
+    items = labels.items_memo.get()
+    apart: list[tuple[ContextVar[Any], Any]] = [
+        (fanout_memo, _copied(fanout_memo.get())),
+        (creator_grant_memo, _copied(creator_grant_memo.get())),
+        (working.repository_memo, _copied(working.repository_memo.get())),
+        (labels.reads_memo, None if reads is None else (reads[0], dict(reads[1]))),
+        (labels.reader_memo, _copied(labels.reader_memo.get())),
+        (labels.scope_memo, None if scopes is None else (scopes[0], {})),
+        (labels.reach_memo, None if labels.reach_memo.get() is None else labels.GateChecks()),
+        (
+            labels.items_memo,
+            None if items is None else (items[0], labels.ItemMemo(apart=items[1].apart)),
+        ),
+    ]
+    tokens = [(memo, memo.set(value)) for memo, value in apart]
+    try:
+        yield
+    finally:
+        for memo, token in reversed(tokens):
+            memo.reset(token)
+
+
+def _copied[K, V](memo: Mapping[K, V] | None) -> dict[K, V] | None:
+    return None if memo is None else dict(memo)
+
+
 # The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap,
 # kinds and the audience that narrows the request (None for the caller alone), kept
 # for the rest of its request: MCP resolves one to address an unaddressed search, and
@@ -250,9 +288,9 @@ async def resolve_my_namespaces(
     auth = current_auth()
 
     # A subject string is not unique across orgs, so a caller that may not act in `org`
-    # reads none of its grants (the rule check_authorized applies before any grant read).
-    # A platform admin or an org-wide token may act there, and, as at the gate, the grants
-    # held there under its subject name count.
+    # reads none of its grants (the rule check_authorized applies before any grant read). A
+    # platform admin may act there, and holds the grants of its `platform:` spelling; a
+    # trusted caller acting for a subject holds that subject's.
     if auth is not None and not may_act_in_org(auth, org):
         return []
 
@@ -277,7 +315,9 @@ async def resolve_my_namespaces(
     jwt_namespaces: set[str] = set()
     resolved_subject: str | None = None
     if auth is not None and auth.subject:
-        resolved_subject = auth.subject
+        # In another org a platform admin holds the grants of `platform:<subject>` there,
+        # never those of a member who shares its name.
+        resolved_subject = subject_in(auth, org)
         jwt_namespaces = set(named_claims(auth, org))
     if not resolved_subject:
         resolved_subject = subject
@@ -311,11 +351,10 @@ async def resolve_my_namespaces(
 
 def named_claims(auth: AuthInfo, org: str) -> list[str]:
     """The namespaces of `org` the token's claim names, in order, without `*`. A claim
-    names namespaces of the token's own org (of every org for an org-wide token): in
-    another org it names none, as a namespace there only shares a claimed name. A `-` or
-    blank entry names no namespace: an org-level row is filed under `-`, which is no
-    namespace a claim names."""
-    if auth.org not in ("*", org):
+    names namespaces of the token's own org only (`claims_org`): in another org it names
+    none, as a namespace there only shares a claimed name. A `-` or blank entry names no
+    namespace: an org-level row is filed under `-`, which is no namespace a claim names."""
+    if not auth.claims_org(org):
         return []
     return list(dict.fromkeys(ns for ns in auth.namespaces if present(ns) and ns != "*"))
 
@@ -438,11 +477,11 @@ async def _delegated_namespaces(auth: AuthInfo, org: str, gate: CachedGate) -> l
 
 async def readable_named_claims(auth: AuthInfo | None, org: str) -> list[str]:
     """The namespaces `auth` names (no `*`), in claim order, that the whole gate
-    (`authz.check_authorized`, platform reach included) lets it read. Empty with no
+    (`authz.check_authorized`, an org admin's reach included) lets it read. Empty with no
     token. An org-wide read hides the others (`every_namespace_scope`), and single-user
-    mode's default is the first; every other default leaves platform reach out
-    (`caller_home`). Grants come from the cached grant maps, so a steady-state call
-    reads nothing new."""
+    mode's default is the first; every other default leaves an org admin's reach out
+    (`caller_home`). Grants come from the cached grant maps, so a steady-state call reads
+    nothing new."""
     from server.auth.authz import may_act_in_org
 
     if auth is None or not may_act_in_org(auth, org):
@@ -551,21 +590,18 @@ def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list
 
 
 async def readable_collections(org: str) -> list[str] | None:
-    """The collections of `org` the current caller can read; None with auth disabled and
-    for a platform admin, who read every collection."""
+    """The collections of `org` the current caller can read; None with auth disabled."""
     from server.auth import sharing
-    from server.operations.base import Role
 
     auth = current_auth()
-    if auth is None or auth.has_role(Role.PLATFORM_ADMIN):
+    if auth is None:
         return None
     return await sharing.readable(auth, org)
 
 
 async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
-    """A WHERE fragment that leaves out every collection of `org` the current
-    caller cannot read: by prefix, so it names only the readable ones. Empty
-    with auth disabled and for a platform admin, who read every collection."""
+    """A WHERE fragment that leaves out every collection of `org` the current caller cannot
+    read: by prefix, so it names only the readable ones. Empty with auth disabled."""
     return collections_where(await readable_collections(org), column)
 
 
@@ -614,7 +650,7 @@ class OrgScopeFilter:
     def collections(self) -> list[str]:
         """The collections the filter admits, as its collection term binds them
         (`collections_where`). A ValueError for a filter with no such term, which admits
-        every collection (a platform admin, auth off) or none outside its member list."""
+        every collection (auth off) or none outside its member list."""
         if "col_prefix" not in self.params:
             raise ValueError("collections: the org scope has no collection term")
         return list(self.params["col_readable"])
@@ -683,20 +719,16 @@ def _wildcard_claim(auth: AuthInfo, org: str) -> bool:
     the gate takes it. A delegated token's does not: the gate admits it to a repository
     only through its creator's grant or the repository's org-wide readability
     (`authz._check_delegated`)."""
-    return not auth.creator and "*" in auth.namespaces and auth.org in ("*", org)
+    return not auth.creator and "*" in auth.namespaces and auth.claims_org(org)
 
 
 def _reads_repository_unasked(auth: AuthInfo, org: str, ns: str) -> bool:
     """Whether an org-wide read by `auth` shows the repository `ns` of `org` without the
-    gate being asked: a platform admin's, whose repository reads the gate admits whatever
-    its claim (`authz._standard_code_read`), and a `*` claim's of `org` where the claim
-    does not also name `ns` (`_wildcard_claim`). A claim that names a namespace is capped
-    at the subject's live grant there (`authz.claim_cap`), so the gate decides it."""
+    gate being asked: a `*` claim's of `org` where the claim does not also name `ns`
+    (`_wildcard_claim`). A claim that names a namespace is capped at the subject's live
+    grant there (`authz.claim_cap`), so the gate decides it."""
     from server.auth.authz import names_namespace
-    from server.operations.base import Role
 
-    if auth.has_role(Role.PLATFORM_ADMIN):
-        return True
     return _wildcard_claim(auth, org) and not names_namespace(auth, org, ns)
 
 
@@ -710,8 +742,6 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     from server.auth.authz import CachedGate, claim_cap
     from server.operations.base import Role
 
-    if auth.has_role(Role.PLATFORM_ADMIN):
-        return []
     try:
         if _wildcard_claim(auth, org):
             capped = [ns for ns in named_claims(auth, org) if await claim_cap(auth, org, ns) == 0]
@@ -864,40 +894,38 @@ def flat_star_claim(auth: AuthInfo) -> bool:
 
 
 def reads_past_claims(auth: AuthInfo) -> bool:
-    """Whether the gate admits `auth` in its own org past the namespaces its claim names
-    and its grants: a platform or org admin's own reach there (`authz.own_reach`), or a
-    flat `*` claim (`flat_star_claim`) in a tenant org (not blank, `-` or `*`). A
-    restricted namespace and a collection keep their own gates either way, and an org
-    admin's reach covers no repository. `/v1/whoami` answers it, so the dashboard opens a
-    link to such a namespace."""
-    from server.auth.authz import own_reach
+    """Whether the gate admits `auth` in its own org past the namespaces its claim names and
+    its grants: an org admin's own reach there (`authz.org_reach`), or a flat `*` claim
+    (`flat_star_claim`) in a tenant org (not blank, `-` or `*`). A restricted namespace and
+    a collection keep their own gates either way, and an org admin's reach covers no
+    repository. `/v1/whoami` answers it, so the dashboard opens a link to such a
+    namespace."""
+    from server.auth.authz import org_reach
     from server.core.cell import ORG_FREE
 
-    return own_reach(auth, auth.org) or (flat_star_claim(auth) and auth.org not in ORG_FREE)
+    return org_reach(auth, auth.org) or (flat_star_claim(auth) and auth.org not in ORG_FREE)
 
 
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
-    """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no
-    grant for and, by an org admin's reach, the repositories it does not read
-    (`every_namespace_scope`): a platform admin, an org admin whose own authority reaches
-    past its claim in `org` (`authz.org_reach`), or an org admin of `org` whose claim is
-    `*`, but a delegated token: whatever its claim, the gate admits it only where its
-    creator holds a live grant, or to a repository readable org-wide
-    (`authz._check_delegated`), so it reads as a member does.
+    """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no grant
+    for and, by an org admin's reach, the repositories it does not read
+    (`every_namespace_scope`): an org admin whose own authority reaches past its claim in
+    `org` (`authz.org_reach`), or an org admin of `org` whose claim is `*`, but a delegated
+    token: whatever its claim, the gate admits it only where its creator holds a live grant,
+    or to a repository readable org-wide (`authz._check_delegated`), so it reads as a member
+    does.
 
-    An org admin administers its own org; only a platform admin spans orgs. A platform
-    admin and an org admin's own token read the org whole whatever their claim, as the
-    gate admits them: a dashboard session lists only the person's own namespaces
-    (`login._identity_from_rows`). A token scoped to namespaces reads as a member does,
-    whatever its flat roles and claim, as the gate reads its role on a namespace from its
-    map."""
+    An org admin administers its own org, and platform_admin reads no org whole
+    (`AuthorizationClaims.has_role`). An org admin's own token reads the org whole whatever
+    its claim, as the gate admits it: a dashboard session lists only the person's own
+    namespaces (`login._identity_from_rows`). A token scoped to namespaces reads as a member
+    does, whatever its flat roles and claim, as the gate reads its role on a namespace from
+    its map."""
     from server.auth.authz import org_reach
     from server.operations.base import Role
 
-    return (
-        auth.has_role(Role.PLATFORM_ADMIN)
-        or org_reach(auth, org)
-        or (flat_star_claim(auth) and auth.has_role(Role.ORG_ADMIN) and auth.org == org)
+    return org_reach(auth, org) or (
+        flat_star_claim(auth) and auth.has_role(Role.ORG_ADMIN) and auth.org == org
     )
 
 

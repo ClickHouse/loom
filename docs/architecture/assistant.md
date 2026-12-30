@@ -188,7 +188,15 @@ with an input the tool's schema does not offer, ends the answer with
 An answer that goes beyond its asker hands its model no result holding an item its
 audience may not read: such a result is withheld whole and counted in the answer's
 coverage under `withheld.audience`
-([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
+([sinks for shared destinations](security.md#sinks-for-shared-destinations)). A
+namespace of the answer's candidates, named or from the default set, that the asker reads
+and the audience does not is never served to the answer: its tool calls count, in reads
+apart from their results, the candidates of it that rank onto their pages, and only the
+answer's coverage counts them, under `withheld.audience`. That count is the one read
+outside the answer's set: it serves nothing and runs only inside this answer's tool
+calls. The asker's access to such a namespace is not checked again, so access lost
+during the answer (a grant revoked, a default label added) is still counted until it
+ends ([what the audience cut](answer-sets.md#what-the-audience-cut)).
 
 ### Support
 
@@ -1409,10 +1417,9 @@ search, and an item's words never choose the kind of read. Questions about what 
 for a decision, or about conflicts unless the question reads as help (how to settle
 one), read
 `namespace.worklist`, and that rule is checked before the count rule; one that also asks
-for a count or a trend reads the analysis catalog after the worklist, because the
-worklist counts conflicts, disputed definitions, changed evidence, open reports, stale
-verifications, reviews, proposals, drafted answers, skill drafts and waiting corrections
-alone. Named code
+for a count or a trend reads the analysis catalog after the worklist, because the worklist
+counts only what [its kinds](../features/namespaces-and-sharing.md#the-worklist) hold and
+the question's words reach past them: a task or an embedding waits too. Named code
 questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.

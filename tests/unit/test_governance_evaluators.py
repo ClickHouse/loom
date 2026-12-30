@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import ch
 from server.knowledge.app import document_state, hold_release, source_controls, source_governance
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.removals import Removal
@@ -399,6 +401,52 @@ async def test_a_released_rolling_record_goes_while_its_copy_is_past_its_age(
     monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource | None, head: Any, verdict: str
 ) -> None:
     assert await _rolling_verdict(monkeypatch, src, head) == verdict
+
+
+WEEK = {"storage": "bounded", "bounded_days": 7}  # an expire age of 6 days
+
+
+@pytest.mark.parametrize(
+    ("terms", "head", "verdict"),
+    [
+        # Written again by the worker within its window while the hold stood.
+        (WEEK, _drive_head(1, tag="threads"), "cancel"),
+        (WEEK, _drive_head(6.5, tag="threads"), "remove"),
+        (WEEK, _drive_head(1, tag="other"), "cancel"),
+        # Terms that bound no copy since: the source keeps its copies.
+        ({"storage": "allowed"}, _drive_head(27, tag="threads"), "cancel"),
+        # Terms unread: no verdict, so the release leg keeps the records (`_judge`).
+        (RuntimeError("cards unread"), _drive_head(27, tag="threads"), None),
+    ],
+)
+async def test_a_released_worker_fed_record_follows_the_window_its_terms_set(
+    monkeypatch: pytest.MonkeyPatch, terms: Any, head: HeadFacts, verdict: str | None
+) -> None:
+    """Fails when a held copy of a source a worker feeds, whose kind is no rolling one, is
+    removed on release though the worker wrote it again within the window its terms in
+    force set, or though those terms bound its copies no more, when unread terms answer a
+    verdict rather than raise, or when those terms are read from a replica that may lag
+    behind the card's write."""
+    from server.knowledge.app import source_windows
+    from tests.unit.test_rolling_sweep import _fed
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        assert ch.sequential_reads_active()
+        if isinstance(terms, Exception):
+            raise terms
+        return {tuple(k): {"terms_override": json.dumps(terms)} for k in keys}
+
+    async def read_states_across(keys: Any, **_: Any) -> dict[Any, Any]:
+        assert ch.sequential_reads_active()
+        return {}
+
+    monkeypatch.setattr(source_windows.catalog_store, "read_cards", read_cards)
+    monkeypatch.setattr(source_windows.store, "read_states_across", read_states_across)
+    if verdict is None:
+        with pytest.raises(RuntimeError, match="cards unread"):
+            await _rolling_verdict(monkeypatch, _fed(), head)
+        return
+    assert await _rolling_verdict(monkeypatch, _fed(), head) == verdict
 
 
 def test_the_release_leg_finds_the_rolling_evaluator_for_any_source() -> None:

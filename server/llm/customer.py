@@ -219,13 +219,13 @@ def attribution() -> Attribution:
     org = genai.admitted_org()
     if not org:
         return Attribution()
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
-    auth, ident = current_auth(), genai.admitted_identity()
+    ident = genai.admitted_identity()
     return Attribution(
         org=org,
         namespace=ident.get("namespace", ""),
-        subject=(auth.subject or "") if auth is not None else "",
+        subject=caller_in(org),
         user_id=ident.get("user_id", ""),
     )
 

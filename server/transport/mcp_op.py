@@ -495,6 +495,9 @@ _INSTEAD: dict[str, str] = {
         "`loom worklist` prints",
         "the CLI's `loom call` with this operation",
     ),
+    "decision.purge_orphaned": person_decision(
+        "the Review queue's Decisions tab", "loom review purge-orphaned"
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",
@@ -711,6 +714,19 @@ _INSTEAD: dict[str, str] = {
     "org.domain.list": _ORG_TRUST_READ,
     "org.domain.remove": _org_admin_change("releases the org's mail domain"),
     "org.set_retention": _org_admin_change("sets the org's default retention"),
+    "org.platform_grants": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.get": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.set": person_decision(
+        "on the dashboard's Users page, where an org admin changes the owner address under "
+        "Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
     "person.alias_add": _ALIAS_CHANGE,
     "person.alias_remove": _ALIAS_CHANGE,
     "extraction_policy.set": _EXTRACTION_RULES,
@@ -718,6 +734,11 @@ _INSTEAD: dict[str, str] = {
     "org.set_model_calls": person_decision(
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.set_public_grants": person_decision(
+        "on the dashboard's Guardrails page, where an org admin turns the org's public "
+        "grants on or off",
         "the CLI's `loom call` with this operation",
     ),
     "content.screen_terms.set": person_decision(

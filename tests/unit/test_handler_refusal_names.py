@@ -31,7 +31,6 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -59,7 +58,7 @@ from server.core.errors import (
     WrongCellError,
     register_exception_handler,
 )
-from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
+from server.core.listed_names import LISTED_BYTES, NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.erasure.app import speaker_preview, speaker_saga
 from server.identity.api.models_collections import CollectionCreateInput, CollectionMoveInput
 from server.identity.api.models_org import OrgUpdateInput
@@ -420,7 +419,7 @@ def test_the_registration_refusal_names_the_scope_through_the_rule(name_id: str)
     writes the scope or the caller another way than the rule does."""
     name = _NAMES[name_id]
     with acting_as(ALICE):
-        message = str(asyncio.run(registration.not_admin_error(ORG, name, name)))
+        message = str(registration.not_admin_error(ORG, name, name))
     written = f"{quoted_name(name)} is not an admin of {quoted_scope(ORG, name)}; cannot update"
     _names_it(message, written, name)
 
@@ -490,7 +489,7 @@ def test_the_fan_out_refusal_lists_namespaces_up_to_the_bound() -> None:
     bound on listed names: two plain names of 1,020 letters are 2,046 bytes as listed."""
     refused = ["x" * 1_020, "y" * 1_020]
     listed = ", ".join(f"'{name}'" for name in refused)
-    assert len(listed) == 2_046
+    assert len(listed) == LISTED_BYTES
     message = _raised(search_fanout.authorize(ORG, ["n", *refused]))
     assert message == f"code.search: not authorized to read namespace(s) [{listed}] in org 'o'"
 
@@ -731,7 +730,7 @@ def test_the_index_refusal_writes_the_subject_quoted(env: _Env, name_id: str) ->
     token = AuthInfo(
         subject=subject, org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
     )
-    body = access_refusal.refusal(token, ORG, "other", noted=False)
+    body = access_refusal.refusal(token, ORG, "other")
     assert body["error"].startswith(
         f"No access: {quoted_name(subject)} cannot read the index 'o/other'. "
     )
@@ -769,7 +768,7 @@ def test_the_index_refusal_names_a_token_without_a_subject_in_fixed_words() -> N
         subject="", org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
     )
     for auth in (None, nameless):
-        body = access_refusal.refusal(auth, ORG, "other", noted=False)
+        body = access_refusal.refusal(auth, ORG, "other")
         assert body["error"].startswith("No access: this token cannot read the index 'o/other'. ")
 
 
@@ -1020,8 +1019,6 @@ _ROW = {
     "request_hash": "00",
     "suspended_at": None,
 }
-_SUSPENDED_AT = local_orgs._now()
-_DELETABLE_AT = local_orgs._iso(_SUSPENDED_AT + timedelta(days=1))
 _CLAIM = (b"", 5, 60)
 
 
@@ -1079,17 +1076,6 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
         "org {org} is at claim version 1, so a reissue is claim version 2",
     ),
     "delete-of-no-row": (None, _deleted, "the org directory has no org {org}"),
-    "delete-of-an-active-org": (
-        _ROW,
-        _deleted,
-        "org {org} is active: suspend it with org.update before deleting it",
-    ),
-    "delete-inside-the-grace": (
-        {**_ROW, "state": "suspended", "suspended_at": _SUSPENDED_AT},
-        _deleted,
-        "org {org} was suspended less than its grace ago: delete it after "
-        f"{_DELETABLE_AT}, or now with immediate and a reason",
-    ),
     "close-of-no-row": (None, local_orgs.mark_deleted, "the org directory has no org {org}"),
     "close-of-an-active-org": (_ROW, local_orgs.mark_deleted, "org {org} is active, not deleting"),
     "claim-spent": (
@@ -1165,7 +1151,6 @@ _CELL = "cell-a"
 # its end.
 _PLACED = {**_ROW, "cell": _CELL, "reconciled_generation": 1, "mutation_generation": 1}
 _NO_ROWS = _RouterRows()
-_ROUTER_DELETABLE_AT = datetime.now(UTC) + timedelta(days=1)
 
 
 def _router_created(org: str) -> Any:
@@ -1186,7 +1171,16 @@ def _router_updated(org: str, version: int, **change: Any) -> Any:
 
 def _router_deleted(org: str) -> Any:
     return router_orgs.delete(
-        _CELL, "credential", name=org, actor="admin", grace_s=86_400, immediate=False, reason=""
+        _CELL,
+        "credential",
+        name=org,
+        actor="admin",
+        grace_s=86_400,
+        immediate=False,
+        reason="",
+        receipt_sha256=None,
+        due=False,
+        reissue=False,
     )
 
 
@@ -1228,17 +1222,7 @@ _ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
         lambda org: _router_updated(org, 1, claim=_CLAIM),
         "org {org} is at claim version 1, so a reissue is claim version 2, not 5",
     ),
-    "delete-of-an-active-org": (
-        _RouterRows(_PLACED),
-        _router_deleted,
-        "org {org} is active: suspend it with org.update before deleting it",
-    ),
-    "delete-inside-the-grace": (
-        _RouterRows({**_PLACED, "state": "suspended"}, _ROUTER_DELETABLE_AT),
-        _router_deleted,
-        "org {org} was suspended less than its grace ago: delete it after "
-        f"{_ROUTER_DELETABLE_AT.isoformat()}, or now with immediate and a reason",
-    ),
+    "delete-of-no-row": (_NO_ROWS, _router_deleted, "the org directory has no org {org}"),
     "close-of-an-active-org": (
         _RouterRows(_PLACED),
         lambda org: router_orgs.deleted(_CELL, "credential", org),
@@ -1407,7 +1391,9 @@ def test_an_admin_route_names_the_org_it_refuses_through_the_rule(
     caller = AuthInfo(
         subject="alice", org=org, namespaces=("*",), roles=(), is_service_account=False
     )
-    message = _raised(admin_routes.admit_org(caller, org, "mint a token for"), HTTPException)
+    message = _raised(
+        admin_routes.admit_org(caller, org, "mint a token for", platform=False), HTTPException
+    )
     expected = (
         f"cannot mint a token for org {quoted_name(org)}: the subject this token acts for "
         "is refused there"

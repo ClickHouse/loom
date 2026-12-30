@@ -63,14 +63,29 @@ function bySet(items: LabelItem[]): LabelItem[][] {
 }
 
 /** The stored report, as `get` served it or `report` computed it, with when; "No report
- *  yet." before the first. */
+ *  yet." before the first. A computed report that counts items and decisions the admin's
+ *  access admits and not every admin reads (per-item ones, and those that carry a label)
+ *  says so: the stored one, which others read, leaves them out. So does one that left
+ *  items out because a copy's access could not be checked now. */
 function StoredReport({ sample }: { sample: DecisionSample }) {
   if (!sample.reported_at) return <p className="m-0 text-sm text-text-muted">No report yet.</p>;
+  const added = sample.caller_counted;
+  const unchecked = sample.caller_unchecked;
   return (
     <div className="space-y-3">
       <p className="m-0 text-sm text-text-muted">
         Reported <ListTime time={sample.reported_at} />
       </p>
+      {added > 0 && (
+        <p className="m-0 text-sm text-text-muted">
+          {`These figures also count ${added.toLocaleString()} ${added === 1 ? "item or decision" : "items and decisions"} your access admits that not every admin reads. The stored report, which other admins and the alert read, leaves them out.`}
+        </p>
+      )}
+      {unchecked > 0 && (
+        <p className="m-0 text-sm text-text-muted">
+          {`${unchecked.toLocaleString()} ${unchecked === 1 ? "item is" : "items are"} left out because an access check could not be made now. Run the report again after the source syncs.`}
+        </p>
+      )}
       <DecisionStrataReport sample={sample} />
     </div>
   );

@@ -25,6 +25,7 @@ from server.memory.domain.review_state import (
     CORRECTABLE_FIELDS,
     MINED_ORIGINS,
     NO_PARTICIPANT_EMAILS,
+    NO_REVIEWER,
     NOT_PARTICIPANT,
     PERSON_REQUIRED,
     PROPOSED_REVISION_STALE,
@@ -516,6 +517,21 @@ def test_every_action_waits_while_the_remaining_sources_state_the_decision_again
         ) == ([], dict.fromkeys(shown, REDERIVING))
 
 
+def test_every_action_is_refused_on_a_decision_no_one_its_item_admits_may_review() -> None:
+    """A per-item decision no person its item's list admits may review takes no action
+    from anyone, and each refusal names that reason, whatever the caller's grants."""
+    for caller, proposed in itertools.product((A, P, ""), (False, True)):
+        shown = REVIEW_ACTIONS if proposed else BASE_ACTIONS
+        assert offered(
+            caller=caller,
+            can_write=True,
+            is_admin=True,
+            participant=True,
+            proposed=proposed,
+            no_reviewer=True,
+        ) == ([], dict.fromkeys(shown, NO_REVIEWER))
+
+
 def test_a_writer_accepts_or_declines_a_pending_revision_and_a_stale_one_only_declines() -> None:
     assert offered(can_write=True, proposed=True) == (
         ["confirm", "correct", "reject", "accept", "decline"],
@@ -598,7 +614,7 @@ def test_no_actions_on_a_row_that_is_no_decision() -> None:
 
 def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
     """allowed_actions over every caller kind, role, participant flag, item, origin, status,
-    record set, proposed revision and re-derivation a read meets."""
+    record set, proposed revision, re-derivation and no-reviewer state a read meets."""
     out = []
     for (
         can_write,
@@ -611,6 +627,7 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
         records,
         (proposed, stale),
         rederiving,
+        no_reviewer,
     ) in itertools.product(
         (False, True),
         (False, True),
@@ -628,6 +645,7 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
         ),
         ((False, False), (True, False), (True, True)),
         (False, True),
+        (False, True),
     ):
         out.append(
             offered(
@@ -642,6 +660,7 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
                 proposed=proposed,
                 stale=stale,
                 rederiving=rederiving,
+                no_reviewer=no_reviewer,
             )
         )
     return out
@@ -799,14 +818,31 @@ def test_unconfirmed_kind_names_a_discussion_decision_no_person_stands_behind() 
 def test_a_decision_names_its_review_kinds_in_their_order() -> None:
     from server.memory.domain.review_state import REVIEW_KINDS, row_kinds
 
-    assert row_kinds(unconfirmed=True, lead=True, proposed=True, owner_inactive=True) == (
-        REVIEW_KINDS
+    every = dict(unconfirmed=True, lead=True, proposed=True)
+    assert (
+        row_kinds(**every, owner_inactive=True, owner_unadmitted=True, returned=True)
+        == REVIEW_KINDS
     )
-    assert row_kinds(unconfirmed=False, lead=True, proposed=False, owner_inactive=True) == (
-        "people_lead",
-        "owner_inactive",
+    assert REVIEW_KINDS[-1] == "owner_unadmitted"
+    assert row_kinds(
+        unconfirmed=True, lead=False, proposed=False, owner_inactive=False, owner_unadmitted=False
+    ) == ("unconfirmed",)
+    assert row_kinds(
+        unconfirmed=False, lead=True, proposed=False, owner_inactive=True, owner_unadmitted=False
+    ) == ("people_lead", "owner_inactive")
+    assert row_kinds(
+        unconfirmed=False, lead=False, proposed=False, owner_inactive=False, owner_unadmitted=True
+    ) == ("owner_unadmitted",)
+    assert (
+        row_kinds(
+            unconfirmed=False,
+            lead=False,
+            proposed=False,
+            owner_inactive=False,
+            owner_unadmitted=False,
+        )
+        == ()
     )
-    assert row_kinds(unconfirmed=False, lead=False, proposed=False, owner_inactive=False) == ()
 
 
 def test_an_owner_or_decision_maker_no_person_confirmed_is_a_lead() -> None:

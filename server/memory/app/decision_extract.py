@@ -138,9 +138,10 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.removals import PRIVACY_CAUSES
-from server.knowledge.domain.rolling import Recorded, may_be_rolling
+from server.knowledge.domain.rolling import Recorded, Rolling, document_rolling, marked
 from server.knowledge.domain.slack import MiningHold
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
+from server.knowledge.domain.sources import KnowledgeSource
 from server.llm import customer
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_current, decision_gates, decision_lineage, labels
@@ -769,6 +770,7 @@ async def extract_document(
     notice_checked: bool = False,
     compare_again: Collection[str] = (),
     rolling_copy: Recorded | None = None,
+    mined_for: tuple[KnowledgeSource, Rolling | None] | None = None,
 ) -> ExtractReport:
     """Mine `source_uri`, a document in `namespace`, into decision records; `repo` names
     the repository its code names resolve in and `into` where the rows go (`_target`).
@@ -778,21 +780,23 @@ async def extract_document(
     `may_write` is asked before each candidate's or row's writes (the sync worker: its
     pass is not stopped and it holds the source's lease); each such unit runs whole, held
     in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
-    source (`document_reads.rolling_window`) is refused before any chunk read or model
-    call, a dry run too, unless `rolling_copy` is the copy as the decision mining worker
-    recorded it, so its decisions are purged with the copy's window: a copy written again
-    since waits (`document_revised`), and each decision resting on it carries the end of
-    its window, or an earlier one (`_window_tags`). So is a Slack copy whose channel's
-    members were not told that a model reads it (`mining_notice.copy_mining_hold`), unless
-    `notice_checked`: the mining worker left such copies out already. A document of an
-    access mirror is mined into the mirror under its list origin's scope, once every live
-    server runs the scope gate (`_per_item_refusal`, which refuses it before then and with
-    `--repo` or `--into`), and only for a source that may mine (`copy_refusal`, which
-    refuses a copy of a person's connected account before any chunk read, a dry run's
-    too). One whose decisions cannot take the label derived from it
-    (`_label`) is refused before any chunk read. One written again while the run
-    read it waits (`_moved`). `compare_again` names decisions of the document a mining of
-    another link scope asked to compare again (`ExtractSource.compare_again`)."""
+    source is refused before any chunk read or model call, a dry run too, unless
+    `rolling_copy` is the copy as the decision mining worker recorded it, so its decisions
+    are purged with the copy's window: a copy written again since waits
+    (`document_revised`), and each decision resting on it carries the end of its window,
+    or an earlier one (`_window_tags`). So is a Slack copy whose channel's members were
+    not told that a model reads it (`mining_notice.copy_mining_hold`), unless
+    `notice_checked`: the mining worker left such copies out already. Whether a copy is a
+    rolling source's is read (`document_reads.rolling_window`) unless the worker sends
+    `mined_for`, the source it mines and the window its turn read, which judge the copy
+    with no read. A document of an access mirror is mined into the mirror under its list
+    origin's scope, once every live server runs the scope gate (`_per_item_refusal`,
+    which refuses it before then and with `--repo` or `--into`), and only for a source
+    that may mine (`copy_refusal`, which refuses a copy of a person's connected account
+    before any chunk read, a dry run's too). One whose decisions cannot take the label
+    derived from it (`_label`) is refused before any chunk read. One written again while
+    the run read it waits (`_moved`). `compare_again` names decisions of the document a
+    mining of another link scope asked to compare again (`ExtractSource.compare_again`)."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import document_chunks, ordinary_read
     from server.knowledge.app.mining_notice import copy_mining_hold, copy_refusal
@@ -821,7 +825,7 @@ async def extract_document(
                 report.error = f"{source_uri!r}: {why}"
                 return report
         if refused := await _rolling_refusal(
-            org, t.source_namespace, source_uri, meta, head, rolling_copy
+            org, t.source_namespace, source_uri, meta, head, rolling_copy, mined_for
         ):
             report.error, report.label_wait, report.label_wait_own = refused
             return report
@@ -911,16 +915,24 @@ async def _rolling_refusal(
     meta: Mapping[str, Any],
     head: _ServedRow,
     copy: Recorded | None,
+    mined_for: tuple[KnowledgeSource, Rolling | None] | None,
 ) -> _Unlabelled | None:
     """Why the copy at `uri` with `meta` is not mined now as a rolling copy, or None: one of
     a rolling source mined with no `copy` the decision mining worker recorded, and one
     derived again since the worker recorded it, which waits as the document's own
-    (`_revised`), since no recorded range holds the revision its decisions would cite."""
+    (`_revised`), since no recorded range holds the revision its decisions would cite.
+    The copy's window is judged from `mined_for`, the source the worker mines and its
+    window, else read (`document_reads.rolling_window`)."""
     from server.knowledge.app.document_reads import rolling_window
 
     if copy is not None:
         return _revised() if head.revision != copy.revision else None
-    if await rolling_window(org, namespace, meta) is None:
+    window = (
+        document_rolling(uri, meta, *mined_for)
+        if mined_for is not None
+        else await rolling_window(org, namespace, uri, meta)
+    )
+    if window is None:
         return None
     return _Unlabelled(
         f"{uri!r} is a copy of the rolling source {str(meta.get('source_name') or '')!r}: a "
@@ -3274,7 +3286,9 @@ async def _reconcile(
         t.rows_namespace,
         inp,
         settings.memory_decision_extract_restatement_top_k,
-        rolling=may_be_rolling(source.metadata),
+        # A recorded rolling copy, or one its row marks; a worker-fed copy neither marks was
+        # refused unless its source's window read as none (`_rolling_refusal`).
+        rolling=state.rolling or marked(source.metadata),
     )
     names = cand.named_entities()
     # Every row the candidate writes carries the label of what it was read from.
@@ -4301,7 +4315,8 @@ async def _audit(op_name: str, inp: Any) -> None:
     `audit` with no `audit_subject` (decision.record, memory.delete_version), written here
     since an in-process call has no transport: the op's name, the writer actor
     (`process:cli:decisions`) and the input as `audit.input_subject` shapes it, its text
-    as lengths. Best effort, as there."""
+    as lengths; the row keeps no document citation, as the transport's
+    (`audit_label.stored_subject`). Best effort, as there."""
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 

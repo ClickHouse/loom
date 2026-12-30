@@ -23,14 +23,18 @@ is left out, and of the headers only those that mark automated mail are read.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Annotated, Any, Final, NamedTuple
 
 from pydantic import BeforeValidator, ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core import mail_domains
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.kinds import author_tags, mail
+from server.knowledge.domain.mail_guard import ExternalSenders
 from server.knowledge.domain.source_fields import AUTHOR_KEY, CREATED_KEY, ITEM_TYPE_KEY, stamped
 from server.knowledge.domain.thread_records import Address, UtcTime, cut, refusal
 
@@ -229,33 +233,142 @@ def later_part_fields(
 
 
 class Thread(NamedTuple):
-    """A record as its copies are written: the mailbox it names and its parts in order,
-    none when every message is automated mail the composer leaves out."""
+    """A record as its copies are written: the mailbox it names, its parts in order (none
+    when every message is automated mail the composer leaves out or a sender rule drops),
+    and the messages the sender rules left out: outside senders' under `exclude`, and
+    those a sender exclusion names."""
 
     mailbox: str
     parts: tuple[Part, ...]
+    external_left_out: int = 0
+    excluded_left_out: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SenderRules:
+    """What a mail source keeps of each message, by its sender: `inside`, the org's
+    verified domains, any other sender being outside; `external`, the rule in force for
+    an outside sender (`mail_guard.external_senders_effective`); `exclusions`, addresses
+    and `@domain`s whose messages are left out; whether automated mail is kept; and
+    whether a message's turn lists its attachments' names and sizes. The domains and
+    exclusions are in their normal form (`mail_domains.normalized`,
+    `mail_guard.sender_exclusions_of`). No field has a default, so every caller states
+    each rule (`mail_access.sender_rules`) and none keeps every body by omission."""
+
+    inside: frozenset[str]
+    external: ExternalSenders
+    exclusions: frozenset[str]
+    automated: mail.AutomatedSenders
+    attachment_names: bool
+
+
+def _sender(address: str) -> tuple[str, str]:
+    """A sender's address and its domain in the form exclusions and verified domains are
+    kept in: the local part at the domain's normal form (`mail_domains.of_email`), so a
+    U-label and its A-label match; '' for each when the address has no such domain."""
+    domain = mail_domains.of_email(address)
+    return (f"{address.rpartition('@')[0]}@{domain}", domain) if domain else ("", "")
+
+
+class Kept(NamedTuple):
+    """A thread's messages as a source's sender rules keep them (`apply_senders`): those
+    written, those left out, and how many were left out for an outside sender and for an
+    exclusion."""
+
+    messages: list[mail.EmailMessage]
+    left_out: list[mail.EmailMessage]
+    external: int
+    excluded: int
+
+
+def apply_senders(messages: Sequence[mail.EmailMessage], rules: SenderRules) -> Kept:
+    """`messages` as `rules` keep them, before they are threaded: those a sender exclusion
+    names left out, an outside sender's left out under `exclude` or kept with no body
+    under `omit_bodies`, and the attachment list dropped when the source lists no
+    attachment names. A message left out stays readable to the quote strip (`compose`),
+    so a reply keeps none of its text."""
+    kept: list[mail.EmailMessage] = []
+    left_out: list[mail.EmailMessage] = []
+    external = 0
+    for m in messages:
+        address, domain = _sender(m.sender.address)
+        if address in rules.exclusions or f"@{domain}" in rules.exclusions:
+            left_out.append(m)
+            continue
+        if not domain or domain not in rules.inside:
+            if rules.external == "exclude":
+                external += 1
+                left_out.append(m)
+                continue
+            if rules.external == "omit_bodies":
+                m = dataclasses.replace(m, body_omitted=True)
+        if not rules.attachment_names and m.attachments:
+            m = dataclasses.replace(m, attachments=())
+        kept.append(m)
+    return Kept(kept, left_out, external, len(left_out) - external)
+
+
+def _quoting(
+    record: mail.EmailThreadRecord, left_out: Sequence[mail.EmailMessage]
+) -> mail.EmailThreadRecord:
+    """`record` with the messages the sender rules left out among those its composer reads
+    only to strip the copies its messages quote (`EmailThreadRecord.context`): a reply
+    to a left-out message, or one sent after it, is read against it."""
+    if not left_out:
+        return record
+    context = sorted((*record.context, *left_out), key=mail.sent_order)
+    return dataclasses.replace(record, context=tuple(context))
 
 
 def compose(
-    record: EmailThreadRecord, document_id: str, *, window_days: int, per_thread_max: int
+    record: EmailThreadRecord,
+    document_id: str,
+    *,
+    window_days: int,
+    per_thread_max: int,
+    senders: SenderRules,
 ) -> Thread | None:
     """`record`, the thread `document_id`, as its parts: one conversation, the record's
-    or else the document's, cut at `per_thread_max` messages and at `window_days` from a
-    part's first, automated mail left out and counted, each part composed by the mail
-    composer. None for a record of more than MAX_PARTS parts, before any is composed: the
-    composition is the costly step, and such a record is sent again at every full turn."""
+    or else the document's, its messages kept as `senders` says (`apply_senders`), cut at
+    `per_thread_max` messages and at `window_days` from a part's first, automated mail
+    left out and counted unless the source includes it, each part composed by the mail
+    composer, which strips the copies its messages quote of a message left out too. None
+    for a record of more than MAX_PARTS parts, before any is composed: the composition is
+    the costly step, and such a record is sent again at every full turn."""
     conversation = record.conversation_id or document_id
-    records = mail.thread_records(
+    return compose_messages(
         messages_of(record, conversation),
+        mailbox_of(record),
         window_days=window_days,
         per_thread_max=per_thread_max,
-        automated_senders="exclude",
+        senders=senders,
+    )
+
+
+def compose_messages(
+    messages: Sequence[mail.EmailMessage],
+    mailbox: str,
+    *,
+    window_days: int,
+    per_thread_max: int,
+    senders: SenderRules,
+) -> Thread | None:
+    """`messages`, one conversation, as the parts of a thread of `mailbox` (`compose`): a
+    source's record, or a thread of a mail upload. None for more than MAX_PARTS parts."""
+    kept = apply_senders(messages, senders)
+    records = mail.thread_records(
+        kept.messages,
+        window_days=window_days,
+        per_thread_max=per_thread_max,
+        automated_senders=senders.automated,
     ).records
     if len(records) > MAX_PARTS:
         return None
     return Thread(
-        mailbox=mailbox_of(record),
-        parts=tuple(Part(r, mail.compose_thread(r)) for r in records),
+        mailbox=mailbox,
+        parts=tuple(Part(r, mail.compose_thread(_quoting(r, kept.left_out))) for r in records),
+        external_left_out=kept.external,
+        excluded_left_out=kept.excluded,
     )
 
 
@@ -273,10 +386,14 @@ __all__ = [
     "Attachment",
     "EmailThreadMessage",
     "EmailThreadRecord",
+    "Kept",
     "MailPerson",
     "Part",
+    "SenderRules",
     "Thread",
+    "apply_senders",
     "compose",
+    "compose_messages",
     "later_part",
     "later_part_fields",
     "mailbox_kept",

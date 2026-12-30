@@ -34,6 +34,7 @@ _NONE = "none"  # it sends nothing that draws
 
 # Each importer, how its calls are accounted for, and where.
 _SCOPED: dict[str, tuple[str, str]] = {
+    "server.cli.doctor": (_NONE, "collection_wide_ack's count of due sources, from their own rows"),
     "server.cli.instance_import": (
         _NONE,
         "collection_wide_ack's grant stamps, which read no upstream",
@@ -66,6 +67,11 @@ _SCOPED: dict[str, tuple[str, str]] = {
         "dependency_checks.down on a re-strip's failure: it fetches nothing, so none names the "
         "upstream",
     ),
+    "server.knowledge.app.catalog_admin": (
+        _NONE,
+        "collection_wide_ack.stamp_mailboxes: a due stamp judged on the card's mailboxes and "
+        "the fleet's builds, written to the source's own row",
+    ),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.collection_wide_ack": (_UNDER, "exposure_of: sources' add and update"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
@@ -75,6 +81,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.consolidate": (
         _NONE,
         "sources' update and remove, whose own scopes hold; reads of copies and registrations",
+    ),
+    "server.knowledge.app.content_sync": (
+        _NONE,
+        "turn_feed hands the mirror turn its feed, which sends under source_sync._sync_turn",
     ),
     "server.knowledge.app.crawl_authority": (_UNDER, "source_sync._sync_turn, the op's scope"),
     "server.knowledge.app.crawl_delegation": (_UNDER, "crawl_sources' and the turn's scope"),
@@ -89,6 +99,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     ),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
+    "server.knowledge.app.mail_ingest": (
+        _NONE,
+        "collection_wide_ack.withheld, judged on the registration of the upload's source",
+    ),
     "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.mining_notice": (_NONE, "notice_hold: a sync state read"),
@@ -102,6 +116,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
         "_presenter_scope: sync_scope on each presenter's own connection",
     ),
     "server.knowledge.app.overlap": (_UNDER, "source_sync._sync_turn: a tenant after a turn"),
+    "server.knowledge.app.permission_feeds": (_UNDER, "source_sync._sync_turn: a mirror turn's"),
     "server.knowledge.app.person_directory": (
         _OPENS,
         "member_names: live_scope on the workspace's drawer; lookup: on each credential's",
@@ -119,6 +134,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
         _NONE,
         "each kind's METHOD_CLASSES and recording.credential_key, which send nothing",
     ),
+    "server.knowledge.app.source_freshness": (
+        _NONE,
+        "collection_wide_ack.withheld, judged on the registration it is given",
+    ),
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
     "server.knowledge.app.source_gates": (_NONE, "a credential's form: client_credentials"),
     "server.knowledge.app.source_gdrive_items": (_UNDER, "source_sync._sync_turn"),
@@ -132,10 +151,15 @@ _SCOPED: dict[str, tuple[str, str]] = {
     ),
     "server.knowledge.app.source_probes": (_UNDER, "sources' and connected_sources' op scopes"),
     "server.knowledge.app.source_push": (_OPENS, "handle_configure live, renew_drive sync"),
+    "server.knowledge.app.source_retirements": (
+        _NONE,
+        "collection_wide_ack's grace stamps and count of due sources, from their own rows",
+    ),
     "server.knowledge.app.source_rules": (_NONE, "constants and a token exchange"),
     "server.knowledge.app.source_set_rules": (_OPENS, "a chat rule's token check: live_scope"),
     "server.knowledge.app.source_sync": (_OPENS, "_sync_turn: sync_scope"),
     "server.knowledge.app.source_sync_connected": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_sync_content": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_crawl": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_github": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_linear": (_UNDER, "source_sync._sync_turn"),
@@ -146,6 +170,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_sync_notion_unshare": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_recording": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_slack": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_worker_turns": (
+        _NONE,
+        "collection_wide_ack.withheld, judged on the registration of the turn's source",
+    ),
     "server.knowledge.app.sources": (_OPENS, "add: adding_scope; update, check, rotate"),
     "server.knowledge.app.speaker_documents": (_OPENS, "resolve_slack_org: live_scope per token"),
     "server.knowledge.app.store_check": (_OPENS, "_slice: sync_scope"),

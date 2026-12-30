@@ -1,0 +1,3 @@
+-- This marker raises the schema version without changing a table. Every replica
+-- must check the destination of project lessons before an agent learns where to
+-- write them. An older copy rule worker could take them to a different team.
