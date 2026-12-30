@@ -930,26 +930,55 @@ def test_dropping_a_call_can_omit_its_inline_callback_but_keeps_definitions(
     assert (15 in found["tree.py"]) == keep
 
 
+_QUEUE_SOURCE = "function enqueue(job) {\n    job.pending = false;\n    queue.add(job);\n}\n"
+
+
 @pytest.mark.parametrize("extension", ["js", "ts"])
-@pytest.mark.parametrize("binding", ["", "const filter = "])
-def test_a_constructor_can_bind_or_discard_a_callback(extension: str, binding: str) -> None:
+@pytest.mark.parametrize(
+    ("statement", "keep"),
+    [
+        ("new Filter(job => job)", False),
+        ("const filter = new Filter(job => job)", True),
+        ("f(x=>x," * 4 + "0" + ")" * 4, False),
+        ("f(x=>x," * 12 + "0" + ")" * 12, True),
+        ("f(" * 40 + "f(x=>x,0)" + ")" * 40, True),
+    ],
+)
+def test_callbacks_in_bound_or_deep_calls_keep_the_wider_read(
+    extension: str, statement: str, keep: bool
+) -> None:
     path = f"tasks.{extension}"
     files = {
+        f"queue.{extension}": _QUEUE_SOURCE,
         path: (
             "function diagnose(job) {\n"
-            f"    {binding}new Filter(job => job);\n"
+            f"    {statement};\n"
             "    if (job.pending) enqueue(job);\n" + "    tick();\n" * 45 + "}\n\n"
             "function retry(job) {\n"
             "    if (job.failed) return;\n"
             "    enqueue(job);\n}\n"
         ),
-        f"queue.{extension}": (
-            "function enqueue(job) {\n    job.pending = false;\n    queue.add(job);\n}\n"
-        ),
     }
     found = _selected(files, "When does retry() enqueue a pending job?")
-    assert (2 in found[path]) == bool(binding)
+    assert (2 in found[path]) == keep
     assert {51, 52, 53, 54} <= found[path]
+
+
+@pytest.mark.parametrize("name", ["submit", r"\u0073ubmit", "sub\u200dmit", "sub\u200cmit"])
+def test_a_call_keeps_a_declaration_even_when_words_split_its_name(name: str) -> None:
+    files = {
+        "tasks.ts": (
+            f"function {name}(job) {{\n"
+            "    if (job.pending) enqueue(job);\n"
+            "    else archive(job);\n" + "    tick();\n" * 45 + "}\n\n"
+            "function retry(job) {\n"
+            f"    if (job.failed) return {name}(job);\n"
+            "    enqueue(job);\n}\n"
+        ),
+        "queue.ts": _QUEUE_SOURCE,
+    }
+    found = _selected(files, "When does retry() enqueue a pending job?")
+    assert {1, 2, 3, 51, 52, 53, 54} <= found["tasks.ts"]
 
 
 @pytest.mark.parametrize("extra", [0, 23])

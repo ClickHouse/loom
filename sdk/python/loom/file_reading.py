@@ -640,8 +640,10 @@ def _references(question: str, filenames: set[str]) -> set[str]:
 def _inline_argument(node: Node, names: set[str]) -> bool:
     """Only omit a callback with a standalone call, never a bound result."""
     parent = node.parent
-    while parent:
-        if parent.type == "keyword_argument":
+    # Deeply nested calls can make every callback revisit the same ancestors.
+    # Beyond four calls, keep the wider read.
+    for _ in range(4):
+        if parent and parent.type == "keyword_argument":
             if _text(parent.child_by_field_name("name")) in names:
                 return False
             parent = parent.parent
@@ -688,7 +690,8 @@ def _drops_routine(
         if node.child_by_field_name("name") is None and _inline_argument(node, names):
             continue
         name = _declaration_name(node)
-        if not name or name in names:
+        # Word splitting can hide an escaped identifier or a Unicode joiner.
+        if not name or name in names or name not in _spellings(name):
             return True
         if end - start < len(original) and original.issuperset(range(start, end + 1)):
             return True
