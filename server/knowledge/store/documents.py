@@ -29,6 +29,7 @@ from server.core.ch import (
     sequential_reads,
 )
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
+from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -38,7 +39,7 @@ from server.core.errors import (
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text, sha256_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name, key_names, target_of
+from server.core.naming import is_mirror_name, is_shadow, key_names, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -734,14 +735,14 @@ async def _by_label(
     whose judged rows it keeps none of. Under `namespace` alone a source is judged by its
     newest row, whose label columns are read only while `scope` leaves rows of the
     namespace out; with `both_names`, by its newest rows under `namespace`, a target, and
-    under its derived shadow (`label_scope.judged_rows`). Each name is read apart, the
-    reads sent at once (`_newest`): one statement of `loom.documents`, and under the
-    Postgres authority a read of the name's committed heads too, for a head still owed
-    above ClickHouse's row a read of the `purged` privacy removal records at its address
-    (`_of_purged_documents`), and a second statement of `loom.documents` at sequential
-    consistency for a published head newer than the row ClickHouse showed, for a head at
-    such a record's address that is matched, gone or at another version, or, with
-    `own_write`, for a row no head answers for."""
+    under its derived shadow (`label_scope.judged_rows`), whose read is private work.
+    Each name is read apart, the reads sent at once (`_newest`): one statement of
+    `loom.documents`, and under the Postgres authority a read of the name's committed
+    heads too, for a head still owed above ClickHouse's row a read of the `purged` privacy
+    removal records at its address (`_of_purged_documents`), and a second statement of
+    `loom.documents` at sequential consistency for a published head newer than the row
+    ClickHouse showed, for a head at such a record's address that is matched, gone or at
+    another version, or, with `own_write`, for a row no head answers for."""
     names = key_names(namespace) if both_names else [namespace]
     if both_names:
         columns = _SOURCE_JUDGED
@@ -859,6 +860,33 @@ async def _newest(
     ch: _CHClient | None,
     columns: tuple[str, ...] = (),
     own_write: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Each source's newest row as `get_many_by_uris` finds it (`_newest_rows`). A derived
+    shadow's is read as private work (`diagnostics.private_work`), counted in no part of
+    `Server-Timing` or of the request's ledger row: its rows are read under every label
+    and judged after the read, and what the read costs depends on what the shadow holds at
+    the addresses (the bytes of the first statement, and under the Postgres authority the
+    statements a head owed, unbacked or headless takes), so a row the caller's labels hide
+    there must add nothing to the request's counted work. A row the caller is served there
+    adds nothing either."""
+    if not is_shadow(namespace):
+        return await _newest_rows(
+            org, namespace, source_uris, include_superseded, ch, columns, own_write
+        )
+    with private_work():
+        return await _newest_rows(
+            org, namespace, source_uris, include_superseded, ch, columns, own_write
+        )
+
+
+async def _newest_rows(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    include_superseded: bool,
+    ch: _CHClient | None,
+    columns: tuple[str, ...],
+    own_write: bool,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
     those columns alone (`source_uri` and `version` among them). A head still owed above

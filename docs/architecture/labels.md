@@ -3768,7 +3768,19 @@ tombstoned one included.
   (`source_claims.document_pair`). `knowledge.get` serves the newest document the request
   admits under either name; with `include_superseded` it serves a deleted one only when
   no live one is served, since the tombstone a removal writes outranks the live document
-  under the other name. `knowledge.upsert` unions the label of the document its
+  under the other name. Each name's head is read by address under every label and
+  judged after the read, and what the shadow's read costs depends on what the shadow
+  holds there: the bytes of its first statement and, under the Postgres authority, the
+  statements a head owed, unbacked or headless takes (the purge records, the text, a
+  read at sequential consistency). So every read of a shadow's documents by address
+  (`documents._newest`) is private work, counted in no part of `Server-Timing` or of the
+  request's ledger row: that of `knowledge.get` (`source_claims.served_document`), the
+  heads `served_heads` and `served_documents` read, the rows `documents.label_split`
+  judges, the heads of the documents a write cites (`document_reads.readable_heads`) and
+  those an item link's hits are placed by (`item_links_read.head_rows`). A row the
+  caller's labels hide there adds nothing to the request's counted work, and neither does
+  a row it is served.
+  `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
   write is stored, and once its revision is published, removes the document under the
   other name when it is older, read again under the claim; a newer one stays, and reads
@@ -3830,7 +3842,9 @@ another replica than the writer's, until the label set watermark moves
 of the heads' set ids the shadow's loaded sets lack, in one primary-key statement
 (`namespace_labels.sets_by_id`) in the org its caller names, since a working-memory or
 document head carries no org and a scope whose sets went unread names none, and adds each
-kept one to the pair's scope. A failed read, or a call that names no org, refuses the call
+kept one to the pair's scope. The read is private work, counted in no part of
+`Server-Timing` or of the request's ledger row, since a head the caller is not served may
+carry such a set. A failed read, or a call that names no org, refuses the call
 503 `label_state_unavailable` (`retry_after_s` 5) with nothing changed: a version no read
 proved unkept is neither removed in passing nor refused as kept. A head whose set the
 loaded copy holds takes no statement, and a call over many keys

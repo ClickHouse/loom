@@ -2566,8 +2566,10 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     its id in `org` (`namespace_labels.sets_by_id`, one statement per such shadow), which
     the caller names, since a head may carry no org and an unread scope names none, and
     added to `kept` when its entries hold a kept entry (`label_scope.holds_kept`), so
-    `rules.on_kept_side` answers for every head as the head's own entries do. A failed
-    read refuses the call (503 `label_state_unavailable`), with nothing written: a head is
+    `rules.on_kept_side` answers for every head as the head's own entries do. The reads
+    are private work (`diagnostics.private_work`): a head the request is not served may
+    carry such a set, and must add nothing to the request's counted work. A failed read
+    refuses the call (503 `label_state_unavailable`), with nothing written: a head is
     neither removed in passing nor taken for a kept one, and so does a call that names no
     org. A shadow read whole takes no statement. Every pair reader calls it before
     `rules.pair_of`."""
@@ -2579,7 +2581,8 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     more: dict[str, set[int]] = {}
     for shadow, ids in unknown.items():
         try:
-            found = await namespace_labels.sets_by_id(org, shadow, ids)
+            with private_work():
+                found = await namespace_labels.sets_by_id(org, shadow, ids)
         except Exception as e:  # any failure refuses the call: no head is taken for kept or shared
             raise LabelStateUnavailable(KEPT_SETS_UNREAD_TEXT) from e
         more[shadow] = {i for i in ids if label_scope.holds_kept(found.get(i, ()))}
