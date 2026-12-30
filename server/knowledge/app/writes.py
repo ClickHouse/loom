@@ -3377,9 +3377,12 @@ def _edits(
 
 async def _title_admission(edited: dict[str, Any], row: DocumentRow) -> DocumentAdmission:
     """A changed title is new text under the address, which a required regression suite
-    holds; a description or tag edit keeps the head's hash and passes."""
+    of its target holds; a description or tag edit keeps the head's hash and passes."""
     return await document_gate.require(
-        row.org, row.namespace, row.source_uri, _content_sha256(f"{edited['title']}\n{row.content}")
+        row.org,
+        naming.target_of(row.namespace),
+        row.source_uri,
+        _content_sha256(f"{edited['title']}\n{row.content}"),
     )
 
 
@@ -3620,9 +3623,10 @@ async def _edit_under_claim(
     `existing`, masked again only when the live row names another source. `admission`:
     the suites' answer for the edit of `existing`, read again when the document moved
     since. `links`: the resolved `replaces`, applied to the live row when nothing else
-    changed."""
+    changed. The edit's row is stored under the name `existing` is, the namespace or its
+    derived shadow, judged by the namespace's rules."""
     org, ns, uri = input.org, input.namespace, input.source_uri
-    heads = await source_claims.heads_under_claim(org, ns, {uri: existing})
+    heads = await source_claims.heads_under_claim(org, existing.namespace, {uri: existing})
     live = heads.rows[uri]
     if live is None or live.superseded_at is not None:
         raise _not_found(input)
@@ -3684,7 +3688,7 @@ async def _edit_under_claim(
     except HeadMoved:  # neither the row nor the confirm is written
         if input.expected_revision is None:
             raise
-        settled = await _settled_after_head_moved(org, ns, uri)
+        settled = await _settled_after_head_moved(org, live.namespace, uri)
         return _Edit(live, edited, changed, live.version, settled=settled)
     await marks_confirm.apply(confirmed)  # before the effects, which read the marks it closes
     # The change is stored: its audit rows come before any effect can fail.
@@ -3728,7 +3732,7 @@ async def _audit_shown(
     await audit.emit(
         "knowledge.hidden_visible",
         org=live.org,
-        namespace=live.namespace,
+        namespace=naming.target_of(live.namespace),
         actor=writer_actor(),
         subject={
             **audit_label.subject_field(live),
@@ -3754,11 +3758,12 @@ async def _relinked(
 async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> KnowledgeUpsertOutput:
     """Re-run upsert with unchanged content but the edited title and description, so each
     chunk's context (embedded and lexically scored) is current: over the version the edit
-    left, so a write of the source since refuses it. Outside the edit's claim: the upsert
-    takes its own."""
+    left, so a write of the source since refuses it, under the name the document is stored
+    under, the namespace or its derived shadow. Outside the edit's claim: the upsert takes
+    its own."""
     upsert_in = KnowledgeUpsertInput(
         org=input.org,
-        namespace=input.namespace,
+        namespace=edit.live.namespace,
         source_uri=input.source_uri,
         content=edit.live.content,
         title=edit.edited["title"],
@@ -3768,10 +3773,14 @@ async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> Knowledg
     )
     # The same text: `knowledge.upsert` keeps its author and the time of its text
     # (`_plan`), and screens it as the stored text it is (`rewrite`), under its source's
-    # policy and allow patterns.
+    # policy and allow patterns. The edit answers no duplicate hint, so none is read.
     try:
         return await handle_knowledge_upsert(
-            upsert_in, read_version=edit.version, review_route="internal:reindex", rewrite=True
+            upsert_in,
+            read_version=edit.version,
+            review_route="internal:reindex",
+            rewrite=True,
+            duplicate_hints=False,
         )
     except HeadMoved:
         if not edit.changed:  # this call wrote nothing
@@ -3882,13 +3891,16 @@ async def _update_metadata(input: KnowledgeUpdateMetadataInput) -> KnowledgeUpda
     require_live_card_writer(input.source_uri, writer_actor())
     if input.hidden_visible is not None:
         await hidden_visible.require_person_on_fleet()
-    existing = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+    # The document the caller is served under the namespace or its derived shadow
+    # (`source_claims.document_pair`), noted for the call's audit rows, an unchanged
+    # answer's too; one it is not served answers as a missing one.
+    pair = await source_claims.document_pair(input.org, input.namespace, input.source_uri)
+    existing = pair.served
     if existing is None:
         raise _not_found(input)
-    # The call's audit rows name a document it may read only to its label's readers, an
-    # unchanged answer's too; the read leaves none out, so one it may not read is noted for
-    # none.
-    await audit_label.note_admitted(input.org, input.namespace, existing)
+    if input.replaces is not None and existing.namespace != input.namespace:
+        # Stored apart from the target, it replaces none of the target's documents.
+        raise ValidationError(_REPLACES_APART)
     _refuse_ingested_reindex(input, existing)
     masked_heads = await _masked_heads(input, existing)
     edited, changed = _edits(input, existing, masked_heads)

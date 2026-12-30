@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
-from server.core import audit_label, ifc, invisible_chars, label_scope, pg
+from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -794,7 +794,7 @@ async def _ordinary_rows(
         cursor=request.cursor,
         limit=input.limit + 1,
         exclude_replaced=input.exclude_replaced,
-        exclude=selection.exclude(input.org, namespaces, withheld.sql),
+        exclude=await selection.exclude(input.org, namespaces, withheld.sql),
         property_equals=input.property_equals,
         hidden=list_living.hidden_filters(input),
     )
@@ -914,7 +914,7 @@ def list_entries(
                 facts.replaced_by.get((r["namespace"], r["source_uri"]))
             ),
             **(living.fields(r, facts.rules) if living is not None else {}),
-            **_row_protection(r, facts.rules.get(r["namespace"], NO_RULES)),
+            **_row_protection(r, facts.rules.get(naming.target_of(r["namespace"]), NO_RULES)),
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]

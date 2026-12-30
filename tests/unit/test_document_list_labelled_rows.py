@@ -1,0 +1,308 @@
+"""A labelled document is stored in its target's derived shadow, and so are its parse
+record, its open marks and its chunks' retirements. A list filter that reads those side
+rows (`property_equals`, `stale`, the stale_since page, `protected`) keeps each document
+the caller's label scope admits under either name, as the list by time serves it, and none
+it hides; a list row under a protected prefix of its target says so; a page read at its
+addresses serves no row the scope hides; and an upsert's duplicate chunk count counts the
+chunks the caller reads and no other. The statements run on clickhouse-local against the
+real tables, under a loader that answers as the real one does: a scope of a target reads
+its shadow's readable set, and a scope that names a shadow as its target reads it plain."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any, cast
+
+import pytest
+
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
+from server.knowledge.api.models_knowledge import KnowledgeListInput
+from server.knowledge.app import document_reads, document_rules, list_living
+from server.knowledge.domain.review_rules import review_rules_of
+from server.knowledge.domain.text_owner import TextOwner
+from server.knowledge.store import chunks as knowledge_repo
+from server.knowledge.store import document_marks
+from server.knowledge.store import documents as documents_repo
+from server.knowledge.store.documents import DocumentListRow
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+ORG, NS = "acme", "docs"
+SHADOW = naming.shadow_of(NS)
+READ, HIDDEN = 7, 9  # the shadow's label set the caller reads, and one it does not
+REMOVAL = "fin#0:default_label"  # a removal entry of the target the caller does not hold
+MODEL = "m"
+AT = datetime(2026, 5, 17, 12, 0, 0)
+
+# (namespace, source_uri, label set, removal entries): one served document under each name,
+# and one the scope hides under each.
+DOCS: list[tuple[str, str, int, tuple[str, ...]]] = [
+    (NS, "a.md", 0, ()),
+    (SHADOW, "b.md", READ, ()),
+    (SHADOW, "c.md", HIDDEN, ()),
+    (NS, "d.md", 0, (REMOVAL,)),
+]
+SERVED = {(NS, "a.md"), (SHADOW, "b.md")}
+
+
+@pytest.fixture(autouse=True)
+def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's scope, as the real loader builds it: a target's readable shadow set,
+    and its removal the caller does not hold; a shadow named as a target is read plain."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        names = tuple(targets or ())
+        if NS not in names:
+            return LabelScope(targets=names)
+        return LabelScope(
+            targets=names,
+            shadows={SHADOW: (READ,)},
+            unheld={NS: (REMOVAL,)},
+            loaded={SHADOW: frozenset({READ, HIDDEN})},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def _doc(namespace: str, uri: str, label: int, removed: Sequence[str]) -> str:
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, title, content, version,"
+        " content_sha256, label_set_id, reach_removed, ingested_at) VALUES"
+        f" ('{ORG}', '{namespace}', '{uri}', '{uri}', 'text', 1, 'h-{uri}', {label},"
+        f" {list(removed)}, toDateTime('2026-05-17 12:00:00', 'UTC'))"
+    )
+
+
+def _record(namespace: str, uri: str) -> str:
+    """The document's current parse record, stored under the name the document is."""
+    return (
+        "INSERT INTO loom.document_parses (org, namespace, source_uri, doc_version,"
+        " content_sha256, properties, version) VALUES"
+        f" ('{ORG}', '{namespace}', '{uri}', 1, 'h-{uri}', map('status', 'accepted'), 1)"
+    )
+
+
+def _mark(n: int, namespace: str, uri: str) -> str:
+    """An open mark on the document, stored under the name the document is."""
+    return (
+        "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause,"
+        " mark_id, section_path, repo_ids, worst_state, sorts_last, returned_only, opened_at,"
+        " oldest_alarm_at, changed_at, version) VALUES"
+        f" ('{ORG}', '{namespace}', '{uri}', 's', 'code',"
+        f" '00000000-0000-4000-8000-0000000000{n:02d}', ['Guide', 's'], ['r1'], 'changed', 0,"
+        " 0, toDateTime64('2026-03-01 09:00:00', 3), toDateTime64('2026-03-01 09:00:00', 3),"
+        " toDateTime64('2026-03-01 09:00:00', 3), 1)"
+    )
+
+
+def _local(*rows: str) -> LocalCH:
+    return LocalCH(
+        "SET enable_quantized_codec = 1",
+        *(ddl(t) for t in ("documents", "chunks", "chunk_supersessions", "document_parses")),
+        ddl("document_open_marks"),
+        *rows,
+    )
+
+
+def _every_document() -> list[str]:
+    statements = []
+    for n, (namespace, uri, label, removed) in enumerate(DOCS, start=1):
+        statements += [
+            _doc(namespace, uri, label, removed),
+            _record(namespace, uri),
+            _mark(n, namespace, uri),
+        ]
+    return statements
+
+
+def _listed(rows: Sequence[Any]) -> set[tuple[str, str]]:
+    return {(r["namespace"], r["source_uri"]) for r in rows}
+
+
+@needs_clickhouse
+async def test_the_property_filter_keeps_a_served_document_stored_in_the_shadow() -> None:
+    """Fails when the filter reads the parse records of the targets alone: a labelled
+    document the list serves drops out, since its record is stored under the shadow."""
+    rows = await documents_repo.list_with_chunk_counts(
+        ORG, [NS], property_equals={"status": "accepted"}, ch=_local(*_every_document())
+    )
+    assert _listed(rows) == SERVED
+
+
+@needs_clickhouse
+async def test_the_stale_lists_document_filter_keeps_a_served_document_stored_in_the_shadow() -> (
+    None
+):
+    """The stale list's document filter (`documents_term`) means what the list's does:
+    fails when its property filter reads the targets' records alone."""
+    term = await documents_repo.documents_term(
+        ORG,
+        [NS],
+        include_superseded=False,
+        tag_filter=None,
+        tags_none=(),
+        dated=None,
+        property_equals={"status": "accepted"},
+        exclude_replaced=False,
+        exclude=None,
+    )
+    params: dict[str, Any] = {}
+    rows = await _local(*_every_document()).query_all(
+        "SELECT namespace, source_uri FROM loom.documents FINAL"
+        f" WHERE org = '{ORG}' AND {term(params)}",
+        params,
+    )
+    assert _listed(rows) == SERVED
+
+
+@needs_clickhouse
+async def test_the_stale_filter_keeps_a_served_document_with_open_marks_in_the_shadow() -> None:
+    """Fails when `stale` reads the open marks of the targets alone: a labelled document
+    with an open mark drops out of the list."""
+    selection = list_living.Selection(stale=True)
+    rows = await documents_repo.list_with_chunk_counts(
+        ORG,
+        [NS],
+        exclude=await selection.exclude(ORG, [NS], lambda params: ""),
+        ch=_local(*_every_document()),
+    )
+    assert _listed(rows) == SERVED
+
+
+@needs_clickhouse
+async def test_the_stale_since_page_holds_the_served_documents_and_no_hidden_one() -> None:
+    """Fails when the page reads the open marks of the targets alone (the labelled
+    document drops out), or keeps a document the scope hides under either name (the page,
+    its length and its cursor would then depend on a row the caller cannot read)."""
+    page = await document_marks.stale_page(
+        ORG,
+        [NS],
+        repo_id="",
+        after=document_marks.STALE_START,
+        limit=10,
+        ch=_local(*_every_document()),
+    )
+    assert {(k.namespace, k.source_uri) for k in page} == SERVED
+
+
+@needs_clickhouse
+async def test_a_page_read_at_shadow_addresses_serves_only_what_the_scope_admits() -> None:
+    """The stale_since order reads its page's rows at the addresses it found (`list_rows_at`):
+    fails when a shadow's address is read under a scope that names the shadow as its target,
+    whose plain filter serves a row of a label set the caller does not read."""
+    rows = await documents_repo.list_rows_at(
+        ORG, [(SHADOW, "b.md"), (SHADOW, "c.md"), (NS, "d.md")], ch=_local(*_every_document())
+    )
+    assert _listed(rows) == {(SHADOW, "b.md")}
+
+
+@needs_clickhouse
+async def test_the_protected_filter_keeps_a_shadow_document_under_its_targets_prefix() -> None:
+    """A write of a labelled document is judged by its target's rules, so a prefix of the
+    target covers it: fails when the filter keys the prefixes by the stored name, which no
+    shadow row holds."""
+    ch = _local(
+        _doc(NS, "rfc/1.md", 0, ()),
+        _doc(SHADOW, "rfc/2.md", READ, ()),
+        _doc(SHADOW, "rfc/3.md", HIDDEN, ()),
+        _doc(SHADOW, "notes/4.md", READ, ()),
+        _doc("other", "rfc/5.md", 0, ()),
+    )
+    rows = await documents_repo.list_with_chunk_counts(
+        ORG,
+        [NS, "other"],
+        exclude=lambda params: documents_repo.protected_term(params, [(NS, "rfc/")]),
+        ch=ch,
+    )
+    assert _listed(rows) == {(NS, "rfc/1.md"), (SHADOW, "rfc/2.md")}
+
+
+def _list_row(namespace: str, uri: str) -> DocumentListRow:
+    row = {
+        "namespace": namespace,
+        "source_uri": uri,
+        "title": "T",
+        "source_class": "asserted",
+        "tags": [],
+        "ingested_at": AT,
+        "superseded_at": None,
+        "chunk_count": 1,
+        "version": 1,
+        "content_sha256": f"h-{uri}",
+        "protected_by": "",
+    }
+    return cast(DocumentListRow, row)
+
+
+RULES = {NS: review_rules_of([{"prefix": "rfc/", "set_by": "human:dana", "set_at": AT}])}
+
+
+def test_a_shadow_rows_protection_fields_name_its_targets_prefix() -> None:
+    """Fails when a list row looks its rules up by the stored name: a labelled document
+    under a protected prefix of its target is listed as unprotected."""
+    page = [_list_row(SHADOW, "rfc/2.md"), _list_row(SHADOW, "notes/4.md")]
+    facts = document_reads.ListFacts(rules=RULES)
+    input = KnowledgeListInput(org=ORG, namespace=NS)
+    out = [e.model_dump() for e in document_reads.list_entries(page, input, facts)]
+    assert [(e.get("protected"), e.get("protected_prefix")) for e in out] == [
+        (True, "rfc/"),
+        (None, None),
+    ]
+
+
+def test_a_shadow_rows_write_mode_is_judged_by_its_targets_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The marks' notes word the verdict the caller's write would get: fails when a
+    labelled document under its target's protected prefix reads as open to an agent's
+    write, which the target's rules refuse."""
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "sa:writer")
+    owner = TextOwner(kind="loom")
+    row = cast(Any, {**_list_row(SHADOW, "rfc/2.md"), "protected_by": ""})
+    assert list_living._mode(row, owner, RULES) == "protected"
+    target = cast(Any, {**_list_row(NS, "rfc/1.md"), "protected_by": ""})
+    assert list_living._mode(target, owner, RULES) == "protected"
+
+
+def _chunk(
+    namespace: str, uri: str, *, label: int = 0, removed: Sequence[str] = (), version: int = 1
+) -> str:
+    return (
+        "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx,"
+        " doc_version, content, content_sha256, embedding_dim, embedding, reach_removed,"
+        f" label_set_id) VALUES ('{ORG}', '{namespace}', '{MODEL}', '{uri}', 0, {version},"
+        " 'text', 'h-chunk', 3072, arrayWithConstant(3072, toBFloat16(0.1)),"
+        f" {list(removed)}, {label})"
+    )
+
+
+def _retired(namespace: str, uri: str, version: int = 1) -> str:
+    return (
+        "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, source_uri,"
+        f" doc_version, superseded_at) VALUES ('{ORG}', '{namespace}', '{MODEL}', '{uri}',"
+        f" {version}, toDateTime('2026-05-17 12:00:00', 'UTC'))"
+    )
+
+
+@needs_clickhouse
+async def test_the_duplicate_chunk_count_counts_the_chunks_the_caller_reads() -> None:
+    """Fails when the count reads the target with no label condition (a chunk carrying a
+    removal the caller does not hold counts, a served shadow chunk does not), or reads the
+    shadow's chunks without its retirements (a retired chunk counts)."""
+    ch = _local(
+        _chunk(NS, "self.md"),
+        _chunk(NS, "a.md"),
+        _chunk(NS, "d1.md", removed=(REMOVAL,)),
+        _chunk(NS, "d2.md", removed=(REMOVAL,)),
+        _chunk(SHADOW, "b.md", label=READ),
+        _chunk(SHADOW, "c.md", label=HIDDEN),
+        _chunk(SHADOW, "r.md", label=READ),
+        _retired(SHADOW, "r.md"),
+    )
+    n = await knowledge_repo.count_matching_chunk_hashes(
+        ORG, NS, ["h-chunk"], excluding_source_uri="self.md", ch=ch
+    )
+    assert n == 2  # a.md and b.md

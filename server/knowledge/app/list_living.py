@@ -20,6 +20,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from server.auth import authz
+from server.core import label_scope, naming
 from server.core.background import bounded_gather
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
@@ -144,15 +145,15 @@ class Selection:
     def active(self) -> bool:
         return self.stale or self.mine is not None
 
-    def exclude(self, org: str, namespaces: Sequence[str], withheld: Term) -> Term:
+    async def exclude(self, org: str, namespaces: Sequence[str], withheld: Term) -> Term:
         """The `exclude` of the list read: the withheld copies, and the documents with an
-        open mark, those the caller is responsible for and those the draft and protection
-        filters keep, when asked."""
-        opened = (
-            document_marks.open_documents_term(org, namespaces, self.repo_id, self.cause)
-            if self.stale
-            else None
-        )
+        open mark, under every name the list reads documents under
+        (`label_scope.read_names`), those the caller is responsible for and those the
+        draft and protection filters keep, when asked."""
+        opened = None
+        if self.stale:
+            names = label_scope.read_names(await label_scope.scope(org, namespaces))
+            opened = document_marks.open_documents_term(org, names, self.repo_id, self.cause)
         return both(withheld, opened, self.rests_on, self._mine_term(), self.drafts, self.protected)
 
     async def documents_term(
@@ -447,8 +448,10 @@ def _mode(row: DocumentOwnerRow, owner: TextOwner, rules: Mapping[str, ReviewRul
     """How the caller changes `row`'s text: the verdict its write would get at the
     address `row` is listed at, judged as every read path judges it (`reader_verdict`)."""
     reader = ReaderDoc(row["namespace"], row["source_uri"], owner.kind, row["protected_by"])
+    # A document stored in a shadow is written under its target's rules.
+    target = naming.target_of(reader.namespace)
     verdict = document_rules.reader_verdict(
-        reader, rules.get(reader.namespace, NO_RULES), actor=document_rules.review_actor()
+        reader, rules.get(target, NO_RULES), actor=document_rules.review_actor()
     )
     return mark_notes.write_mode(owner, verdict)
 

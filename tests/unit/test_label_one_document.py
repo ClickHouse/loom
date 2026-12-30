@@ -5,10 +5,12 @@ served there is judged too; it answers a caller served none as for a missing doc
 keeps a document a legal hold covers without saying so. A write stored apart from a
 document it replaces is judged as a write over it, and a published write removes an older
 document under the other name and keeps a newer one. A read is served the newest document
-its scope admits under either name, a capped shadow's included. The documents live in a
-dict read through `documents.get_one`, under a label scope that serves or hides the
-shadow's label set; `knowledge.delete`'s own steps and the review verdicts run as
-written."""
+its scope admits under either name, a capped shadow's included. A duplicate resolution
+retires the chunks of the document its caller is served, where it is stored, and a metadata
+edit stores its row there; a caller served none is answered as for a missing document.
+The documents live in a dict read through `documents.get_one`, under a label scope that
+serves or hides the shadow's label set; `knowledge.delete`'s own steps and the review
+verdicts run as written."""
 
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.core import label_scope, naming, pg
 from server.core.errors import (
@@ -26,13 +29,18 @@ from server.core.errors import (
     DocumentLockedError,
     HoldsUnreadableError,
     LegalHoldError,
+    ValidationError,
 )
 from server.knowledge.api.models_knowledge import (
+    KnowledgeDedupResolveInput,
+    KnowledgeDedupResolveOutput,
     KnowledgeDeleteInput,
     KnowledgeDeleteOutput,
+    KnowledgeUpdateMetadataInput,
     KnowledgeUpsertInput,
 )
-from server.knowledge.app import document_rules, legal_holds, source_claims, writes
+from server.knowledge.app import dedup, document_rules, legal_holds, source_claims, writes
+from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.store import chunks as knowledge_repo
@@ -727,3 +735,182 @@ async def test_a_live_document_is_served_before_a_newer_deleted_one(
     assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) == labelled
     world.live.pop(SHADOW)
     assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) == tombstone
+
+
+def _resolving(monkeypatch: pytest.MonkeyPatch, world: World) -> None:
+    """A duplicate resolution's chunk retirement recorded in `world.acted`, and the head
+    an act reads under the claim: the document under the name read, as `world` holds it."""
+
+    async def retire(org: str, namespace: str, uri: str, **_: Any) -> None:
+        world.acted.append(f"retired {namespace}")
+
+    async def heads(org: str, namespace: str, read: dict[str, Any]) -> source_claims.Heads:
+        return source_claims.Heads(
+            rows={uri: world.live.get(namespace) for uri in read}, moved=frozenset()
+        )
+
+    monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", retire)
+    monkeypatch.setattr(source_claims, "heads_under_claim", heads)
+
+
+async def _resolve() -> KnowledgeDedupResolveOutput:
+    """`knowledge.dedup_resolve` naming the address as the duplicate the call retires."""
+    return await dedup.handle_knowledge_dedup_resolve(
+        KnowledgeDedupResolveInput(
+            org=ORG,
+            namespace=NS,
+            canonical_uri="docs://other.md",
+            duplicate_uri=URI,
+            decision="keep_canonical",
+            confirm_duplicate_uri=URI,
+        )
+    )
+
+
+@pytest.mark.parametrize(("served", "retired"), [(True, SHADOW), (False, NS)])
+async def test_a_dedup_resolve_retires_the_duplicate_the_caller_is_served(
+    world: World, monkeypatch: pytest.MonkeyPatch, served: bool, retired: str
+) -> None:
+    """Fails when the resolve retires the chunks under the namespace's own name alone: the
+    labelled duplicate the caller was shown stays searchable while the answer names it
+    superseded, and where the address holds a document under each name it retires the one
+    the caller is not served."""
+    _resolving(monkeypatch, world)
+    world.put(_doc(SHADOW, 2))
+    if not served:
+        world.put(_doc(NS, 1))
+    _scope(monkeypatch, served=served)
+    out = await _resolve()
+    assert (out.superseded_uri, world.acted) == (URI, [f"retired {retired}"])
+    world.acted.clear()
+    world.put(_doc(NS, 1))
+    out = await _resolve()
+    assert (out.superseded_uri, world.acted) == (URI, [f"retired {retired}"])
+
+
+async def test_a_dedup_resolve_leaves_a_hidden_documents_chunks_and_answers_as_for_none(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the resolve retires the chunks of a document under the namespace that the
+    caller is not served: a side effect on a row its labels hide. The answer is the one
+    for an address with no document, whose orphan chunks it retires."""
+    _resolving(monkeypatch, world)
+    _scope(monkeypatch, served=False, unheld="r9")
+    missing = await _resolve()
+    assert world.acted == [f"retired {NS}"]
+    world.acted.clear()
+    world.put(_doc(NS, 2, removed="r9"))
+    hidden = await _resolve()
+    assert hidden.model_dump_json() == missing.model_dump_json()
+    assert (world.acted, list(world.live)) == ([], [NS])
+
+
+async def test_a_dedup_resolve_of_a_protected_shadow_document_is_refused_to_an_agent(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the served shadow document goes unjudged (the head read under the
+    namespace's own name is none): the agent retires a document a person protected."""
+    _resolving(monkeypatch, world)
+    world.put(_doc(SHADOW, 2, protected_by=PERSON))
+    _scope(monkeypatch, served=True)
+    with pytest.raises(DocumentLockedError):
+        await _resolve()
+    assert world.acted == []
+
+
+@dataclass
+class Edits:
+    stored: list[tuple[str, str]] = field(default_factory=list)  # (head's name, row's name)
+    admitted: list[str] = field(default_factory=list)  # the names whose suites admitted
+    reindexed: list[tuple[str, bool]] = field(default_factory=list)  # (name, duplicate hints)
+
+
+@pytest.fixture
+def edits(world: World, monkeypatch: pytest.MonkeyPatch) -> Edits:
+    """`knowledge.update_metadata` over `world`, its steps past the judge recorded: the
+    suites' admission of a changed title, the stored row and a reindex."""
+    e = Edits()
+    _resolving(monkeypatch, world)
+
+    async def kept(*_: Any, **__: Any) -> None:
+        return None
+
+    async def no_links(*_: Any, **__: Any) -> None:
+        return None
+
+    async def require(org: str, namespace: str, uri: str, sha: str) -> Any:
+        e.admitted.append(namespace)
+        return SimpleNamespace(held=())
+
+    async def store_edit(live: DocumentRow, row: dict[str, Any], *_: Any, **__: Any) -> None:
+        e.stored.append((live.namespace, row["namespace"]))
+
+    async def after_publish(ctx: Any) -> AnchorOutcome:
+        return AnchorOutcome()
+
+    async def upsert(body: KnowledgeUpsertInput, **kw: Any) -> Any:
+        e.reindexed.append((body.namespace, kw.get("duplicate_hints", True)))
+        return SimpleNamespace(chunks_superseded=1, revision=3)
+
+    monkeypatch.setattr(legal_holds, "assert_tags_kept", kept)
+    monkeypatch.setattr(writes.link_targets, "resolve", no_links)
+    monkeypatch.setattr(writes.document_gate, "require", require)
+    monkeypatch.setattr(writes, "_store_edit", store_edit)
+    monkeypatch.setattr(writes.document_effects, "after_publish", after_publish)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    return e
+
+
+async def _edit(**fields: Any) -> Any:
+    return await writes._update_metadata(
+        KnowledgeUpdateMetadataInput(org=ORG, namespace=NS, source_uri=URI, **fields)
+    )
+
+
+async def test_a_metadata_edit_of_a_served_shadow_document_is_stored_under_the_shadow(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the edit reads the namespace's own name alone (a labelled document
+    answers 404), stores or reindexes it under another name than the one it is stored
+    under, or has its new title admitted by the shadow's suites, which no one sets, in
+    place of the target's."""
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    out = await _edit(title="New", reindex=True)
+    assert (out.updated, out.title, out.revision) == (True, "New", 3)
+    assert (edits.stored, edits.admitted) == ([(SHADOW, SHADOW)], [NS])
+    # The reindex answers no duplicate hint, which the edit does not serve.
+    assert edits.reindexed == [(SHADOW, False)]
+    assert world.rules_read == [{NS}]  # judged by the target's rules
+
+
+async def test_a_metadata_edit_of_a_hidden_document_answers_as_for_a_missing_one(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the edit acts on a document the caller's labels hide: a target document
+    carrying a removal the caller does not hold, or a shadow document of a label set it
+    does not read. Each answers the 404 of an address with no document."""
+    _scope(monkeypatch, served=False, unheld="r9")
+    with pytest.raises(HTTPException) as missing:
+        await _edit(title="New")
+    for doc in (_doc(NS, 2, removed="r9"), _doc(SHADOW, 3)):
+        world.live.clear()
+        world.put(doc)
+        with pytest.raises(HTTPException) as hidden:
+            await _edit(title="New")
+        assert (hidden.value.status_code, hidden.value.detail) == (404, missing.value.detail)
+    assert (edits.stored, edits.reindexed) == ([], [])
+
+
+@pytest.mark.parametrize("replaces", [["docs://old.md"], []], ids=["one", "none"])
+async def test_a_metadata_edit_of_a_shadow_document_refuses_replaces(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch, replaces: list[str]
+) -> None:
+    """A document stored apart from the target replaces none of the target's, as a labelled
+    write's `replaces` is refused: fails when the edit links it, or runs the effects of a
+    relink under the target's name over the shadow's row."""
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    with pytest.raises(ValidationError):
+        await _edit(replaces=replaces)
+    assert edits.stored == []
