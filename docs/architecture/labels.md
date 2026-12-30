@@ -2866,19 +2866,19 @@ A source profile's dry run (`knowledge.source.update` with `dry_run`) samples th
 items the caller reads, checking each head as a links read checks it
 (`item_links_read.visible`): an item whose head carries a removal the caller does not
 hold, that a read of the namespace withholds or whose namespace the caller does not reach
-is neither listed nor counted. Of a source that is not mirrored, the draw reads on past
-such items in hash order, a page of 400 addresses at a time, until it keeps 400 items the
-caller reads, reaches the end or has read five pages, so such an item takes no place in
-the sample and the items listed and counted do not follow how many hash ahead of them,
-unless more than 1,600 do. The pages and their checks run as private work, so no `ch` or
-`pg` part of the request's `Server-Timing` and none of its ledger row's statement figures
-move whether or not such an item is drawn, beside the backfill count, which counts every
-live copy. The caller's link scope and the home's withhold state are read whether or not
-the sample holds an item, so the reply's `mirrored` flag and the `degraded` entries they
-note do not tell whether it held one. The tags reads of a native withhold, each page's
-and its visibility check's, still run over the pages, so the `source_withhold_unread`
-entry a failed one notes follows them
-([profiles and trust](links.md#profiles-and-trust)).
+is neither listed nor counted. Of a source whose items live in its namespace, one draw
+holds the first 2,000 addresses in hash order and the checks read on past such items, 400
+addresses at a time, until they keep 400 items the caller reads or the draw ends, so such
+an item takes no place in the sample and the items listed and counted do not follow how
+many hash ahead of them, unless more than 1,600 do. The draw and its checks run as
+private work, so within that bound no `ch` or `pg` part of the request's `Server-Timing`
+and none of its ledger row's statement figures move whether or not such an item is
+drawn, beside the backfill count, which counts every live copy. The caller's link scope
+and the home's withhold state are read whether or not the sample holds an item, so the
+reply's `mirrored` flag and the `degraded` entries they note do not tell whether it held
+one. The tags reads of a native withhold, the draw's and each slice's visibility
+check's, still run over the draw, so the `source_withhold_unread` entry a failed one
+notes follows it ([profiles and trust](links.md#profiles-and-trust)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

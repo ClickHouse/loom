@@ -3153,7 +3153,6 @@ async def sample_source_uris(
     tag: str,
     n: int,
     *,
-    after: str | None = None,
     labels: label_scope.LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> list[str]:
@@ -3161,26 +3160,17 @@ async def sample_source_uris(
     of the address: a stable sample of the source's items, whatever their age, drawn
     among the copies `labels` admits, a scope over `namespace` alone and the caller's
     label scope of it when none is given, so a copy that scope leaves out takes none of
-    the `n` places. With `after`, an address a draw answered, the draw reads on from past
-    it in that order, so a caller pages through the source by the last address of each
-    page."""
+    the `n` places."""
     params: dict[str, Any] = {"org": org, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n}
     if labels is None:
         labels = await label_scope.scope(org, [namespace])
     elif labels.targets != (namespace,):
         raise ValueError("a sample takes a label scope over its namespace alone")
     names = label_scope.namespaces_sql(labels, params)
-    past = ""
-    if after is not None:
-        params["after"] = after
-        past = (
-            "AND (cityHash64(source_uri), source_uri) "
-            "> (cityHash64({after:String}), {after:String}) "
-        )
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri FROM loom.documents FINAL "
         f"WHERE org = {{org:String}} AND {names} AND has(tags, {{tag:String}}) "
-        f"AND actor = {{actor:String}} AND superseded_at IS NULL {past}"
+        "AND actor = {actor:String} AND superseded_at IS NULL "
         "ORDER BY cityHash64(source_uri), source_uri LIMIT {n:UInt32}",
         params=params,
     )

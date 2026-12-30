@@ -29405,7 +29405,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1134. **A source profile preview's sample and its checks count in no request's work** (no
       migration, no setting, no wire field; no stored row changes shape;
       `source_profile._readable`, `source_profile._sampled`). Inside an HTTP request, a
-      dry run of a source that is not mirrored on N takes the caller's link scope and
+      dry run of a source whose items live in its namespace on N takes the caller's link
+      scope and
       reads what a read of the source's home withholds (`copy_freshness.withheld`, its
       stamps included) whether or not the source holds an item, then runs as private
       work (`item_links_read.uncounted`) the sample of the source's stored items, the
@@ -29424,29 +29425,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       state note (`mirror_unread`, `extractor_links_lead`, `copy_stamps_unread`,
       `source_withhold_unread`): on N a dry run with an empty sample can carry the flag
       and those entries where N-1 sent none. The tags reads' `source_withhold_unread`
-      entry follows the sample on both. While both serve, a dry run's figures, compute
-      CPU, mark and those entries follow the build that served it; its answer and its read
-      receipts are the same on both, but for the pages the draw reads past the items the
-      caller may not read (rule 1135). A rollback needs no step.
+      entry follows the sample on N-1, and the draw and the slices checked on N. While
+      both serve, a dry run's figures, compute CPU, mark and those entries follow the
+      build that served it; its answer and its read receipts are the same on both, but
+      for the items the checks read on to and an observed source's copies (rule 1135). A
+      rollback needs no step.
       `tests/unit/test_source_profile.py` checks N's side; the mixed-version gate does not
       check this rule.
 
-1135. **A source profile preview's draw reads on past the items the caller may not read**
-      (no migration, no setting, no wire field; no stored row changes shape;
-      `source_profile._sampled`, `sources.sample_source_uris`). A dry run of a source that
-      is not mirrored on N draws the source's addresses the caller's label scope admits in
-      hash order, 400 at a time, and reads on past the last address of a page until it
-      keeps 400 items the caller reads, a page comes back short, or it has read five pages
-      (`PREVIEW_DRAW_PAGES`). N-1 draws one page of 400 and keeps those of it the checks
-      admit. So where items the checks drop (a copy a read of the source's home withholds,
-      an item whose namespace the caller does not reach) hash ahead of those the caller
+1135. **A source profile preview's sample holds the first items the caller reads in its
+      draw, and an observed source's preview takes the copies its listing selects** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `source_profile._readable`, `source_profile._sampled`). A dry run of a source whose
+      items live in its namespace on N draws in one statement the first 2,000 addresses
+      the caller's label scope admits in hash order, where N-1 draws 400, and checks them
+      400 at a time until it keeps 400 items the caller reads or the draw ends
+      (`PREVIEW_DRAW_SLICES`); N-1 keeps those of its 400 the checks admit. So where
+      copies a read of the source's home withholds hash ahead of the items the caller
       reads, N samples, lists, counts and receipts items N-1 does not, and its range check
-      reads the highest number among more items; with no such item, both keep the same
-      items. N reads its later pages as private work, as it reads the first (rule 1134),
-      and they add to the request's time alone. While both serve, a dry run's answer and
-      its read receipts follow the build that served it. A rollback needs no step.
-      `tests/unit/test_source_profile.py` and `tests/unit/test_knowledge_sources_sql.py`
-      check N's side; the mixed-version gate does not check this rule.
+      reads the highest number among more items; with no such copy, both keep the same
+      items. N's draw reads the source's live rows once, as N-1's does, and its checks run
+      as private work (rule 1134), adding to the request's time alone. A dry run of an
+      observed source on N takes the copies the caller's listing of that source selects
+      first, as one of a mirrored source does on both (`source_profile._listed`), and
+      retains one proof over them; N-1 draws them from the mirror by hash and keeps none,
+      since the visibility check admits each as a copy and the draw keeps only ordinary
+      items. So N lists, counts and receipts an observed source's copies where N-1 lists
+      none. While both serve, a dry run's answer and its read receipts follow the build
+      that served it. A rollback needs no step. `tests/unit/test_source_profile.py` checks
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

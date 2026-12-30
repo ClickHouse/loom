@@ -722,14 +722,13 @@ def _sampling(
     unread: frozenset[str] = frozenset(),
     rewritten: frozenset[str] = frozenset(),
 ) -> None:
-    """The preview's sample is `rows` in order, the hash order of the draw, a page at a
-    time: the first `n` addresses past the one a page names as `after`. `hidden` among
-    them carry a removal the caller's label scope leaves out; a read of the text of a
-    hidden row, or of one in `unread`, fails the test, and the text read of one in
-    `rewritten` answers a newer version that carries that removal. The head read answers
-    what `documents.head_columns` selects, the columns asked and no other, for the
-    addresses that hold a row, and the visibility check of a links read runs over those
-    rows; the caller's reach holds every address in these cases."""
+    """The preview's draw answers the first `n` of `rows`, in order, the hash order of the
+    draw. `hidden` among them carry a removal the caller's label scope leaves out; a read
+    of the text of a hidden row, or of one in `unread`, fails the test, and the text read
+    of one in `rewritten` answers a newer version that carries that removal. The head
+    read answers what `documents.head_columns` selects, the columns asked and no other,
+    for the addresses that hold a row, and the visibility check of a links read runs over
+    those rows; the caller's reach holds every address in these cases."""
     by_uri = {
         r.source_uri: r.model_copy(update={"reach_removed": [_LAPSED]})
         if r.source_uri in hidden
@@ -738,12 +737,9 @@ def _sampling(
     }
     order = [r.source_uri for r in rows]
 
-    async def sample(
-        org: str, namespace: str, tag: str, n: int, *, after: str | None = None, **_: Any
-    ) -> list[str]:
-        assert (namespace, tag, n) == ("eng", "source:tickets", 400)
-        start = 0 if after is None else order.index(after) + 1
-        return order[start : start + n]
+    async def sample(org: str, namespace: str, tag: str, n: int, **_: Any) -> list[str]:
+        assert (namespace, tag) == ("eng", "source:tickets")
+        return order[:n]
 
     async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
         labels = LabelScope(targets=("eng",), unheld={"eng": (_LAPSED,)})
@@ -1198,14 +1194,24 @@ async def test_a_check_of_a_preview_s_sample_that_could_not_verify_marks_the_ans
     assert got.answer.sampled == 0 and got.answer.items == [] and got.unverified
 
 
+@dataclass
+class _Draw:
+    """What a preview's draw read: the number of addresses each draw asked for, and the
+    number of addresses each visibility check of a slice judged, in the order made."""
+
+    asked: list[int]
+    slices: list[int]
+
+
 def _hidden_world(
     monkeypatch: pytest.MonkeyPatch, how: str, hidden: list[str], readable: list[str]
-) -> list[int]:
+) -> _Draw:
     """A source whose items in the draw's hash order are `hidden`, which the caller may not
-    read as `how` says (`removal`, `withheld` or `unreached`, as in
-    `test_an_item_the_caller_may_not_read_moves_no_figure_of_a_preview`), then
-    `readable`, over `_counted`'s stand-ins. The number of addresses each page of the
-    draw answered, in the order read."""
+    read as `how` says, then `readable`, over `_counted`'s stand-ins. `withheld` is the
+    case a source can hold: a copy a read of its home withholds. Every address drawn is
+    in the source's home and the statement already leaves out an item whose head carries
+    a removal the caller does not hold, so `removal` and `unreached` (the reach check
+    dropping an address alone) stand in for any item the checks drop after the draw."""
     rows = [_ticket(u, f"see {u}/fix", parent="40") for u in [*hidden, *readable]]
     gone = frozenset(hidden)
     _sampling(monkeypatch, rows, gone if how == "removal" else frozenset(), unread=gone)
@@ -1215,16 +1221,22 @@ def _hidden_world(
         withheld=gone if how == "withheld" else frozenset(),
         unreached=gone if how == "unreached" else frozenset(),
     )
-    inner = source_profile.sources_store.sample_source_uris
-    pages: list[int] = []
+    sample = source_profile.sources_store.sample_source_uris
+    visible = item_links_read.visible
+    draw = _Draw([], [])
 
-    async def paged(*args: Any, **kw: Any) -> list[str]:
-        got = await inner(*args, **kw)
-        pages.append(len(got))
-        return got
+    async def drawn(org: str, namespace: str, tag: str, n: int, **kw: Any) -> list[str]:
+        draw.asked.append(n)
+        return await sample(org, namespace, tag, n, **kw)
 
-    monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", paged)
-    return pages
+    async def checked(org: str, scope: LinkScope, heads: Any, *args: Any, **kw: Any) -> Any:
+        heads = list(heads)
+        draw.slices.append(len(heads))
+        return await visible(org, scope, heads, *args, **kw)
+
+    monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", drawn)
+    monkeypatch.setattr(item_links_read, "visible", checked)
+    return draw
 
 
 @pytest.mark.parametrize("how", ["removal", "withheld", "unreached"])
@@ -1232,20 +1244,22 @@ async def test_items_the_caller_may_not_read_that_hash_ahead_take_no_place_in_a_
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     """Two sources hold the same 300 items the caller reads; one also holds 300 the
-    caller may not read, whose addresses hash ahead of them. Fails when those items take
-    places in the draw: its first 400 addresses would hold 300 of them and 100 readable
-    items, so the preview would sample and list fewer items, sum fewer links and read
-    fewer texts beside them than beside none, which tells the caller how many hidden items
-    hash ahead. The draw reads on past them, a page at a time, to the first 400 items the
-    caller reads or the end, so the listed items, the sums and every figure of the
-    request are the same in both."""
+    caller may not read, whose addresses hash ahead of them (`_hidden_world`: `withheld`
+    is the state a source holds, `removal` and `unreached` stand in for any item the
+    checks drop after the draw). Fails when those items take places in the sample: the
+    first 400 addresses would hold 300 of them and 100 readable items, so the preview
+    would sample and list fewer items, sum fewer links and read fewer texts beside them
+    than beside none, which tells the caller how many hidden items hash ahead. The one
+    draw holds 2,000 addresses and its checks read on past them, a slice of 400 at a
+    time, so the listed items, the sums and every figure of the request are the same in
+    both."""
     readable = [f"https://tracker.example.com/acme/{n}" for n in range(1000, 1300)]
     hidden = [f"https://tracker.example.com/acme/secret-{n}" for n in range(300)]
 
-    pages = _hidden_world(monkeypatch, how, [], readable)
+    draw = _hidden_world(monkeypatch, how, [], readable)
     without = await _previewed()
-    assert pages == [300]
-    pages = _hidden_world(monkeypatch, how, hidden, readable)
+    alone = _Draw(list(draw.asked), list(draw.slices))
+    beside = _hidden_world(monkeypatch, how, hidden, readable)
     got = await _previewed()
 
     assert got.answer.sampled == without.answer.sampled == source_profile.PREVIEW_ITEMS
@@ -1255,26 +1269,60 @@ async def test_items_the_caller_may_not_read_that_hash_ahead_take_no_place_in_a_
     assert (got.timing, got.ledger) == (without.timing, without.ledger)
     assert (got.mirrored, got.unverified, got.degraded) == (False, False, [])
     assert (without.mirrored, without.unverified, without.degraded) == (False, False, [])
-    # The first page holds the hidden items and 100 readable ones; the second the rest.
-    assert pages == [400, 200]
+    # One draw in each world. A withheld copy leaves the draw before any slice is
+    # checked; an item dropped after it fills most of the first slice.
+    assert alone == _Draw([2000], [300])
+    assert beside == _Draw([2000], [300] if how == "withheld" else [400, 200])
 
 
-async def test_a_preview_s_draw_reads_at_most_its_bound_of_pages(
+async def test_a_preview_s_draw_checks_at_most_its_bound_of_addresses(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The draw reads at most PREVIEW_DRAW_PAGES pages of 400 addresses: of a source
-    whose first 2,000 addresses in hash order are items the caller may not read, it
-    reads five pages, keeps none of them and reads no text, and the items past them are
-    neither listed nor counted. The pages count in no figure of the request."""
+    """The draw holds at most PREVIEW_DRAW_SLICES slices of 400 addresses: of a source
+    whose first 2,000 addresses in hash order are items the checks drop, it checks five
+    slices, keeps none of them and reads no text, and the items past them are neither
+    listed nor counted. The draw and its checks count in no figure of the request."""
     readable = [f"https://tracker.example.com/acme/{n}" for n in range(1000, 1010)]
     hidden = [f"https://tracker.example.com/acme/secret-{n}" for n in range(2000)]
-    pages = _hidden_world(monkeypatch, "withheld", hidden, readable)
+    draw = _hidden_world(monkeypatch, "unreached", hidden, readable)
     got = await _previewed()
-    assert source_profile.PREVIEW_DRAW_PAGES == 5
-    assert pages == [400] * source_profile.PREVIEW_DRAW_PAGES
+    assert source_profile.PREVIEW_DRAW_SLICES == 5
+    assert draw == _Draw([2000], [400] * 5)
     assert got.answer.sampled == 0 and got.answer.items == []
     # The link scope alone counts: no item is kept, so no text or head is read.
     assert got.ledger["out_ch_statements"] == "1"
+
+
+async def test_a_source_whose_every_item_is_withheld_costs_its_preview_one_draw(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source whose every item a read of its home withholds, as a native withhold of
+    the source itself or a stamp past the bound does, costs its dry run one draw and one
+    read of the withhold, and no head read or visibility check: the sample is empty, as
+    for a source with no item. Fails when the checks read the draw past its first slice
+    with another statement of the source's rows, or check an empty slice."""
+    hidden = [f"https://tracker.example.com/acme/secret-{n}" for n in range(2500)]
+    draw = _hidden_world(monkeypatch, "withheld", hidden, [])
+    got = await _previewed()
+    assert draw == _Draw([2000], [])
+    assert got.answer.sampled == 0 and got.answer.items == []
+    assert got.ledger["out_ch_statements"] == "1"
+
+
+async def test_a_full_last_slice_ends_a_preview_s_checks(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of a source whose first 1,600 addresses are items the checks drop and whose next
+    400 the caller reads, the draw's fifth slice keeps the 400 items the sample takes:
+    the checks end there, with no read past it, and the items past the draw are never
+    read. The preview samples 200 of them and lists the first 50."""
+    readable = [f"https://tracker.example.com/acme/{n}" for n in range(1000, 1500)]
+    hidden = [f"https://tracker.example.com/acme/secret-{n}" for n in range(1600)]
+    draw = _hidden_world(monkeypatch, "unreached", hidden, readable)
+    got = await _previewed()
+    assert draw == _Draw([2000], [400] * 5)
+    assert got.answer.sampled == source_profile.PREVIEW_ITEMS
+    assert [i.source_uri for i in got.answer.items] == readable[: source_profile.PREVIEW_LISTED]
 
 
 # A mirrored source and the mirror its copies are stored in.
@@ -1779,6 +1827,41 @@ async def test_a_preview_counts_the_items_its_apply_would_re_derive(
     same = await source_profile.preview(SOURCE, SourceProfile())
     assert same.backfill is not None and (same.backfill.items, same.backfill.classes) == (0, [])
     assert profile_world.derive_rows == {}
+
+
+async def test_an_observed_sources_preview_samples_the_copies_its_callers_listing_selects(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An observed source's copies live in its namespace's mirror, as a mirrored source's
+    do, and the plan's check of each decides who reads it. A dry run of one samples the
+    copies its caller's listing of that source selects first, as one of a mirrored source
+    does, and draws nothing by hash. Fails when it draws the mirror's copies by hash as
+    items of the namespace: the visibility check of a links read maps a copy of a mirror
+    the plan binds to its admission, never to an ordinary item's None, so the draw keeps
+    none of them and the preview samples nothing however many the caller reads."""
+    observed = replace(DRIVE, access=OBSERVED_ACCESS)
+    copies = [f"https://tracker.example.com/acme/{n}" for n in (1, 2, 3)]
+    rows = [_copy(u, "no URL", parent="40") for u in copies]
+    stored_at = [r.source_uri for r in rows]
+    _sampling(monkeypatch, rows)
+    plan = _mirror(monkeypatch, rows, set(stored_at))
+    drawn: list[tuple[str, str]] = []
+
+    async def sample(org: str, namespace: str, tag: str, n: int, **_: Any) -> list[str]:
+        drawn.append((namespace, tag))
+        return stored_at
+
+    async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
+        # the caller's link scope binds the mirror for the observed source
+        labels = LabelScope(targets=("eng",))
+        return LinkScope(org, ("eng",), 0, plan, (MIRROR,), labels, EVERY_EXTRACTOR)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
+    monkeypatch.setattr(item_links_read, "scope_for", scope)
+    monkeypatch.setattr(source_publication, "retain", lambda proofs: None)
+    got = await source_profile.preview(observed, _profile(links=[PARENT]))
+    assert got.sampled == 3 and [i.source_uri for i in got.items] == copies
+    assert drawn == [] and len(plan.selections) == 1
 
 
 async def test_a_mirrored_sources_preview_names_its_classes_and_counts_no_items(
