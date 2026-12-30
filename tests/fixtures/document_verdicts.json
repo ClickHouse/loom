@@ -1,5 +1,5 @@
 {
-  "_about": "Audit rows of one document, in the subject shapes their writers emit, and the verdict, timeline and day groups the dashboard (auditGroups.ts) and `loom audit document` (cli_audit.py) build from them. `{when}` stands for the verdict row's time as each surface prints it, and `{until}` for the case's `until`, the UTC day its restore window ends, as each surface prints a day; verdicts are built at `now`; a case's `matched` holds the hashes `audit.list` answers in `document_sha256s`.",
+  "_about": "Audit rows of one document, in the subject shapes their writers emit, and the verdict, timeline and day groups the dashboard (auditGroups.ts) and `loom audit document` (cli_audit.py) build from them. `{when}` stands for the verdict row's time as each surface prints it, and `{until}` for the case's `until`, the UTC day its restore window ends, as each surface prints a day; verdicts are built at `now`; a case's `matched` holds the hashes `audit.list` answers in `document_hmacs` and `document_sha256s`, and its `sha256_of` what it answers in `document_sha256_of`, the sha256 of the address each keyed hash names. A row names a document by the keyed hash of its address (`address_hmac`, `address_hmacs`, `released_hmacs`); a case named for rows of an earlier server holds them as that build wrote them, by the address's sha256 (`address_sha256`, `address_sha256s`, `released_sha256s`). `day_earlier` holds the same day with its `.removed` and `.deferred` rows as an earlier server wrote them and their later rows as this build writes them; its `sha256_of` is what `audit.list` answers in `document_sha256_of`, the sha256 of each keyed hash that names the same transcript.",
   "now": "2026-12-16T00:00:00Z",
   "kinds": {
     "board-calls": "recording",
@@ -9,6 +9,53 @@
   "cases": [
     {
       "name": "removed then purged, a recording source",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "worker:knowledge-document-purge",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "purge_cause": "store_deleted",
+            "pass_id": "p_9f2c41d07a3e"
+          }
+        },
+        {
+          "ts": "2026-12-02T02:00:00Z",
+          "event_type": "knowledge.document.removed",
+          "actor": "worker:knowledge-source-sync",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "item_time": "2026-11-04T15:00:00",
+            "item_type": "meeting_transcript",
+            "cause": "store_deleted",
+            "pass_id": "p_7d1e40b2c9f1",
+            "source": "board-calls"
+          }
+        }
+      ],
+      "sentence": "Deleted for good after deletion at Zoom on {when}, pass p_9f2c41d07a3e.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
+          "cause": "deleted at Zoom",
+          "item_type": "meeting_transcript",
+          "item_time": "2026-11-04T15:00:00"
+        },
+        {
+          "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
+          "cause": "deleted at Zoom",
+          "item_type": "meeting_transcript",
+          "item_time": "2026-11-04T15:00:00"
+        }
+      ]
+    },
+    {
+      "name": "removed then purged, a recording source, rows of an earlier server",
       "rows": [
         {
           "ts": "2026-12-03T14:12:00Z",
@@ -55,8 +102,14 @@
       ]
     },
     {
-      "name": "removed then purged, no kinds",
-      "kinds": {},
+      "name": "removed by an earlier server, purged by this one",
+      "matched": [
+        "7b415bf54e2817cce96c47d7b1a1dc039bb25af115ffde3d8ec040dd2e9be087",
+        "0649730448d36acd799f03e4728aa672f263e97ea158f2d81aa39efabad2b467"
+      ],
+      "sha256_of": {
+        "7b415bf54e2817cce96c47d7b1a1dc039bb25af115ffde3d8ec040dd2e9be087": "0649730448d36acd799f03e4728aa672f263e97ea158f2d81aa39efabad2b467"
+      },
       "rows": [
         {
           "ts": "2026-12-03T14:12:00Z",
@@ -64,7 +117,7 @@
           "actor": "worker:knowledge-document-purge",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "7b415bf54e2817cce96c47d7b1a1dc039bb25af115ffde3d8ec040dd2e9be087",
             "purge_cause": "store_deleted",
             "pass_id": "p_9f2c41d07a3e"
           }
@@ -75,7 +128,151 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_sha256": "0649730448d36acd799f03e4728aa672f263e97ea158f2d81aa39efabad2b467",
+            "item_time": "2026-11-04T15:00:00",
+            "item_type": "meeting_transcript",
+            "cause": "store_deleted",
+            "pass_id": "p_7d1e40b2c9f1",
+            "source": "board-calls"
+          }
+        }
+      ],
+      "sentence": "Deleted for good after deletion at Zoom on {when}, pass p_9f2c41d07a3e.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
+          "cause": "deleted at Zoom",
+          "item_type": "meeting_transcript",
+          "item_time": "2026-11-04T15:00:00"
+        },
+        {
+          "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
+          "cause": "deleted at Zoom",
+          "item_type": "meeting_transcript",
+          "item_time": "2026-11-04T15:00:00"
+        }
+      ]
+    },
+    {
+      "name": "a Slack link to a thread and its channel day, both removed and purged",
+      "matched": [
+        "42740b15c4383b3b26b05821ab36e99e71cdea170d03232eefbc6f482b0f01b1",
+        "fb1efc5ee53390c7404347ec7409ba53df355827a9c89fa9e9d515b8350acad7",
+        "cf4712fa6f14ca0fc913826852f959caea68524516833596c8b03fb186b89440",
+        "027a1ecf42f4e4b7ba0b6e8af9c30e8e832b87812010be9235ce600f9ad4a860"
+      ],
+      "sha256_of": {
+        "42740b15c4383b3b26b05821ab36e99e71cdea170d03232eefbc6f482b0f01b1": "cf4712fa6f14ca0fc913826852f959caea68524516833596c8b03fb186b89440",
+        "fb1efc5ee53390c7404347ec7409ba53df355827a9c89fa9e9d515b8350acad7": "027a1ecf42f4e4b7ba0b6e8af9c30e8e832b87812010be9235ce600f9ad4a860"
+      },
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "worker:knowledge-document-purge",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "42740b15c4383b3b26b05821ab36e99e71cdea170d03232eefbc6f482b0f01b1",
+            "purge_cause": "channel_change",
+            "pass_id": "p_9f2c41d07a3e"
+          }
+        },
+        {
+          "ts": "2026-12-03T14:11:00Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "worker:knowledge-document-purge",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "fb1efc5ee53390c7404347ec7409ba53df355827a9c89fa9e9d515b8350acad7",
+            "purge_cause": "channel_change",
+            "pass_id": "p_9f2c41d07a3e"
+          }
+        },
+        {
+          "ts": "2026-12-02T02:01:00Z",
+          "event_type": "knowledge.document.removed",
+          "actor": "worker:knowledge-source-sync",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "fb1efc5ee53390c7404347ec7409ba53df355827a9c89fa9e9d515b8350acad7",
+            "item_time": "2026-11-28T00:00:00",
+            "item_type": "slack_channel_day",
+            "cause": "channel_change",
+            "pass_id": "p_7d1e40b2c9f1",
+            "source": "eng-chat"
+          }
+        },
+        {
+          "ts": "2026-12-02T02:00:00Z",
+          "event_type": "knowledge.document.removed",
+          "actor": "worker:knowledge-source-sync",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "42740b15c4383b3b26b05821ab36e99e71cdea170d03232eefbc6f482b0f01b1",
+            "item_time": "2026-11-28T10:04:00",
+            "item_type": "slack_thread",
+            "cause": "channel_change",
+            "pass_id": "p_7d1e40b2c9f1",
+            "source": "eng-chat"
+          }
+        }
+      ],
+      "sentence": "Deleted for good after a Slack channel change on {when}, pass p_9f2c41d07a3e.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
+          "cause": "channel changed",
+          "item_type": "slack_thread",
+          "item_time": "2026-11-28T10:04:00"
+        },
+        {
+          "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
+          "cause": "channel changed",
+          "item_type": "slack_channel_day",
+          "item_time": "2026-11-28T00:00:00"
+        },
+        {
+          "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
+          "cause": "channel changed",
+          "item_type": "slack_channel_day",
+          "item_time": "2026-11-28T00:00:00"
+        },
+        {
+          "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
+          "cause": "channel changed",
+          "item_type": "slack_thread",
+          "item_time": "2026-11-28T10:04:00"
+        }
+      ]
+    },
+    {
+      "name": "removed then purged, no kinds",
+      "kinds": {},
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "worker:knowledge-document-purge",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "purge_cause": "store_deleted",
+            "pass_id": "p_9f2c41d07a3e"
+          }
+        },
+        {
+          "ts": "2026-12-02T02:00:00Z",
+          "event_type": "knowledge.document.removed",
+          "actor": "worker:knowledge-source-sync",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "item_time": "2026-11-04T15:00:00",
             "item_type": "meeting_transcript",
             "cause": "store_deleted",
@@ -111,7 +308,7 @@
           "actor": "worker:knowledge-document-purge",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "purge_cause": "retention",
             "pass_id": "p_9f2c41d07a3e"
           }
@@ -137,7 +334,7 @@
           "actor": "worker:knowledge-document-purge",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "purge_cause": "mystery",
             "pass_id": "p_9f2c41d07a3e"
           }
@@ -163,7 +360,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "item_time": "2026-11-04T15:00:00",
             "item_type": "meeting_transcript",
             "cause": "retention",
@@ -192,7 +389,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "item_time": "2026-11-04T15:00:00",
             "item_type": "meeting_transcript",
             "cause": "rule",
@@ -221,7 +418,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "f8ecb6c278d4277eb613927843787845f032123a97ff7ea049a4f1c1093a8713",
+            "address_hmac": "f8ecb6c278d4277eb613927843787845f032123a97ff7ea049a4f1c1093a8713",
             "item_time": "2026-11-28T10:04:00",
             "item_type": "slack_thread",
             "cause": "channel_change",
@@ -250,7 +447,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "f8ecb6c278d4277eb613927843787845f032123a97ff7ea049a4f1c1093a8713",
+            "address_hmac": "f8ecb6c278d4277eb613927843787845f032123a97ff7ea049a4f1c1093a8713",
             "item_time": "2026-11-28T10:04:00",
             "item_type": "slack_thread",
             "cause": "optout",
@@ -279,7 +476,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "item_time": "2026-11-04T15:00:00",
             "item_type": "meeting_transcript",
             "cause": "erasure",
@@ -308,7 +505,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "item_time": "2026-11-04T15:00:00",
             "item_type": "meeting_transcript",
             "cause": "retention",
@@ -337,7 +534,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "item_time": "2026-11-04T15:00:00",
             "item_type": "meeting_transcript",
             "cause": "store_deleted",
@@ -366,7 +563,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "item_time": "2026-11-04T15:00:00",
             "item_type": "meeting_transcript",
             "cause": "",
@@ -395,7 +592,7 @@
           "actor": "worker:erasure",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "cause": "erasure",
             "erasure_id": "e_51c2",
             "turns": 3,
@@ -424,7 +621,7 @@
           "actor": "worker:erasure",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "cause": "erasure",
             "erasure_id": "e_51c2",
             "turns": 0,
@@ -453,7 +650,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "cause": "retention",
             "pass_id": "p_9f2c41d07a3e",
             "turns": 4,
@@ -482,7 +679,7 @@
           "actor": "process:attribution-opt-out",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "cause": "attribution_opt_out",
             "pass_id": "oo_4b7e19c2d05a",
             "turns": 3,
@@ -511,7 +708,7 @@
           "actor": "process:attribution-opt-out",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "cause": "attribution_opt_out",
             "pass_id": "oo_4b7e19c2d05a",
             "turns": 0,
@@ -540,7 +737,7 @@
           "actor": "process:attribution-opt-out",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "purge_cause": "attribution_opt_out",
             "pass_id": "oo_4b7e19c2d05a",
             "older_versions": true,
@@ -553,7 +750,7 @@
           "actor": "process:attribution-opt-out",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "cause": "attribution_opt_out",
             "pass_id": "oo_4b7e19c2d05a",
             "turns": 3,
@@ -589,7 +786,7 @@
           "actor": "process:attribution-opt-out",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "purge_cause": "attribution_opt_out",
             "pass_id": "oo_4b7e19c2d05a",
             "mechanism": "attribution_opt_out"
@@ -616,7 +813,7 @@
           "actor": "human:ana@acme.com",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "purge_cause": "held_purge",
             "pass_id": "0123456789abcdef01234567",
             "older_versions": true,
@@ -644,7 +841,7 @@
           "actor": "worker:erasure",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "purge_cause": "erasure",
             "pass_id": "e_51c2",
             "older_versions": true,
@@ -657,7 +854,7 @@
           "actor": "worker:erasure",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "cause": "erasure",
             "erasure_id": "e_51c2",
             "turns": 3,
@@ -693,7 +890,7 @@
           "actor": "worker:erasure",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "purge_cause": "erasure",
             "pass_id": "e_51c2",
             "mechanism": "erasure"
@@ -721,7 +918,7 @@
           "namespace": "legal",
           "subject": {
             "erasure_id": "e_51c2",
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "scope_type": "speaker"
           }
         }
@@ -750,7 +947,7 @@
             "source_name": "board-calls",
             "documents": 1,
             "reason": "excluded",
-            "address_sha256s": [
+            "address_hmacs": [
               "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d"
             ]
           }
@@ -781,7 +978,7 @@
             "source_name": "board-calls",
             "documents": 1,
             "reason": "removed",
-            "address_sha256s": [
+            "address_hmacs": [
               "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d"
             ]
           }
@@ -812,7 +1009,7 @@
             "source_name": "board-calls",
             "documents": 1,
             "reason": "expired",
-            "address_sha256s": [
+            "address_hmacs": [
               "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d"
             ]
           }
@@ -843,7 +1040,7 @@
             "source_name": "board-calls",
             "documents": 1,
             "reason": "reported",
-            "address_sha256s": [
+            "address_hmacs": [
               "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d"
             ]
           }
@@ -875,7 +1072,7 @@
             "reason": "legal_hold_released",
             "pass_id": "p_3a8b52e61d04",
             "mechanism": "retention",
-            "address_sha256s": [
+            "address_hmacs": [
               "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
               "c8945dda0f831d06b9f38fea1f24a0f922d9173c922ecb0f2f44693288fc8993"
             ]
@@ -887,7 +1084,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "item_time": "2026-11-04T15:00:00",
             "item_type": "meeting_transcript",
             "cause": "retention",
@@ -1187,10 +1384,10 @@
             "remove": 0,
             "excluded": 3,
             "retired": 1,
-            "address_sha256s": [
+            "address_hmacs": [
               "33aab98c3dec64180ab209683cbb3cd622d28a42d0e3a685ba2e3f8ba96a05f5"
             ],
-            "released_sha256s": []
+            "released_hmacs": []
           }
         }
       ],
@@ -1208,6 +1405,71 @@
     },
     {
       "name": "let back in",
+      "matched": [
+        "33aab98c3dec64180ab209683cbb3cd622d28a42d0e3a685ba2e3f8ba96a05f5"
+      ],
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.source.exclude",
+          "actor": "human:ana@acme.com",
+          "namespace": "legal",
+          "subject": {
+            "org": "acme",
+            "namespace": "legal",
+            "name": "board-calls",
+            "reason": "other",
+            "add": 0,
+            "remove": 1,
+            "excluded": 3,
+            "retired": 0,
+            "address_hmacs": [],
+            "released_hmacs": [
+              "33aab98c3dec64180ab209683cbb3cd622d28a42d0e3a685ba2e3f8ba96a05f5"
+            ]
+          }
+        },
+        {
+          "ts": "2026-12-02T02:00:00Z",
+          "event_type": "knowledge.source.exclude",
+          "actor": "human:ana@acme.com",
+          "namespace": "legal",
+          "subject": {
+            "org": "acme",
+            "namespace": "legal",
+            "name": "board-calls",
+            "reason": "other",
+            "add": 1,
+            "remove": 0,
+            "excluded": 3,
+            "retired": 1,
+            "address_hmacs": [
+              "33aab98c3dec64180ab209683cbb3cd622d28a42d0e3a685ba2e3f8ba96a05f5"
+            ],
+            "released_hmacs": []
+          }
+        }
+      ],
+      "sentence": "Let back in on {when} by ana@acme.com.",
+      "timeline": [
+        {
+          "label": "Let back in",
+          "actor": "ana@acme.com",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        },
+        {
+          "label": "Excluded from its source",
+          "actor": "ana@acme.com",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "let back in, rows of an earlier server",
       "matched": [
         "33aab98c3dec64180ab209683cbb3cd622d28a42d0e3a685ba2e3f8ba96a05f5"
       ],
@@ -1291,10 +1553,10 @@
             "remove": 1,
             "excluded": 3,
             "retired": 1,
-            "address_sha256s": [
+            "address_hmacs": [
               "1c672acd8131a6f107f79a01dc430940a51699fdf189710f74ec5b870fb7a1de"
             ],
-            "released_sha256s": [
+            "released_hmacs": [
               "adab8e1f1ada86e57e6993483790ac6bd64f74515bd6818f5ed0d019dc998be7"
             ]
           }
@@ -1331,10 +1593,10 @@
             "remove": 1,
             "excluded": 3,
             "retired": 1,
-            "address_sha256s": [
+            "address_hmacs": [
               "1c672acd8131a6f107f79a01dc430940a51699fdf189710f74ec5b870fb7a1de"
             ],
-            "released_sha256s": [
+            "released_hmacs": [
               "adab8e1f1ada86e57e6993483790ac6bd64f74515bd6818f5ed0d019dc998be7"
             ]
           }
@@ -1446,10 +1708,10 @@
             "remove": 0,
             "excluded": 3,
             "retired": 1,
-            "address_sha256s": [
+            "address_hmacs": [
               "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d"
             ],
-            "released_sha256s": [],
+            "released_hmacs": [],
             "dry_run": true
           }
         },
@@ -1459,7 +1721,7 @@
           "actor": "worker:knowledge-source-sync",
           "namespace": "legal",
           "subject": {
-            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "address_hmac": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "item_time": "2026-11-04T15:00:00",
             "item_type": "meeting_transcript",
             "cause": "retention",
@@ -1490,10 +1752,10 @@
           "namespace": "legal",
           "subject": {
             "action": "preview",
-            "address_sha256s": [
+            "address_hmacs": [
               "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d"
             ],
-            "released_sha256s": []
+            "released_hmacs": []
           }
         }
       ],
@@ -1517,7 +1779,7 @@
         "actor": "worker:knowledge-document-purge",
         "namespace": "legal",
         "subject": {
-          "address_sha256": "eaa09ff293dd9ac59652f47be5f27b98103e3c956e319a1ef498c5b79d2fa8cf",
+          "address_hmac": "eaa09ff293dd9ac59652f47be5f27b98103e3c956e319a1ef498c5b79d2fa8cf",
           "purge_cause": "retention",
           "pass_id": "p_9f2c41d07a3e"
         }
@@ -1533,7 +1795,7 @@
           "reason": "legal_hold_released",
           "pass_id": "p_3a8b52e61d04",
           "mechanism": "retention",
-          "address_sha256s": [
+          "address_hmacs": [
             "088de0da1f3175c51d5aa980e0331bab4eb9acf9aa101d9533c1ee56cd004e7d",
             "c8945dda0f831d06b9f38fea1f24a0f922d9173c922ecb0f2f44693288fc8993"
           ]
@@ -1545,7 +1807,7 @@
         "actor": "worker:knowledge-source-sync",
         "namespace": "legal",
         "subject": {
-          "address_sha256": "eaa09ff293dd9ac59652f47be5f27b98103e3c956e319a1ef498c5b79d2fa8cf",
+          "address_hmac": "eaa09ff293dd9ac59652f47be5f27b98103e3c956e319a1ef498c5b79d2fa8cf",
           "item_time": "2026-11-04T15:00:00",
           "item_type": "meeting_transcript",
           "cause": "retention",
@@ -1559,7 +1821,7 @@
         "actor": "worker:knowledge-source-sync",
         "namespace": "legal",
         "subject": {
-          "address_sha256": "088de0da1f3175c51d5aa980e0331bab4eb9acf9aa101d9533c1ee56cd004e7d",
+          "address_hmac": "088de0da1f3175c51d5aa980e0331bab4eb9acf9aa101d9533c1ee56cd004e7d",
           "item_time": "2026-11-04T09:30:00",
           "item_type": "meeting_transcript",
           "cause": "retention",
@@ -1570,7 +1832,7 @@
     ],
     "groups": [
       {
-        "address_sha256": "088de0da1f3175c51d5aa980e0331bab4eb9acf9aa101d9533c1ee56cd004e7d",
+        "address": "088de0da1f3175c51d5aa980e0331bab4eb9acf9aa101d9533c1ee56cd004e7d",
         "item_time": "2026-11-04T09:30:00",
         "sentence": "Deleted after its legal hold was released on {when}, pass p_3a8b52e61d04; restorable until {until}.",
         "until": "2027-03-02",
@@ -1592,7 +1854,118 @@
         ]
       },
       {
-        "address_sha256": "eaa09ff293dd9ac59652f47be5f27b98103e3c956e319a1ef498c5b79d2fa8cf",
+        "address": "eaa09ff293dd9ac59652f47be5f27b98103e3c956e319a1ef498c5b79d2fa8cf",
+        "item_time": "2026-11-04T15:00:00",
+        "sentence": "Deleted for good by the source's retention on {when}, pass p_9f2c41d07a3e.",
+        "timeline": [
+          {
+            "label": "Purged",
+            "actor": "worker:knowledge-document-purge",
+            "cause": "retention passed",
+            "item_type": "meeting_transcript",
+            "item_time": "2026-11-04T15:00:00"
+          },
+          {
+            "label": "Deleted for good",
+            "actor": "worker:knowledge-source-sync",
+            "cause": "retention passed",
+            "item_type": "meeting_transcript",
+            "item_time": "2026-11-04T15:00:00"
+          }
+        ]
+      }
+    ]
+  },
+  "day_earlier": {
+    "source": "board-calls",
+    "day": "2026-11-04",
+    "rows": [
+      {
+        "ts": "2026-12-03T14:12:00Z",
+        "event_type": "knowledge.document.purged",
+        "actor": "worker:knowledge-document-purge",
+        "namespace": "legal",
+        "subject": {
+          "address_hmac": "eaa09ff293dd9ac59652f47be5f27b98103e3c956e319a1ef498c5b79d2fa8cf",
+          "purge_cause": "retention",
+          "pass_id": "p_9f2c41d07a3e"
+        }
+      },
+      {
+        "ts": "2026-12-03T09:00:00Z",
+        "event_type": "knowledge.delete",
+        "actor": "worker:knowledge-source-sync",
+        "namespace": "legal",
+        "subject": {
+          "source_name": "board-calls",
+          "documents": 2,
+          "reason": "legal_hold_released",
+          "pass_id": "p_3a8b52e61d04",
+          "mechanism": "retention",
+          "address_hmacs": [
+            "088de0da1f3175c51d5aa980e0331bab4eb9acf9aa101d9533c1ee56cd004e7d",
+            "c8945dda0f831d06b9f38fea1f24a0f922d9173c922ecb0f2f44693288fc8993"
+          ]
+        }
+      },
+      {
+        "ts": "2026-12-02T02:00:00Z",
+        "event_type": "knowledge.document.removed",
+        "actor": "worker:knowledge-source-sync",
+        "namespace": "legal",
+        "subject": {
+          "address_sha256": "aab759c3f90daa8edf9bbd6a7698c28640ec91d542b53d296937c0e951a5925a",
+          "item_time": "2026-11-04T15:00:00",
+          "item_type": "meeting_transcript",
+          "cause": "retention",
+          "pass_id": "p_7d1e40b2c9f1",
+          "source": "board-calls"
+        }
+      },
+      {
+        "ts": "2026-11-30T02:00:00Z",
+        "event_type": "knowledge.document.deferred",
+        "actor": "worker:knowledge-source-sync",
+        "namespace": "legal",
+        "subject": {
+          "address_sha256": "35881eabe391adc8a573267f53b824a83e1d1607a401a13fb273cf002beebc04",
+          "item_time": "2026-11-04T09:30:00",
+          "item_type": "meeting_transcript",
+          "cause": "retention",
+          "pass_id": "p_7d1e40b2c9f1",
+          "source": "board-calls"
+        }
+      }
+    ],
+    "sha256_of": {
+      "088de0da1f3175c51d5aa980e0331bab4eb9acf9aa101d9533c1ee56cd004e7d": "35881eabe391adc8a573267f53b824a83e1d1607a401a13fb273cf002beebc04",
+      "eaa09ff293dd9ac59652f47be5f27b98103e3c956e319a1ef498c5b79d2fa8cf": "aab759c3f90daa8edf9bbd6a7698c28640ec91d542b53d296937c0e951a5925a"
+    },
+    "groups": [
+      {
+        "address": "35881eabe391adc8a573267f53b824a83e1d1607a401a13fb273cf002beebc04",
+        "item_time": "2026-11-04T09:30:00",
+        "sentence": "Deleted after its legal hold was released on {when}, pass p_3a8b52e61d04; restorable until {until}.",
+        "until": "2027-03-02",
+        "timeline": [
+          {
+            "label": "Deleted",
+            "actor": "worker:knowledge-source-sync",
+            "cause": "",
+            "item_type": "",
+            "item_time": ""
+          },
+          {
+            "label": "Deletion deferred by a legal hold",
+            "actor": "worker:knowledge-source-sync",
+            "cause": "retention passed",
+            "item_type": "meeting_transcript",
+            "item_time": "2026-11-04T09:30:00"
+          }
+        ]
+      },
+      {
+        "address": "aab759c3f90daa8edf9bbd6a7698c28640ec91d542b53d296937c0e951a5925a",
         "item_time": "2026-11-04T15:00:00",
         "sentence": "Deleted for good by the source's retention on {when}, pass p_9f2c41d07a3e.",
         "timeline": [

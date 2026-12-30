@@ -156,8 +156,8 @@ async def _focus_anchors(delivered: dict[str, list[tuple[str, str]]]) -> None:
 async def _park_withheld(d: pg_documents.Delivery) -> None:
     """`d`, a delivery the publication withholds, parked unsent under its token: no claim
     takes it again until an operator acts, and a claim that takes it again parks it
-    again by the text it carries. The warning names it by the hash of its address, as a
-    removal's audit rows do: an operator finds the row by its `last_error`."""
+    again by the text it carries. The warning names it by the sha256 of its address, the
+    hash the stores key its records by: an operator finds the row by its `last_error`."""
     log.warning(
         "knowledge delivery %s/%s %s v%d %s",
         log_value(d.org),
