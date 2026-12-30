@@ -1047,16 +1047,20 @@ key from a key with no version. So `reads.get_by_key`, `get_by_id`, `get_many_by
 the reads built from its locate (`head_versions_by_keys`, `label_heads_by_keys`),
 `statuses_by_ids`, `versions_by_ids`, `heads_by_ids` and `live_heads` over named
 namespaces, which `served_heads_by_ids` finds the pair of `memory.dedup_resolve` by, hold
-the request's store figures back (`request_work.withhold_store_parts`) when the scope they
-read under can leave such a row out: its condition reads a label column
-(`LabelScope.reads_labels`), or, in an org that may hold a labelled row
-(`request_work.withhold_store_parts_in`), it is the scope of a derived shadow's own name,
-which keeps every row there; in an org that holds none the shadow holds no row. Under either
-memory authority such a `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
-`memory.statuses` or `memory.dedup_resolve` carries no `ch` or `pg` part in `Server-Timing`,
-and its ledger row no statement count, rows or bytes read. The scope decides before the
-read, whatever it finds. A read under the plain filter names no shadow and leaves out no row
-of its target, so it keeps them.
+the request's store figures back (`request_work.withhold_store_parts`) when the condition
+of the scope they read under reads a label column (`LabelScope.reads_labels`), and under
+any other scope in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`). The scope of a derived shadow's own name keeps
+every row there. The plain filter of a target names no shadow, but a table sorts a
+namespace's derived shadow right after it, so once its parts merge, the granule that holds
+the target's last rows holds the shadow's first rows, and a read at a key there reads them
+too, their values' bytes included, whatever key it asks: no condition prunes inside a
+granule. In an org that holds no labelled row the shadow holds no row, and these reads keep
+their figures. Under either memory authority such a `memory.get`, `memory.get_by_id`,
+`memory.bulk_get`, `memory.statuses` or `memory.dedup_resolve` carries no `ch` or `pg` part
+in `Server-Timing`, and its ledger row no statement count, rows or bytes read; an operator
+reads its statements in `system.query_log` by the request id. The scope and the org decide
+before the read, whatever it finds.
 
 The other reads at keys, ids or a block's identity that prune by the names alone and judge
 what they read after decide the same way under the request's scope
@@ -1077,11 +1081,12 @@ that `decision.pr_block` and a knowledge read's decision parts read (`records.ke
 and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
 `records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
 a block not yet sent reads the same with and without hidden decisions) and a render of
-working-memory blocks (`working_memory._render_rows`). The namespaces a decision part's bare
-key is hinted in are found by an org-wide lookup (`records.namespaces_holding`), which is
-not one of them. A write that passes one of them the plain filter of the names it decides
-on, which leaves no row of them out whatever its caller reads, has the figures held back
-where labels may be, as below.
+working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
+plain filter of the names it decides on has the figures held back where labels may be, as a
+read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
+lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and
+the rows and bytes it reads grow with the active decision records at the key that the
+caller's labels admit in namespaces the caller does not read.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -1160,13 +1165,13 @@ procedure's fields are judged by (`judged_heads`, `procedure_fields`), a working
 block's rows under both names (`working_memory._block_rows`, and the block's Postgres
 transaction, `_pg_write`), a knowledge write's read of an address under both names
 (`source_claims.document_pair`), whose read of the target counts a document there that
-carries a removal its caller does not hold, the shadow's runs uncounted, and the writes that
-pass a keyed read the plain filter of the names they decide on: a copy rule's read of the
-destination's keys (`copy_rules._evaluate`, which holds them itself before `rows_at_keys`,
-for an empty list of keys too), a user correction's team row
-(`user_corrections_ops._write_team`, which holds them itself) and a move's read of the
-source's move markers (`move._keeps_chain`), whose ladder names the shadow, so
-`upstream_reads._ladder` decides by the org.
+carries a removal its caller does not hold, the shadow's runs uncounted, and a copy rule's
+evaluation (`copy_rules._evaluate`), which holds them itself: its read of the rule's copies
+under the destination and its shadow (`copy_rules.copies`) reads them whatever its caller
+reads, and runs for an empty list of keys, where `rows_at_keys` reads nothing. A user
+correction's team row (`user_corrections_ops._write_team`) and a move's read of the
+source's move markers (`move._keeps_chain`) pass the plain filter to `rows_at_keys` and to
+the rule's ladder (`upstream_reads._ladder`), which hold them back.
 Under ClickHouse a record read under a scope that leaves removed rows out
 judges each record by its writer's row through `label_heads_by_identity_keys`
 (`record_query.hidden_records`), so it holds them back as well; under Postgres
@@ -1437,12 +1442,12 @@ The other labelled tables follow the same placement:
   (`past_time.bounds_and_heads`) and the identity a read by key widens to
   (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
   judge the version that decides whatever the caller may read, so a request whose scope
-  can leave one out holds its store figures back
-  ([reading labelled rows](#reading-labelled-rows)). A read by
-  key at a past time widens past the caller's own identity when that identity's newest
-  version at the bound under each of the namespace's names is one the condition leaves
-  out (`past_time._holds`), as `past_time.holders_at` judges every other identity and as
-  a read with no time field falls back past a hidden head of its own.
+  can leave one out holds its store figures back, and so does one under any scope in an
+  org that may hold a labelled row ([reading labelled rows](#reading-labelled-rows)). A
+  read by key at a past time widens past the caller's own identity when that identity's
+  newest version at the bound under each of the namespace's names is one the condition
+  leaves out (`past_time._holds`), as `past_time.holders_at` judges every other identity
+  and as a read with no time field falls back past a hidden head of its own.
   `namespace.rollback` is bounded by the oldest version of the namespace, read by its
   own name with no label condition (`history.earliest_version_in_namespace`), and the
   oldest version of its derived shadow the caller reads
