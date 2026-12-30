@@ -770,7 +770,8 @@ def _user_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
     async def with_sizes(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
         return [erasure], [[] for _ in probes]
 
-    # A page reads the ledger with the refusal sizes, and after the heads statement alone.
+    # A page reads the ledger with the refusal sizes, and reads it alone after the heads
+    # statement.
     monkeypatch.setattr(past_time, "_fence", user_erasure)
     monkeypatch.setattr(past_time.store, "ledger_and_sizes", with_sizes)
 
@@ -838,12 +839,13 @@ async def test_a_hidden_consolidated_version_drops_a_counted_key_as_a_read_by_ke
     """While a user erasure is unfinished, a key whose hidden version decides at the time
     asked and was written by a consolidation, above a version the reader reads, with a
     head today the history lacks, counts in no gap: a read by key drops the key for the
-    hidden version, since the erasure fence judges every version at or below that time,
-    and the page drops it too. The namespace without the hidden version counts it as
-    `pending`: the fence fails closed on what the reader may not read. Fails when the
-    statement that reads the heads the history lacks says whether a consolidation wrote a
-    version of the key from the readable versions alone: the page counts the key as
-    `pending` while a read by key answers as for a key that never existed."""
+    hidden version, and the page drops it too, judging every version at or below that
+    time, where a read by key judges its 256 newest. The namespace without the hidden
+    version counts it as `pending`: the fence fails closed on what the reader may not
+    read. Fails when the statement that reads the heads the history lacks says whether a
+    consolidation wrote a version of the key from the readable versions alone: the page
+    counts the key as `pending` while a read by key answers as for a key that never
+    existed."""
     _user_erasure(monkeypatch)
     readable = _values(NS, "m", _SHARED)
     hidden = _hidden(way, at=_BETWEEN, tags=("consolidated",))
@@ -861,6 +863,31 @@ async def test_a_hidden_consolidated_version_drops_a_counted_key_as_a_read_by_ke
     )
     assert _behind(pages) == []
     assert _behind(pages_without) == [("pending", 1)]
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_key_with_no_readable_version_keeps_its_gap_beside_a_hidden_consolidated_one(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, world_time: bool
+) -> None:
+    """While a user erasure is unfinished, a key whose one version at the time asked is
+    hidden and was written by a consolidation, with a head today the reader reads and
+    the history lacks, counts once as `pending`, as in the namespace without the hidden
+    version: the heads statement finds the key by its lack of a readable history row and
+    the fence judges it by its identity, so the hidden consolidated version does not drop
+    it, though a read by key drops it. Fails when the page judges such a key by its
+    hidden versions."""
+    _user_erasure(monkeypatch)
+    hidden = _hidden(way, tags=("consolidated",))
+    heads = (_values(NS, "m", _SHARED, at=_LATER),)
+    world = _ASKED if world_time else None
+    read, _ = await _read_key(clickhouse, (hidden,), heads, _ASKED, world)
+    assert read[6], "a read by key keeps the key"
+    (pages, _), (pages_without, _) = await _runs(
+        clickhouse, (hidden,), world_time=world_time, limit=10, heads=heads
+    )
+    assert _behind(pages_without) == [("pending", 1)]
+    assert pages == pages_without
 
 
 @pytest.mark.parametrize("way", _HIDDEN)
