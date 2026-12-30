@@ -303,7 +303,8 @@ async def test_a_catalogue_no_approved_spec_declares_retires_and_then_purges_its
 
     removed = await state()
     assert (removed.state, removed.rows, removed.partitions) == ("removed", 0, {})
-    # The removal and every retirement two days back, past a one-day window.
+    # The removal, the last run before it and every retirement two days back, past a
+    # one-day window: a run later than the removal would have the catalogue removed again.
     stub.ch.command(
         "INSERT INTO loom.entity_records SELECT * REPLACE (version + 1 AS version, "
         "retired_at - toIntervalDay(2) AS retired_at) FROM loom.entity_records FINAL "
@@ -311,7 +312,7 @@ async def test_a_catalogue_no_approved_spec_declares_retires_and_then_purges_its
         parameters={"org": stub.org},
     )
     back = iso_utc_ms(parse_iso_aware(removed.removed_at) - timedelta(days=2))
-    moved = removed.model_copy(update={"removed_at": back})
+    moved = removed.model_copy(update={"removed_at": back, "last_attempt_at": back})
     await entity_catalog_state.write_catalog_state(stub.org, NS, key, moved)
     monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 1)
     await stub.run()

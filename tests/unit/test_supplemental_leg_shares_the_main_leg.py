@@ -34,6 +34,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
         entity_filter_by_ns={},
         identity_by_ns={},
         search_plan=SimpleNamespace(planes=["fact"]),
+        reports_vector_legs=True,
         type_scope=None,
         graph_expanded_by_ns={},
         graph_paths_by_ns={},

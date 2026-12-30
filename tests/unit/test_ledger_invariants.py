@@ -8,10 +8,12 @@ tests assert the invariant through the same two emit paths production uses:
 
 from __future__ import annotations
 
+import contextvars
 from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.observability import cost_accumulator as _cost
 from server.observability import ledger
 from server.observability.events import AgentEvent
@@ -54,7 +56,7 @@ def _paid_ask() -> None:
 
 
 class _Result:
-    def model_dump(self) -> dict[str, Any]:
+    def model_dump(self, **_: Any) -> dict[str, Any]:
         return {
             "answer": "we chose an LRU",
             "source": "synthesized",
@@ -159,16 +161,21 @@ def test_http_row_names_model_and_scope(emitter: _Emitter) -> None:
 def test_mcp_row_is_the_same_row(emitter: _Emitter) -> None:
     from server.transport.mcp_tools import _emit_mcp_event
 
-    _paid_ask()
-    _emit_mcp_event(
-        "memory.ask",
-        dict(_ASK_ARGS),
-        15,
-        True,
-        "",
-        "mcp-r2",
-        result=_Result(),
-    )
+    def answered() -> None:
+        # The gate placed the call in its namespace, so the row keeps its arguments.
+        request_work.begin().admitted = ("acme", "team")
+        _paid_ask()
+        _emit_mcp_event(
+            "memory.ask",
+            dict(_ASK_ARGS),
+            15,
+            True,
+            "",
+            "mcp-r2",
+            result=_Result(),
+        )
+
+    contextvars.copy_context().run(answered)
     (ev,) = emitter.events
     assert ev.operation == "memory.ask" and ev.agent == "bot"
     assert ev.upstream_cost_usd > 0

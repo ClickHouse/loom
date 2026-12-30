@@ -19,6 +19,9 @@ import pytest
 
 from tests.integration._eventually import overrides_adopted
 
+# The starter it writes is a first SDK program, which declares no session protection.
+pytestmark = pytest.mark.undeclared
+
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "dev" / "onboard_tenant.py"
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from loom import file_passage_links as connections
 from loom import file_passages as passages
 from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
+from loom.file_selection import _ordered_anchors
 
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser
@@ -30,6 +32,7 @@ _STOP = frozenset(
     return import new def""".split()
 )
 _WORD = re.compile(r"[A-Za-z]\w{0,63}|\d{2,12}\b")
+_QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:[^\W\d]\w*(?:\.|::))+[^\W\d]\w*")
 _PART = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _CONTROL = re.compile(
     r"\b(?:return|throw|raise|except|switch|case|if|else|for|while|match|yield|catch|try|"
@@ -269,18 +272,39 @@ class Document:
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
     type_only: bool = False
     routines: tuple[Routine, ...] = ()
+    header: bytes = b""
+    accesses: frozenset[bytes] = frozenset()
+
+
+def _accesses(
+    text: str, mask: bytearray, header: bytearray | None, digest: _Digest
+) -> frozenset[bytes]:
+    # Index exact member accesses separately. Adding them to the word
+    # positions would lengthen the passage and change unrelated scores.
+    names = set()
+    for hit in _QUALIFIED_NAME.finditer(text):
+        if mask[hit.start()] != 1 or (header and header[hit.start()]):
+            continue
+        names.add(hit[0].lower().replace("::", "."))
+    return frozenset(digest(name) for name in names)
 
 
 def build(
     catalog: FileCatalog, verified: Mapping[str, str], digest: _Digest
 ) -> tuple[tuple[Document, ...], connections.Links]:
     masks: dict[str, bytearray] = {}
+    headers: dict[str, bytearray] = {}
     links = connections.build(
-        catalog, verified, digest, terms=lambda text: terms(text, digest), masks=masks
+        catalog,
+        verified,
+        digest,
+        terms=lambda text: terms(text, digest),
+        masks=masks,
+        headers=headers,
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, digest)
+    docs = _build(verified, masks, headers, digest)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -345,8 +369,22 @@ def _type_only(parser: Parser, source: bytes) -> bool:
     return True
 
 
+def _layout(
+    path: str, ends: list[int], code: bytearray, control: int, digest: _Digest
+) -> passages.Layout:
+    if not ends or ends[-1] != len(code):
+        ends.append(len(code))
+    title = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return passages.Layout(
+        tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
+    )
+
+
 def _build(
-    verified: Mapping[str, str], masks: dict[str, bytearray], digest: _Digest
+    verified: Mapping[str, str],
+    masks: dict[str, bytearray],
+    headers: dict[str, bytearray],
+    digest: _Digest,
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
@@ -364,6 +402,8 @@ def _build(
         reserved = _ACTIVE.get(path[path.rfind(".") :], _BRACES)
         active = bytearray()
         mask = masks[path]
+        declarations = headers.get(path)
+        header = bytearray()
         start = 0
         for n, line in enumerate(text.split("\n"), 1):
             if (n - 1) % passages.SECTION_LINES == 0:
@@ -390,16 +430,13 @@ def _build(
                     lexicon[term] = digest(term)
                 positions[lexicon[term]].append(len(code))
                 code.append(mask[start + i])
+                if declarations:
+                    header.append(declarations[start + i])
                 remaining -= 1
             start += len(line) + 1
             if n % passages.SECTION_LINES == 0:
                 ends.append(len(code))
-        if not ends or ends[-1] != len(code):
-            ends.append(len(code))
-        title = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        layout = passages.Layout(
-            tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
-        )
+        layout = _layout(path, ends, code, control, digest)
         postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
         source = text.encode()
         type_only = (
@@ -418,6 +455,8 @@ def _build(
                 bytes(active),
                 type_only,
                 _role_evidence(path, source, digest),
+                bytes(header),
+                _accesses(text, mask, declarations, digest),
             )
         )
     return tuple(docs)
@@ -436,6 +475,94 @@ def ranked(
         for term, _ in _tokens(part, {})
     }
     return passages.rank(docs, weights, code_only=code_only)
+
+
+def _body_word(doc: Document, index: int) -> bool:
+    return doc.layout.code[index] == 1 and not (doc.header and doc.header[index])
+
+
+def body_mentions(doc: Document, words: set[bytes]) -> bool:
+    return any(_body_word(doc, i) for word in words for i in doc.positions.get(word, ()))
+
+
+def observed_names(docs: tuple[Document, ...], context: str, digest: _Digest) -> bool:
+    """An identifier in a symptom must appear in the code the reader will inspect."""
+    for name in _ordered_anchors(context):
+        if "." in name:
+            key = digest(name.lower())
+            if not any(key in doc.accesses for doc in docs):
+                return False
+        elif not any(body_mentions(doc, {digest("@" + name.lower())}) for doc in docs):
+            return False
+    return True
+
+
+def in_body(doc: Document, hit: passages.Match, words: set[bytes], *, active: bool) -> bool:
+    """A Python signature can match both questions even when the body is a stub."""
+    terms = words & hit.code_terms
+    if not terms:
+        return False
+    ends = doc.layout.ends
+    for start in hit.supported:
+        if active and not any(doc.active[start : start + 2]):
+            continue
+        if not doc.header:
+            return True
+        lo = ends[start - 1] if start else 0
+        hi = ends[min(start + 1, len(ends) - 1)]
+        for word in terms:
+            indexes = doc.positions.get(word, ())
+            for pos in range(bisect_left(indexes, lo), bisect_left(indexes, hi)):
+                i = indexes[pos]
+                if _body_word(doc, i):
+                    return True
+    return False
+
+
+def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest: _Digest) -> str:
+    """A single answer needs independent code evidence for both operations."""
+    context, left, right = parts
+    observed = terms(context, digest)
+    whole = ranked(docs, parts, digest)
+    if len(whole) < 2 or whole[0].score <= whole[1].score or whole[0].local < 2:
+        return ""
+    code = ranked(docs, parts, digest, code_only=True)
+    if (
+        len(code) < 2
+        or code[0].path != whole[0].path
+        or code[0].local < 3
+        or code[0].score <= 1.2 * code[1].score
+    ):
+        return ""
+    owner = code[0].path
+    doc = next(d for d in docs if d.path == owner)
+    if doc.type_only or not observed_names((doc,), context, digest):
+        return ""
+    # Common words can make a large utility file lead both questions.
+    # Each action must contribute its own code term to a winning window.
+    support = whole[0].code_terms | code[0].code_terms
+    decisive = False
+    for part, other in ((left, right), (right, left)):
+        candidates = ranked(docs, (part,), digest, code_only=True)
+        if not candidates:
+            return ""
+        first, second = candidates[:2]
+        shared = terms(other, digest) | observed
+        action = passages.action_text(part)
+        distinct = terms(action, digest) - shared
+        # A condition can connect an action to the report, but cannot
+        # replace evidence for the action in the winning window.
+        context_words = distinct if action == part else terms(part, digest) - shared
+        if (
+            first.path != owner
+            or first.score <= second.score
+            or not in_body(doc, first, context_words & support, active=True)
+            or (action != part and not in_body(doc, first, distinct, active=True))
+        ):
+            return ""
+        if first.score > 1.5 * second.score:
+            decisive = True
+    return owner if decisive else ""
 
 
 def _nearby(

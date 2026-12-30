@@ -380,7 +380,7 @@ def code_answers(url: str, namespace: str) -> None:
     """A search for `greet` answers it first, its definition is answered, and `welcome`
     calls it: what the parser tier gives, with no compiler tier running."""
     found = op(url, "code.search", namespace=namespace, query="greet")["results"]
-    assert [unit.get("symbol") for unit in found][:1] == ["greeting::greet"], found
+    assert [unit.get("symbol") for unit in found][:1] == ["/greeting.py::greet"], found
     symbol = op(url, "code.symbol", namespace=namespace, name="greet")["definitions"]
     assert [definition["path"] for definition in symbol] == ["greeting.py"], symbol
     edges = op(url, "code.callers", namespace=namespace, name="greet")["edges"]

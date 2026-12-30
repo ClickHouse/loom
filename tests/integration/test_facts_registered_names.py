@@ -206,9 +206,10 @@ async def test_a_walk_serves_each_edge_under_the_name_asked(org: str, support: b
 
 async def test_an_alias_reads_as_its_name(org: str, support: bool) -> None:
     # Fails when `client_of` and `customer_of` read apart, or an alias row is served under
-    # its stored form.
-    await _relation(org, "customer_of", aliases=["client_of"])
+    # its stored form. A write after the alias is registered stores the verb's name, so the
+    # alias row is one written before it.
     await _states(org, "accounts/ann", ("ann", "client_of", "acme"))
+    await _relation(org, "customer_of", aliases=["client_of"])
     await _states(org, "accounts/bob", ("bob", "customer_of", "acme"))
 
     both = [
