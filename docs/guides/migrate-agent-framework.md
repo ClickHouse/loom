@@ -533,7 +533,7 @@ A report written from what the run read through Loom sends no `labels`: it is wr
 with the run that read, and carries that run's reads.
 
 Search for it and read it on a connection opened with
-`?toolset=context&reply_chars=4000`. The `loom_search` arguments:
+`?toolset=context&reply_chars=6000`. The `loom_search` arguments:
 
 ```json
 { "query": "<report title>", "namespace": "<namespace>", "top_k": 5 }
