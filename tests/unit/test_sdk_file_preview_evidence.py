@@ -31,6 +31,22 @@ _QUERY = (
 
 
 @pytest.mark.parametrize(
+    "observation",
+    [
+        "The parcel weighs too much outside Europe.",
+        "A parcel amount turned negative when ignoring an override.",
+    ],
+)
+async def test_runtime_context_preserves_the_supplied_preview(observation: str) -> None:
+    query = observation + " " + _QUERY.partition(". ")[2]
+    choice = await _choice(query)
+    inputs = dict(sources=_catalog(), texts=_FILES, expected_commit=_HEAD)
+    assert not choice.candidate_lines(query, **inputs)
+    hints = choice.preview_evidence(query, **inputs)
+    assert tuple(hit.path for hit in hints) == (_ORIGIN, _TARGET)
+
+
+@pytest.mark.parametrize(
     "operand",
     ["parcel.weight", "handling_charge", "`parcel.weight`", "weight / amount", "parcel.weight = 0"],
 )

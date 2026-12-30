@@ -218,7 +218,8 @@ _MISSING_OPTION = re.compile(
 
 
 def _omits_scope(query: str) -> bool:
-    if _REQUEST_PREFIX.match(query.lstrip()):
+    # An introductory request can state the task without limiting the search.
+    if _REQUEST_PREFIX.match(query.lstrip()) and _SCOPE.search(query.partition(". ")[0]):
         return True
     # A missing input can be the subject of a reported outcome.
     result = _MISSING_INPUT.match(query)
@@ -279,7 +280,7 @@ def _observed(context: str) -> bool:
 
 
 _LIMITED_REPORT = re.compile(
-    r"\b(?:(?:limited|restricted|confined) to|apart from|outside|"
+    r"\b(?:(?:limited|restricted|confined) to|apart from|outside(?=\s+\S)|"
     r"disregarding|bypassing|excepting|barring|"
     r"skipping|ignoring|avoiding|omitting|excluding)\b",
     re.I,
@@ -369,7 +370,10 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or _requested_count(query)
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
-        or _limited_questions(query)
+        # A circumstance such as "outside Europe" can describe the
+        # symptom in a supplied preview. It cannot justify a new read.
+        or (not preview_only and _limited_questions(query))
+        or (preview_only and _omits_scope(query))
         or _context_only(query)
     ):
         return None

@@ -377,6 +377,8 @@ async def test_a_named_actor_cannot_be_replaced_by_an_unrelated_file(actor: str)
     [
         "Our overdue invoice stops an automatic transfer and changes the display.",
         "Our overdue invoice stops an automatic transfer with the output 'Please retry'.",
+        "Please retry appears when our overdue invoice stops an automatic transfer.",
+        "I need approval when our overdue invoice stops an automatic transfer.",
         "Leaving out a price stops an automatic transfer on our overdue invoice.",
         "Setting a value out of range stops an automatic transfer on our overdue invoice.",
     ],
