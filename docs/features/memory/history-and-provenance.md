@@ -1003,9 +1003,12 @@ details before trying again.
 - `action=withdraw` takes back the caller's own confirmation (the text stays as it is) or
   own mark, which reopens the decision (`reopened: true`); a mark still standing on an
   active decision, as a person's edit after it leaves it, is taken back with nothing
-  reopened. A namespace admin's withdraw
-  also reopens a decision another person marked wrong, or one no record says who
-  rejected; its record holds `fields: ["as_admin"]` and the answer `as_admin: true`.
+  reopened. A namespace admin's withdraw also reopens a decision another person marked
+  wrong, or one no record says who rejected; its record holds `fields: ["as_admin"]` and
+  the answer `as_admin: true`. An admin's withdraw takes back a mark the admin reads, and
+  no withdraw reopens a decision while a mark the caller cannot read stands, which keeps
+  it `rejected`. The same withdraw sent again answers as it did the first time,
+  `reopened` included, and its audit row records the same.
 
 A mark or a reopen moves only the edges that name no privacy cause: an edge an erasure or
 a retention keep stamped stays as it is, and the cascade still removes the decision.
@@ -1047,18 +1050,19 @@ address knows to link it; no refusal names anyone else's email, and the op's own
 messages name none. `caller_participant` says whether the caller is on the participant
 list, and `caller_review` the action of their standing review, the one their withdraw
 takes back (`confirm` or `correct`, or `reject`: on a rejected decision, and on an active
-one where their mark stands and no confirmation of theirs does). The meeting's emails are read for this even when the
-meeting lives in a namespace the caller cannot read; nothing else of it is served. A read
-that could not decide the actions offers none and names `decision_trust: item_facts_unread`
-or `roles_unread` in `degraded`. A decision a labelled write stored in the namespace's
-derived shadow offers neither `correct` nor `accept`, and no refusal of either, and its
-`review_kinds` never name `owner_inactive`: `decision.review` rewrites a decision only
-beside its record in the namespace itself, so a correction or an accept of it answers 404
-with nothing written. A person's own kept version of a decision, which `memory.get` serves
-them when it is newer than the shared one, offers and refuses no action and names no
-`review_kinds` or `proposed_revision`: `decision.review` acts on the shared version. The
-actions are decided on the source that speaks for the decision, so a failed read of a
-later document its quote names offers none and names `decision_trust: item_facts_unread`.
+one where their mark stands and no confirmation of theirs does). The meeting's emails are
+read for this even when the meeting lives in a namespace the caller cannot read; nothing
+else of it is served. A read that could not decide the actions offers none and names
+`decision_trust: item_facts_unread` or `roles_unread` in `degraded`. A decision a labelled
+write stored in the namespace's derived shadow offers neither `correct` nor `accept`, and
+no refusal of either, and its `review_kinds` never name `owner_inactive`:
+`decision.review` rewrites a decision only beside its record in the namespace itself, so a
+correction or an accept of it answers 404 with nothing written. A person's own kept
+version of a decision, which `memory.get` serves them when it is newer than the shared
+one, offers and refuses no action and names no `review_kinds` or `proposed_revision`:
+`decision.review` acts on the shared version. The actions are decided on the source that
+speaks for the decision, so a failed read of a later document its quote names offers none
+and names `decision_trust: item_facts_unread`.
 
 Every review but a correction's dry run runs under the decision's review lease and
 decides on the head it reads there: two reviews of one decision are ordered, and a review

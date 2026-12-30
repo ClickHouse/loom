@@ -28840,41 +28840,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       derived shadow only where that version is the one the request was served or one of the
       row's versions the request's label scope admits (`decision_reviews.records_of`). N-1
       stores no version, so a record N-1 writes reads 0: on a decision of a namespace's own
-      name both builds fold it, and on one stored in a shadow N folds it for no reader,
-      while N-1 folds every record of the decision's id, N's included. The record stays. A
+      name both builds fold it, and on one stored in a shadow N folds it for no reader, while
+      N-1 folds every record of the decision's id, N's included. The record stays. A
       confirmation N-1 recorded on a shadow-stored decision folds on N only through the
       attestation columns N-1 wrote for it, which readers fold as that person's confirmation
       while no record they fold is newer. Those columns are no record of theirs: N decides a
       repeat on the stored records it folds (`decision_review._answered`,
       `decision_review._Answered.held`), so when that person confirms again on N the confirm
-      records anew rather than finding the record N-1 wrote or the columns, and their
-      withdraw takes back the record N-1 wrote. A withdraw N-1 records of a confirmation or
-      a mark N recorded on such a decision folds for no reader on N either, so on N the
-      confirmation or mark stands, a mark included where that withdraw reopened the
-      decision: N offers its maker a withdraw, which takes back the record N's answer folds
-      when every record of the decision shows it withdrawn
-      (`decision_review._own_to_withdraw`). Only a namespace admin's withdraw takes
-      another person's mark: anyone else's takes back their own, and where N-1 recorded
-      another person's mark after that withdraw, the decision stays `rejected`
-      (`decision_review._reopens_now`). N also offers a person the withdraw of their own
-      mark standing on an active decision, as a person's edit after the mark leaves one of
-      the namespace's own name too, with `caller_review` `reject`, and answers it
-      `reopened: false`; N-1 offers no such withdraw and answers it 422
-      `nothing_to_withdraw` with nothing written, so a person whose withdraw reaches an N-1
-      replica sends it again. A mark N-1
-      recorded on such a decision
-      leaves it `rejected`, since N-1 wrote its status and N's write path reads every
-      record: on N it reads `rejected` with no `marked_wrong`, its marker's withdraw finds
-      no mark of theirs, and only a namespace admin can reopen it. A decision move N-1 runs
-      copies the records whole (`INSERT ... SELECT *`), the column included. After a
-      rollback the column stays and N-1 writes and reads beside it; once N serves again, the
-      records N-1 wrote meanwhile fold on no shadow-stored decision until reviewed again.
-      N-1 folds every withdraw, so a record N-1 and N each took back reads withdrawn on both
-      builds. No operator step is needed. `tests/unit/test_decision_trust_reviews.py`,
-      `tests/unit/test_decision_reviews_store.py`,
-      `tests/unit/test_conflicts_stored_rows.py`, `tests/unit/test_decision_review.py` and
-      `tests/unit/test_decision_review_op.py` check N's side, and the mixed-version gate
-      does not check this rule.
+      records anew rather than finding the record N-1 wrote or the columns, and their withdraw
+      takes back the record N-1 wrote. A withdraw N-1 records of a confirmation or a mark N
+      recorded on such a decision folds for no reader on N either, so on N the confirmation or
+      mark stands, a mark included where that withdraw reopened the decision: N offers its
+      maker a withdraw, which takes back the record N's answer folds when every record of the
+      decision shows it withdrawn (`decision_review._own_to_withdraw`). Only a namespace
+      admin's withdraw takes another person's mark, the standing one among the records N's
+      answer folds, so a mark N-1 recorded after that withdraw, which N folds for no reader,
+      is no withdraw's target: it stays, and keeps the decision `rejected`
+      (`decision_review._reopens_now`). N also offers a person the withdraw of their own mark
+      standing on an active decision, as a person's edit after the mark leaves one of the
+      namespace's own name too, with `caller_review` `reject`, and answers it
+      `reopened: false`; N-1 offers no such withdraw and answers it 422 `nothing_to_withdraw`,
+      or as a repeat of the caller's newest withdraw (`changed: false`), with nothing written:
+      the mark stays, and N offers its withdraw again. N answers a withdraw sent again as it
+      answered it first, `reopened` where the version its record names was `rejected` in the
+      history (`decision_review._reopened_by`); a record N-1 stored names version 0, and N
+      answers its repeat as a reopen, since N-1 offers the withdraw of a mark on a rejected
+      decision alone. A mark N-1 recorded on such a decision leaves it `rejected`, since N-1
+      wrote its status and N's write path reads every record: on N it reads `rejected` with no
+      `marked_wrong`, its marker's withdraw finds no mark of theirs, and no withdraw on N
+      reopens it, since an admin's takes no mark the admin cannot read; the marker's withdraw
+      through N-1 does while N-1 serves. A decision move N-1 runs copies the records whole
+      (`INSERT ... SELECT *`), the column included. After a rollback the column stays and N-1
+      writes and reads beside it; once N serves again, the records N-1 wrote meanwhile fold on
+      no shadow-stored decision until reviewed again. N-1 folds every withdraw, so a record
+      N-1 and N each took back reads withdrawn on both builds. No operator step is needed.
+      `tests/unit/test_decision_trust_reviews.py`,
+      `tests/unit/test_decision_reviews_store.py`, `tests/unit/test_conflicts_stored_rows.py`,
+      `tests/unit/test_decision_review.py` and `tests/unit/test_decision_review_op.py` check
+      N's side, and the mixed-version gate does not check this rule.
 
 1121. **The review queue and change requests serve a decision or a pin stored in the
       namespace's derived shadow** (no migration, no wire change, no stored form). A

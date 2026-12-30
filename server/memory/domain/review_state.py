@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
@@ -167,6 +167,10 @@ class ReviewRecord:
     reason: str = ""
     note: str = ""
     withdraws: str = ""
+    # The version of the decision's row the record was made on; 0 for one a build before
+    # migration 533 stored, or one not read back from the table. Where a record is stored
+    # is no part of what it says, so records compare without it.
+    reviewed_version: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

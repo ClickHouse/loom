@@ -793,12 +793,12 @@ repeat, and their withdraw takes back the record behind it. A withdraw that fold
 recorded, or one made on a version the caller no longer reads) leaves the confirmation or mark it took back standing in
 their reads, a mark on a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes
 back that record. A mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status:
-the decision reads `rejected` with no `marked_wrong`, its marker's withdraw finds no mark of theirs, and only a
-namespace admin can reopen it.
-When a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline`
-serve it without them, and a fresh search, `context.pack`'s included, leaves out a fact or anchor hit whose head it
-cannot read, as one whose head is gone. A passage hit is still served with its `origin` and people fields, and its
-`confirmation` reads `unconfirmed`, since the confirmation is folded from the head.
+the decision reads `rejected` with no `marked_wrong`, and no withdraw reopens it: its marker's finds no mark of theirs,
+and a namespace admin's takes back no mark the admin cannot read. When a decision's head has since moved to a label set
+the caller does not read, `memory.related` and `memory.timeline` serve it without them, and a fresh search,
+`context.pack`'s included, leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone. A
+passage hit is still served with its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the
+confirmation is folded from the head.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
@@ -1084,19 +1084,18 @@ tracker field · not confirmed**, **Not confirmed**, **Confirmed by a person**, 
 and each role's definition on hover or focus; a read that could not load them says so in their place. It shows
 **Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** wherever `review_actions` holds
 `correct`, **Mark as wrong…**, and **Withdraw my confirmation** (**Withdraw my mark** where the caller's mark stands on
-an active decision, **Reopen** on a decision marked wrong); a closed
-action shows its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for
-someone who can: in the Review queue while it waits there, else in the memory drawer. **Edit and confirm…** edits the
-outcome, the reasoning, the alternatives and the people fields, each with **Clear**; after a save, each person field
-sent says whether it is linked to a person. **Confirm** takes the place of **Verify** on every decision that offers
-review actions, recorded ones included. A pending proposed revision shows its changes, its quotes, **Accept…** and
-**Decline…**, from the drawer's one `memory.get` read. A mined decision with review actions is edited only through
-**Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it, and a recorded one keeps
-them. The drawer's **History** lists a decision's versions by said time first, each with its sources and the memory
-versions that hold its text, each named as its row below is (**Current**, or when it was written) and linked to it, then
-the memory versions. A history page that names no decision version (from a server a release behind, or cut to its
-budget) shows the memory versions alone. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these
-in its drawer.
+an active decision, **Reopen** on a decision marked wrong); a closed action shows its sentence, and a participant who
+may not edit gets **Copy link to this decision**, its address for someone who can: in the Review queue while it waits
+there, else in the memory drawer. **Edit and confirm…** edits the outcome, the reasoning, the alternatives and the
+people fields, each with **Clear**; after a save, each person field sent says whether it is linked to a person.
+**Confirm** takes the place of **Verify** on every decision that offers review actions, recorded ones included. A
+pending proposed revision shows its changes, its quotes, **Accept…** and **Decline…**, from the drawer's one
+`memory.get` read. A mined decision with review actions is edited only through **Edit and confirm…**: the drawer's
+**Edit**, **Delete** and **Report a problem…** stay off it, and a recorded one keeps them. The drawer's **History**
+lists a decision's versions by said time first, each with its sources and the memory versions that hold its text, each
+named as its row below is (**Current**, or when it was written) and linked to it, then the memory versions. A history
+page that names no decision version (from a server a release behind, or cut to its budget) shows the memory versions
+alone. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these in its drawer.
 At the command line, save the decision first and choose one of the actions below.
 These examples are alternatives. A confirmation also advances the version.
 Read the decision again and save a fresh file before another review.
@@ -1154,24 +1153,22 @@ A writer of the namespace, who settles it, is the one shown who left. Below writ
 the per-item decisions the caller reviews, none when it holds none, and a reader's `kinds` and `review_kinds` name
 `owner_inactive` only on those. A decision a labelled write stored in the namespace's derived shadow is never listed
 under `owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
-`decision.review` answers either with 404 and writes nothing, so it waits for a confirm, a mark or a decline alone.
-Its review records count toward its row's filters (`needs_evidence`, `participant_mine`), confirmation, actions,
-marked view and `total` only where made on the version it is served or on another version of its row the caller's
-labels let them read, as every other read of the decision folds them
-([where a decision came from](#where-a-decision-came-from)).
-A recorded decision is listed for its people, an owner or decision maker sent with no
-support (`people_lead`) or an owner who left, with `origin` `recorded` and no item or quote; proposed revisions belong
-to mined decisions. A mined row holds the quote the decision was mined from, the turns before and after it, its check
-flags, its confirmation and the review actions the caller may take. A viewer reads it. `total` counts the namespace's
-own decisions over every page, an upper bound since a page drops the rows its reviews settle, and on a collection the
-per-item decisions the mirror rows that page read admit, a floor that can change from page to page.
-`participant_items` counts the decisions from items the caller took part in, matched by their verified emails,
-verified aliases and person keys as for a confirm, those whose owner or decision maker is linked to the caller (the
-row's `decision:owner:` or `decision:maker:` tag holds a person key of one of their verified emails or verified
-aliases), and those the caller confirmed or corrected and did not withdraw. `participant_mine`, `origin` (`meeting`,
-`chat`, `email`, `issue` or `document`, which leaves out the recorded decisions), `source`, `source_uri` (each of
-which also leaves out the recorded decisions), `has_check_flags` and `needs_evidence` narrow the list, and
-`include_quotes` adds up to five other quotes of each decision.
+`decision.review` answers either with 404 and writes nothing, so it waits for a confirm, a mark or a decline alone. Its
+review records count toward its row's filters (`needs_evidence`, `participant_mine`), confirmation, actions, marked view
+and `total` only where made on the version it is served or on another version of its row the caller's labels let them
+read, as every other read of the decision folds them ([where a decision came from](#where-a-decision-came-from)). A
+recorded decision is listed for its people, an owner or decision maker sent with no support (`people_lead`) or an owner
+who left, with `origin` `recorded` and no item or quote; proposed revisions belong to mined decisions. A mined row holds
+the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review
+actions the caller may take. A viewer reads it. `total` counts the namespace's own decisions over every page, an upper
+bound since a page drops the rows its reviews settle, and on a collection the per-item decisions the mirror rows that
+page read admit, a floor that can change from page to page. `participant_items` counts the decisions from items the
+caller took part in, matched by their verified emails, verified aliases and person keys as for a confirm, those whose
+owner or decision maker is linked to the caller (the row's `decision:owner:` or `decision:maker:` tag holds a person key
+of one of their verified emails or verified aliases), and those the caller confirmed or corrected and did not withdraw.
+`participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or `document`, which leaves out the recorded
+decisions), `source`, `source_uri` (each of which also leaves out the recorded decisions), `has_check_flags` and
+`needs_evidence` narrow the list, and `include_quotes` adds up to five other quotes of each decision.
 
 - **The window.** The list holds the last 30 days (`window_days`) by when each decision was said: an unconfirmed
   decision's item time, a proposed revision's statement, a people lead's version. When the first page is empty and

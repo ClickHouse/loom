@@ -175,6 +175,7 @@ def record_of(row: Mapping[str, Any]) -> ReviewRecord:
         reason=str(row.get("reason") or ""),
         note=str(row.get("note") or ""),
         withdraws=str(row.get("withdraws") or ""),
+        reviewed_version=int(row.get("reviewed_version") or 0),
     )
 
 
@@ -188,7 +189,8 @@ async def insert_records(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | N
 
 _RECORDS_SQL: Final = f"""
 SELECT namespace, toString(memory_id) AS mid, at, review_id, action, via, actor,
-       participant, sha256_before, sha256_after, fields, reason, note, withdraws
+       participant, sha256_before, sha256_after, fields, reason, note, withdraws,
+       reviewed_version
 FROM {TABLE}
 WHERE org = {{org:String}}
   AND (namespace, memory_id) IN {{pairs:Array(Tuple(String, UUID))}}

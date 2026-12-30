@@ -194,6 +194,7 @@ from server.memory.store import (
 )
 from server.memory.store import decision_reviews as store
 from server.memory.store.decision_proposals import Proposal
+from server.memory.store.history import status_at_version
 from server.memory.store.lifecycle import reject_by_identity, reopen_by_id
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.memory.store.reads import heads_by_ids, heads_by_ids_for_write
@@ -1165,11 +1166,25 @@ async def _review(
         changed=changed,
         sha=sha,
         action=action,
-        reopening=head.status == "rejected" or not changed,
+        reopening=head.status == "rejected" or (not changed and await _reopened_by(head, record)),
     )
     if before.state not in _CHECKED and out.confirmation.state in _CHECKED:
         out.check_flags_reviewed = _flag_count(reads)
     return out, rule
+
+
+async def _reopened_by(head: MemoryRow, record: ReviewRecord | None) -> bool:
+    """Whether the withdraw `record`, which a repeat answers, was made on a rejected decision
+    (the version it names, read in the history as the caller's label scope reads it), so
+    that it reopened it or its reopen is the leg's to finish: the repeat answers as the
+    withdraw did. A record a build before migration 533 stored names version 0, and that
+    build offered the withdraw of a mark on a rejected decision alone. A version the
+    history does not hold for the caller answers no reopen."""
+    if record is None or record.action != "withdraw":
+        return False
+    if not record.reviewed_version:
+        return True
+    return await status_at_version(head, record.reviewed_version) == "rejected"
 
 
 def _flag_count(reads: _ReviewReads) -> int:
@@ -1469,9 +1484,10 @@ def _reopens_now(records: Sequence[ReviewRecord], record: ReviewRecord) -> bool:
     """Whether the withdraw `record` of a rejected decision reopens it: it takes back the
     mark standing among every record of the decision (`records`), or none stands there (a
     namespace admin's reopen of a rejection no record explains, or a mark only a withdraw
-    no reader folds took back). A person's withdraw of their own mark, standing only in the
-    records their answer folds, leaves a newer mark they cannot read standing, and the
-    decision rejected."""
+    no reader folds took back). A withdraw of a mark standing only in the records its
+    answer folds (the caller's own, or an admin's target), or an admin's withdraw that
+    finds no mark there, leaves a mark the caller cannot read standing, and the decision
+    rejected."""
     standing = standing_reject(records)
     return standing is None or standing.review_id == record.withdraws
 
@@ -1493,19 +1509,21 @@ def _review_record(
     (`confirmed`), which are turned `reviewed` after it, or of a withdraw: of the caller's
     standing confirmation or else their own standing mark (`_own_to_withdraw`), or on a
     rejected decision of their own standing mark or, as a namespace admin (`admin`), of
-    the standing mark, another person's or one no record explains. A withdraw's target is
-    read in every record of the decision, or else in those its answer folds (`folded`),
-    which its offer was made on: a withdraw that folds for no reader of the version served
-    (an older build's, or one made on a version the caller no longer reads) may have taken
-    it back in the first and leaves it standing in the second. Only an admin's withdraw
-    takes another person's mark, which may be one the caller cannot read."""
+    the standing mark, another person's or one no record explains. A withdraw of the
+    caller's own record finds it in every record of the decision, or else in those its
+    answer folds (`folded`), which its offer was made on: a withdraw that folds for no
+    reader of the version served (an older build's, or one made on a version the caller
+    no longer reads) may have taken it back in the first and leaves it standing in the
+    second. An admin's withdraw finds the standing mark in `folded` alone, so a mark the
+    admin cannot read is never its target and decides nothing it stores; that mark stays,
+    and keeps the decision rejected (`_reopens_now`)."""
     withdraws = ""
     fields: tuple[str, ...] = ()
     if input.action == "confirm":
         action, marked = _confirming(actor, mark)
         fields = (*confirmed, *marked)
     elif head.status == "rejected" and admin:
-        action, target = "withdraw", standing_reject(records) or standing_reject(folded)
+        action, target = "withdraw", standing_reject(folded)
         withdraws = target.review_id if target is not None else ""
         if target is None or target.actor != actor:
             fields = (AS_ADMIN,)
@@ -2271,8 +2289,9 @@ async def _answer(
     """The answer, from the head and records read again: the review may have written
     versions. `records` answer when the read finds the decision past the record limit.
     A withdraw answers `reopened` only where the review found the decision rejected, or
-    repeats an earlier withdraw whose reopen the leg may have finished since (`reopening`):
-    a new withdraw of a mark still standing on an active decision reopens nothing.
+    repeats a withdraw made on a rejected decision, whose reopen the leg may have finished
+    since (`reopening`, `_reopened_by`): a withdraw of a mark still standing on an active
+    decision reopens nothing, and its repeat answers so too.
     `record` None: a decline, which writes none. A confirm, correct or accept also
     answers the people fields its active record holds now, once every live server keeps
     them, but of a high decision, whose people are its words. The answer serves the

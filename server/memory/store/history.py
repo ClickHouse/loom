@@ -737,6 +737,37 @@ async def _status_before(
     return (int(found["version"]), str(found["was"])) if found else None
 
 
+async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | None = None) -> str:
+    """The status `row`'s key held at `version` of its memory, a version the request's label
+    scope reads (that of the name's target, `label_scope.where_stored`); empty for one the
+    history does not hold or the scope leaves out. The key is matched with the memory id,
+    as `status_before` matches it."""
+    org, namespace, agent, user_id, session_id, memory_key = identity_key(row)
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "a": agent,
+        "u": user_id,
+        "s": session_id,
+        "k": memory_key,
+        "id": str(row.memory_id),
+        "version": int(version),
+    }
+    in_label = await label_scope.where_stored(params, org=org, stored=[namespace])
+    found = await (ch or _default_client()).query_one(
+        f"""
+        SELECT status FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{a:String}}
+          AND user_id = {{u:String}} AND session_id = {{s:String}}
+          AND memory_key = {{k:String}} AND memory_id = {{id:UUID}}
+          AND version = {{version:UInt64}} AND {in_label}
+        LIMIT 1
+        """,
+        params=params,
+    )
+    return str(found["status"]) if found else ""
+
+
 async def revision_by_client_op(
     head: MemoryRow, key: str, *, since: int, ch: _CHClient | None = None
 ) -> tuple[int, str, str] | None:

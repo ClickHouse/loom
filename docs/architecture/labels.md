@@ -2649,10 +2649,13 @@ record of the id: the upgrade record a review stores for an attestation no recor
 the record a withdraw takes back (`own_standing`), which can be the caller's own on a
 version they no longer read, or else, where a withdraw no answer folds already took that
 record back, the record of theirs the answer folds (`decision_review._own_to_withdraw`). On
-a rejected decision only a namespace admin's withdraw takes the standing mark of every
-record, whoever made it; anyone else's takes back their own mark alone, and reopens the
-decision only where no other mark stands among every record (`decision_review._reopens_now`),
-so a newer mark they cannot read keeps it `rejected`. Those reads also take the
+a rejected decision anyone's withdraw takes back their own mark, and only a namespace
+admin's takes another person's, the standing mark among the records the answer folds: a
+mark the admin cannot read is never its target. A withdraw reopens the decision only where
+no other mark stands among every record (`decision_review._reopens_now`), so a newer mark
+the caller cannot read stays and keeps it `rejected`. A withdraw sent again answers whether
+it reopened the decision from the version its record was made on, read in the history
+under the caller's label scope (`decision_review._reopened_by`). Those reads also take the
 next record's `at`, whether a confirmation stands to clear
 (`review_state.stands_at`, which decides the `cleared` record and `memory.verify`'s answer
 to a revoke), and the count of the decision's records a review is refused

@@ -863,11 +863,95 @@ async def test_a_withdraw_by_a_marker_who_is_no_admin_takes_back_their_own_mark_
     assert reopened == [] and op.head.status == "rejected"
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_admin_s_withdraw_takes_back_the_mark_they_read_and_leaves_a_hidden_one(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ana, a namespace admin, marked version 200 of a shadow-stored decision wrong and took
+    that mark back through an older build, which stored no version, and Carl marked it
+    wrong through that build again. Ana reads her own mark standing, which her withdraw
+    takes back as her own; Carl's, which she cannot read, stays and keeps the decision
+    rejected. Fails when an admin's withdraw takes the standing mark among every record
+    of the id, Carl's: it is stored as an admin's, reopens the decision over his mark and
+    leaves hers standing in every read of version 200."""
+    t1, t2 = T0 + timedelta(hours=1), T0 + timedelta(hours=2)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, ANA, "reject", T0),
+        (0, ANA, "withdraw", t1, {"withdraws": "reject-200"}),
+        (0, CARL, "reject", t2),
+    )
+    head = head.model_copy(update={"status": "rejected"})
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    op.writers.add(ANA)
+    reopened: list[str] = []
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        reopened.append(mid)
+        op.world.heads[mid] = op.world.heads[mid].model_copy(update={"status": "active"})
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    out = await _review(ANA, "withdraw")
+    assert out.changed and (out.as_admin, out.reopened) == (False, False)
+    assert out.confirmation.marked_wrong is None
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+    rows = await kept.query_all(
+        "SELECT fields FROM loom.decision_reviews WHERE action = 'withdraw' ORDER BY at"
+    )
+    assert list(rows[-1]["fields"]) == []
+    assert reopened == [] and op.head.status == "rejected"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_withdraw_by_a_marker_who_is_no_admin_reopens_where_no_mark_stands(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """Ben, who is no namespace admin, marked version 200 of a shadow-stored decision wrong
+    and withdrew that mark through an older build, which stored no version, or on a
+    version he no longer reads, and the decision is still rejected. His mark stands in
+    every read of version 200, and no mark stands among every record of the id. His
+    withdraw takes back his mark and reopens the decision. Fails when his withdraw's
+    target is taken from every record alone, where the earlier withdraw already took the
+    mark back, or when it reopens only over a mark standing among every record."""
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "reject", T0),
+        (earlier, BEN, "withdraw", T0 + timedelta(hours=1), {"withdraws": "reject-200"}),
+    )
+    head = head.model_copy(update={"status": "rejected"})
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    op.writers.discard(BEN)
+    reopened: list[str] = []
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        reopened.append(mid)
+        op.world.heads[mid] = op.world.heads[mid].model_copy(update={"status": "active"})
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    out = await _review(BEN, "withdraw")
+    assert out.changed and out.confirmation.marked_wrong is None
+    assert (out.status, out.as_admin, out.reopened) == ("active", False, True)
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+    rows = await kept.query_all(
+        "SELECT fields FROM loom.decision_reviews WHERE action = 'withdraw' ORDER BY at"
+    )
+    assert list(rows[-1]["fields"]) == [] and reopened == [MID]
+
+
 async def test_a_withdraw_of_a_mark_on_an_active_decision_reopens_nothing(op: _Op) -> None:
     """Ben marked the decision wrong and a person's edit since set it active again, which
     leaves his mark standing. He is offered its withdraw, which takes the mark back and
-    answers that it reopened nothing. Fails when a withdraw that undoes a mark answers
-    `reopened` whatever the decision's status was."""
+    answers that it reopened nothing, as does the same withdraw sent again, in its answer
+    and its audit row. Fails when a withdraw that undoes a mark answers `reopened`
+    whatever the decision's status was, or when its repeat does, unchanged, for a
+    withdraw made on an active decision."""
     mark = op.world.add("reject", BEN, 1)
     op.world.heads[MID] = op.head.model_copy(
         update={"actor": CARL, "version": 101, "updated_at": T0 + timedelta(minutes=5)}
@@ -875,6 +959,26 @@ async def test_a_withdraw_of_a_mark_on_an_active_decision_reopens_nothing(op: _O
     out = await _review(BEN, "withdraw")
     assert out.changed and (out.status, out.reopened) == ("active", False)
     assert op.world.records[-1].withdraws == mark.review_id
+    again = await _review(BEN, "withdraw")
+    assert (again.changed, again.status, again.reopened) == (False, "active", False)
+    assert again.review_id == out.review_id and len(op.world.records) == 2
+    sent = DecisionReviewInput(org="o", namespace="ns", memory_id=MID, action="withdraw")
+    assert "reopened" not in dr.review_audit_subject(sent, again.model_dump())
+
+
+async def test_a_repeat_of_a_withdraw_an_older_build_stored_answers_that_it_reopened(
+    op: _Op,
+) -> None:
+    """Ben marked the decision wrong and withdrew that mark through an older build, which
+    stored no version and reopened the decision. The same withdraw sent again answers as a
+    repeat that reopened it, as that build answered: it offered the withdraw of a mark on a
+    rejected decision alone. Fails when a repeat reads the reopen in the history alone,
+    where version 0 names no version."""
+    mark = op.world.add("reject", BEN, 1)
+    op.world.add("withdraw", BEN, 2, withdraws=mark.review_id)
+    out = await _review(BEN, "withdraw")
+    assert (out.changed, out.status, out.reopened) == (False, "active", True)
+    assert len(op.world.records) == 2
 
 
 async def test_a_decision_marked_wrong_takes_no_review(op: _Op) -> None:

@@ -27,7 +27,7 @@ from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import ReviewRecord, upgrade_review_id
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, history
 from server.memory.store import decision_reviews as store
 from server.memory.store.pg_memory import HeadMoved
 from server.observability import degradations
@@ -87,6 +87,9 @@ class _World:
         # The review_ids of records made on a version of a shadow-stored decision the
         # caller does not read: a read with `apart` leaves them out, as its statement does.
         self.hidden: set[str] = set()
+        # The status of each version a record was made on, as its head stood when the record
+        # was stored: the history a withdraw's repeat reads (`_reopened_by`).
+        self.statuses: dict[int, str] = {}
         world = self
 
         async def records_of(
@@ -103,7 +106,14 @@ class _World:
             return store.RecordsRead(by_id, frozenset(world.over_cap & ids))
 
         async def insert_records(rows: Any, **kw: Any) -> None:
+            for r in rows:
+                head, version = world.heads.get(str(r["memory_id"])), int(r["reviewed_version"])
+                if head is not None and int(head.version or 0) == version:
+                    world.statuses.setdefault(version, str(head.status or "active"))
             world.records.extend(store.record_of(r) for r in rows)
+
+        async def status_at_version(row: MemoryRow, version: int, **kw: Any) -> str:
+            return world.statuses.get(int(version), "")
 
         async def delete_by_review_ids(org: str, ns: str, mid: str, ids: Any, **kw: Any) -> None:
             world.deleted.append(list(ids))
@@ -147,6 +157,7 @@ class _World:
 
         monkeypatch.setattr(dr.store, "records_of", records_of)
         monkeypatch.setattr(dr.store, "insert_records", insert_records)
+        monkeypatch.setattr(dr, "status_at_version", status_at_version)
         _serve_heads(monkeypatch, heads_by_ids)
         monkeypatch.setattr(dr.store, "delete_by_review_ids", delete_by_review_ids)
         monkeypatch.setattr(dr.leases, "take", take)
@@ -1085,7 +1096,8 @@ async def shadow_decision(
     which the caller does not, with `records` of its content (the version each was made
     on, 0 for one a build before migration 533 stored, its actor, action and time, and
     optionally its `via` and the id it `withdraws`; an `upgrade` record takes the id
-    `adopted` gives one), read and stored by the store's own statements on clickhouse-local.
+    `adopted` gives one), read and stored by the store's own statements on clickhouse-local,
+    where the history's statement reads each version's status (both `active`).
     With `attested_by`, the head's attestation columns name that actor at its content and
     `attested_at`, as the projection of an older build, or a share or relabel of a kept
     version, writes them. The head, and the store."""
@@ -1142,6 +1154,11 @@ async def shadow_decision(
     monkeypatch.setattr(store, "records_of", _RECORDS_OF)
     monkeypatch.setattr(store, "insert_records", _INSERT_RECORDS)
     monkeypatch.setattr(store, "_default_client", lambda: kept)
+
+    async def status_at_version(row: MemoryRow, version: int) -> str:
+        return await history.status_at_version(row, version, ch=kept)
+
+    monkeypatch.setattr(dr, "status_at_version", status_at_version)
     return head, kept
 
 
@@ -1151,6 +1168,28 @@ async def stored_records(kept: KeptCH) -> list[tuple[str, str, int]]:
         "SELECT action, actor, reviewed_version FROM loom.decision_reviews ORDER BY at"
     )
     return [(r["action"], r["actor"], int(r["reviewed_version"])) for r in rows]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_status_of_a_version_is_read_as_the_caller_s_label_scope_reads_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The status the history holds for a version of a shadow-stored decision
+    (`shadow_decision`, with a rejected version 150 under the set the caller reads), on
+    clickhouse-local: versions 200 and 150 answer theirs; version 100, under a set the
+    caller does not read, and a version the history does not hold answer nothing. Fails
+    when the statement reads the key's versions under no label condition, which answers
+    version 100's status."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+    ident = {"org": "o", "namespace": head.namespace, "agent": head.agent, "user_id": "-"}
+    ident |= {"session_id": "-", "memory_key": head.memory_key, "memory_id": MID}
+    content = {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
+    await kept.insert(
+        "loom.memory_versions",
+        [{**ident, **content, "version": 150, "label_set_id": 7, "status": "rejected"}],
+    )
+    statuses = [await dr.status_at_version(head, v) for v in (200, 150, 100, 300)]
+    assert statuses == ["active", "rejected", "", ""]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
