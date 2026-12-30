@@ -29014,15 +29014,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       per-item key, and N's is `K~<16hex>`. A widened decision narrowed back to its own
       list origin derives its own key, which the collection holds, so N copies a part of
       it at that key with a `~s` suffix and moves it whole under its own key. Whatever the
-      gate, N goes on from a copy begun at either form (at the form the gate does not
-      name, only from one that holds records), never from a decision the mirror mined
-      there from the item's copy, which names a document of the mirror by its edge or its
-      row's citation (`decision_narrowing._mined`; N-1 judges by texts and times alone;
-      for a decision a widening moved into the collection, whose head cites the mirror,
-      the citation tells nothing, and one with no edge yet is judged by texts and times),
-      and from a move where it began
-      while no other decision holds that key, by its rows or its live or kept edges: at
-      the decision's own key, beside the part's key, or under it
+      gate, N goes on from a copy begun at either form, judged by the records there
+      alone, never from a decision the mirror mined there from the item's copy, which
+      names a document of the mirror by its edge or its row's citation
+      (`decision_narrowing._mined`; N-1 judges by texts and times alone; for a decision
+      a widening moved into the collection, whose head cites the mirror, the citation
+      tells nothing, and one with no edge yet is judged by texts and times). N takes a
+      copy that holds records, at either form, before a row no record states, and such a
+      row at the form the gate names before one at the other. Where the key serves a row
+      whose text no record ClickHouse holds there states, N writes that version again
+      over it only when the row states the version the copy writes next, the key holds a
+      record or the collection's decision does not cite the mirror, and, under Postgres,
+      no record the authority holds there states it (`decision_narrowing._waits`); a
+      copy that holds a record of each of the part's versions writes none, and takes its
+      review records and edges whatever its head states. Otherwise N writes nothing and
+      leaves the decision `unrecorded`, owed and tried again at each run of the split, and
+      counted as `narrowed_unrecorded` in the retirement worker's status row, which N-1
+      neither writes nor reads. The exceptions are such a row that names a document
+      of the mirror at the part's key, beside which N copies the part at once, and a row
+      under any memory id the collection's key has held, which a move stopped before its
+      records leaves; nor does N move a decision whole beside a row it waits on at its
+      keeping part's key. N-1 takes a row with no record for its own first copy cut off
+      before its record, and a row one version past the key's records for its copy cut
+      off after them: it writes the part's versions over it and copies the decision's
+      review records onto its id. So while an N-1 process narrows, a mined decision
+      whose record has not landed may still take a part's copy and its review records, a
+      copy whose record send is pending may be copied twice, and a row that states none
+      of the part's versions may be written over. Whatever the gate, N goes on from a
+      move where it began while no other decision holds that key, by its rows or its
+      live or kept edges: at the decision's own key, beside the part's key, or under it
       (`decision_narrowing._keeper_key`). A move at a key another decision took since goes
       where a new move goes: to the decision's own key before the gate, else under the
       part's key while it is free, else beside it. N moves no decision beside another
@@ -29394,6 +29414,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       second claim never run at once. A rollback needs no step, and no operator step is
       needed. `tests/unit/test_label_one_document.py` checks N's side; the mixed-version
       gate does not check this rule.
+
+1133. **A blacklist sweep says nothing of the matches its caller cannot read** (no
+      migration, no setting, no stored form, no wire field;
+      `blacklist_sweep.sweep_pattern`, `blacklist_sweep._Tombstoner.tombstone`). N's
+      `blacklist.sweep`, and `blacklist.add` with `sweep`, hold their store figures back:
+      `Server-Timing` has no `ch` and no `pg` part, and the ledger row carries no
+      statement count, rows or bytes read. N runs the tombstones of matches its caller
+      cannot read as private work, under the op's name with no request id, and notes none
+      of their labels for the call's audit rows. N-1 sends the figures in `Server-Timing`,
+      writes them to the ledger row and counts those tombstones in them, and notes the
+      label of each such match in a derived shadow, so its ledger row of the call keeps no
+      argument and its idempotency row reads as one that touched a labelled row. Under the
+      ClickHouse authority N writes the sweep's governance removal record whatever it
+      matched; N-1 writes none for a sweep that matched nothing. `loom reconcile` has no
+      replay of a sweep, so after a restore each such record N wrote from the replay start
+      is listed: re-issue, exit 3. Both builds tombstone the same rows and answer the same
+      fields, so a rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_blacklist_sweep.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 1120. **A read at another time judges a key under each name it is held under, the upstream
       ladder ends each name's list apart, and the history and more label reads serve a
