@@ -512,14 +512,15 @@ async def test_a_text_is_counted_under_the_class_of_the_value_it_holds_as_stored
         ],
     )
     item = ("a", "doc://made-up/one")
-    rows = [("customer", "ACME\u00a0Corp"), ("region", "ACME Corp")]
+    rows = [("region", "ACME\u00a0Corp"), ("customer", "ACME Corp")]
+    assert " ".join(rows[0][1].split()) == rows[1][1]
     for name, value in rows[::order]:
         world.value(item[1], value, ns="a", field=name)
 
     (m,) = await field_masking.masked_texts("org-a", [(item, "ACME Corp called")], "search")
 
-    assert (m.text, m.classes) == (f"{MASKED} called", {"contact"})
-    assert world.counted == [("contact", "search", 1)]
+    assert (m.text, m.classes) == (f"{MASKED} called", {"customer_id"})
+    assert world.counted == [("customer_id", "search", 1)]
 
 
 def test_a_value_inside_a_longer_one_adds_no_range_and_no_class() -> None:
