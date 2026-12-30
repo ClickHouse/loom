@@ -262,12 +262,12 @@ async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
 async def _raise_to_usage_totals(
     ch: Any, input: MemoryStackInput, rows: list[dict[str, Any]]
 ) -> None:
-    """Raise the counters of the rows a section serves to their usage totals."""
-    totals = await memory_repo.usage_totals_by_id(
-        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=ch
+    """Raise the counters of the rows a section serves to their own usage totals."""
+    totals = await memory_repo.usage_totals_of_rows(
+        input.org, [(str(r["namespace"]), str(r["memory_id"])) for r in rows], ch=ch
     )
     for r in rows:
-        r.update(usage_counters.raised(r, totals.get(str(r["memory_id"]))))
+        r.update(usage_counters.raised(r, totals.get((str(r["namespace"]), str(r["memory_id"])))))
 
 
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:

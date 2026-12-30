@@ -176,6 +176,16 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) 
     """
 
 
+# ClickHouse's `Date` range: a server reads a parameter outside it as the nearer end, or
+# wraps it past the other.
+_DATE_FIRST: Final = date(1970, 1, 1)
+_DATE_LAST: Final = date(2149, 6, 6)
+
+
+def _in_date_range(day: date) -> date:
+    return min(max(day, _DATE_FIRST), _DATE_LAST)
+
+
 async def compute_rows(
     where: str,
     params: dict[str, Any],
@@ -190,8 +200,14 @@ async def compute_rows(
     more rows than the summary did, and its total, each call counted once; `params` are the
     summary's, `org` among them, and `groups` the table its scan sent (`cost.scan_table`).
     The tuples, each as text, are bound in as many parameters as they need, each within one
-    form field (`ch_params.one_of`)."""
-    bound = {**params, "org_key": f"{params['org']}:"}
+    form field (`ch_params.one_of`). The window's days are bound within `Date`'s range, so
+    no read rests on how the server reads a caller's date outside it."""
+    bound = {
+        **params,
+        "from_d": _in_date_range(params["from_d"]),
+        "to_d": _in_date_range(params["to_d"]),
+        "org_key": f"{params['org']}:",
+    }
     keys = ""
     if dims:
         texts = ", ".join(f"toString({d})" for d in dims)
@@ -206,9 +222,13 @@ async def compute_rows(
 
 
 async def compute_from(from_date: date, to_date: date, *, ch: _CHClient) -> date | None:
-    """`COMPUTE_FROM_SQL`'s day, or None when no replica's log holds a day of the window."""
+    """`COMPUTE_FROM_SQL`'s day, or None when no replica's log holds a day of the window,
+    bound within `Date`'s range."""
     rows = await on_every_replica(
-        ch, COMPUTE_FROM_SQL, "system.query_log", {"from_d": from_date, "to_d": to_date}
+        ch,
+        COMPUTE_FROM_SQL,
+        "system.query_log",
+        {"from_d": _in_date_range(from_date), "to_d": _in_date_range(to_date)},
     )
     first = rows[0]["first"] if rows else None
     return first if isinstance(first, date) else None

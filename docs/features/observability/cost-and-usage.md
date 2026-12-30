@@ -245,12 +245,14 @@ storage reads every such table's rows of the scope, and compute reads every stat
 the window in each replica's query log, whatever its org, so its cost grows with the
 window and the deployment's traffic. A query log of 10.3 million rows in 30 days took
 about 2 s to read over 7 days and about 10 s over 30 days on one thread: read compute
-over a short window, and a long one past the statement timeout answers 504. The
-statement filters the log by the scope's calls as it joins them, so its memory grows with
-the scope's calls in the window. For the dashboard's 7-day read, on a query log of 16
-million statements of 8 million calls, one namespace's read took 14 million rows, 2.5 GiB
-read and 70 MiB of memory, and all 1,000 namespaces' 22 million rows, 2.9 GiB read and 2
-GiB of memory, for an org admin and a viewer alike.
+over a short window, and a long one past the statement timeout answers 504. ClickHouse's
+join runtime filter (`enable_join_runtime_filters`, a server default the statement does
+not set) filters the log by the scope's calls as it reads, so the statement's memory
+grows with the scope's calls in the window; with it off, the log's grouping holds every
+call of the window. For the dashboard's 7-day read, on a query log of 16 million
+statements of 8 million calls, one namespace's read took 14 million rows, 2.5 GiB read
+and 70 MiB of memory, and all 1,000 namespaces' 22 million rows, 2.9 GiB read and 2 GiB
+of memory, for an org admin and a viewer alike.
 
 What the measures leave out:
 
