@@ -4,7 +4,7 @@ held documents are recorded `deferred` with the holds covering them, never `remo
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -36,9 +36,13 @@ class _Refusing:
 
     def __init__(self, w: _World, refusals: Sequence[Exception]) -> None:
         self.w, self.refusals, self.calls = w, list(refusals), []
+        self.handed: list[dict[str, int] | None] = []  # the versions each call was handed
 
-    async def __call__(self, input: Any, *, review_route: str) -> None:
+    async def __call__(
+        self, input: Any, *, review_route: str, over: Mapping[str, int] | None = None
+    ) -> None:
         self.calls.append(list(input.source_uris))
+        self.handed.append(None if over is None else dict(over))
         if self.refusals:
             raise self.refusals.pop(0)
         for u in input.source_uris:
@@ -106,6 +110,18 @@ async def test_a_hold_placed_since_defers_its_documents_and_the_rest_go(
     assert deletes.calls == [[U1, U2], [U2]]
     assert _audited(world, DEFERRED) == {address_hmac(ORG, NS, U1)}
     assert _audited(world, REMOVED) == {address_hmac(ORG, NS, U2)}
+
+
+# Fails when the delete sent again for the addresses no hold covers is handed no version,
+# or another one than the removal's facts read answered.
+async def test_the_delete_sent_again_after_a_hold_s_refusal_is_handed_the_same_versions(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.heads = {U1: _head(DOC_A, version=5), U2: _head(DOC_B, version=6)}
+    deletes = _refuse(monkeypatch, world, [LegalHoldError("held", held_count=1)], {U1: (7,)})
+    result = await _remove([U1, U2])
+    assert (result.removed, result.deferred) == ([U2], [U1])
+    assert deletes.handed == [{U1: 5, U2: 6}, {U2: 6}]
 
 
 async def test_unread_holds_defer_the_whole_page(
