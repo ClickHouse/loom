@@ -71,7 +71,8 @@ def _operands(node: ast.AST) -> list[ast.AST]:
 def concatenated(node: ast.BinOp) -> tuple[str, frozenset[int]] | None:
     """A chain of `+` that holds a string as one text, each operand that is not a string
     written `{expression}` like an f-string's field, and where each field starts; None for
-    a chain with no string."""
+    a chain with no string. An operand built with `%`, `.format()` or a conditional is such
+    a field, so SQL inside it, such as an `ORDER BY`, reads as Python source in braces."""
     operands = _operands(node)
     if all(_string(operand) is None for operand in operands):
         return None

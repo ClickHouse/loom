@@ -420,9 +420,12 @@ together. In those statements it fails on:
 - an `ORDER BY … LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but the `BY` keys
   and one of the two followed by `DESC`;
 - an `argMax`, `LIMIT 1` or `LIMIT 1 BY` whose query names `tombstoned_at` in `WHERE` or
-  `PREWHERE`, or whose `FROM` subquery does and picks no row itself;
+  `PREWHERE`, or whose `FROM` subquery does and picks no row in its own query. A query is
+  the `SELECT` that holds the call or the pick, past any function's parentheses, and only
+  the arm of a `UNION` that holds it;
 - a use of `TIE_TO_LIVE` outside the reads it lists as deciding what to retire, under its
-  own name or one an import gives it, and an entry of that list that names no use.
+  own name or one an import gives it, an import that renames it counting as a use, and an
+  entry of that list that names no use.
 
 It leaves out session search's dedup, whose `LIMIT 1 BY` keys end in `content_sha256` and
 which keeps one row of each text. It holds an unordered `LIMIT 1` with no keys, which tests
@@ -435,8 +438,10 @@ from elsewhere, such as session search's `candidate_partitions`, which reads
 tombstone filter of session search's reads, which `where()` builds. It does not see
 `LIMIT 0, 1 BY` or another offset form, a `row_number()` window that picks a row, an
 `argMax` over an alias a subquery defines, an ordered subquery under an outer `LIMIT 1` with
-no `ORDER BY` of its own, or a filter in a joined subquery or a `WITH` clause. A read of
-either table in one of those shapes takes its row in one of the two orders by review.
+no `ORDER BY` of its own, or a filter in a joined subquery or a `WITH` clause. It does not
+see an `ORDER BY` inside an operand of a `+` chain that is not a string, such as a
+conditional or a `%` or `.format()` call, which reads as a field. A read of either table in
+one of those shapes takes its row in one of the two orders by review.
 
 A read of several memory keys (`memory.bulk_get` and every caller of
 `get_many_by_keys`) locates the heads under `FINAL` and fetches them by
