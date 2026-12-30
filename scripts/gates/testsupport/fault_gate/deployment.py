@@ -44,7 +44,7 @@ import tempfile
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -101,6 +101,23 @@ _OWED = (
     "loom.memory_unconfirmed",
     "loom.memory_vector_stage",
 )
+
+
+def owed_sql(orgs: str, stopped: float | None) -> str:
+    """The rows of `_OWED` of the orgs in the SQL list `orgs`. A settled memory delivery is
+    published, and stays until no earlier insert of it can still land. The settled ones
+    committed after `stopped`, the Unix time from which no request of the workload can still
+    commit, are left out: the workers go on rewriting memories (the entity extractor each
+    minute), so some are always there."""
+    late = (
+        "" if stopped is None else f" AND (NOT settled OR committed_at <= to_timestamp({stopped}))"
+    )
+    counts = (
+        f"(SELECT count(*) FROM {t} WHERE org {orgs}"
+        f"{late if t == 'loom.memory_deliveries' else ''})"
+        for t in _OWED
+    )
+    return "SELECT " + " + ".join(counts)
 
 
 class GateError(RuntimeError):
@@ -412,9 +429,15 @@ class Deployment:
     # -- commands ---------------------------------------------------------------------------
 
     def run(
-        self, argv: list[str], *, env: dict[str, str] | None = None, timeout: float = 300
+        self,
+        argv: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: float = 300,
+        passes: Collection[int] = (0,),
     ) -> subprocess.CompletedProcess[str]:
-        """A command to its end; GateError naming it on a failure (its output in the log)."""
+        """A command to its end; GateError naming it when its exit code is not among
+        `passes` (its output in the log)."""
         name = re.sub(r"[^a-z0-9]+", "-", " ".join(argv[:4]).lower()).strip("-")[:60]
         result = subprocess.run(
             argv,
@@ -427,14 +450,19 @@ class Deployment:
         with (self.logs / "commands.log").open("a") as log:
             log.write(f"$ {' '.join(argv[:6])} -> {result.returncode}\n{result.stdout[-4000:]}")
             log.write(result.stderr[-4000:] + "\n")
-        if result.returncode:
+        if result.returncode not in passes:
             raise GateError(f"{name} exited {result.returncode}: {result.stderr[-600:]}")
         return result
 
-    def loom(self, *args: str, env: dict[str, str] | None = None, timeout: float = 300) -> str:
-        return self.run(
-            [sys.executable, "-m", "server.cli", *args], env=env or self.cli_env(), timeout=timeout
-        ).stdout
+    def loom(
+        self,
+        *args: str,
+        env: dict[str, str] | None = None,
+        timeout: float = 300,
+        passes: Collection[int] = (0,),
+    ) -> str:
+        argv = [sys.executable, "-m", "server.cli", *args]
+        return self.run(argv, env=env or self.cli_env(), timeout=timeout, passes=passes).stdout
 
     def child(self, command: str, payload: dict[str, Any], timeout: float = 1800) -> Any:
         """The gate's own work run inside the deployment's configuration (child.py); its
@@ -547,8 +575,9 @@ class Deployment:
         """`org`'s deletion record's D and stop_from, for the report."""
         return ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
-        """What the stores still owe each other for `orgs` once the writers stopped."""
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
+        """What the stores still owe each other for `orgs`; `stopped`, for a quiesce, as
+        `owed_sql` takes it."""
         return 0
 
     def retirements_owed(self) -> int:
@@ -773,7 +802,7 @@ class ClickHouseDeployment(ReplicatedDeployment):
         )
         return "|".join(str(v) for v in rows[0]) if rows else ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
         """With one store nothing is owed between stores: the replicas' backlog, so every
         replica shows each row."""
         logs = {replica: self.ch_query(replica, _LOGS) for replica in (1, 2)}
@@ -985,12 +1014,11 @@ class PostgresDeployment(ReplicatedDeployment):
             self.primary, f"SELECT d_s, stop_from FROM loom.org_deletions WHERE org = '{org}'"
         )
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
         """The rows of `orgs` still owed ClickHouse: deliveries, markers and staged
         vectors."""
         listed = ", ".join(f"'{o}'" for o in orgs)
-        counts = " + ".join(f"(SELECT count(*) FROM {t} WHERE org IN ({listed}))" for t in _OWED)
-        return int(self.psql(self.primary, f"SELECT {counts}") or 0)
+        return int(self.psql(self.primary, owed_sql(f"IN ({listed})", stopped)) or 0)
 
     def retirements_owed(self) -> int:
         sql = "SELECT count(*) FROM loom.content_key_retirements WHERE owed_since IS NOT NULL"
