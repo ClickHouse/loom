@@ -6,7 +6,12 @@
       "op": "decision.review",
       "read_only": false,
       "applied": null,
-      "payload": { "action": "correct", "if_version": "1152921504606846977", "if_record_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "dry_run": true },
+      "payload": {
+        "action": "correct",
+        "if_version": "1152921504606846977",
+        "if_record_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "dry_run": true
+      },
       "headers": {},
       "answer": { "dry_run": true, "changed": false, "ignored_args": ["if_record_version"] },
       "raises": {
