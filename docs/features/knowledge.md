@@ -4798,8 +4798,8 @@ per-item item only while every binding of that bot and group on its source holds
 when the item's list admits every member, every accountable person and the person the bot
 acts for; `knowledge.access.explain` with `audience` says why it does not
 ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
-A binding whose accountable person is deactivated waits in the worklist as
-`accountable_person_needed`.
+A binding whose accountable person is no longer an active person of the org waits in the
+worklist as `accountable_person_needed`.
 
 ### Items a shared source already gives you
 
