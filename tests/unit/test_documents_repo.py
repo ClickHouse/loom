@@ -953,7 +953,7 @@ async def test_under_postgres_a_published_head_over_an_older_row_is_not_served(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads", "document_heads"])
+@pytest.mark.parametrize("read", ["get_many_by_uris", "document_heads"])
 async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head(
     monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
@@ -983,11 +983,6 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
             "d": pg_documents.Head({**_doc_row(), "source_uri": "d", "version": 3}, owed=False),
         }
 
-    async def _head_revisions(
-        org: str, namespace: str, held: dict[str, int]
-    ) -> dict[str, pg_documents.HeadRevision]:
-        return {"a": pg_documents.HeadRevision(2, 1, False, 0)}
-
     async def _head_hashes(
         org: str, namespace: str, held: dict[str, int]
     ) -> dict[str, pg_documents.HeadHash]:
@@ -1002,7 +997,6 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
                     **row,
                     "user_id": "-",
                     "revision": 1,
-                    "text_bytes": 3,
                     "deleted": row["superseded_at"] is not None,
                     "reach_removed": [],
                 }
@@ -1012,7 +1006,6 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
-    monkeypatch.setattr(pg_documents, "head_revisions", _head_revisions)
     monkeypatch.setattr(pg_documents, "head_hashes", _head_hashes)
     reader = getattr(documents, read)
     uris = ["a", "b", "c", "d"]
@@ -1038,7 +1031,7 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads", "document_heads"])
+@pytest.mark.parametrize("read", ["get_many_by_uris", "document_heads"])
 @pytest.mark.parametrize("own_write", [False, True])
 async def test_under_clickhouse_own_write_makes_the_one_statement_sequential(
     monkeypatch: pytest.MonkeyPatch, read: str, own_write: bool

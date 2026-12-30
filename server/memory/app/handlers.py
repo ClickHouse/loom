@@ -383,7 +383,9 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     }
     # A chunk carries its memory row's label columns: one the request may not read is
     # absent, as its row is.
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory_chunks"
+    )
     user_pred = ""
     if bound is not None:
         user_pred = "AND user_id = {uid:String}"
