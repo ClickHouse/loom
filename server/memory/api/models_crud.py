@@ -2492,14 +2492,14 @@ class MemoryRedactOutput(BaseModel):
     refused_head: bool = False  # True when the target was the live head
     # UTC time of the scrub; None when nothing was redacted.
     redacted_at: datetime | None = None
-    # The cached answers (the model response cache and code.ask's) whose window or quoted
-    # memory keys held the redacted key, a profile key the redact reached or a shared
-    # copy's key, deleted with it: the stored text that quoted the value. A profile key is
-    # shared by every user's profile, so its rows are deleted across the org.
+    # The cached answers of the memory's own namespace (the model response cache's and
+    # code.ask's) that listed the redacted key, a profile key the redact reached or a
+    # shared copy's key, deleted with it. One of another namespace that listed the key is
+    # deleted too and not counted.
     cache_rows_deleted: int = 0
-    # Stored `memory.ask` precedents that quoted the redacted key, a profile key the
-    # redact reached or a shared copy's key, deleted with it, across the org for a
-    # profile key.
+    # The stored `memory.ask` precedents of the memory's own namespace that listed the
+    # redacted key, a profile key the redact reached or a shared copy's key, deleted with
+    # it. One of another namespace that listed the key is deleted too and not counted.
     precedent_rows_deleted: int = 0
     # The typed records of a decision, requirement, hypothesis or experiment deleted with the
     # redacted versions they were written with: records, not rows. 0 for any other memory

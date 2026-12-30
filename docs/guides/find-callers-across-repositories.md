@@ -5,8 +5,9 @@ description: Group the repositories that call each other, then ask code.callers 
 
 # Find who calls this across our repositories
 
-A route handler in one service is called from a frontend in another repository, and a
-protobuf message is used by every service that talks to its owner. `code.callers` and
+A microservices codebase spread across 30 repos still calls a route handler in one
+service from a frontend in another repository, and a protobuf message is used by every
+service that talks to its owner. `code.callers` and
 `code.impact` read one repository's call graph, so those callers are not in their
 `edges`. Given a repository group, they also list the call sites in the group's other
 repositories that reach the target through a contract: an HTTP route, an IDL type or
@@ -123,6 +124,13 @@ The fields, causes and limits are in
 | 422 "is not a member of repository group"   | `namespace` is not a member                                                                                                                                              | set the namespace of the target's repository                                                                                                                                                                                                                                                                                            |
 | 422 on `code.callees`                       | `code.callees` takes no group                                                                                                                                            | call `code.callers` or `code.impact`                                                                                                                                                                                                                                                                                                    |
 | 403 "has members you cannot read"           | you cannot read a member of the group                                                                                                                                    | **Request access** on each member it names, or call again without the group                                                                                                                                                                                                                                                             |
+
+## Does it work across all our microservice repos?
+
+A repository group holds 2 to 16 code namespaces of one org, and one `code.callers` or
+`code.impact` call reads that group. Thirty repositories do not fit in one group. Split
+them into groups of at most 16, or call the op on one repository at a time.
+[Repository groups](../features/code-index/repository-groups.md).
 
 ## Related
 
