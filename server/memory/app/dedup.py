@@ -20,7 +20,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import Any, Literal
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch_params import fitting
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -49,7 +49,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
-from server.memory.app.read_receipts import note_selected
+from server.memory.app.read_receipts import note_selected, row_label
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
@@ -583,7 +583,7 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         return [held for g in by_display.values() if (held := [n for n in g if n in kept])]
 
     with traced("ch.query.memory.related", memory_key=input.memory_key):
-        source_entities, rows, stored_class = await memory_repo.find_related_by_entities(
+        source_entities, rows, source = await memory_repo.find_related_by_entities(
             identity,
             input.memory_key,
             top_k=input.top_k,
@@ -598,10 +598,13 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         reason = "source_not_found" if src is None else "source_has_no_entities"
         return MemoryRelatedOutput(results=[], source_entities=[], reason=reason)
 
-    # A related row's receipt takes the version read here, with no hash: the statement
-    # selects none.
+    # The answer serves the source's entities and each match's excerpt: each row goes to
+    # the run's record under the namespace it is stored in, a derived shadow's with its
+    # label set. A related row's receipt takes the version read here, with no hash: the
+    # statement selects none.
+    request_work.note_served_row(str(source["namespace"]), **row_label(source))
     note_selected(input.namespace, rows)
-    source_class = copied_of(stored_class)
+    source_class = copied_of(str(source.get("source_class") or ""))
     hits = [
         _MemoryRelatedHit(
             memory_key=r["memory_key"],
@@ -613,10 +616,7 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         )
         for r in rows
     ]
-    await apply_head_trust(
-        input.org,
-        [(h, {**r, "namespace": input.namespace}) for h, r in zip(hits, rows, strict=True)],
-    )
+    await apply_head_trust(input.org, list(zip(hits, rows, strict=True)))
     matched = {n for h in hits for n in h.shared_entities}
     block = resolved[0].block(scope=scope, matched=matched) if resolved else []
     return MemoryRelatedOutput(

@@ -1,0 +1,164 @@
+"""memory.related records each row it serves under the namespace the row is stored in.
+
+A labelled write is stored in its target's derived shadow (`naming.shadow_of`), and a read
+lets in the shadow rows whose label set the caller holds. The source row, whose entities
+the answer serves, and each match, whose excerpt it serves, go to the run's record with
+their stored namespace and label columns, so a shadow row adds its label set, and a write
+the run makes next carries the set's entries, never landing unlabelled in the target. The
+answer names no shadow, and a decision's trust fields are read from the row served.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from server.core import request_work
+from server.memory import store as memory_repo
+from server.memory.api.models_graph import MemoryRelatedInput, MemoryRelatedOutput
+from server.memory.app import dedup, labels, run_reads
+from server.memory.domain.labels import token_run_key
+from server.memory.store import run_reads as run_reads_store
+from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.test_label_for_write import LABEL_READS, STABLE, World
+from tests.unit.test_label_for_write import world as world  # the fixture
+from tests.unit.test_run_reads_record import _CH, ORG, SETS, _bot, _recorded, recording_store
+
+SHADOW = "team~derived"
+RELATED = OPERATIONS_BY_NAME["memory.related"]
+
+
+# The real statements, each answered by a fake that trims a stored row to its SELECT list.
+FIND = memory_repo.find_related_by_entities
+
+
+def _selected(sql: str, row: dict[str, Any]) -> dict[str, Any]:
+    """`row` as ClickHouse answers `sql`: the columns its SELECT list names, each by its
+    alias where it has one."""
+    listed = sql.split("SELECT", 1)[1].split(" FROM ", 1)[0]
+    names = {part.split()[-1] for part in listed.split(",")}
+    return {k: v for k, v in row.items() if k in names}
+
+
+class _MemoryCH:
+    """`loom.memory` holding `source` and the matches `rows`, every column stored."""
+
+    def __init__(self, source: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+        self.source, self.rows = source, rows
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return _selected(sql, self.source)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        return [_selected(sql, r) for r in self.rows]
+
+
+def _stored(key: str, namespace: str, label_set_id: int, removed: list[str]) -> dict[str, Any]:
+    return {
+        "memory_id": f"00000000-0000-0000-0000-00000000000{key[-1]}",
+        "memory_key": key,
+        "memory_type": "decision",
+        "version": 3,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "source_class": "asserted",
+        "namespace": namespace,
+        "label_set_id": label_set_id,
+        "reach_removed": removed,
+        "entities": ["kafka"],
+        "sensitivity": "",
+        "value_preview": f'"text of {key}"',
+        "shared_entities": ["kafka"],
+        "overlap_count": 1,
+    }
+
+
+def _finds(
+    monkeypatch: pytest.MonkeyPatch, source: dict[str, Any], rows: list[dict[str, Any]]
+) -> list[list[tuple[str, str]]]:
+    """Serve `source` and its matches `rows` through the real statements; returns the
+    (namespace, key) of each decision whose trust fields the handler asks for."""
+    client: Any = _MemoryCH(source, rows)  # answers the two reads the statements make
+
+    async def find(identity: Any, memory_key: str, **kw: Any) -> Any:
+        kw.pop("groups")  # each source entity its own group: no identity read
+        return await FIND(identity, memory_key, ch=client, **kw)
+
+    trusted: list[list[tuple[str, str]]] = []
+
+    async def trust(org: str, pairs: Any) -> None:
+        trusted.append([(str(r["namespace"]), str(r["memory_key"])) for _m, r in pairs])
+
+    monkeypatch.setattr(memory_repo, "find_related_by_entities", find)
+    monkeypatch.setattr(dedup, "apply_head_trust", trust)
+    return trusted
+
+
+def _input() -> MemoryRelatedInput:
+    return MemoryRelatedInput(org=ORG, namespace="team", agent="a", memory_key="src")
+
+
+async def test_each_served_row_is_noted_under_its_stored_namespace_and_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a match or the source is noted under the namespace asked without its
+    label columns: a shadow row then records no set, and a target row its target's
+    removal summary in place of its own removals."""
+    trusted = _finds(
+        monkeypatch,
+        _stored("src0", SHADOW, 7, []),
+        [_stored("k1", SHADOW, 41, []), _stored("k2", "team", 0, ["e1#4:everyone"])],
+    )
+    with request_work.collect_served() as served:
+        out = await dedup.handle_memory_related(_input())
+    assert served.label_sets == {(SHADOW, 7), (SHADOW, 41)}
+    assert served.removals == {"e1#4"}
+    assert served.namespaces == {"team"}
+    assert served.fallback_shadows == set() and served.fallback_targets == set()
+    # Each decision's trust fields are read from the row served, the shadow's included.
+    assert trusted == [[(SHADOW, "k1"), ("team", "k2")]]
+    assert [h.memory_key for h in out.results] == ["k1", "k2"]
+    assert "~derived" not in out.model_dump_json()
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch, world: World) -> Iterator[_CH]:
+    """A recording store over the label state `world` answers: each read's rows are what
+    the run's record inserted."""
+    yield from recording_store(monkeypatch)
+
+
+async def test_a_write_after_a_related_read_of_a_shadow_row_carries_its_set(
+    store: _CH, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bot's run reads, through memory.related, an excerpt of a row stored in the shadow
+    under a set whose entry names `hr`; its next memory.set into `team` carries `hr`, and
+    so is stored in the shadow. Fails when the related read records only `team`: the
+    write's label then names nothing and it lands unlabelled in `team`, readable by every
+    reader of `team`."""
+    SETS[SHADOW] = ((41, ("hr#0",)),)
+    _finds(monkeypatch, _stored("src0", "team", 0, []), [_stored("k1", SHADOW, 41, [])])
+    auth = _bot()
+    with request_work.collect_served() as served:
+        # What the request's label scope admits in the shadow, as its loader notes it.
+        request_work.note_admitted({SHADOW: (41,)}, {})
+        rec = await run_reads.recording(RELATED, auth, ORG, _input(), "team")
+        assert rec is not None
+        answer: MemoryRelatedOutput = await dedup.handle_memory_related(_input())
+    await run_reads.record_reply(rec, RELATED, "team", served, answer)
+    assert _recorded(store) == [("hr", 0), ("team", 0)]
+
+    # The write reads back what the run recorded.
+    p = run_reads.principal(auth)
+    assert p is not None
+    store.levels[token_run_key(p, "")] = store.rows()
+    monkeypatch.setattr(run_reads, "label_reads", LABEL_READS)
+    monkeypatch.setattr(run_reads, "_reads", lambda: run_reads_store)
+    ctx = labels.WriteContext(ORG, "team", STABLE, auth, p, "")  # type: ignore[arg-type]
+    label = await labels.label_for_write(ctx, labels.Declared((), "", None))
+    assert label.entries == ("hr#0",)

@@ -72,10 +72,10 @@ class _CH:
 @pytest.mark.asyncio
 async def test_related_ranks_without_the_value_then_fetches_the_winners_previews() -> None:
     ch = _CH()
-    ents, rows, source_class = await memory_repo.find_related_by_entities(
+    ents, rows, source_row = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
-    assert ents == ["lane-1", "exporter"] and source_class == "imported"
+    assert ents == ["lane-1", "exporter"] and source_row["source_class"] == "imported"
     # each excerpt is cut from its preview as a search excerpt is, escapes read back
     assert [(r["memory_key"], r["content_excerpt"], r["overlap_count"]) for r in rows] == [
         ("k1", '"first, café"', 2),
@@ -97,6 +97,48 @@ async def test_related_ranks_without_the_value_then_fetches_the_winners_previews
     assert "FINAL" not in fetch and "value_preview" in fetch
     assert "(memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}" in fetch
     assert ch.params[2] is not None and ch.params[2]["pairs"] == [("m1", 9), ("m2", 5)]
+
+
+@pytest.mark.asyncio
+async def test_the_source_and_each_hit_carry_their_stored_namespace_and_label_columns() -> None:
+    """Both statements admit the derived shadow's readable rows beside the target's: the
+    run's record takes each served row's set and removals from these columns. Fails when
+    either statement leaves one out, which records a shadow row as a plain target row."""
+
+    class _Shadow(_CH):
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            self.sqls.append(sql)
+            return {
+                "entities": ["lane-1"],
+                "source_class": "",
+                "namespace": "n~derived",
+                "label_set_id": 7,
+                "reach_removed": [],
+            }
+
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            rows = await super().query_all(sql, params)
+            if "value_preview" in sql:
+                return rows
+            return [
+                {**rows[0], "namespace": "n~derived", "label_set_id": 41, "reach_removed": []},
+                {**rows[1], "namespace": "n", "label_set_id": 0, "reach_removed": ["e#4:x"]},
+            ]
+
+    ch: Any = _Shadow()  # answers the reads the statements make
+    _, rows, source = await memory_repo.find_related_by_entities(
+        _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    for sql in ch.sqls[:2]:
+        selected = {c.strip() for c in _select_list(sql).split(",")}
+        assert {"namespace", "label_set_id", "reach_removed"} <= selected, sql
+    assert (source["namespace"], source["label_set_id"]) == ("n~derived", 7)
+    assert [(r["memory_key"], r["namespace"], r["label_set_id"]) for r in rows] == [
+        ("k1", "n~derived", 41),
+        ("k2", "n", 0),
+    ]
 
 
 @pytest.mark.asyncio

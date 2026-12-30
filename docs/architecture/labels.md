@@ -2426,8 +2426,11 @@ names the user who holds the key records that row as served, since its hint is r
 it. An evidence export notes each chunk it serves with the label columns of its row, and a
 digest or a typed link as a row of its namespace, a link with the rows read at its ends
 (`link_ends.judged_ends`), whose writer may have drawn its explanation from them.
-`session.brief_get` notes the head of the brief it finds, whose fields every answer of it
-carries, a deleted brief's and a missing revision's too, and the revision it serves, and
+`memory.related` notes its source row, whose entities the answer serves, and each match it
+serves, each under the namespace it is stored in and with its label columns, so a match or
+source in the derived shadow records its set. `session.brief_get` notes the head of the
+brief it finds, whose fields every answer of it carries, a deleted brief's and a missing
+revision's too, and the revision it serves, and
 `profile.render` each section it serves, with their label columns: a profile reads every
 section the caller's check admits under a wider scope than the request's rows, whose sets
 the record would otherwise take. Each such fallback is counted once per namespace and
