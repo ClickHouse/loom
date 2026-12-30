@@ -33,6 +33,7 @@ class _Window(NamedTuple):
     lines: tuple[int, ...]
     weights: dict[str, float]
     anchor: int
+    declaration: int | None = None
 
 
 def _ranges(path: str, numbers: set[int]) -> Iterator[ReadingRange]:
@@ -57,8 +58,7 @@ def _docstring(node: Node, lines: list[str]) -> range:
     lo, hi = value.start_point.row, value.end_point.row
     # Leave the lines alone when either boundary shares a line with code.
     if (
-        hi - lo < 2
-        or lines[lo].encode()[: value.start_point.column].strip()
+        lines[lo].encode()[: value.start_point.column].strip()
         or lines[hi].encode()[value.end_point.column :].strip()
     ):
         return range(0)
@@ -68,7 +68,7 @@ def _docstring(node: Node, lines: list[str]) -> range:
 class _Section(NamedTuple):
     first: int
     end: int
-    routine: bool = False
+    declaration: int | None = None
     omit: range = range(0)
 
 
@@ -95,7 +95,7 @@ def _sections(path: str, root: Node | None, lines: list[str]) -> Iterator[_Secti
             if cursor < start:
                 yield _Section(cursor, start)
             yield _Section(
-                start, b, True, _docstring(node, lines) if path.endswith(".py") else range(0)
+                start, b, a, _docstring(node, lines) if path.endswith(".py") else range(0)
             )
             cursor = b
     if cursor < len(lines):
@@ -156,7 +156,7 @@ def _windows(
             max(range(len(lines)), key=lambda n: len(matches[n])),
         )
         return
-    for first, end, routine, omit in _sections(path, root, lines):
+    for first, end, declaration, omit in _sections(path, root, lines):
         indexes = [i for i in range(first, end) if i not in omit]
         if not indexes:
             continue
@@ -174,8 +174,9 @@ def _windows(
                     hits[word] = hits.get(word, 0.0) + 0.6
             if hits:
                 peak = max(ns, key=lambda n: len(matches[n]))
-                visible = (first, *ns) if routine and start else tuple(ns)
-                yield _Window(path, visible, hits, peak)
+                if declaration is not None and declaration not in ns:
+                    ns = [declaration, *ns]
+                yield _Window(path, tuple(ns), hits, peak, declaration)
             if ns[-1] == indexes[-1]:
                 break
 
@@ -209,7 +210,11 @@ def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count:
     while extra:
         if len(extra) <= count and _size(window.path, extra, sizes) <= space:
             return extra
-        drop = max(extra, key=lambda i: (abs(i - window.anchor), i))
+        # When both fit, keep the declaration with a distant match.
+        drop = max(
+            extra,
+            key=lambda i: (i != window.anchor, i != window.declaration, abs(i - window.anchor), i),
+        )
         extra.remove(drop)
     return set()
 

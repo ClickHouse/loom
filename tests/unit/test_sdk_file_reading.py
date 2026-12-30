@@ -80,6 +80,31 @@ def test_a_short_file_can_still_exceed_its_share_of_the_bytes(description: str) 
     assert list(plan) == list(sources)
 
 
+@pytest.mark.parametrize("br", ["", "\n"])
+def test_a_wide_description_can_use_just_one_or_two_lines(br: str) -> None:
+    text = (
+        'def cancel_reservation(booking):\n    """'
+        + "Description. " * 430
+        + br
+        + '"""\n    if booking.pending:\n        release(booking)\n    return booking\n'
+    )
+    plan = _selected({"orders.py": text}, "How does cancel_reservation release a pending booking?")
+    last = text.count("\n")
+    assert {1, last - 2, last - 1, last} <= plan["orders.py"]
+
+
+@pytest.mark.parametrize("comments", [0, 1, 4])
+def test_a_late_result_keeps_the_declaration_after_its_comments(comments: int) -> None:
+    text = (
+        "# Count items.\n" * comments
+        + "def process(items):\n"
+        + "    total += 1\n" * 70
+        + "    return send_order(items)\n"
+    )
+    plan = _selected({"app.py": text}, "Where is the order sent?")
+    assert {comments + 1, comments + 72} <= plan["app.py"]
+
+
 def test_empty_space_cannot_stand_in_for_an_oversized_line() -> None:
     source = '\ndata = "' + "a" * 4900 + '"\n'
     assert not reading_ranges("Where is saveInvoice called?", {"store.py": source})
