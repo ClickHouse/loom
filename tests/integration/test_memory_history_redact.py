@@ -315,7 +315,13 @@ async def _spent(ns: str) -> tuple[int, float, list[str]] | None:
     from server.memory.app.retrieval import fetch_derived_aggregate
 
     got = await fetch_derived_aggregate(
-        get_client(), org=ORG, namespace=ns, subject="user", predicate="spent"
+        get_client(),
+        org=ORG,
+        namespace=ns,
+        subject="user",
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
     )
     if got is None:
         return None

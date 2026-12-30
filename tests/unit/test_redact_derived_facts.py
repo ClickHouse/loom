@@ -27,10 +27,10 @@ from server.memory.app import curation
 from server.memory.app import retrieval as ms
 from server.memory.app.triple_projections import write_derived_facts
 from server.memory.store import ZERO_UUID, redaction
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 from tests.unit.test_profile_redaction import _Head, _redact_setup, _StatefulLocalCH
 
-_FACTS_TABLE = (ddl("derived_facts"), *migration("533_derived_facts_version.sql"))
+_FACTS_TABLE = (ddl("derived_facts"),)
 # The memory whose version 2 the cases redact, another memory the key `spend` held
 # between two versions of it, and the id of the rows under another key or writer.
 _MID = "00000000-0000-0000-0000-0000000000d1"
@@ -189,7 +189,9 @@ async def _ready(monkeypatch: pytest.MonkeyPatch) -> tuple[_StatefulLocalCH, lis
 async def _counted(ch: _StatefulLocalCH) -> list[str]:
     """The objects of the operands the aggregate over the namespace's bike purchases
     counts, sorted."""
-    out = await ms.fetch_derived_aggregate(ch, org="o", namespace="n", category="bikes")
+    out = await ms.fetch_derived_aggregate(
+        ch, org="o", namespace="n", category="bikes", session_id=None, session_ids=[]
+    )
     assert out is not None and out["count"] == len(out["items"])
     return sorted(item["object"] for item in out["items"])
 

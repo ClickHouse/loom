@@ -27,7 +27,7 @@ from server.memory.app import retrieval as ms
 from server.memory.domain.search_parsing import expand_predicate_class
 from server.memory.store import ZERO_UUID
 from server.memory.store.sql import probationary_sql
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 # ----------------------------------------------------------------------
 # Read leg — fetch_derived_aggregate
@@ -360,7 +360,7 @@ async def test_a_written_fact_reads_back_with_every_column(
     from server.memory.app import triple_projections
 
     monkeypatch.setattr(triple_projections, "naive_utc_now", lambda: datetime(2024, 3, 4, 5, 6, 7))
-    ch = KeptCH(tmp_path, ddl("derived_facts"), *migration("533_derived_facts_version.sql"))
+    ch = KeptCH(tmp_path, ddl("derived_facts"))
     operand = {
         "subject": "Alice",
         "predicate": "bought",
