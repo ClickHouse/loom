@@ -62,8 +62,10 @@ class _Ledger(RecordingCH):
         return [
             {
                 "mid": f"id-{k}",
+                "namespace": "n",
                 "memory_key": k,
                 "memory_type": "procedural" if k == "proc" else "semantic",
+                "input_namespaces": [],
             }
             for k in params["keys"]
             if k != "gone"
@@ -74,11 +76,13 @@ class _Ledger(RecordingCH):
             return []
         assert params["run_id"] == self.run_id
         kinds = {
-            (e["memory_id"], e["event_type"])
+            (e.get("namespace", "n"), e["memory_id"], e["event_type"])
             for e in self.events
-            if e["event_type"] in params["kinds"] and e["memory_id"] in params["ids"]
+            if e["event_type"] in params["kinds"]
+            and e["memory_id"] in params["ids"]
+            and e.get("namespace", "n") in params["nss"]
         }
-        return [{"mid": mid, "event_type": kind} for mid, kind in kinds]
+        return [{"namespace": ns, "mid": mid, "event_type": kind} for ns, mid, kind in kinds]
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
         await super().insert(table, rows, *a, **kw)
@@ -576,7 +580,7 @@ async def test_memory_outcome_labels_a_misleading_memory_and_a_persons_confirmat
         written.append((event["event_type"], event["event_count"]))
 
     async def get_by_id(memory_id: str, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=memory_id, evidence_count=0)
+        return SimpleNamespace(memory_id=memory_id, namespace="n", evidence_count=0)
 
     ch = RecordingCH(strict=False)
     ch.install(monkeypatch)

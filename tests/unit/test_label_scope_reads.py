@@ -1089,6 +1089,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.app.evidence_transfer:read_admitted": (
+        "reads the hashes of the chunks at a page's positions under the label condition "
+        "the export took from label_scope for its page (`where`); it serves no row, the "
+        "hashes only choose the links that name a served chunk and hold it back "
+        "(`_links_of`)"
+    ),
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
     "server.tracker.store.source.items:located": (
         "runs `store_loom.located_sql` under the label condition of the request's read scope "
@@ -1275,6 +1281,21 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.decision_moves:key_history": (
         "a narrowing's read of every memory version of an extractor's decision key, whatever "
         "its labels, which tells a writer's own edit from the extractor's text: it serves no row"
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.decision_moves:keys_of_ids",
+            "server.memory.store.decision_purge:ids_at_other_keys",
+            "server.memory.store.pg_memory:head_keys_by_ids",
+        ),
+        (
+            "the keys that hold a decision's memory or record ids, whatever their labels: a "
+            "narrowing removes every key a move of the decision whole wrote at "
+            "(`decision_narrowing._keys_moved_to`), and a purge by id leaves out an id a row "
+            "at another key holds (`decision_purge._own_ids`), so a row this read left out "
+            "would leave a copy of the decision behind or take what another decision holds; "
+            "it serves no row"
+        ),
     ),
     **dict.fromkeys(
         (
