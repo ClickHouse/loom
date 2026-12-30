@@ -40,9 +40,9 @@ it("previews a scoped rule and requires fresh consent after an edit", async () =
   await user.click(consent);
   await user.click(submit);
   expect(save).toHaveBeenCalledWith({
-    key_prefix: "alerts/howto/",
+    key_prefix: "lessons/",
     topic: "lesson",
-    min_contributors: 1,
+    min_contributors: 2,
     min_passes: 3,
   });
 });
@@ -100,4 +100,26 @@ it("withholds invalid rule exports until the prefix fits", async () => {
   await user.paste("x".repeat(256) + "/");
   expect(screen.getByText(/2–256 characters/)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Copy maintenance rules" })).toBeNull();
+});
+
+it.each([
+  [1, 2],
+  [4, 4],
+])("switching a rule with %i contributors to Project lessons requires %i", async (before, after) => {
+  const user = userEvent.setup();
+  const save = vi.fn().mockResolvedValue(undefined);
+  const promotion = { key_prefix: "runbooks/", topic: "runbook", min_contributors: before, min_passes: 4 };
+  render(<TeamPromotionEditor ns={ns} policy={{ ...policy, promotion }} save={save} locked={false} />);
+  await user.click(screen.getByRole("button", { name: "Edit rule" }));
+  await user.click(screen.getByLabelText("Start with"));
+  await user.click(await screen.findByText("Project lessons"));
+  expect(screen.getByText(/Members enable automatic sharing/)).toHaveTextContent("the tags for team");
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(screen.getByRole("button", { name: "Save publication rule" }));
+  expect(save).toHaveBeenCalledWith({
+    key_prefix: "lessons/",
+    topic: "project-lesson",
+    min_passes: 4,
+    min_contributors: after,
+  });
 });

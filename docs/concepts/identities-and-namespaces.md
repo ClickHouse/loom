@@ -392,6 +392,10 @@ than `namespace`:
 - `memory.search`'s term leg serves a governed definition under any read scope: an admin
   published it for every reader of the namespace ([governed definitions in
   search](#governed-definitions-in-search)).
+- Under `own_session`, as for any search that names a session or a set of sessions,
+  `memory.search` serves no entity summary and adds no entity-vector match to a row's
+  rank: neither stores a session to test
+  ([filters and scope](../features/memory/search-and-ask.md#filters-and-scope)).
 - Among the `context.pack` legs the scope cannot bound, conversations, which carry no
   user, the runs manifest, which reads every session of a user, the mentor's section,
   whose profile counts every user's calls under the agent, and the namespace health

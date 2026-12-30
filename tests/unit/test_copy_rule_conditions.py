@@ -112,7 +112,15 @@ async def _selected(conditions: dict[str, Any]) -> list[str]:
     by_sql = [
         r.memory_key
         for r in await store.candidates(
-            ORG, SOURCE, parsed, now=NOW, scope=WHOLE_NAMESPACE, limit=100, ch=LocalCH(*_SETUP)
+            ORG,
+            SOURCE,
+            parsed,
+            team="team",
+            rule_id="runbooks",
+            now=NOW,
+            scope=WHOLE_NAMESPACE,
+            limit=100,
+            ch=LocalCH(*_SETUP),
         )
     ]
     by_python = {
@@ -200,7 +208,15 @@ async def test_a_user_filed_row_is_left_out_a_session_filed_one_is_read_in_key_o
 async def test_the_read_stops_at_its_limit() -> None:
     parsed = CopyRuleConditions.model_validate({"key_prefix": "note/"})
     rows = await store.candidates(
-        ORG, SOURCE, parsed, now=NOW, scope=WHOLE_NAMESPACE, limit=2, ch=LocalCH(*_SETUP)
+        ORG,
+        SOURCE,
+        parsed,
+        team="team",
+        rule_id="runbooks",
+        now=NOW,
+        scope=WHOLE_NAMESPACE,
+        limit=2,
+        ch=LocalCH(*_SETUP),
     )
     assert [r.memory_key for r in rows] == ["note/ci-verified", "note/self-verified"]
 
@@ -311,7 +327,15 @@ async def test_served_to_selects_the_content_enough_readers_were_served() -> Non
         parsed = CopyRuleConditions.model_validate({**(stated or {"key_prefix": "r"}), **served})
         local = LocalCH(*_WITH_RECEIPTS)
         rows = await store.candidates(
-            ORG, SOURCE, parsed, now=NOW, scope=WHOLE_NAMESPACE, limit=100, ch=local
+            ORG,
+            SOURCE,
+            parsed,
+            team="team",
+            rule_id="runbooks",
+            now=NOW,
+            scope=WHOLE_NAMESPACE,
+            limit=100,
+            ch=local,
         )
         return [r.memory_key for r in rows]
 

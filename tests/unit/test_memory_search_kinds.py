@@ -844,6 +844,7 @@ def _heads_at(monkeypatch: pytest.MonkeyPatch, version: int) -> None:
         return {key: {"version": version, "status": "active"} for key in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
 
 
 def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monkeypatch):

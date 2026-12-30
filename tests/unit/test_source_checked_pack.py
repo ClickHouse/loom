@@ -373,7 +373,7 @@ async def test_stack_excludes_mirror_rows_without_matching_postgres_heads(monkey
         async def query_all(self, sql, **kwargs):
             return [row]
 
-    async def heads(keys):
+    async def heads(keys, **_):
         assert keys == [("o", "n", "a", "-", "-", "k")]
         return {keys[0]: {"version": 11}}
 

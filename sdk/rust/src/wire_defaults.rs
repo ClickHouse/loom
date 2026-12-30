@@ -18727,6 +18727,9 @@ fn default_memory_copy_rule_list_output_rules() -> Vec<CopyRule> {
 fn default_memory_copy_rule_list_output_unattended_runs_enabled() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_memory_copy_rule_list_output_project_rule_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_copy_rule_run_output_source_counts() -> MemoryCopyRuleRunOutputSourceCounts {
     serde_json::from_str("\"served\"").expect("schema default")
 }

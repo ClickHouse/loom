@@ -47,7 +47,7 @@ from typing import Any
 
 from server.core import ch, content_keys, grant_cache, leases, naming, pg, pg_generations
 from server.core.errors import BackendUnavailableError, ErasureRunningError
-from server.core.listed_names import quoted_scope
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_scope
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
 from server.core.ttl_cache import TtlCache
@@ -150,6 +150,15 @@ class Entry:
 
     def lease_names(self) -> list[str]:
         return writer_leases(self.org_id, self.ns_id, self.writer_buckets)
+
+    def quoted(self) -> str:
+        """The namespace as a refusal names it: `<org>/<namespace>` as one quoted name
+        (`quoted_scope`). A pair that cannot be listed is written `(name not shown)` with
+        the row's ids after it, which tell the namespace from every other."""
+        scope = quoted_scope(self.org, self.namespace)
+        if scope != NAME_NOT_SHOWN:
+            return scope
+        return f"{scope} with (org_id, ns_id) ({self.org_id}, {self.ns_id})"
 
 
 @dataclass(frozen=True)
@@ -782,9 +791,7 @@ async def start_restore(w: Writing, entry: Entry) -> Entry | None:
         return None
     state = str(row["state"])
     if state not in ("active", "restoring"):
-        raise ShardRefused(
-            f"namespace {quoted_scope(entry.org, entry.namespace)} is {state}: retry after it"
-        )
+        raise ShardRefused(f"namespace {entry.quoted()} is {state}: retry after it")
     if (int(row["ns_id"]), int(row["generation"])) != (entry.ns_id, entry.generation):
         raise ShardRefused("the namespace changed while the restore read it")
     if state == "active":
@@ -808,8 +815,7 @@ async def end_restore(
     row = await _locked_row(w.conn, entry.org, entry.namespace)
     if row is None:
         raise ShardRefused(
-            f"namespace {quoted_scope(entry.org, entry.namespace)} was deleted while it was "
-            "restored: run the restore again"
+            f"namespace {entry.quoted()} was deleted while it was restored: run the restore again"
         )
     if (str(row["state"]), int(row["ns_id"]), int(row["generation"])) != (
         "restoring",

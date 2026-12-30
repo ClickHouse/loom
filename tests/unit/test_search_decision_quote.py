@@ -155,6 +155,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return decision_reviews.RecordsRead({}, frozenset())
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(decision_trust, "guidance_heads", heads)
     monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", edges_of_decisions)
     monkeypatch.setattr(decision_trust.discussion_reads, "item_facts", item_facts)
