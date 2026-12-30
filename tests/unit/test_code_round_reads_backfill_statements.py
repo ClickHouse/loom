@@ -552,41 +552,47 @@ def test_a_buffered_tombstone_drops_the_stored_return_type() -> None:
     assert asyncio.run(go()) == {}
 
 
-def test_a_buffered_tombstone_hides_the_stored_name() -> None:
+def test_a_buffered_tombstone_hides_the_stored_parser_group() -> None:
+    """A tombstone drops the parser group, whichever kind the tombstone row carries."""
+
     class _Named(_Repo):
-        async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
-            cand = [("s1", "pkg.f", "function")]
-            return {"f": cand}, {"f": cand}
+        async def name_candidate_groups(self, org: str, ns: str, names: list[str]) -> Any:
+            return [
+                ("f", "treesitter", "s1", "pkg.f", "function"),
+                ("f", "scip", "s1", "pkg.f", "class"),
+            ]
 
     async def go() -> Any:
         repo = _Named()
         reads = RoundReads(repo, ORG, NS)
         row = _symbol("f", "pkg.f", "s1")
-        row["kind"] = "function"
+        row["kind"] = "method"
+        row["tier"] = "treesitter"
         row["tombstoned_at"] = "2020-01-01 00:00:00"
         await reads.insert_rows("code_symbols", [row])
         merged, _preferred = await reads.name_candidate_views(ORG, NS, ["f"])
         assert repo.inserted == []
         return merged
 
-    assert "f" not in asyncio.run(go())
+    assert asyncio.run(go())["f"] == [("s1", "pkg.f", "class")]
 
 
 def test_a_later_buffered_row_replaces_its_tombstone() -> None:
-    """The newest buffered row of a key wins, including over a tombstone of that key."""
+    """The newest buffered row of a group wins, including over a tombstone of that group."""
 
     class _Named(_Repo):
-        async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
-            cand = [("s1", "pkg.f", "function")]
-            return {"f": cand}, {"f": cand}
+        async def name_candidate_groups(self, org: str, ns: str, names: list[str]) -> Any:
+            return [("f", "treesitter", "s1", "pkg.f", "function")]
 
     async def go() -> Any:
         reads = RoundReads(_Named(), ORG, NS)
         gone = _symbol("f", "pkg.f", "s1")
         gone["kind"] = "function"
+        gone["tier"] = "treesitter"
         gone["tombstoned_at"] = "2020-01-01 00:00:00"
         live = _symbol("f", "pkg.f", "s1")
         live["kind"] = "method"
+        live["tier"] = "treesitter"
         await reads.insert_rows("code_symbols", [gone, live])
         merged, _preferred = await reads.name_candidate_views(ORG, NS, ["f"])
         return merged
@@ -594,26 +600,33 @@ def test_a_later_buffered_row_replaces_its_tombstone() -> None:
     assert asyncio.run(go())["f"] == [("s1", "pkg.f", "method")]
 
 
-def test_a_buffered_parser_row_keeps_another_tiers_candidate() -> None:
-    """The store groups by tier. A buffered parser row replaces that tier's kind only."""
+def test_a_buffered_parser_row_replaces_that_tiers_kind() -> None:
+    """A kind change drops the stored parser kind. The other tier's candidate stays,
+    including when it spells the kind the parser row replaced."""
 
     class _Named(_Repo):
-        async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
-            cands = [("s1", "pkg.f", "function"), ("s1", "pkg.f", "class")]
-            return {"f": cands}, {"f": cands}
+        async def name_candidate_groups(self, org: str, ns: str, names: list[str]) -> Any:
+            return [
+                ("f", "treesitter", "s1", "pkg.f", "function"),
+                ("f", "scip", "s1", "pkg.f", "function"),
+                ("f", "scip", "s2", "pkg.f", "class"),
+            ]
 
-    async def go() -> Any:
+    async def go() -> tuple[Any, Any]:
         reads = RoundReads(_Named(), ORG, NS)
         row = _symbol("f", "pkg.f", "s1")
         row["kind"] = "method"
         row["tier"] = "treesitter"
         await reads.insert_rows("code_symbols", [row])
-        merged, _preferred = await reads.name_candidate_views(ORG, NS, ["f"])
-        return merged
+        return await reads.name_candidate_views(ORG, NS, ["f"])
 
-    got = asyncio.run(go())["f"]
-    assert ("s1", "pkg.f", "class") in got
-    assert ("s1", "pkg.f", "method") in got
+    merged, preferred = asyncio.run(go())
+    assert merged["f"] == [
+        ("s1", "pkg.f", "function"),
+        ("s1", "pkg.f", "method"),
+        ("s2", "pkg.f", "class"),
+    ]
+    assert preferred["f"] == [("s1", "pkg.f", "method")]
 
 
 def test_a_flush_during_the_read_cannot_hide_the_buffered_name() -> None:

@@ -80,7 +80,7 @@ from server.code.domain.contracts import is_contract_path
 from server.code.domain.extract.registrations import FACT_LANGS
 from server.code.store.index.edges import EDGE_READ_IDS_MAX, ordered_edges
 from server.code.store.index.symbol_rank import return_type_from_signature
-from server.code.store.index.symbols import NameCandidates
+from server.code.store.index.symbols import NameCandidates, NameGroup, views_from_name_groups
 
 if TYPE_CHECKING:
     from server.code.app.index.ingest_edges import SqlLane
@@ -708,11 +708,21 @@ class RoundReads:
             while not wanted.isdisjoint(self._inflight_keys.names):
                 await self.flush()
             async with self._flush_lock:
-                fetched, reads_fetched = await self._repo.name_candidate_views(org, ns, missing)
-                if not wanted.isdisjoint(self._pending_keys.names):
-                    fetched, reads_fetched = self._fold_pending_names(
-                        wanted, fetched, reads_fetched
-                    )
+                # The store returns one kind per (name, tier, symbol, qualified name).
+                # A double that only implements the collapsed views has no tier, so the
+                # fold below cannot tell a parser kind from another tier's.
+                groups_fn = getattr(self._repo, "name_candidate_groups", None)
+                if groups_fn is not None:
+                    groups = await groups_fn(org, ns, missing)
+                    if not wanted.isdisjoint(self._pending_keys.names):
+                        groups = self._fold_pending_groups(wanted, groups)
+                    fetched, reads_fetched = views_from_name_groups(groups)
+                else:
+                    fetched, reads_fetched = await self._repo.name_candidate_views(org, ns, missing)
+                    if not wanted.isdisjoint(self._pending_keys.names):
+                        fetched, reads_fetched = self._fold_pending_names(
+                            wanted, fetched, reads_fetched
+                        )
             self._names.update(fetched)
             self._read_names.update(reads_fetched)
             self._known.update(missing)
@@ -723,19 +733,41 @@ class RoundReads:
             {n: list(self._read_names[n]) for n in names if n in self._read_names},
         )
 
+    def _fold_pending_groups(self, names: set[str], groups: list[NameGroup]) -> list[NameGroup]:
+        """The newest buffered row of a group replaces that group.
+
+        The store keeps one kind per (name, tier, symbol, qualified name), the newest
+        version's, so a kind change drops the stored kind of that tier. A tombstone
+        drops the group. Another tier's group stays.
+        """
+        latest: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        for name in names:
+            for row in self._by_name.get(name, ()):
+                key = (
+                    name,
+                    str(row.get("tier") or TIER),
+                    str(row.get("symbol_id") or ""),
+                    str(row.get("qualified_name") or ""),
+                )
+                latest[key] = row
+        kept = [group for group in groups if (group[0], group[1], group[2], group[3]) not in latest]
+        for (name, tier, symbol_id, qualified), row in latest.items():
+            if row.get("tombstoned_at"):
+                continue
+            kept.append((name, tier, symbol_id, qualified, str(row.get("kind") or "")))
+        return kept
+
     def _fold_pending_names(
         self,
         names: set[str],
         merged: NameCandidates,
         reads: NameCandidates,
     ) -> tuple[NameCandidates, NameCandidates]:
-        """Live buffered symbols join the name read. The newest buffered row of a key wins
-        for this round's tier: a tombstone drops that kind, and a later live row replaces
-        it. Another tier's candidate of the same symbol stays, as the store's own read
-        groups by tier.
+        """Live buffered symbols join a read that already collapsed the tiers.
 
-        Parser-tier rows (`treesitter`, the tier this round writes) are the preferred
-        candidates, as the store's own read prefers them once they are written."""
+        The newest buffered row of a key wins: a tombstone drops that kind, and a later
+        live row replaces it. Kinds the buffer never wrote stay, because this read has
+        no tier to name the group they belong to. The grouped read replaces the group."""
         live: dict[str, set[tuple[str, str, str]]] = {}
         preferred: dict[str, set[tuple[str, str, str]]] = {}
         # Kinds this round's tier replaced. The store groups by tier too, so a buffered

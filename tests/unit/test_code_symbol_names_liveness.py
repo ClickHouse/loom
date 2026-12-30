@@ -234,7 +234,7 @@ def test_schema_dump_carries_the_widened_table_and_view() -> None:
 
 def test_reader_aggregates_only_columns_the_view_mirrors() -> None:
     src = (ROOT / "server/code/store/index/symbols.py").read_text()
-    body = src.split("async def name_candidate_views(", 1)[1].split("async def ", 1)[0]
+    body = src.split("async def name_candidate_groups(", 1)[1].split("async def ", 1)[0]
     used = set(re.findall(r"argMax\((\w+)(?: IS NULL)?, version\)", body))
     assert used == {"kind", "tombstoned_at"}
     assert "GROUP BY name, tier, qualified_name, symbol_id" in body

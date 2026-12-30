@@ -31,6 +31,34 @@ from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_wi
 from server.core.final_reads import keyed_by_index
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
+# One live group of the name read: name, tier, symbol_id, qualified_name, kind.
+NameGroup = tuple[str, str, str, str, str]
+
+
+def views_from_name_groups(
+    groups: list[NameGroup],
+) -> tuple[NameCandidates, NameCandidates]:
+    """Merged candidates, and the view that prefers a parser row of the same qualified name."""
+    merged: dict[str, set[tuple[str, str, str]]] = {}
+    parser: dict[str, set[tuple[str, str, str]]] = {}
+    for name, tier, symbol_id, qualified, kind in groups:
+        cand = (symbol_id, qualified, kind)
+        merged.setdefault(name, set()).add(cand)
+        if tier == "treesitter":
+            parser.setdefault(name, set()).add(cand)
+    calls = {name: sorted(candidates) for name, candidates in merged.items()}
+    reads: NameCandidates = {}
+    for name, candidates in calls.items():
+        preferred = parser.get(name, set())
+        exact_parser_names = {candidate[1] for candidate in preferred}
+        reads[name] = [
+            candidate
+            for candidate in candidates
+            if candidate in preferred or candidate[1] not in exact_parser_names
+        ]
+    return calls, reads
+
+
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # not a setting: the paths one `functions_for_paths` call reads; it drops the rest
@@ -381,22 +409,19 @@ class SymbolsMixin(CodeRepoBase):
         merged, _ = await self.name_candidate_views(org, ns, names)
         return merged
 
-    async def name_candidate_views(
-        self, org: str, ns: str, names: list[str]
-    ) -> tuple[NameCandidates, NameCandidates]:
-        """Return merged and parser-preferred candidates from one name-keyed read, sent in
-        parts that each fit one HTTP form field (`chunks`). A name's rows are grouped within
-        its part, so the parts' rows are the one read's."""
+    async def name_candidate_groups(self, org: str, ns: str, names: list[str]) -> list[NameGroup]:
+        """Live name groups from one name-keyed read, sent in parts that each fit one HTTP
+        form field (`chunks`). A name's rows are grouped within its part.
+
+        The key (name, tier, qualified_name, symbol_id) mirrors every version the main
+        table wrote for it, so the newest version decides: kind by argMax, liveness by
+        `argMax(tombstoned_at IS NULL, version)` (a NULL-skipping argMax over
+        tombstoned_at would read a tombstoned-then-re-inserted key as dead). No FINAL:
+        the ReplacingMergeTree collapse is an optimization here, never what the answer
+        depends on. The two tiers are folded app-side.
+        """
         if not names:
-            return {}, {}
-        # Each part is one statement over `code_symbol_names`. The key (name, tier,
-        # qualified_name, symbol_id) mirrors every version the main table ever
-        # wrote for it, so the newest version decides: kind by argMax, liveness
-        # by `argMax(tombstoned_at IS NULL, version)` (a NULL-skipping argMax
-        # over tombstoned_at would read a tombstoned-then-re-inserted key as
-        # dead). No FINAL: the ReplacingMergeTree collapse is an optimization
-        # here, never what the answer depends on. The two tiers are folded
-        # app-side.
+            return []
         rows: list[dict[str, Any]] = []
         for part in chunks(list(dict.fromkeys(names))):
             rows += await self._ch.query_all(
@@ -412,25 +437,22 @@ class SymbolsMixin(CodeRepoBase):
                 """,
                 {"org": org, "ns": ns, "names": part},
             )
-        merged: dict[str, set[tuple[str, str, str]]] = {}
-        parser: dict[str, set[tuple[str, str, str]]] = {}
-        for r in rows:
-            name = str(r["name"])
-            cand = (str(r["symbol_id"]), str(r["qualified_name"]), str(r["kind"]))
-            merged.setdefault(name, set()).add(cand)
-            if r["tier"] == "treesitter":
-                parser.setdefault(name, set()).add(cand)
-        calls = {name: sorted(candidates) for name, candidates in merged.items()}
-        reads: NameCandidates = {}
-        for name, candidates in calls.items():
-            preferred = parser.get(name, set())
-            exact_parser_names = {candidate[1] for candidate in preferred}
-            reads[name] = [
-                candidate
-                for candidate in candidates
-                if candidate in preferred or candidate[1] not in exact_parser_names
-            ]
-        return calls, reads
+        return [
+            (
+                str(r["name"]),
+                str(r["tier"]),
+                str(r["symbol_id"]),
+                str(r["qualified_name"]),
+                str(r["kind"]),
+            )
+            for r in rows
+        ]
+
+    async def name_candidate_views(
+        self, org: str, ns: str, names: list[str]
+    ) -> tuple[NameCandidates, NameCandidates]:
+        """Merged candidates, and the parser-preferred view, from `name_candidate_groups`."""
+        return views_from_name_groups(await self.name_candidate_groups(org, ns, names))
 
     async def symbols_by_name(
         self,
