@@ -1030,9 +1030,14 @@ async def test_a_history_search_counts_its_own_reads_and_none_of_its_closing_rea
     source.install(monkeypatch)
     monkeypatch.setattr(item_links_read.store, "end_rows", _noted(source.end_rows))
     monkeypatch.setattr(item_links_read.documents, "head_columns", _noted(source.head_columns))
-    monkeypatch.setattr(
-        item_links_read.store, "owned_alias_addresses", _noted(source.owned_alias_addresses)
-    )
+    noted_aliases = _noted(source.owned_alias_addresses)
+
+    async def aliases(org: str, owners: Any, **kw: Any) -> Any:
+        # The store sends no statement for no item.
+        read = noted_aliases if owners else source.owned_alias_addresses
+        return await read(org, owners, **kw)
+
+    monkeypatch.setattr(item_links_read.store, "owned_alias_addresses", aliases)
 
     async def gate(migration: int) -> bool:
         return True

@@ -20,11 +20,11 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from server.auth.authz import Role, row_reach
+from server.auth.authz import Role, note_admitted, row_reach
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.code.domain.index.repo_documents import repo_document_of
-from server.core import ch_params
+from server.core import ch_params, request_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import copy_freshness, frontmatter_reads
@@ -167,6 +167,16 @@ async def _not_withheld(org: str, targets: Iterable[Address]) -> set[Address]:
     return out
 
 
+async def _held_reach(org: str, namespace: str) -> tuple[bool | None, set[Address]]:
+    """`row_reach` of the caller on `namespace` at viewer, with what the check notes held
+    back: no check a repeat of the call asks again is kept (`handler_checks_unnoted`),
+    and the platform grants' admissions it made are answered instead of kept for the
+    call (`request_work.platform_access_held`)."""
+    with request_work.handler_checks_unnoted(), request_work.platform_access_held() as held:
+        verdict = await row_reach(org, namespace, Role.VIEWER)
+    return verdict, held
+
+
 async def readable(org: str, targets: Iterable[Address], *, verified: bool = False) -> set[Address]:
     """The targets the current caller may know of: it reads their namespace and the
     address is not a document withheld from reads. A refusal that could not be verified counts
@@ -174,10 +184,25 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
     be a final answer). A derived shadow's address is refused, as the gate refuses every
     caller a shadow: the document link reads serve what this keeps with no label check,
     so a read that judges a labelled row by its label scope asks for its target's address
-    instead (`item_links_read.visible`)."""
+    instead (`item_links_read.visible`). Each namespace's check keeps nothing for the call
+    while it runs (`_held_reach`). Only a namespace with a target kept gets the check a
+    repeat asks again (`authz.note_admitted`) and the platform grants' admissions for its
+    `namespace.platform_access` audit row. A namespace whose every target is withheld leaves
+    neither."""
     wanted = set(targets)
-    reach = await _reach(org, (ns for ns, _ in wanted), verified=verified)
-    return await _not_withheld(org, (t for t in wanted if reach[t[0]]))
+    names = sorted({ns for ns, _ in wanted})
+    checks = dict(
+        zip(names, await asyncio.gather(*(_held_reach(org, ns) for ns in names)), strict=True)
+    )
+    if verified and any(verdict is None for verdict, _ in checks.values()):
+        raise BackendUnavailableError(UNVERIFIED, retry_after_s=1)
+    kept = await _not_withheld(org, (t for t in wanted if checks[t[0]][0]))
+    auth = current_auth()
+    for ns in sorted({ns for ns, _ in kept}):
+        note_admitted(auth, org, ns, Role.VIEWER)
+        for pair in sorted(checks[ns][1]):
+            request_work.note_platform_access(*pair)
+    return kept
 
 
 def address(org: str, page_namespace: str, namespace: str | None, source_uri: str) -> Address:

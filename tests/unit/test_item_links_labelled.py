@@ -159,20 +159,22 @@ async def test_the_document_link_reads_reach_no_shadow_address() -> None:
     assert await link_targets.readable(ORG, [("pub", X), (SHADOW, X)]) == {("pub", X)}
 
 
-async def test_a_row_the_label_scope_drops_asks_no_reach_of_its_namespace(
+OPS = "ops"
+# What one read by an operator leaves: its graph, the `namespace.platform_access` pairs,
+# the checks the stored answer of an idempotent call records, and the namespaces whose
+# withheld copies were read.
+Reads = tuple[dict[str, Any], list[Any], dict[Any, Any], list[str]]
+
+
+def _operator_reads(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the check of a links read asks the gate for the caller's reach of a row
-    the label scope drops: an operator reads `pub` and `ops` through platform grants, and
-    a document of a set it lacks, in `ops`'s shadow, asserts a link to SEED. Its check
-    alone runs the gate on `ops`, which keeps the pair for a `namespace.platform_access`
-    audit row and the check for the stored answer of an idempotent call, and reads the
-    copies withheld in `ops`. A world without that document answers the same graph with
-    none of them."""
-    ops = "ops"
-    world.reach.add(ops)
-    world.shadows[naming.shadow_of(ops)] = (OPEN,)
-    world.link(Q, Q, SEED)
+) -> Callable[[], Awaitable[Reads]]:
+    """`knowledge.get` of SEED with `links` by an operator whom platform grants admit on
+    `pub` and `ops`, the namespaces the reader reads, and what it leaves. The reach check
+    is the gate's own (`check_authorized`), its decision faked; `world.withheld` holds the
+    documents a read of their namespace leaves out."""
+    world.reach.add(OPS)
+    world.shadows[naming.shadow_of(OPS)] = (OPEN,)
     operator = AuthInfo(
         subject="sa:operator",
         org="operators",
@@ -190,13 +192,13 @@ async def test_a_row_the_label_scope_drops_asks_no_reach_of_its_namespace(
 
     async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
         withheld_reads.append(namespace)
-        return list(uris)
+        return [u for u in uris if (namespace, u) not in world.withheld]
 
     monkeypatch.setattr(link_targets, "readable", _READABLE)
     monkeypatch.setattr(authz, "_check_authorized_claims", claims)
     monkeypatch.setattr(link_targets.copy_freshness, "served", served)
 
-    async def read() -> tuple[dict[str, Any], list[Any], dict[Any, Any], list[str]]:
+    async def read() -> Reads:
         withheld_reads.clear()
         with acting_as(operator), request_work.http_owner({}):
             request_work.begin()
@@ -205,16 +207,65 @@ async def test_a_row_the_label_scope_drops_asks_no_reach_of_its_namespace(
             audit = request_work.take_platform_access()
             return graph, audit, request_work.handler_checks(), sorted(withheld_reads)
 
+    return read
+
+
+def _checked(*namespaces: str) -> dict[Any, Any]:
+    """The checks a stored answer records for a read admitted on `namespaces`."""
+    return {(ORG, ns): ("VIEWER", int(Role.VIEWER)) for ns in namespaces}
+
+
+async def test_a_row_the_label_scope_drops_asks_no_reach_of_its_namespace(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check of a links read asks the gate for the caller's reach of a row
+    the label scope drops: an operator reads `pub` and `ops` through platform grants, and
+    a document of a set it lacks, in `ops`'s shadow, asserts a link to SEED. Its check
+    alone runs the gate on `ops`, which keeps the pair for a `namespace.platform_access`
+    audit row and the check for the stored answer of an idempotent call, and reads the
+    copies withheld in `ops`. A world without that document answers the same graph with
+    none of them."""
+    read = _operator_reads(world, monkeypatch)
+    world.link(Q, Q, SEED)
     without = await read()
     hidden = "docs/ops-hidden.md"
-    world.doc(hidden, ns=naming.shadow_of(ops), label_set_id=HIDDEN)
-    world.link(hidden, hidden, SEED, ns=naming.shadow_of(ops))
+    world.doc(hidden, ns=naming.shadow_of(OPS), label_set_id=HIDDEN)
+    world.link(hidden, hidden, SEED, ns=naming.shadow_of(OPS))
 
     got = await read()
 
     assert edges(got[0]) == [(Q, SEED)]
-    assert got[1:] == ([(ORG, "pub")], {(ORG, "pub"): ("VIEWER", int(Role.VIEWER))}, ["pub"])
+    assert got[1:] == ([(ORG, "pub")], _checked("pub"), ["pub"])
     assert got == without
+
+
+async def test_a_withheld_row_leaves_no_audit_pair_or_recorded_check_of_its_namespace(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the gate's check of a namespace whose every row the read keeps is
+    withheld still notes what it admitted: an operator reads `pub` and `ops` through
+    platform grants, and a document of `ops` that a read of `ops` leaves out asserts a
+    link to SEED. The label scope keeps its row, so the gate runs on `ops` before the
+    withheld copies are read, and its notes would leave a `namespace.platform_access` pair
+    and a recorded check of `ops` that a world without that document does not leave. The
+    same document, served, notes both."""
+    read = _operator_reads(world, monkeypatch)
+    world.link(Q, Q, SEED)
+    without = await read()
+    hidden = "docs/ops-withheld.md"
+    world.doc(hidden, ns=OPS)
+    world.withheld.add((OPS, hidden))
+    world.link(hidden, hidden, SEED, ns=OPS)
+
+    got = await read()
+
+    assert edges(got[0]) == [(Q, SEED)]
+    assert got[:3] == without[:3]
+    assert got[1:3] == ([(ORG, "pub")], _checked("pub"))
+    world.withheld.clear()
+    served = await read()
+    assert edges(served[0]) == sorted([(Q, SEED), (hidden, SEED)])
+    assert served[1:3] == ([(ORG, OPS), (ORG, "pub")], _checked(OPS, "pub"))
 
 
 # --- the run's record of the rows a links answer serves ------------------------------------

@@ -15,6 +15,7 @@ the aliases of an item at the issue's address the reader may not read keying the
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
 from datetime import timedelta
 from typing import Any
@@ -230,10 +231,14 @@ async def test_a_link_whose_owner_the_caller_cannot_read_names_nothing(
 
 
 def _count_reads(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Note each head read and alias read of `world` as one statement of the request."""
-    monkeypatch.setattr(
-        item_links_read.store, "owned_alias_addresses", _noted(world.owned_alias_addresses)
-    )
+    """Note each head read of `world`, and each alias read of an item, as one statement
+    of the request: the store sends none for no item."""
+    noted = _noted(world.owned_alias_addresses)
+
+    async def aliases(org: str, owners: Any, **kw: Any) -> Any:
+        return await (noted if owners else world.owned_alias_addresses)(org, owners, **kw)
+
+    monkeypatch.setattr(item_links_read.store, "owned_alias_addresses", aliases)
     monkeypatch.setattr(item_links_read.documents, "head_columns", _noted(world.head_columns))
 
 
@@ -251,34 +256,41 @@ async def test_the_alias_read_at_an_issue_runs_for_a_readable_item_alone_and_cou
 ) -> None:
     """The head read and check of the item stored at the issue's address count in no
     request: no check admitted that item, so their rows and bytes would tell one the reader
-    may not read from an address that holds none. Fails when the alias read runs for such
-    an item, or counts in no request for an item the reader may read, whose aliases are
-    its caller's work as a served item's are."""
+    may not read from an address that holds none. Fails when the alias read sends a
+    statement for such an item, or counts in no request for an item the reader may read,
+    whose aliases are its caller's work as a served item's are."""
     _count_reads(world, monkeypatch)
     missing = await _figures(Tracker(77))
     world.doc(ISSUE, ns=TRACKER)  # in a namespace the reader does not read
     world.alias(f"{ISSUE}-moved", ISSUE, ns=TRACKER, reason="moved")
     hidden = await _figures(Tracker(77))
-    assert world.alias_reads == 0
     assert hidden == missing
     assert missing[1] == "app;dur=9, handler;dur=8"
     world.reach.add(TRACKER)
     readable = await _figures(Tracker(77))
-    assert world.alias_reads == 1
     assert readable[2]["out_ch_statements"] == "1"
 
 
-@pytest.mark.parametrize("hidden", ["withheld", "deleted"])
+@pytest.mark.parametrize("hidden", ["withheld", "removal", "unreached", "deleted"])
 async def test_an_item_at_the_issue_s_address_the_reader_may_not_read_adds_no_alias(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch, hidden: str
 ) -> None:
     """Fails when the issue's keys take the aliases of an item stored at its address that
-    the reader may not read live: its self-alias adds a key to the read, so a readable
-    `caused_by` link toward that alias names pull request 77 a cause only while that item
-    asserts it. The answer, its `Server-Timing` and the ledger row's figures are those of a
-    world with no item there. The same item, readable, names the cause by its alias."""
-    moved = f"{ISSUE}-moved"
-    world.reach.add(TRACKER)
+    the reader may not read live (withheld from reads of the tracker's namespace, carrying
+    a removal entry the caller does not hold, in a namespace it does not reach, or
+    deleted): its self-alias adds a key to the read, so a readable `caused_by` link toward
+    that alias names pull request 77 a cause only while that item asserts it. The answer,
+    its `Server-Timing` and the ledger row's figures are those of a world with no item
+    there. The same item, readable, names the cause by its alias."""
+    moved, removal = f"{ISSUE}-moved", "hr#1"
+
+    async def scope(org: str, targets: Any) -> Any:
+        # The caller does not hold `removal`, an entry the tracker's rows may carry.
+        return dataclasses.replace(world.label_scope(targets), unheld={TRACKER: (removal,)})
+
+    monkeypatch.setattr(item_links_read.label_scope, "scope", scope)
+    if hidden != "unreached":
+        world.reach.add(TRACKER)
     world.link(TICKET, moved, pr(77), relation="caused_by", asserter=BLOCK)
     _count_reads(world, monkeypatch)
     tracker = Tracker(77)
@@ -286,6 +298,8 @@ async def test_an_item_at_the_issue_s_address_the_reader_may_not_read_adds_no_al
     item = world.doc(ISSUE, ns=TRACKER, deleted=hidden == "deleted")
     if hidden == "withheld":
         world.withheld.add((TRACKER, ISSUE))
+    if hidden == "removal":
+        item.reach_removed = (removal,)
     world.alias(moved, ISSUE, ns=TRACKER, reason="moved")
 
     got = await _figures(tracker)
@@ -293,7 +307,8 @@ async def test_an_item_at_the_issue_s_address_the_reader_may_not_read_adds_no_al
     assert missing[0] == bisect_causes.IssueCauses()
     assert got == missing
     world.withheld.clear()
-    item.deleted = False
+    world.reach.add(TRACKER)
+    item.deleted, item.reach_removed = False, ()
     assert (await causes(tracker)).strong == [77]
 
 

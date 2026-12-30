@@ -436,11 +436,11 @@ async def address_keys(scope: LinkScope, refs: Sequence[SeedRef]) -> list[SeedRe
     may not read, a deleted one or none adds no alias to the keys, and with them to the
     links a read counts as the address's. The heads are read and checked uncounted in the
     request (`uncounted`): a hidden item's head is read before the check refuses it. The
-    alias read of the items admitted is the request's own, and none runs for none."""
+    alias read of the items admitted counts as the request's own; with no item admitted
+    it sends no statement."""
     _, seen = await uncounted(_named_heads(scope, {_at(r) for r in refs}))
     admitted = [r for r in refs if _at(r) in seen]
-    keyed = await with_keys(scope.org, admitted) if admitted else []
-    held = {_at(r): r for r in keyed}
+    held = {_at(r): r for r in await with_keys(scope.org, admitted)}
     return [held.get(_at(r)) or replace(r, keys=tuple(_own_keys(scope.org, r))) for r in refs]
 
 
@@ -888,16 +888,17 @@ async def visible(
     maps to None: a derived shadow's row is reached through its target, the namespace a
     grant names and a reply shows (the gate refuses every caller a shadow), and the label
     scope alone judges the row itself. The reach is asked only for the rows the label
-    scope admits, so a row it drops runs no gate check, which would keep a platform
+    scope admits, so a row it drops runs no gate check and no read of its namespace's
+    withheld copies. `link_targets.readable` keeps what a check notes, a platform
     grant's `namespace.platform_access` audit row and a check the stored answer of an
-    idempotent call records, and no read of its namespace's withheld copies. A mirrored
-    copy needs the plan's check of its access list, which admits nothing when the plan
-    could not be read, and maps to its admission, the proof an answer that serves the
-    copy retains. A copy the caller did not name is kept only where search and listing
-    show it to the reader (`ReadPlan.discoverable`); with `named`, the rows are items the
-    caller names by address, and a copy among them needs the read check alone, as a read
-    by address does. The plan confirms the copies kept and asks no source about another.
-    A deleted copy is never read."""
+    idempotent call records, only for a namespace with a row kept, so a withheld row
+    leaves neither. A mirrored copy needs the plan's check of its access list, which
+    admits nothing when the plan could not be read, and maps to its admission, the proof
+    an answer that serves the copy retains. A copy the caller did not name is kept only
+    where search and listing show it to the reader (`ReadPlan.discoverable`); with
+    `named`, the rows are items the caller names by address, and a copy among them needs
+    the read check alone, as a read by address does. The plan confirms the copies kept
+    and asks no source about another. A deleted copy is never read."""
     rows = [r for r in owners if _live(r)] + [
         r for r in ends if _live(r) or r["namespace"] not in scope.mirrors
     ]

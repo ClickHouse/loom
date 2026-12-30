@@ -1549,19 +1549,19 @@ How many pages a read sends, and the rows and bytes each statement reads, follow
 the checks drop, whether or not the scope binds a mirror: a link toward an item the reader
 may not read takes a place in a page, so the read sends one more. The read of the items a
 read starts from (`seed_refs`) reads a hidden item's head, and the reader's reach of its
-namespace, before the check refuses it, as the read that places a search's hits
-(`_placed`) does for the document a hit's namespace stores at its address, and as the
-read of the keys of an address no check admitted an item at, the issue a closure or a
-bisect reads the links at, does for the item stored there (`address_keys`). That item's
-aliases key the read only when the reader may read it live; an item it may not read, a
-deleted one or none adds no key, so no readable link toward such an item's alias counts
-as a link to the issue. So inside an HTTP request each `node_links` call and the head
-reads and checks of `seed_refs`, `_placed` and `address_keys` run as private work
+namespace, before the check refuses it. The read that places a search's hits (`_placed`)
+does the same for the document a hit's namespace stores at its address. So does the read
+of the keys of an address no check admitted an item at (`address_keys`), the issue a
+closure or a bisect reads the links at, for the item stored there. That item's aliases
+key the read only when the reader may read it live; an item it may not read, a deleted
+one or none adds no key, so no readable link toward such an item's alias counts as a link
+to the issue. So inside an HTTP request each `node_links` call and the head reads and
+checks of `seed_refs`, `_placed` and `address_keys` run as private work
 (`item_links_read.uncounted`, through `ch.uncounted_in_request`). Their statements count
-in no `ch` or `pg` part of
-`Server-Timing` and in none of the ledger row's statement figures, and they carry no
-request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves them
-out. These reads read and fill copies of the request's memos and of those bound to its
+in no `ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement
+figures, and they carry no request id in `log_comment` (`ch.op_named`), so
+`cost.summary`'s compute CPU leaves them out. These reads read and fill copies of the
+request's memos and of those bound to its
 principal (`request_work.memos_apart`, `context.request_memos_apart`), so no later read of
 the request skips a statement for a fact they learned, such as the label scope of a
 namespace that a dropped row's decision end made them build. The links reads of a request
@@ -1640,9 +1640,11 @@ namespaces are bound whole.
 A head is readable when its label scope admits the row (`label_scope.admits`), the caller
 reaches its namespace and the address is not a copy withheld from reads
 (`link_targets.readable`). The reach is asked only for the rows the label scope admits: a
-row it drops runs no gate check, so it leaves no `namespace.platform_access` audit row of
-a platform grant's admission, no check the stored answer of an idempotent call records,
-and no read of its namespace's withheld copies. A labelled document's row is reached
+row it drops runs no gate check and no read of its namespace's withheld copies. Each
+namespace's check keeps nothing for the call until those copies are read: only a
+namespace with a row kept gets the check the stored answer of an idempotent call records
+and a platform grant's `namespace.platform_access` audit row. So a row that is dropped or
+withheld leaves neither. A labelled document's row is reached
 through its target, since the gate refuses every caller a derived shadow, and the label
 scope alone judges its label set: a link that ends at a document of a set the reader
 lacks resolves to nothing for that reader, as one that names nothing, and a link such a
