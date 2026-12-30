@@ -543,7 +543,10 @@ def test_a_delete_answers_a_head_stored_since_its_pair_read_the_caller_does_not_
 
     async def lands_first(org: str, namespace: str, uri: str) -> int:
         if store.documents[URI].revision == 1:
-            _moved_to(store, how) if how == "hidden" else _moves_the_head(store)
+            if how == "hidden":
+                _moved_to(store, how)
+            else:
+                _moves_the_head(store)
         return await count(org, namespace, uri)
 
     monkeypatch.setattr(knowledge_repo, "count_active_for_doc", lands_first)

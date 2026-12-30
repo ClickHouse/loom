@@ -1871,6 +1871,22 @@ async def _replaced_now(org: str, ns: str, moved_from: DocumentRow | None) -> Do
     return now if now is not None and now.actor == moved_from.actor else None
 
 
+async def _refuse_over_kept(
+    head: DocumentRow | None, seen: DocumentRow | None, scope: LabelScope | None
+) -> None:
+    """HeadMoved (409) when `head`, the live document a write read under its claim and its
+    request is not served (`seen` None, `_seen`), is a person's kept version
+    (`label_rules.on_kept_side`, its label set read by id when the scope's loader did not
+    read it, `write_labels.with_capped_kept`): one stored since the write read the address.
+    No write removes one in passing, and the retry's read of the address refuses the
+    write (422 `row_key_held`)."""
+    if seen is not None or head is None or not _live_id(head) or scope is None:
+        return
+    current = await write_labels.with_capped_kept(head.org, scope, [head])
+    if label_rules.on_kept_side(head, current):
+        raise HeadMoved(head.source_uri)
+
+
 async def _head_after_removing_unserved(
     org: str, ns: str, uri: str, head: DocumentRow
 ) -> DocumentRow | None:
@@ -1926,10 +1942,13 @@ async def commit_text(
     that is not live (`_replaced_now`): the row takes the sticky columns that document
     holds now (`_moved_settings`) and names it as the document it is built from, and
     takes none when it is no longer a live document of the same writer. A live head
-    keeps its own, and nothing is read. A head the request's label scope does not admit
-    (`p.scope`) is decided over as none (`_seen`); once the write is decided, a live one
-    is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps stays),
-    and the row lands above what the address then holds, its revision numbered past it."""
+    keeps its own, and nothing is read. A head the request is not served under its label
+    scope (`p.scope`) is decided over as none (`_seen`); once the write is decided, a live
+    one is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps
+    stays), and the row lands above what the address then holds, its revision numbered
+    past it. A person's kept version there, stored since the address was read, is never
+    removed in passing: the write is HeadMoved (409), and its retry's read of the address
+    refuses it (422 `row_key_held`, `labels.refuse_over_other_side`)."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -1938,6 +1957,7 @@ async def commit_text(
     head = heads.rows[uri]
     seen = await _seen(head, p.scope)
     await _holds_kept(body, head, seen)  # a hold placed since
+    await _refuse_over_kept(head, seen, p.scope)
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
@@ -2999,25 +3019,25 @@ async def handle_knowledge_delete(
     A live source's schema card is deleted by its cards writer alone (`LIVE_CARD_LOCKED`).
 
     The address is one document across the namespace and its derived shadow
-    (`source_claims.document_pair`): the delete acts on the one the caller is served, judged
-    by the namespace's rules wherever it is stored, then removes the other name's
-    (`_remove_unserved`) unless it kept the served one (a `conflict`). Another document the
-    caller is served there is judged first, as the delete of it (`_judge_removed`), so a
-    protected one refuses the call, and one left once the served one is deleted fails it,
-    since reads would serve it next: a hold placed since the check (423), holds that cannot
-    be read (503), a head that moved, or one ClickHouse does not hold (409). With none
-    served it removes the ones it is not served, a hold on one of those keeping it, and then
-    runs as for a missing document: the namespace's orphan chunks at the address go, unless
-    a hidden document there holds them. A failure removing a document the caller is not
-    served is logged and leaves it (`_remove_hidden`), so no answer tells it from none. A
-    head the caller is not served that a writer taking no claim stored since the address
-    was read is left, and the delete runs as for a deleted one: it answers as none and
-    removes the other name's document. The
-    namespace's legal holds cover the address under both names. They are checked before the
-    claim on the address and the namespace's own head, read through the request's label
-    scope, so a head the caller is not served reads as none and no refusal says more of it
-    than of none; a served document under the shadow, deleted or removed with the one
-    deleted, is checked again under the claim on its own source tags.
+    (`source_claims.document_pair`): the delete acts on the one the caller is served,
+    judged by the namespace's rules wherever it is stored, then removes the other name's
+    (`_remove_unserved`) unless it kept the served one (a `conflict`). Another document
+    the caller is served there is judged first, as the delete of it (`_judge_removed`),
+    so a protected one refuses the call, and one left once the served one is deleted
+    fails it, since reads would serve it next: a hold placed since the check (423),
+    holds that cannot be read (503), a head that moved, or one ClickHouse does not hold
+    (409). With none served it removes the ones it is not served, a hold on one of those
+    keeping it, and then runs as for a missing document: the namespace's orphan chunks
+    at the address go, unless a hidden document there holds them. A failure removing a
+    document the caller is not served is logged and leaves it (`_remove_hidden`), so no
+    answer tells it from none. A head the caller is not served that a writer taking no
+    claim stored since the address was read is left, and the delete runs as for a
+    deleted one: it answers as none and removes the other name's document. The
+    namespace's legal holds cover the address under both names. They are checked before
+    the claim on the address and the namespace's own head, read through the request's
+    label scope, so a head the caller is not served reads as none and no refusal says
+    more of it than of none; a served document under the shadow, deleted or removed with
+    the one deleted, is checked again under the claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri

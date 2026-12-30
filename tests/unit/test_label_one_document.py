@@ -14,6 +14,8 @@ verdicts run as written."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -23,6 +25,8 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core import label_scope, naming, per_item_scope, pg
 from server.core.errors import (
     AuthInsufficientError,
@@ -267,29 +271,53 @@ async def test_a_hidden_document_under_the_target_holds_its_chunks(
 
 
 OTHER, KEPT, PER_ITEM = LABELLED + 1, LABELLED + 2, LABELLED + 3  # the shadow's other sets
+CALLER, ANOTHER = "ada@example.com", "bo@example.com"  # the person reading, and another
+
+# The head a writer that takes no claim stores in the race, by kind: its label set, the
+# request's per-item mode, and the kept entry it carries (a person's kept version is read
+# under auth, as the person the request reads as).
+_LANDS: dict[str, tuple[int, Rows, str]] = {
+    "other label": (OTHER, Rows.NONE, ""),
+    "kept, mode none": (KEPT, Rows.NONE, ""),
+    "per-item": (PER_ITEM, Rows.NONE, ""),
+    "another's kept": (KEPT, Rows.ADMITTED, ANOTHER),
+    "per-item served": (PER_ITEM, Rows.ADMITTED, ""),
+    "own kept": (KEPT, Rows.ADMITTED, CALLER),
+}
+_SERVED = {"per-item served", "own kept"}
 
 
 def _scope_of(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
-    """The request reads the target and LABELLED, and, by `kind`: no other set; a person's
-    kept set it holds (`kept`); a set that carries items (`per_item`). Its loader read
-    every set of the shadow."""
+    """The request reads the target and LABELLED, and, but for `other label`, KEPT, a
+    person's kept set, and PER_ITEM, a set that carries items. Its loader read every set
+    of the shadow."""
     shadows = {SHADOW: (LABELLED,) if kind == "other label" else (LABELLED, KEPT, PER_ITEM)}
-    marks = {"kept": {"kept": {SHADOW: frozenset({KEPT})}}}
-    marks["per-item"] = {"per_item": {SHADOW: frozenset({PER_ITEM})}}
-    marks["per-item served"] = marks["per-item"]
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(
             targets=targets,
             shadows=shadows,
             loaded={SHADOW: frozenset({LABELLED, OTHER, KEPT, PER_ITEM})},
-            **marks.get(kind, {}),
+            kept={SHADOW: frozenset({KEPT})},
+            per_item={SHADOW: frozenset({PER_ITEM})},
         )
 
     monkeypatch.setattr(label_scope, "_loader", loader)
 
 
-_LANDS = {"other label": OTHER, "kept": KEPT, "per-item": PER_ITEM, "per-item served": PER_ITEM}
+@contextlib.contextmanager
+def _read_as(monkeypatch: pytest.MonkeyPatch, person: str) -> Iterator[None]:
+    """Auth is required, and the request's token reads as `person`."""
+    monkeypatch.setattr(type(write_labels.settings), "auth_actually_required", lambda _: True)
+    monkeypatch.setattr(write_labels.run_reads, "person_read_as", lambda auth: person)
+    auth = AuthInfo(
+        subject=f"human:{person}", org=ORG, namespaces=(NS,), roles=(), is_service_account=False
+    )
+    token = current_auth_var.set(auth)
+    try:
+        yield
+    finally:
+        current_auth_var.reset(token)
 
 
 @pytest.mark.parametrize("kind", list(_LANDS))
@@ -301,14 +329,18 @@ async def test_a_head_stored_since_the_pair_read_that_the_caller_is_not_served_i
     store a head between the delete's read of the address under both names and its read
     of the head it deletes. Fails when the delete judges, deletes or names such a head the
     request is not served as the address's pair serves it (`write_labels.served_by`): one
-    of a label set it does not read, a person's kept version under the per-item mode
-    `none`, or a row of a set that carries items under that mode. The delete then runs as
-    for a deleted head: it answers as none and removes the other name's document. A row
-    the request's per-item mode `admitted` serves is deleted."""
+    of a label set it does not read, a kept version under the per-item mode `none`, a row
+    of a set that carries items under that mode, or another person's kept version under
+    the mode `admitted`. The delete then runs as for a deleted head: it answers as none
+    and removes the other name's document. A head the request is served (a per-item row
+    under `admitted`, its person's own kept version) is deleted with the other name's
+    document, or named in the guard's conflict, which removes nothing."""
     world.put(_doc(NS, 1))
     world.put(_doc(SHADOW, 2))
     _scope_of(monkeypatch, kind)
-    landed = _doc(SHADOW, 3).model_copy(update={"label_set_id": _LANDS[kind]})
+    label, mode, kept_by = _LANDS[kind]
+    entries = [label_scope.kept_entry(kept_by)] if kept_by else []
+    landed = _doc(SHADOW, 3).model_copy(update={"label_set_id": label, "input_namespaces": entries})
     count = knowledge_repo.count_active_for_doc
 
     async def lands_first(org: str, namespace: str, uri: str) -> int:
@@ -317,17 +349,21 @@ async def test_a_head_stored_since_the_pair_read_that_the_caller_is_not_served_i
         return await count(org, namespace, uri)
 
     monkeypatch.setattr(knowledge_repo, "count_active_for_doc", lands_first)
-    mode = Rows.ADMITTED if kind == "per-item served" else Rows.NONE
-    with per_item_scope.bound(PerItemScope(Items.ADMITTED, mode)):
+    with contextlib.ExitStack() as held:
+        if kept_by:
+            held.enter_context(_read_as(monkeypatch, CALLER))
+        held.enter_context(per_item_scope.bound(PerItemScope(Items.ADMITTED, mode)))
         out = await _delete(expected_revision=expected_revision)
-    if kind == "per-item served":
-        assert (out.outcome, out.revision) == (
-            ("conflict", 3) if expected_revision else ("deleted", 0)
-        )
-        return
-    none = writes._delete_answer(None, deleted=False, chunks=0)
-    assert out.model_dump_json() == none.model_dump_json()
-    assert (world.acted, world.live) == ([NS], {SHADOW: landed})
+    if kind in _SERVED and expected_revision:
+        assert (out.outcome, out.revision) == ("conflict", 3)
+        assert (world.acted, world.live) == ([], {NS: _doc(NS, 1), SHADOW: landed})
+    elif kind in _SERVED:
+        assert (out.outcome, out.revision, out.deleted) == ("deleted", 0, True)
+        assert (world.acted, world.live) == ([SHADOW, NS], {})
+    else:
+        none = writes._delete_answer(None, deleted=False, chunks=0)
+        assert out.model_dump_json() == none.model_dump_json()
+        assert (world.acted, world.live) == ([NS], {SHADOW: landed})
 
 
 async def _failing_count(org: str, namespace: str, uri: str) -> int:
@@ -739,6 +775,60 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     stored = store.documents[URI]
     assert stored.superseded_at is None and stored.doc_id == over_hidden.doc_id
     assert (stored.label_set_id, stored.auto_anchors_off) == (0, 0)
+
+
+async def test_a_write_leaves_a_persons_kept_version_stored_since_it_read_the_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another writer stores a person's kept version at the address between this write's
+    read of it and its claim; one there at that read refuses the write (422
+    `row_key_held`). Fails when the write removes the kept version unannounced, as it
+    removes another label's document, or lands over it: it answers 409 (HeadMoved), whose
+    retry reads the address again, and the kept version stays."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    store = DocumentWrites(monkeypatch)
+    removed: list[DocumentRow] = []
+
+    async def remove_unserved(org: str, doc: DocumentRow) -> None:
+        removed.append(doc)
+
+    monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)
+
+    def body(content: str) -> KnowledgeUpsertInput:
+        return KnowledgeUpsertInput(
+            org=ORG, namespace=SHADOW, source_uri=URI, content=content, title="T"
+        )
+
+    await writes.handle_knowledge_upsert(body("the first text"))
+    first = store.documents[URI]
+    kept = first.model_copy(
+        update={
+            "version": first.version + 100,
+            "revision": 2,
+            "label_set_id": KEPT,
+            "input_namespaces": [label_scope.kept_entry(ANOTHER)],
+        }
+    )
+    # The caller reads the target and no set of its shadow, whose sets its loader read.
+    scope = label_scope.LabelScope(
+        targets=(NS,),
+        shadows={},
+        loaded={SHADOW: frozenset({KEPT})},
+        kept={SHADOW: frozenset({KEPT})},
+    )
+    take = source_claims.holding_source
+
+    @asynccontextmanager
+    async def holding(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        store.documents[URI] = kept  # stored once the write read the address
+        async with take(org, namespace, uri, **kw):
+            yield
+
+    monkeypatch.setattr(source_claims, "holding_source", holding)
+    with pytest.raises(HeadMoved):
+        await writes.handle_knowledge_upsert(body("the second text"), scope=scope)
+    assert (removed, store.documents[URI]) == ([], kept)
 
 
 async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
