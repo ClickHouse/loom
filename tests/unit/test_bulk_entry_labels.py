@@ -700,16 +700,18 @@ async def test_a_follow_up_of_a_published_batch_that_fails_leaves_no_labelled_en
     assert [b.memory_key for b in calls.alone] == ["labelled"]
 
 
+@pytest.mark.parametrize("keyed", [True, False], ids=["keyed", "no_key"])
 @pytest.mark.parametrize(
     ("ends", "outcome"),
     [("before", "created"), ("after", "created"), ("pending", "created"), ("lost", "error")],
 )
-async def test_a_batch_that_ends_in_an_error_and_is_answered_counts_its_entries_once(
-    calls: Calls, monkeypatch: pytest.MonkeyPatch, ends: str, outcome: str
+async def test_a_batch_that_ends_in_an_error_after_its_commit_counts_its_entries_once(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, ends: str, outcome: str, keyed: bool
 ) -> None:
     """Fails when a batch that a step after its commit ends `before` or `after` it counts its
     entries, one also not yet published, or one whose commit's answer was `lost`, ticks
-    nothing or twice on `loom.memory.writes`."""
+    nothing or twice on `loom.memory.writes`, whether the call answers it or, with no key,
+    raises."""
     counted: list[str] = []
     monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
     insert = bulk_set._bulk_insert
@@ -717,12 +719,14 @@ async def test_a_batch_that_ends_in_an_error_and_is_answered_counts_its_entries_
     async def committed(ch: Any, state: Any) -> None:
         if ends == "lost":
             error = pg.PostgresUnavailableError("gone", outcome_unknown=True)
-            idempotency.note_committed(state.memory_rows, lost=error)
+            if keyed:
+                idempotency.note_committed(state.memory_rows, lost=error)
             raise error
         await insert(ch, state)
         if ends == "pending":
             state.unpublished = PublicationPending()
-        idempotency.note_committed(state.memory_rows)
+        if keyed:
+            idempotency.note_committed(state.memory_rows)
 
     async def follow_ups(_ch: Any, _input: Any, state: Any, *_: Any) -> None:
         if ends == "after":
@@ -735,7 +739,8 @@ async def test_a_batch_that_ends_in_an_error_and_is_answered_counts_its_entries_
     monkeypatch.setattr(bulk_set, "_bulk_follow_ups", follow_ups)
     idempotency._committed.set([])
     body = _input({"memory_key": "plain", "value": "Deploys run on Friday"})
-    with contextlib.suppress(PublicationPending, pg.PostgresUnavailableError):
+    ended = (BackendUnavailableError, PublicationPending, pg.PostgresUnavailableError)
+    with contextlib.suppress(*ended):
         await bulk_labels.handle_memory_bulk_set_op(body)
     assert counted == [outcome]
 
@@ -753,6 +758,23 @@ async def test_an_entry_never_sent_counts_in_a_call_that_raises(
     with pytest.raises(BackendUnavailableError):
         await bulk_labels.write_labelled(_input(*down), op="memory.bulk_set", dry_run=dry_run)
     assert counted == ([] if dry_run else ["error"] * 2)
+
+
+async def test_a_refused_entry_counts_in_a_call_that_raises(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call with no key, which answers the 5xx of a labelled entry itself,
+    leaves an entry refused for its label uncounted."""
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
+    calls.raises = {"down": BackendUnavailableError("down")}
+    body = _input(
+        {"memory_key": "refused", "value": "1", "labels": ["refused"]},
+        {"memory_key": "down", "value": "2", "labels": ["r1"]},
+    )
+    with pytest.raises(BackendUnavailableError):
+        await bulk_labels.write_labelled(body, op="memory.bulk_set")
+    assert counted == ["rejected"]  # the write alone, a stand-in here, counts its own
 
 
 async def test_a_keyed_call_that_committed_nothing_answers_the_5xx(

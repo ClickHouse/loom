@@ -17,7 +17,7 @@ import pytest
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import audit_label
+from server.core import audit_label, pg_lease
 from server.core.datetimes import utc_now
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.core.hashing import sha256_value
@@ -2009,6 +2009,27 @@ async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> No
     [check] = calls.check
     written_s = calendar.timegm(row["updated_at"].utctimetuple())
     assert check["inserted"] == (written_s, out.version) and check["candidate_rows"] is None
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_write_not_yet_published_counts_once_by_its_verdict(
+    monkeypatch,
+) -> None:
+    """Fails when a request refused as not yet published counts `error`, or its step, which
+    knows the verdict of the stored row, counts nothing."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _under_postgres(monkeypatch)
+    outcomes = _counted(monkeypatch)
+    monkeypatch.setattr(write_mod, "count_write", outcomes.append)
+
+    async def unpublished(_committed: Any, *, wait: bool) -> None:
+        raise pg_lease.PublicationPending
+
+    monkeypatch.setattr(pg_publish, "publish", unpublished)
+    with pytest.raises(pg_lease.PublicationPending):
+        await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert outcomes == ["created"]
 
 
 @pytest.mark.asyncio

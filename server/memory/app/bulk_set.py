@@ -2150,6 +2150,21 @@ async def _bulk_review(
     return rules
 
 
+async def _insert_or_refuse(ch: Any, state: _BulkWriteState) -> None:
+    """`_bulk_insert`; when it fails, its refusal says that the call carried the values, and
+    a commit whose answer was lost, which may have stored the rows, counts its entries."""
+    try:
+        await _bulk_insert(ch, state)
+    except ChecksRequiredError as e:
+        # The call carried every entry's value, so the hash of a `high` entry is its own.
+        e.mark_value_carried()
+        raise
+    except pg.PostgresUnavailableError as e:
+        if pg.may_have_committed(e):
+            _bulk_record_write_metrics(state, lost=True)
+        raise
+
+
 async def _bulk_phases(
     ch: Any,
     input: MemoryBulkSetInput,
@@ -2211,13 +2226,7 @@ async def _bulk_phases(
             _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state, review_locks)
 
         input._answer[:] = [functools.partial(_bulk_output, input, state, plan, _bulk_work)]
-        input._count[:] = [functools.partial(_bulk_record_write_metrics, state)]
-        try:
-            await _bulk_insert(ch, state)
-        except ChecksRequiredError as e:
-            # The call carried every entry's value, so the hash of a `high` entry is its own.
-            e.mark_value_carried()
-            raise
+        await _insert_or_refuse(ch, state)
     _bulk_clock.mark("insert")
     if not strict_append:  # an append states no graph fact
         _mark_stated_facts(input, state)
@@ -2230,6 +2239,7 @@ async def _bulk_phases(
             ),
         )
     except Exception as e:
+        _bulk_record_write_metrics(state)  # the rows are in, whatever failed after them
         _raise_unpublished(state, e)
         raise
     finally:

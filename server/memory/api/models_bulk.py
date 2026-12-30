@@ -229,9 +229,6 @@ class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeF
     # Not a wire field: once the batch goes to its commit, what makes its answer (one item),
     # for a caller that must name what it refused though a step after the commit fails.
     _answer: list[Callable[[], MemoryBulkSetOutput]] = PrivateAttr(default_factory=list)
-    # Not a wire field: set with `_answer`, what counts the batch's entries when the batch
-    # ended before it counted them.
-    _count: list[Callable[..., None]] = PrivateAttr(default_factory=list)
     # Not a wire field: set by the extraction pipeline, whose tags say in full where a fact
     # applies. An entry that repeats a scoped row's text and names no scope then applies
     # everywhere, where a caller's keeps the row's scope.

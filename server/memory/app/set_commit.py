@@ -161,7 +161,8 @@ def count_write(outcome: str) -> None:
     is indistinguishable from one that is ingesting steadily.
 
     `error` also counts a bulk entry never sent, since an earlier entry of its
-    key failed (`bulk_labels._write_keys`).
+    key failed (`bulk_labels._write_keys`), and one of a batch whose commit's
+    answer was lost, which may be stored.
 
     Outcome is a bounded enum:
 

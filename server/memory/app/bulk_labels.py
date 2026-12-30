@@ -199,7 +199,8 @@ async def write_labelled(
     entries' labels and the settle of each entry written alone over the version it revises
     share one read of the call's evidence, readers and item sets (`labels.one_call`). An
     entry refused before a write counts `rejected` on `loom.memory.writes`, as memory.set
-    counts the refusal of its label; the batch path and a write alone count their own.
+    counts the refusal of its label, also in a call that then raises; the batch path and a
+    write alone count their own, but a batch that fails before its commit counts none.
     A write committed but not yet published leaves the other entries to be written, and its
     refusal is returned, that of one whose own follow-up failed before any other's."""
     with labels.one_call():
@@ -251,6 +252,9 @@ async def write_labelled(
                 results[i] = refused.model_copy(update=update)
         for i in plain:  # recorded by the batch's audit row
             input.entries[i]._label = _label(found[i])
+        if not dry_run:  # a dry run is no write
+            for _ in range(len(found) - len(plain) - len(bodies)):
+                count_write("rejected")
         writes = {i: (body, _label(found[i])) for i, body in bodies.items()}
         out, unpublished = await _write_plain(
             input, plain, dry_run=dry_run, reinforce=reinforce, **batch
@@ -269,10 +273,6 @@ async def write_labelled(
                 input.entries[i], _label(found[i]), done[i], listed, skipped=skipped
             )
         _merge_lists(out, listed, keys)
-        if not dry_run:  # a dry run is no write
-            counted = len(plain) + sum(_counted(done[i]) for i in bodies)
-            for _ in range(len(found) - counted):
-                count_write("rejected")
         if any(e.entity_types is not None for e in input.entries):
             # The pairs that resolved for each entry written alone; none for one stored apart,
             # which states no fact in the target.
@@ -322,14 +322,11 @@ async def _write_plain(
     in a step after its commit still answers what it stored and refused, when it is not yet
     published or a repeat of the request would answer the commit (`idempotency.committed`)
     and so leave out what the batch refused and every entry still to be written; one whose
-    commit's answer was lost answers its rows as unknown. The entries of a batch answered
-    so are counted here when it ended before it counted them; a batch whose error is raised
-    counts none."""
+    commit's answer was lost answers its rows as unknown."""
     if not plain:
         return MemoryBulkSetOutput(written=[]), None
     batch = input.model_copy(update={"entries": [input.entries[i] for i in plain]})
-    batch._answer, batch._count = [], []
-    lost = False
+    batch._answer = []
     try:
         out, unpublished = await _write_batch(batch, **options)
     except Exception as e:
@@ -337,7 +334,7 @@ async def _write_plain(
         if not rows:
             raise
         out, unpublished = batch._answer[0](), None
-        if lost := any(r.lost for r in rows):
+        if any(r.lost for r in rows):
             _answer_lost(out)
         else:
             failure = _failure(e, "a step after a bulk write's commit")
@@ -345,8 +342,6 @@ async def _write_plain(
             for r in out.written:
                 if r.version:
                     r.next = " ".join(filter(None, [r.next, _late_step(code)]))
-    for count in batch._count:  # none on a dry run, and no second time
-        count(lost=lost)
     return out or batch._answer[0](), unpublished
 
 
@@ -570,12 +565,6 @@ async def _write_keys(
     return done, unpublished
 
 
-def _counted(done: _Done) -> bool:
-    """Whether the entry's outcome is counted: by its write, or as an `error` where an
-    earlier entry of its key failed; not for a label refused before the write."""
-    return not isinstance(done, _BulkSetResult) or done.conflict_verdict == WRITE_REFUSED
-
-
 def _row_since(before: int, key: str) -> idempotency.CommittedRow | None:
     """The row of `key` the request committed, or may have, past its first `before` rows."""
     return next((r for r in idempotency.committed()[before:] if r.memory_key == key), None)
@@ -618,6 +607,8 @@ async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: La
     try:
         body._label = await labels.file_under_person(ctx, label, body)
     except ValidationError as e:  # a label for one person, sent for another user
+        if not body.dry_run:
+            count_write("rejected")
         return _refused(body.memory_key, e)
     except Exception:
         if not body.dry_run:

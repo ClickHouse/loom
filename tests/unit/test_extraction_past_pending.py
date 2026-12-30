@@ -23,6 +23,7 @@ from server.memory.app import bulk_labels, bulk_set, projection_failures, set_co
 from server.memory.app.extract import handler
 from server.memory.app.memory_import import handle_memory_import
 from server.memory.domain.import_keys import import_key
+from server.observability import metrics
 from tests.unit.test_bulk_entry_labels import (  # noqa: F401 — fixtures
     _input,
     calls,
@@ -317,8 +318,11 @@ async def test_a_single_write_not_yet_published_carries_its_whole_answer(
     harness: Any,  # noqa: F811
 ) -> None:
     """The answer a bulk write reads for an entry it wrote alone has what memory.set adds
-    once the row is stored: the row itself and what its chunk step did."""
+    once the row is stored: the row itself and what its chunk step did. The write counts
+    once, as the stored one it is, and not as an `error` too."""
     harness(_StoreCH())
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
 
     async def unpublished(*_: Any) -> None:
         raise PublicationPending
@@ -332,6 +336,7 @@ async def test_a_single_write_not_yet_published_carries_its_whole_answer(
     answer = told.value.answer
     assert answer._row["memory_key"] == "k" and answer.memory_id == answer._row["memory_id"]
     assert told.value.to_detail() == PublicationPending().to_detail()
+    assert counted == ["created"]
 
 
 async def test_an_import_links_its_categories_then_answers_the_refusal(
