@@ -9808,6 +9808,9 @@ class RuntimeSettings(BaseModel):
 
 # ===== Storage ================================================================
 
+# `backup_destination`: a named collection on the deployment's bucket, or a backup disk.
+BACKUP_DESTINATION_RE: Final = re.compile(r"^(s3|disk):([A-Za-z_][A-Za-z0-9_]{0,127})$")
+
 
 class StorageSettings(BaseModel):
     """Storage: document originals, per-table retention and warm-tier moves."""
@@ -10243,9 +10246,7 @@ class StorageSettings(BaseModel):
     @field_validator("backup_destination")
     @classmethod
     def _check_backup_destination(cls, v: str) -> str:
-        from server.core.backup_groups import DESTINATION_RE
-
-        if v and not DESTINATION_RE.fullmatch(v):
+        if v and not BACKUP_DESTINATION_RE.fullmatch(v):
             raise ValueError(
                 "LOOM_BACKUP_DESTINATION must be s3:<named collection> or disk:<backup disk>"
             )
