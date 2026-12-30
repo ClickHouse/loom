@@ -29119,7 +29119,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_strata_report.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1123. **A links read counts in no request's work** (no migration, no setting, no wire
+1125. **A links read counts in no request's work** (no migration, no setting, no wire
       field; no stored row changes shape). Inside an HTTP request, N runs as private work
       (`item_links_read.uncounted`, through `ch.uncounted_in_request`) each end read with
       its pages and checks (`item_links_read.node_links`), the head reads and checks that
