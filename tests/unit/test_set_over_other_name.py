@@ -25,7 +25,7 @@ from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import MemoryRow
 from server.memory.store.rows import build_memory_version_row, identity_key
-from server.observability import degradations, write_trace
+from server.observability import degradations, metrics, write_trace
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_memory_set_after_answer import _new, _steps_ran, _under_postgres
@@ -227,24 +227,26 @@ async def test_under_postgres_a_write_over_a_hidden_version_under_the_other_name
 
 def _held_tombstones(
     monkeypatch: pytest.MonkeyPatch, authority: str
-) -> tuple[asyncio.Event, list[dict[str, Any]]]:
+) -> tuple[asyncio.Event, list[dict[str, Any]], list[dict[str, Any]]]:
     """The store call of a tombstone under the shadow held until the event is set, then
-    sent (under Postgres taken as committed); returns the event and the tombstones that
-    landed."""
+    sent (under Postgres taken as committed); returns the event, the tombstones whose store
+    call was reached and those that landed."""
     release = asyncio.Event()
+    reached: list[dict[str, Any]] = []
     landed: list[dict[str, Any]] = []
     over_heads = memory_repo.insert_versions_over_heads
 
     async def held(rows: list[dict[str, Any]], read: list[Any], **kw: Any) -> int:
         if rows[0]["namespace"] != _SHADOW:
             return await over_heads(rows, read, **kw)
+        reached.extend(rows)
         await release.wait()
         count = 0 if authority == "postgres" else await over_heads(rows, read, **kw)
         landed.extend(rows)
         return count
 
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", held)
-    return release, landed
+    return release, reached, landed
 
 
 @pytest.mark.asyncio
@@ -256,7 +258,9 @@ async def test_the_answer_does_not_wait_for_the_tombstone(
     name, under Postgres its commit and its publication included: the write's answer, and
     with it the time its `Server-Timing`, its ledger row and its trace measure, would come
     only once the tombstone ended, which a write at a new key never waits for. The answer
-    comes while the tombstone is held, and the tombstone then lands."""
+    comes while the tombstone is held, and the tombstone then lands. On a clock that moves
+    only while every task waits, the timeout and the drain expire only if the request or
+    the tombstone waits on nothing that can end."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     _caller_lacks_the_set(monkeypatch)
     head = _other_name_version()
@@ -264,12 +268,14 @@ async def test_the_answer_does_not_wait_for_the_tombstone(
     _hold(ch, head)
     if authority == "postgres":
         _under_postgres(monkeypatch)
-    release, landed = _held_tombstones(monkeypatch, authority)
-    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
-        out = await asyncio.wait_for(write_mod.handle_memory_set(_new()), timeout=5.0)
-    assert out.conflict_verdict == "pending" and landed == []
-    release.set()
-    await _steps_ran()
+    release, _, landed = _held_tombstones(monkeypatch, authority)
+    with idle_time(asyncio.get_running_loop(), ManualClock(t=1000.0)):
+        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            out = await asyncio.wait_for(write_mod.handle_memory_set(_new()), timeout=5.0)
+        assert out.conflict_verdict == "pending" and landed == []
+        release.set()
+        await _steps_ran()
+        assert after_write.pending() == 0
     [tombstone] = landed
     assert (tombstone["namespace"], tombstone["source_trace"]) == (_SHADOW, SUPERSEDED_TRACE)
 
@@ -280,19 +286,25 @@ async def test_a_version_written_before_the_tombstone_runs_stays_live(
 ) -> None:
     """Fails when the tombstone queued after the answer removes a version of the shadow
     written between the answer and its run: it is drawn over the version the write read,
-    so a newer one stays live and no tombstone lands."""
+    so a newer one stays live and no tombstone lands. The tombstone's store call is reached,
+    so the newer version stays live because the store refused the moved head, not because
+    nothing ran."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     _caller_lacks_the_set(monkeypatch)
     head = _other_name_version()
     _key_holds(monkeypatch, [head])
     _hold(ch, head)
-    release, landed = _held_tombstones(monkeypatch, "clickhouse")
-    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
-        out = await write_mod.handle_memory_set(_new())
-    assert out.conflict_verdict == "pending"
-    newer = _hold(ch, _other_name_version(version=head.version + 1, value="written since"))
-    release.set()
-    await _steps_ran()
+    release, reached, landed = _held_tombstones(monkeypatch, "clickhouse")
+    with idle_time(asyncio.get_running_loop(), ManualClock(t=1000.0)):
+        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            out = await write_mod.handle_memory_set(_new())
+        assert out.conflict_verdict == "pending"
+        newer = _hold(ch, _other_name_version(version=head.version + 1, value="written since"))
+        release.set()
+        await _steps_ran()
+        assert after_write.pending() == 0
+    [sent] = reached
+    assert (sent["namespace"], sent["source_trace"]) == (_SHADOW, SUPERSEDED_TRACE)
     assert landed == [] and _tombstoned(ch) == []
     assert ch.heads[identity_key(newer)] == newer and newer["tombstoned_at"] is None
 
@@ -302,9 +314,13 @@ async def test_past_the_bound_a_hidden_version_is_left_live(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a process runs more tombstones of hidden versions at once than its bound,
-    when one past it is not left live with an operator's warning, or when the bound counts
-    tombstones that ended."""
+    when one past it is not left live with an operator's warning and a count by op, or when
+    the bound counts tombstones that ended."""
     monkeypatch.setattr(labels, "_HIDDEN_SUPERSEDES_MAX", 1)
+    left: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        metrics, "count_labels_supersede_left_live", lambda op, n: left.append((op, n))
+    )
     release = asyncio.Event()
     ran: list[str] = []
 
@@ -320,6 +336,8 @@ async def test_past_the_bound_a_hidden_version_is_left_live(
     await after_write.drain()
     assert ran == ["release_day"]
     assert any("left live" in r.getMessage() for r in caplog.records)
+    assert left == [("memory.set", 1)]
     labels.supersede_hidden([second], "memory.set")
     await after_write.drain()
     assert ran == ["release_day", "other"] and after_write.pending() == 0
+    assert left == [("memory.set", 1)]

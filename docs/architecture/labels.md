@@ -4406,15 +4406,21 @@ tombstoned one included.
   does not wait for it, so it adds nothing to the time `Server-Timing`, the ledger row and
   the write trace measure, and none of its statements, under the Postgres authority its
   commit and the wait for its publication included, counts for the request or records a
-  span; in `system.query_log` they carry the op and no request id. A process runs at most
-  64 of these tombstones at once; past that a version is left live, as after a failed
-  tombstone, with a warning for the operator, for the key's next keyed write or delete.
-  The bound is not the verdict steps' (`LOOM_MEMORY_SET_VERDICT_STEPS_MAX`): sharing it, a
-  later write would wait for and answer its verdict because a hidden tombstone is in
-  flight. A failure to tombstone is logged for the operator and leaves the stored row:
-  writing first means a crash or failure between the two leaves two live versions, which
-  reads resolve by the served one; the reverse order could remove a version without its
-  replacement. A proposal retires no
+  span; in `system.query_log` they carry the op and no request id. One residual remains:
+  on ClickHouse the tombstone takes the write fence of the key under the namespace too, as
+  every row of a shadow does, so a write of the same key the caller sends while it runs
+  waits for that fence (`memory_insert/<key>`), and is refused once the fence's wait runs
+  out, where after a write at a new key nothing holds it. That write's latency, and under
+  a stall its answer, still depend on the hidden version; the wait lasts the tombstone's
+  fence round trips, head read, refusal checks and insert. A process runs at most 64 of
+  these tombstones at once; past that a version is left live, as after a failed tombstone,
+  with a warning for the operator and a count by op (`loom.labels.supersede_left_live`),
+  for the key's next keyed write or delete. The bound is not the verdict steps'
+  (`LOOM_MEMORY_SET_VERDICT_STEPS_MAX`): sharing it, a later write would wait for and
+  answer its verdict because a hidden tombstone is in flight. A failure to tombstone is
+  logged for the operator and leaves the stored row: writing first means a crash or
+  failure between the two leaves two live versions, which reads resolve by the served one;
+  the reverse order could remove a version without its replacement. A proposal retires no
   fact: it is refused `KEY_HOLDS_FACT` over an accepted fact in any version of the key the
   caller is served, under either name, and an accepted version under the other name that
   the caller is not served stays live. The guard reads every identity's facts under both

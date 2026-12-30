@@ -2860,9 +2860,10 @@ def supersede_hidden(rows: Sequence[MemoryRow], op: str) -> None:
     logged once it ends, for the operator. The caller's row is stored first; a crash or a
     failure before the tombstone lands leaves two live versions, which reads resolve by
     the served one. At most `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it
-    the versions are left live, with an operator's warning. The bound is the process's
-    alone, never the verdict steps' (`set_after_answer.answers_before_verdict`), which a
-    later write would then wait for and answer."""
+    the versions are left live, with an operator's warning and a count by op
+    (`loom.labels.supersede_left_live`). The bound is the process's alone, never the
+    verdict steps' (`set_after_answer.answers_before_verdict`), which a later write would
+    then wait for and answer."""
     if not rows:
         return
     loop = asyncio.get_running_loop()
@@ -2877,9 +2878,11 @@ def supersede_hidden(rows: Sequence[MemoryRow], op: str) -> None:
             len(rows),
             len(_superseding),
         )
+        metrics.count_labels_supersede_left_live(op, len(rows))
         return
     with request_work.bind(None):
         task = after_write.schedule(_supersede_uncounted(rows, op), name=f"{op}.supersede-hidden")
+    # Only narrows the type: `schedule` returns None with no running loop, and there is one.
     if task is not None:
         _superseding.add(task)
         task.add_done_callback(_superseding.discard)
