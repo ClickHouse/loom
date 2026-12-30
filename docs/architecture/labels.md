@@ -751,12 +751,15 @@ rows alone (`decision_owners.open_owned_sql`). The trust fields read a decision'
 active record, re-derivations and proposals under the namespace's key, whichever name
 holds its row, as `decision.review` and the queue do. `memory.get`, which serves a person
 their kept version of a decision when it is newer than the shared one, offers and refuses
-no review action on it, and names no kind or pending revision on it. A caller that acts on the namespace's own rows reads
-them alone with `own_heads_by_ids`, under the scope's targets (`without_shadows`), so no
-shadow row is read or noted: the conflict mark, which flags no shadow row, a decision
-report, which reads none of the shadow's heads, the link suggestions and the kinds an
-accept writes on the namespace's own rows, and the team memory `memory.move_to_team`
-retires a note behind as one that holds its text. A change
+no review action on it, and names no kind or pending revision on it. It serves the kept
+version the people fields and `lead` of the key's active record, which the caller's label
+scope reads under the namespace's key as it does for the shared version, so the kept row
+shows nothing of the record the shared one does not. A caller that acts on the namespace's
+own rows reads them alone with `own_heads_by_ids`, under the scope's targets
+(`without_shadows`), so no shadow row is read or noted: the conflict mark, which flags no
+shadow row, a decision report, which reads none of the shadow's heads, the link
+suggestions and the kinds an accept writes on the namespace's own rows, and the team
+memory `memory.move_to_team` retires a note behind as one that holds its text. A change
 request reads a memory's shared heads under both names with no label check
 (`settling_heads_by_ids`), whoever may read them: it is settled by the memory's one shared
 head, and stays open while each name holds one, and it is filed, shown and decided on the
@@ -3697,12 +3700,14 @@ tombstoned one included.
   served stays live. The guard reads every identity's facts under both names through the
   label scope, in one statement that stops at the first, so a fact the caller reads
   refuses the proposal and one carrying a removal the caller does not hold refuses
-  nothing. On ClickHouse a record write supersedes the active
-  records under both names, and one served under the shadow is superseded without
-  folding its fields into the new record; with `if_record_version` it holds the key's
-  record lock from its read to its insert. Under the Postgres authority a record write
-  reads and supersedes the key's head under the namespace it names, in one transaction:
-  no record write computes a label, so none is stored in a shadow.
+  nothing. No write stores a record in a shadow ([typed records](#typed-records)): a
+  record write and a decision write refuse a label only a shadow row carries, and a
+  decision's move copies its records between a collection and its mirror. On ClickHouse a
+  record write still reads and supersedes the key's active records under both names, so
+  one found under the shadow is superseded without folding its fields into the new record;
+  with `if_record_version` it holds the key's record lock from its read to its insert.
+  Under the Postgres authority a record write reads and supersedes the key's head under
+  the namespace it names, in one transaction.
 - **Delete.** `memory.delete` deletes the served version and then the version under the
   other name (`source_trace` `deleted:label`), inside one governance removal whose
   record names every version's id under the target; the key's run ledger and kind

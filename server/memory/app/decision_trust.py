@@ -1446,11 +1446,10 @@ async def _records_round(
     `served_addresses`): one record read per namespace, side by side, then the address
     lookup, all within `timeout_s`. Each is read under the key it is stored under
     (`_stored_key`), and a live row under each name takes it. A decision whose record was
-    not found is absent. A
-    record read that fails, or runs past its bound, finds none and names `decision_trust:
-    people_unread` in `degraded`; an address lookup that does serves no address
-    (`decision_people: person_unread`). A per-item decision, read in a mirror, serves as
-    a name alone an owner the list of its item no longer admits
+    not found is absent. A record read that fails, or runs past its bound, finds none and
+    names `decision_trust: people_unread` in `degraded`; an address lookup that does serves
+    no address (`decision_people: person_unread`). A per-item decision, read in a mirror,
+    serves as a name alone an owner the list of its item no longer admits
     (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     by_ns: dict[str, dict[tuple[str, str, str, str], list[str]]] = {}
