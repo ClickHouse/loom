@@ -1091,11 +1091,10 @@ function TokenForm({
             })
           }
         />
-      ) : nothingListed ? (
-        <p className="text-sm text-text-muted">You are not a member of any namespace yet.</p>
       ) : (
         <fieldset className="space-y-3">
           <legend className="sr-only">What this token reads</legend>
+          {nothingListed && <p className="text-sm text-text-muted">No namespaces are available for this token yet.</p>}
           {eligibleNs.length > 0 && (
             <div>
               <div className="section-label mb-1">Namespaces</div>
@@ -1271,7 +1270,7 @@ function TokenForm({
               </Button>
             </div>
           )}
-          <p className="text-xs text-text-muted">{listHint}</p>
+          {!nothingListed && <p className="text-xs text-text-muted">{listHint}</p>}
         </fieldset>
       )}
 

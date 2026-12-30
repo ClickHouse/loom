@@ -1238,6 +1238,24 @@ describe("the token form", () => {
     expect(createToken).not.toHaveBeenCalled();
   });
 
+  it.each(["empty", "pending"])("keeps the creation field when retry finds no usable grants (%s)", async (kind) => {
+    vi.mocked(listMine).mockRejectedValue(new Error("down"));
+    render(<Setup />);
+    const retry = await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "Standard token" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    const input = screen.getByLabelText("New namespace name");
+    await userEvent.type(input, "nightly-bot");
+    vi.mocked(listMine).mockResolvedValue(kind === "pending" ? [row("pending", { status: "pending" })] : []);
+    await userEvent.click(retry);
+    await waitFor(() => expect(screen.queryByTestId("token-saves-loading")).toBeNull(), WAIT);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("nightly-bot");
+    expect(screen.getByRole("button", { name: "Create namespace" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+    expect(registerNamespace).not.toHaveBeenCalled();
+  });
+
   it("waits for a fresh membership read on retry without discarding the token name", async () => {
     vi.mocked(listMine).mockRejectedValue(new Error("down"));
     render(<Setup />);
