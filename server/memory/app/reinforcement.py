@@ -180,7 +180,7 @@ def takes_fold(namespace: str, fold: Folded, memory_ids: Collection[str]) -> boo
     shadow, keeping the shared row's id, never takes either.
 
     A row of the namespace itself takes the folded row written for a memory it holds, so a
-    copy in another session never lends it its count, and with no hold read it takes none.
+    copy in another session never lends it its count, and a row with no hold takes none.
     A folded row that names no memory, as a build before the fold stamped the id wrote it,
     is taken by no row: it may be any copy's, a hidden one's too. `usage_counters.folded_join`
     joins it to none either."""
@@ -243,7 +243,7 @@ def apply_folded_reinforcement(
     weight: float,
     half_life_days: float,
     use_scale: float = 0.0,
-    holds: Mapping[HoldKey, Hold] | None = None,
+    holds: Mapping[HoldKey, Hold],
     eligible: Collection[str] | None = None,
     now: datetime | None = None,
 ) -> int:
@@ -260,7 +260,7 @@ def apply_folded_reinforcement(
     re-scored."""
     if weight <= 0.0:
         return 0
-    plan = _plan_rows(rows, folded, holds or {})
+    plan = _plan_rows(rows, folded, holds)
     # The pool is centred on its mean: in it, a pinned row at a share of 0 would be pushed
     # down and move the others.
     pool = [p for p in plan if not p.hold.pinned]

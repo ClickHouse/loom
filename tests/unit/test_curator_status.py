@@ -573,7 +573,9 @@ def _store(
         # No value is measured for a list over the scan cap.
         assert len(rows) <= store.SCAN_CAP
         listed = {r["id"] for r in rows}
-        return {_id(n): chars for n, chars in pins if _id(n) in listed and n not in unmeasured}
+        return {
+            (NS, _id(n), 1): chars for n, chars in pins if _id(n) in listed and n not in unmeasured
+        }
 
     async def unpinned_ids(
         org: str, ns: str, ids: list[str], *, statuses: tuple[str, ...], **_: Any
@@ -4047,14 +4049,19 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
     # character outside the basic plane as one, an object and raw text as stored.
     assert len(STORED_CYRILLIC) > 5 * len(CYRILLIC)
     assert await store.shown_chars(ORG, NS, pins, ch=ch) == {
-        _id(2): len(VALUE),
-        _id(1): len(VALUE),
-        _id(10): len(CYRILLIC),
-        _id(11): len(STORED_OBJECT),
-        _id(12): len(ROCKET),
+        (NS, _id(2), 1): len(VALUE),
+        (NS, _id(1), 1): len(VALUE),
+        (NS, _id(10), 2): len(CYRILLIC),
+        (NS, _id(11), 1): len(STORED_OBJECT),
+        (NS, _id(12), 1): len(ROCKET),
     }
-    # A version the table does not hold is not measured, and no row asks nothing.
-    gone = [{"id": _id(1), "version": 7}, {"id": _id(13), "version": 1}]
+    # A version the table does not hold is not measured, nor one under another name, and
+    # no row asks nothing.
+    gone = [
+        {"id": _id(1), "version": 7, "namespace": NS},
+        {"id": _id(13), "version": 1, "namespace": NS},
+        {"id": _id(2), "version": 1, "namespace": f"{NS}~derived"},
+    ]
     assert await store.shown_chars(ORG, NS, gone, ch=ch) == {}
     assert await store.shown_chars(ORG, NS, [], ch=ch) == {}
     ids = [_id(n) for n in range(1, 10)]

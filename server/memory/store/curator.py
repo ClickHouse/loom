@@ -142,11 +142,11 @@ def _read_rows(bound: str) -> str:
     )
 
 
-# Each statement with `_read_rows` sends these, as the store's other FINAL reads of
-# `loom.memory` by a skip index do: with exact mode FINAL keeps every granule that holds a
-# newer version of a kept key. The memory_id bloom filter passes a granule for a set of n
-# ids with a chance of about 1 - 0.99^n, so a set of a few hundred ids reads the names'
-# whole range once.
+# Each statement that reads `loom.memory` FINAL by memory id (`_read_rows`, the usage
+# label probe) sends these, as the store's other FINAL reads by a skip index do: with
+# exact mode FINAL keeps every granule that holds a newer version of a kept key. The
+# memory_id bloom filter passes a granule for a set of n ids with a chance of about
+# 1 - 0.99^n, so a set of a few hundred ids reads the names' whole range once.
 _BY_ID_FINAL = "SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1"
 
 
@@ -215,12 +215,12 @@ _LIVE = (
 # column is read for the granules that hold them and not for the namespace; a version
 # two parts hold is one row.
 _SHOWN_CHARS_SQL = """
-    SELECT toString(memory_id) AS id,
+    SELECT namespace, toString(memory_id) AS id, version,
            lengthUTF8(if(JSONType(value) = 'String', JSONExtractString(value), value)) AS chars
     FROM loom.memory
     WHERE org = {org:String} AND /*key*/
-      AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
-    LIMIT 1 BY memory_id, version
+      AND (namespace, memory_id, version) IN {versions:Array(Tuple(String, UUID, UInt64))}
+    LIMIT 1 BY namespace, memory_id, version
     LIMIT {lim:UInt32}
 """
 
@@ -317,15 +317,15 @@ _SERVED_DAYS_OF_SQL = """
 
 # Whether a live row the request reads has a `used` label under the name it is stored in,
 # as `_HARMED_SQL` counts a report. The totals hold one row a memory, so the rows read are
-# bounded by the labelled names and ids; with no label, no row of `loom.memory` is read.
+# bounded by the labelled names and ids through the memory_id skip index; with no label,
+# no row of `loom.memory` is read.
 _USAGE_LABELLED_SQL = (
     """
     SELECT 1 AS labelled
-    FROM loom.memory_usage_totals
-    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-      AND used_count != 0
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL
       AND (namespace, memory_id) IN """
-    + _read_rows("(namespace, memory_id) IN " + _totals_with("used_count"))
+    + _totals_with("used_count")
     + """
     LIMIT 1
 """
@@ -581,14 +581,16 @@ async def shown_chars(
     rows: Sequence[Mapping[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, int]:
-    """The characters of each row's value as the startup context prints it, by id.
-    `rows` name a version each (`id`, `version`), as `pinned_rows` lists them, under the
-    names that read takes; a version the table no longer holds has no entry."""
-    pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
-    if not pairs:
+) -> dict[tuple[str, str, int], int]:
+    """The characters of each row's value as the startup context prints it, by
+    (namespace, id, version). `rows` name a version each (`namespace`, `id`, `version`), as
+    `pinned_rows` lists them, under the names that read takes: a person's kept version
+    keeps the shared row's id, so the two are told apart by name. A version the table no
+    longer holds has no entry."""
+    versions = sorted({(str(r["namespace"]), str(r["id"]), int(r["version"])) for r in rows})
+    if not versions:
         return {}
-    params: dict[str, Any] = {"org": org, "pairs": pairs, "lim": len(pairs)}
+    params: dict[str, Any] = {"org": org, "versions": versions, "lim": len(versions)}
     sql = await label_scope.filled(
         _SHOWN_CHARS_SQL,
         params,
@@ -597,8 +599,8 @@ async def shown_chars(
         table="loom.memory",
         requested=False,
     )
-    found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
-    return {str(r["id"]): int(r["chars"]) for r in found}
+    found = await query_all_sliced(ch or _default_client(), sql, params, "versions")
+    return {(str(r["namespace"]), str(r["id"]), int(r["version"])): int(r["chars"]) for r in found}
 
 
 async def citing_rows(

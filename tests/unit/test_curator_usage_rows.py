@@ -17,6 +17,9 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
+from server.memory.app import curator_status
+from server.memory.domain import curator as codes
 from server.memory.store import curator
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_search_requested_versions import (
@@ -170,6 +173,32 @@ async def test_the_persons_pins_count_the_labels_of_their_own_copies(person: Non
     the name it is stored in."""
     stored = LocalCH(*TABLES, SHARED, KEPT_COPY, *USED)
     assert await _pins_used(stored) == {(NS, X): 1, (SHADOW, X): 4}
+
+
+async def test_two_pins_of_one_id_are_measured_and_lifted_apart(
+    person: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person's two pins of the id, the shared row's and their kept version, share a
+    version too: each spends its own tokens and counts its own labels in the `primer` and
+    `unpin` sections. Fails when the pins are keyed by id: one length stands for both
+    (20 or 4 tokens), and one pin's count is listed for the other."""
+    shared = _memory_row(NS, "-", X, 0, "a" * 64, "s" * 40, pinned=1)
+    kept = _memory_row(SHADOW, "-", X, KEPT_SET, "b" * 64, "k" * 8, entries=KEPT, pinned=1)
+    ch = LocalCH(*TABLES, shared, kept, *USED)
+
+    async def no_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return NamespaceGuideGetOutput(found=False)
+
+    monkeypatch.setattr(curator, "_default_client", lambda: ch)
+    monkeypatch.setattr(curator_status, "current_guide", no_guide)
+    monkeypatch.setattr(codes, "PINNED_BUDGET_TOKENS", 5)
+    primer, unpin = await curator_status._pinned(ORG, NS, 10, primer=True, unpin=True)
+    assert primer is not None and unpin is not None
+    # 40 characters are 10 tokens, 8 are 2.
+    assert (primer.pinned, primer.pinned_tokens, primer.over) == (2, 12, True)
+    # Over a budget of 5, the less used pin, the shared row's with one label, is lifted,
+    # which leaves the kept version's 2 tokens.
+    assert [(f.memory_id, f.code, f.count) for f in unpin.listed] == [(X, codes.OVER_BUDGET_PIN, 1)]
 
 
 # A removal the reader does not hold, on a row of the namespace itself.
@@ -332,6 +361,6 @@ async def test_the_readers_own_row_is_a_pin_and_a_candidate(own_rows: None, pinn
         unpinned,
     )
     if pinned:
-        assert read == ([(MINE, SHADOW)], {MINE: 1}, [MINE], set())
+        assert read == ([(MINE, SHADOW)], {(SHADOW, MINE, 1): 1}, [MINE], set())
     else:
         assert read == ([], {}, [MINE], {(SHADOW, MINE)})

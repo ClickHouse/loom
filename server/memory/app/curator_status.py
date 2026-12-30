@@ -822,8 +822,12 @@ async def _pins(org: str, ns: str, rows: list[dict[str, Any]]) -> list[_Pin]:
     the order given. A pin revised after it was listed can have no row left at the
     version listed; it is left out, since its text was not measured."""
     chars = await store.shown_chars(org, ns, rows)
-    pins = [(str(r["id"]), str(r["namespace"])) for r in rows]
-    return [_Pin(i, tokens_of(chars[i]), name) for i, name in pins if i in chars]
+    shown = [(str(r["namespace"]), str(r["id"]), int(r["version"])) for r in rows]
+    return [
+        _Pin(i, tokens_of(chars[(name, i, v)]), name)
+        for name, i, v in shown
+        if (name, i, v) in chars
+    ]
 
 
 def _guide_shown(guide: NamespaceGuideGetOutput) -> str:
@@ -868,15 +872,15 @@ async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Sec
     )
     if not used and not await store.usage_labelled(org, ns):
         return _Section(unavailable=codes.NO_USAGE_LABELS)
-    # Each pin counts the labels recorded under its own name: a person can hold two pins
-    # of one id, the shared row's and their kept version.
+    # Each pin counts the labels recorded under its own name and spends its own tokens: a
+    # person can hold two pins of one id, the shared row's and their kept version, so a
+    # pin is told apart by its place in the list.
     uses = [(p, used.get((p.namespace, p.memory_id), 0)) for p in pins]
     listed = [_Listed(p.memory_id, codes.UNUSED_PIN) for p, n in uses if not n]
-    kept = [(p.memory_id, p.tokens, n) for p, n in uses if n]
-    count = {memory_id: n for memory_id, _tokens, n in kept}
+    kept = [(i, p.tokens, n) for i, (p, n) in enumerate(uses) if n]
     listed += [
-        _Listed(memory_id, codes.OVER_BUDGET_PIN, count=count[memory_id])
-        for memory_id in codes.over_budget(kept)
+        _Listed(uses[i][0].memory_id, codes.OVER_BUDGET_PIN, count=uses[i][1])
+        for i in codes.over_budget(kept)
     ]
     return _Section(tuple(listed[:limit]))
 

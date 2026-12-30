@@ -2115,15 +2115,15 @@ and shared duplicate selection by phrase completion.
    reciprocal rank instead. Reinforcement is read from `memory_reinforcement` after the
    fetch, and is not read at all for a query that takes no priors
    (`personalization="none"`, or `semantic` mode). The rows' pins, locks and attestations,
-   and the memory each row holds, are read beside it when the pool has a free slot, for at
-   most 0.25 s. The table keeps one row an agent, user and key, with no session and no
-   label column. A row of the namespace takes the folded row written for the memory it
-   holds, so a copy of the key in another session lends it none. A row of the derived
-   shadow takes none and ranks by its write-time base. Without the holds no row takes a
-   folded count, every row is boosted and decays, and `degraded` names
-   `reinforcement_unread`. A configured reranker reorders the pool and fails open:
-   identifier-pinned rows keep their slots and are not sent to it, and a changed order
-   hands out the pool's own scores in the new order.
+   and the memory each row holds, are read beside it, as one read with it. The table keeps
+   one row an agent, user and key, with no session and no label column. A row of the
+   namespace takes the folded row written for the memory it holds, so a copy of the key in
+   another session lends it none. A row of the derived shadow takes none and ranks by its
+   write-time base. When either read fails, every row keeps its write-time base, a pinned
+   row is boosted and a locked one decays, and `degraded` names `reinforcement_unread`. A
+   configured reranker reorders the pool and fails open: identifier-pinned rows keep their
+   slots and are not sent to it, and a changed order hands out the pool's own scores in the
+   new order.
 7. **Verdict** (`verdict.py`, `_finalize_abstain`): empty is `no_match`, a weak top hit
    is `below_threshold`, then the calibrator's `low_calibrated_confidence`. After a
    reranker, these gates read the served rows in fused order (`gate_order`), not the

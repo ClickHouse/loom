@@ -126,7 +126,10 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
     assert abs(sum(r["reinforcement_sql"] for r in rows)) < 1e-9
     assert rows[2]["rank_score"] == pytest.approx(0.8 - 0.2 + rows[2]["reinforcement_sql"])
     assert n == 3
-    assert R.apply_folded_reinforcement(rows, folded, weight=0.0, half_life_days=90.0) == 0
+    assert (
+        R.apply_folded_reinforcement(rows, folded, weight=0.0, half_life_days=90.0, holds=holds)
+        == 0
+    )
 
 
 def _fact_hit(key: str, rank: float) -> dict[str, Any]:

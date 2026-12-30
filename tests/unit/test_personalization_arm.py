@@ -180,29 +180,13 @@ async def _failing(*_: Any, **__: Any) -> dict[HoldKey, Hold]:
     raise RuntimeError("Code: 159. DB::Exception: Timeout exceeded")
 
 
-async def _never_answering(*_: Any, **__: Any) -> dict[HoldKey, Hold]:
-    await asyncio.Event().wait()
-    raise AssertionError("unreachable")
-
-
-@pytest.mark.parametrize("read", [_failing, _never_answering])
-def test_an_unread_hold_leaves_every_row_boosted(monkeypatch, degraded, read):
-    """The holds shape the boost, so a read that fails or outlasts its bound degrades it
-    and never the leg."""
-    monkeypatch.setattr(search, "fetch_holds", read)
-    monkeypatch.setattr(search, "HOLDS_WAIT_S", 0.01)
+def test_an_unread_hold_leaves_every_row_its_write_time_base(monkeypatch, degraded):
+    """The holds decide which folded row a row takes, so they are read with the fold as one
+    read: one that fails fails the fold, and the rows keep the SQL's write-time base while
+    the leg is served."""
+    monkeypatch.setattr(search, "fetch_holds", _failing)
     hits = asyncio.run(vector_search(_q(search_mode="hybrid"), ch=StubCH([_row()])))
     assert [h.memory_key for h in hits] == ["k1"]
-    assert UNREAD in degraded
-
-
-def test_the_holds_are_not_read_without_a_free_pool_slot(monkeypatch, degraded):
-    """An optional read takes no place in the pool's queue ahead of the search's own."""
-    monkeypatch.setattr(search, "pool_has_room", lambda slots: False)
-    ch = StubCH([_row()])
-    hits = asyncio.run(vector_search(_q(search_mode="hybrid"), ch=ch))
-    assert [h.memory_key for h in hits] == ["k1"]
-    assert [sql for sql in _use_statements(ch) if "memory_reinforcement" not in sql] == []
     assert UNREAD in degraded
 
 

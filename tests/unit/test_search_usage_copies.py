@@ -184,6 +184,17 @@ async def _served_count(
     """The `reinforcement_count` served on a hit of the row at `hit`, (key, stored name),
     over the stored `rows` and the fold's rows `folds`, as `fetch_reinforcement` reads them
     for each name it is asked."""
+    (count,) = await _served_counts(monkeypatch, [hit], rows, *folds)
+    return count
+
+
+async def _served_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    hits: list[tuple[str, str]],
+    rows: tuple[str, ...],
+    *folds: Fold,
+) -> list[int]:
+    """The `reinforcement_count` served on each of `hits`, as `_served_count` reads one."""
 
     async def fetch(
         _ch: object, *, org: str, namespace: str, memory_keys: list[str]
@@ -196,8 +207,8 @@ async def _served_count(
         }
 
     monkeypatch.setattr(reinforcement, "fetch_reinforcement", fetch)
-    ((counters,), _statements) = await usage(monkeypatch, [fact_hit(*hit)], *rows)
-    return int(counters["reinforcement_count"])
+    served, _statements = await usage(monkeypatch, [fact_hit(*hit) for hit in hits], *rows)
+    return [int(counters["reinforcement_count"]) for counters in served]
 
 
 async def test_a_hit_takes_no_fold_written_for_a_copy_the_read_does_not_serve(
@@ -214,6 +225,17 @@ async def test_a_hit_takes_no_fold_written_for_a_copy_the_read_does_not_serve(
         await _served_count(monkeypatch, ("k", NS), (COPY_A, COPY_B), (NS, "bot", "k", A_ID, 50))
         == 50
     )
+
+
+async def test_two_served_copies_of_a_key_show_one_count(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader served the key in both sessions is served the key's count on both hits: the
+    largest folded count written for a copy the read serves, whichever copy it was folded
+    for, as the hits name no session. Fails when a hit takes only the fold of one copy."""
+    hits, rows = [("k", NS), ("k", NS)], (COPY_A, COPY_B)
+    for mid in (A_ID, B_ID):
+        assert await _served_counts(monkeypatch, hits, rows, (NS, "bot", "k", mid, 50)) == [50, 50]
 
 
 async def test_a_hit_takes_no_fold_row_that_names_no_memory(
@@ -258,3 +280,23 @@ async def test_the_postgres_heads_take_the_fold_of_a_copy_they_serve(
     monkeypatch.setattr(pg_memory, "usage_rows", heads)
     assert await _served_count(monkeypatch, ("k", NS), (), (NS, "bot", "k", B_ID, 50)) == 1
     assert await _served_count(monkeypatch, ("k", NS), (), (NS, "bot", "k", A_ID, 50)) == 50
+
+
+async def test_under_postgres_two_served_copies_of_a_key_show_one_count(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The heads answer the key with the ids of both copies the reader is served, and both
+    hits show the key's count, whichever copy the fold was written for."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    async def heads(*_args: object, **_kwargs: object) -> list[dict[str, object]]:
+        row = {"namespace": NS, "memory_key": "k", "mids": [A_ID, B_ID]}
+        counters = {"pinned": 0, "evidence_count": 1, "reinforcement_base": 1}
+        return [{**row, **counters}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "usage_rows", heads)
+    hits = [("k", NS), ("k", NS)]
+    for mid in (A_ID, B_ID):
+        assert await _served_counts(monkeypatch, hits, (), (NS, "bot", "k", mid, 50)) == [50, 50]

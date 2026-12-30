@@ -28121,27 +28121,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       check N's side; the mixed-version gate does not check this rule.
 
 1099. **A folded usage count boosts only the memory it was folded for, and no row of the
-      derived shadow** (no migration, setting, statement or wire field). Two readers of
-      N's search take a row of `loom.memory_reinforcement`: the fact leg's rank
-      (`reinforcement.takes_fold`) and a hit's `reinforcement_count` under
-      `include_usage`. N takes a row only for a row of the namespace that holds the memory
-      it names: in the fact leg the memory the ranked row holds, and under `include_usage`
-      a copy of the key the read serves. A row that names no memory, which a build before
-      migration 164 wrote and the refold of rule 711 did not reach, boosts no memory on N,
-      and a row of the derived shadow takes none and ranks and is served by its write-time
-      base. N-1's search takes every row by its identity, its agent, user and key, stamped
-      or not, for a row of either name. N-1's score orders of `memory.list` and the stack
-      join the namespace's folded rows to a kept version by the shared row's id, and its
-      instructions plan gives a rule of the shadow the folded row stamped with its memory;
-      N gives a row of the shadow none in either. While both builds serve, a memory whose
-      identity's folded row was written for another copy or names no memory ranks by its
-      write-time base on N and by that row's count on N-1, and a row of the shadow ranks
-      by its base on N and on N-1 can move with a copy its reader is not served. Rows of
-      the shadow exist only with labels. Rollback: nothing is stored, and N-1 ranks as
-      before. `tests/unit/test_reinforcement_own_memory.py`,
-      `tests/unit/test_search_usage_copies.py` and
-      `tests/unit/test_usage_counter_reads.py` check N's side; the mixed-version gate does
-      not check this rule.
+      derived shadow; a curator count counts only the rows its reader reads** (no
+      migration, setting or wire field). The statements that change: the search's holds
+      read (`reads.fetch_holds`) also selects the memory each row holds, and runs beside
+      the fold read whenever that runs, with no wait bound and no free-slot check;
+      `usage_counters.folded_join` joins a folded row by its namespace and memory id;
+      `include_usage` reads no folded row under a shadow's name; and the curator's
+      `flagged`, `pin`, `unpin` and `primer` reads bind each total, label, served day and
+      pin to the live rows the reader reads, under the name each is stored in
+      (`curator._read_rows`, `curator.used_since`, `curator.served_days_of`,
+      `curator.shown_chars`). Two readers of N's search take a row of
+      `loom.memory_reinforcement`: the fact leg's rank (`reinforcement.takes_fold`) and a
+      hit's `reinforcement_count` under `include_usage`. N takes a row only for a row of
+      the namespace that holds the memory it names: in the fact leg the memory the ranked
+      row holds, and under `include_usage` a copy of the key the read serves. A row that
+      names no memory, which a build before migration 164 wrote and the refold of rule 711
+      did not reach, boosts no memory on N, and a row of the derived shadow takes none and
+      ranks and is served by its write-time base. N-1's search takes every row by its
+      identity, its agent, user and key, stamped or not, for a row of either name. N-1's
+      score orders of `memory.list` and the stack join the namespace's folded rows to a
+      kept version by the shared row's id, and its instructions plan gives a rule of the
+      shadow the folded row stamped with its memory; N gives a row of the shadow none in
+      either. N-1's `flagged`, `pin` and `unpin` sections count the harm reports, served
+      days and `used` labels of an id under both names, the rows its reader does not read
+      included, and its `unpin` section probes the totals for a label of any such row; N
+      counts and probes only the rows the reader reads. While both builds serve, a memory
+      whose identity's folded row was written for another copy or names no memory ranks by
+      its write-time base on N and by that row's count on N-1, a row of the shadow ranks
+      by its base on N, and on N-1 can move with a copy its reader is not served, and
+      `curator.status` and the scheduled pass can list and count a fact on N-1 that N
+      leaves out. Rows of the shadow exist only with labels. Rollback: nothing is stored,
+      and N-1 ranks and counts as before. `tests/unit/test_reinforcement_own_memory.py`,
+      `tests/unit/test_search_usage_copies.py`, `tests/unit/test_usage_counter_reads.py`,
+      `tests/unit/test_instructions_plan.py` and `tests/unit/test_curator_usage_rows.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
