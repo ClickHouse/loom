@@ -210,19 +210,26 @@ async def named_requests(org: str) -> tuple[OpenRequest, ...]:
 
 
 async def _heads_by_shadow(
-    org: str, requests: Iterable[OpenRequest | Request], *, strong: bool = False
+    org: str,
+    requests: Iterable[OpenRequest | Request],
+    *,
+    strong: bool = False,
+    in_target: bool = False,
 ) -> dict[str, MemoryRow]:
     """The live head of each of `requests`' rows in the shadow it was requested in, by
     memory id: one read of the heads per shadow, `_READS_AT_ONCE` side by side, with
-    sequential consistency for `strong`."""
+    sequential consistency for `strong`. With `in_target`, the live head that carries each
+    row's id in that shadow's target instead, a copy of the row stored there under its id:
+    one read of the heads per target."""
     wanted: dict[str, list[str]] = defaultdict(list)
     for r in requests:
-        wanted[r.namespace].append(r.memory_id)
+        name = naming.target_of(r.namespace) if in_target else r.namespace
+        wanted[name].append(r.memory_id)
     found = await bounded_gather(
         _READS_AT_ONCE,
         (
-            memory_repo.heads_by_ids_for_write(org, shadow, ids, strong=strong)
-            for shadow, ids in wanted.items()
+            memory_repo.heads_by_ids_for_write(org, name, ids, strong=strong)
+            for name, ids in wanted.items()
         ),
     )
     return {mid: head for heads in found for mid, head in heads.items()}
@@ -358,9 +365,10 @@ async def declined_waiting(
 ) -> tuple[int, bool, list[Entry]]:
     """The `publication_declined` entries of `namespace`: the caller's requests of rows
     kept there that were declined and not asked again, the newest close first. A request
-    whose row is not kept there for the caller is not listed: no new request can settle it.
-    The second value says the read of the declined requests stopped at `DECLINED_READ_MAX`,
-    whatever namespace they name: the count is then a floor."""
+    whose row `memory.publish_request` does not find for the caller is not listed
+    (`_with_kept_row`): no new request can settle it. The second value says the read of the
+    declined requests stopped at `DECLINED_READ_MAX`, whatever namespace they name: the
+    count is then a floor."""
     del caller  # the requests read the request's caller
     person = labels.request_person()
     if is_bot() or not person:
@@ -378,24 +386,42 @@ async def declined_waiting(
 
 
 async def _with_kept_row(org: str, requests: Sequence[Request], person: str) -> list[Request]:
-    """Those of `requests` whose row's live head in the shadow it was requested in
-    (`_heads_by_shadow`) is kept for `person` (`_is_kept_for`), the head a new request reads
-    (`_own_kept_row`). A share, or a disclosure's copy stored in that shadow, is the row's
-    next version under its id, without the kept entry."""
+    """Those of `requests` whose row a new request finds (`_own_kept_row`, a read by id,
+    which answers the newest row of the id under the target and its shadow that the caller's
+    label scope admits): the row's live head in the shadow it was requested in
+    (`_heads_by_shadow`) is kept for `person`, the caller's label scope of that shadow's
+    target admits it, and any live head that carries its id in the target and that the scope
+    admits is older. A share, or a disclosure's copy stored in that shadow, is the row's next
+    version under its id, without the kept entry. A copy stored in the target under the
+    row's id, as the person's own disclosure of a label that names no namespace stores it,
+    stands beside the kept row, and the read by id answers the copy. One read of the heads
+    per shadow, then one per target of a head kept for `person` that its scope admits, each
+    such target's scope built once."""
     live = await _heads_by_shadow(org, requests)
-    return [
+    kept = [
         r
         for r in requests
-        if (head := live.get(r.memory_id)) is not None and _is_kept_for(head, person)
+        if (head := live.get(r.memory_id)) is not None
+        and label_rules.kept_person(label_rules.row_label(head)[0]) == person
     ]
+    shadows = sorted({r.namespace for r in kept})
+    built = await bounded_gather(
+        _READS_AT_ONCE, (label_scope.scope(org, [naming.target_of(s)]) for s in shadows)
+    )
+    labels_of = dict(zip(shadows, built, strict=True))
 
+    def admitted(r: Request, head: MemoryRow) -> bool:
+        return label_scope.admits(head, labels_of[r.namespace], table="loom.memory")
 
-def _is_kept_for(head: Any, person: str) -> bool:
-    """Whether `head`, a row's live head in its shadow, is kept for `person`: its label
-    holds a kept entry, and that entry's person is `person` ('' for a writer identity's
-    entry, which names no person, and for the caller with auth off)."""
-    entries = label_rules.row_label(head)[0]
-    return label_scope.holds_kept(entries) and label_rules.kept_person(entries) == person
+    read = [r for r in kept if admitted(r, live[r.memory_id])]
+    copies = await _heads_by_shadow(org, read, in_target=True)
+    return [
+        r
+        for r in read
+        if (copy := copies.get(r.memory_id)) is None
+        or copy.version < live[r.memory_id].version
+        or not admitted(r, copy)
+    ]
 
 
 def _entry(kind: str, memory_id: str, request_id: str, label: str, since: Any) -> Entry:
@@ -434,34 +460,22 @@ def state_of(requests: Sequence[Request], target: str | None) -> Request | None:
 
 
 async def _own_kept_row(org: str, memory_id: str) -> MemoryRow | None:
-    """The live head of the row `memory_id` in its shadow as the caller reads it, when it is
-    kept for the caller (`_is_kept_for`); None for any other, and for a head the caller's
-    label scope of the row's target or its read scope leaves out, as a read by id leaves it
-    out. The worklist lists a declined request by the same head (`_with_kept_row`), so a new
-    request settles what it lists.
-
-    A read by id (`memory_repo.get_by_id`) answers the newest row of the id under the target
-    and its shadow. The person's own disclosure of a kept row whose label names no namespace
-    stores its copy in the row's target under the row's id, beside the kept row, so that
-    read finds the copy, while the kept row stays its person's to ask about."""
+    """The row `memory_id` as the caller reads it, when it is kept for the caller; None for
+    any other."""
     namespace = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
     if namespace is None:
         return None
-    shadow = naming.shadow_of(namespace)
-    heads = await memory_repo.heads_by_ids_for_write(org, shadow, [memory_id], strong=True)
-    head = heads.get(memory_id)
-    if head is None:
+    row = await memory_repo.get_by_id(
+        memory_id, org=org, namespace=namespace, fresh=True, strong=True, scope=request_scope()
+    )
+    if row is None or not naming.is_shadow(str(row.namespace)) or not row.label_set_id:
         return None
-    # The heads read applies no label condition: the row is judged here, as `_served` does.
-    label = await label_scope.scope(org, [namespace])
-    if not label_scope.admits(head, label, table="loom.memory"):
+    entries = list(row.input_namespaces)
+    if not any(label_scope.is_kept_entry(e) for e in entries):
         return None
-    if not row_in_read_scope(request_scope(), head.user_id, head.session_id):
+    if label_rules.kept_person(entries) != labels.request_person():
         return None
-    audit_label.note(head)
-    if not head.label_set_id or not _is_kept_for(head, labels.request_person()):
-        return None
-    return head
+    return row
 
 
 def _request_id(
