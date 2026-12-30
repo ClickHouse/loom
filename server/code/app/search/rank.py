@@ -27,6 +27,7 @@ from server.code.app.search.priors import (
 )
 from server.code.app.search.rerank import _rerank_plan, _rerank_stage
 from server.code.app.search.state import _SearchState
+from server.code.app.search.stem_files import lead_stem_files
 from server.code.app.search.window import _diversify
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.units import CodeUnit, unit_from_chunk
@@ -272,6 +273,8 @@ async def _rank_units(
         if risk_prefetch is not None and request:
             # A route can bring several new paths. Read the final head in one batch.
             risk_prefetch.start(_diversify(ranked, top_k))
+    if prose and not path_prefix and not st.reranked and st.model:
+        ranked = await lead_stem_files(repo, org, ns, st.model, query, ranked)
     if entries.lead and not st.reranked:
         return lead_units(entries.lead, [*entries.extra, *ranked])
     return ranked
