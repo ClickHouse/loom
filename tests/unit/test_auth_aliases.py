@@ -438,7 +438,8 @@ async def test_a_capital_that_lowers_into_a_name_is_read_by_either_store(
     """Fails when a handle `str.lower()` lowers to the name is left out, or another is
     answered or takes a place of the bound, for a name a capital beyond ASCII lowers
     into: the Kelvin sign, `İ`, which lowers to two characters, and `Σ`, which lowers to
-    either sigma. And for a name none lowers into, beside handles with the Kelvin sign."""
+    either sigma. The same holds for a name none lowers into, beside handles with the
+    Kelvin sign."""
     assert stored == sorted(stored) and {h.lower() for h in stored} == {name.lower()}
     monkeypatch.setattr(al, "WHOLE_TIE_ROWS", len(stored))
     _handles_of(monkeypatch, authority, [*others, *reversed(stored), stored[0]])
@@ -580,7 +581,14 @@ async def test_under_postgres_handle_reads_that_wait_for_the_first_scan_share_it
     the first scan of a process has not ended each scan the code points, or each hop to
     a thread: they wait for the one build."""
     asked = threading.Event()
-    ran_on, hops = _no_table(monkeypatch, lambda nth: asked.wait())
+    loop_thread = threading.get_ident()
+
+    def wait_off_the_loop(nth: int) -> None:
+        # On the loop's own thread the wait would never end: the loop sets `asked`.
+        assert threading.get_ident() != loop_thread, "a scan ran on the event loop's thread"
+        asked.wait()
+
+    ran_on, hops = _no_table(monkeypatch, wait_off_the_loop)
     _handles_of(monkeypatch, "postgres", ["Lee", "lee", "\u00c5sa"])
 
     async def all_asked() -> None:
