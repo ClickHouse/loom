@@ -524,8 +524,8 @@ export function Audit() {
   // Reads is an admin's, of any namespace of the org: the server answers each admin the
   // receipts of what it administers.
   const seesReads = canSeeReads(whoami, mine);
-  // The evidence pack is an org admin's or a platform admin's: a namespace admin's claim is
-  // no org authority (`compliance.export` needs ORG_ADMIN).
+  // The evidence pack is an org admin's: a namespace admin's claim is no org authority, nor
+  // is the operations role (`compliance.export` needs ORG_ADMIN).
   const seesEvidence = hasOrgAdminClaim(whoami);
   const shownTab: ActivityTab =
     (tab === "reads" && !seesReads) || (tab === "evidence" && !seesEvidence) ? "events" : tab;

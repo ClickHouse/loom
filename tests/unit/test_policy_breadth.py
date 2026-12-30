@@ -522,15 +522,16 @@ def test_a_rule_keyed_by_user_counts_a_search_query_of_a_pinned_token_under_its_
 def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels_of_the_call():
     """Fails when the marker of a breadth leaf keyed by agent, user or session is pinned
     to another set of labels than the one the exposure rows carry (`exposed_as`) and the
-    one the call's ledger row is filed under (the context's own three): a marked read
-    files no exposure row, and its ledger row carries the label the call sent. Fails also
-    when the exposure read is pinned to another label than the exposed one, when a
-    context with no `exposed_as` reads the marked calls under more than its own label, or
-    when a leaf keyed by actor reads them by another pin than the token's subject. Fails
-    also when either read of a leaf that names an operation lacks the org pin, the
-    namespace pin or the operation filter, or when a leaf keyed by user or session reads
-    the marked calls of a label with white space around it under another pair than the
-    label without it and the label as sent."""
+    one the call's ledger row is filed under (the context's own three): a marked read's
+    exposure rows name none of what it read in a mirror, and a read that served no
+    other key files none, while the call's ledger row carries the label the call sent.
+    Fails also when the exposure read is pinned to another label than the exposed one,
+    when a context with no `exposed_as` reads the marked calls under more than its own
+    label, or when a leaf keyed by actor reads them by another pin than the token's
+    subject. Fails also when either read of a leaf that names an operation lacks the org
+    pin, the namespace pin or the operation filter, or when a leaf keyed by user or
+    session reads the marked calls of a label with white space around it under another
+    pair than the label without it and the label as sent."""
     exposed, filed = ("*", "u-read", "s-read"), ("-", "u1", "s1")
     own = dict(zip(("agent", "user_id", "session_id"), filed, strict=True))
     scope = (

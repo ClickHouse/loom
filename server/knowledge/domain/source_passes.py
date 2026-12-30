@@ -553,7 +553,7 @@ def progress_view(
     now: str,
 ) -> ProgressView:
     """What a reader is shown at `now` of a source's progress. `shown` (a source whose
-    counts every reader sees, or any source to a platform admin): its listing, a worker
+    counts every reader sees): its listing, a worker
     turn still running counted as if it ended now, the rate of its passes and its kind's
     items. Otherwise only the documents the reader may read (`admitted_documents`)."""
     if not shown:

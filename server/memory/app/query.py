@@ -29,6 +29,7 @@ from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
+from server.core.principals import subject_in
 from server.core.read_envelope import Applied, Coverage, continues
 from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
@@ -1259,7 +1260,9 @@ def _mirror_scope(input: MemoryListInput) -> tuple[str, str, str]:
     cursors of the build before it, and they read its own."""
     auth = current_auth()
     chosen = input.model_dump(mode="json", exclude=set(_UNBOUND_FIELDS), exclude_defaults=True)
-    return ("memory.list mirror", auth.subject if auth else "", filters_digest(chosen))
+    # The caller as the org spells it: in another org an operator is `platform:<subject>`.
+    caller = subject_in(auth, input.org) if auth else ""
+    return ("memory.list mirror", caller, filters_digest(chosen))
 
 
 def _mirror_cursor(input: MemoryListInput, position: int) -> str:

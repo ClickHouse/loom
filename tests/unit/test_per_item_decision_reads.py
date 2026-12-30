@@ -66,11 +66,18 @@ def _mirror_of(monkeypatch: pytest.MonkeyPatch, mirror: str = MIRROR) -> list[st
 
 
 def _admitting(
-    monkeypatch: pytest.MonkeyPatch, admitted: set[str], *, binds: bool = True
+    monkeypatch: pytest.MonkeyPatch,
+    admitted: set[str],
+    *,
+    binds: bool = True,
+    marks: bool = False,
 ) -> list[tuple[Any, ...]]:
     """The caller is admitted to the per-item decisions at `admitted`, by key
     (`admitted_keys`) or in a leg (`read_leg`), under a read plan that binds a source unless
-    `binds` is false; each check's collection, mirror, keys and whether it counted."""
+    `binds` is false; each check's collection, mirror, keys and whether it counted. With
+    `marks` only the copies' lists are faked (`_open_keys`), so the check runs as served
+    and marks the request once it admits a decision; its count flag is then not known
+    (None)."""
     calls: list[tuple[Any, ...]] = []
 
     async def admitted_keys(
@@ -91,10 +98,17 @@ def _admitting(
         calls.append((collection, mirror, list(items), counting))
         return {k for k in items if k in admitted}
 
-    monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
+    async def opened(plan: object, collection: str, mirror: str, items: Any) -> set[str]:
+        calls.append((collection, mirror, list(items), None))
+        return {k for k in items if k in admitted}
+
     monkeypatch.setattr(decision_mirror, "_plan", plan)
     monkeypatch.setattr(decision_mirror, "_records", records)
-    monkeypatch.setattr(decision_mirror, "_admitted", checked)
+    if marks:
+        monkeypatch.setattr(decision_mirror, "_open_keys", opened)
+    else:
+        monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
+        monkeypatch.setattr(decision_mirror, "_admitted", checked)
     return calls
 
 
@@ -874,15 +888,18 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a list's mirror cursor shows its position, in its text or its length, or
-    reads back for another caller or under other filters, where the position would tell
-    how many decisions those filters matched, refused ones included; or when a page of
-    another size or offset cannot read it back."""
+    reads back for another caller (an operator of another org that shares a member's name
+    included) or under other filters, where the position would tell how many decisions
+    those filters matched, refused ones included; or when a page of another size or offset
+    cannot read it back."""
     import base64
 
     from server.core.errors import ValidationError
     from server.memory.app import query
 
-    monkeypatch.setattr(query, "current_auth", lambda: SimpleNamespace(subject="x"))
+    monkeypatch.setattr(
+        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
+    )
     asked = _list(prefix="decision:", mirror_cursor="")
     near, far = query._mirror_cursor(asked, 3), query._mirror_cursor(asked, 987_654)
     assert len(near) == len(far)
@@ -894,9 +911,16 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
             query._mirror_position(asked.model_copy(update={"mirror_cursor": near, **other}))
     with pytest.raises(ValidationError):
         query._mirror_position(asked.model_copy(update={"mirror_cursor": "not-a-cursor"}))
-    monkeypatch.setattr(query, "current_auth", lambda: SimpleNamespace(subject="r"))
+    member = SimpleNamespace(subject="r", wields_platform_admin=False)
+    monkeypatch.setattr(query, "current_auth", lambda: member)
     with pytest.raises(ValidationError):
         query._mirror_position(paged)
+    # In another org an operator is `platform:<subject>`, never the member sharing its name.
+    shared = asked.model_copy(update={"mirror_cursor": query._mirror_cursor(asked, 3)})
+    operator = SimpleNamespace(subject="r", org="ops", wields_platform_admin=True)
+    monkeypatch.setattr(query, "current_auth", lambda: operator)
+    with pytest.raises(ValidationError):
+        query._mirror_position(shared)
 
 
 def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
@@ -913,7 +937,9 @@ def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
     class NextBuild(MemoryListInput):
         newer_filter: str = ""
 
-    monkeypatch.setattr(query, "current_auth", lambda: SimpleNamespace(subject="x"))
+    monkeypatch.setattr(
+        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
+    )
     asked = _list(prefix="decision:", mirror_cursor="")
     sent = asked.model_dump(exclude_unset=True)
     older = query._mirror_cursor(asked, 3)
@@ -971,36 +997,40 @@ def _flagged(model: Any) -> None:
     ]
 
 
-async def test_a_folded_page_serves_a_per_item_decision_with_no_check_flags(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when memory.list serves a per-item decision it folds in with check flags,
-    which carry its words and its recording's times and might be said in another item,
-    since a list reads no quoted document; or takes them from a collection row."""
+def _decision_row(namespace: str, key: str) -> Any:
+    from server.memory import store as memory_repo
+
+    return memory_repo.MemoryRow(
+        memory_id=f"m-{namespace}",
+        org=ORG,
+        namespace=namespace,
+        agent="loom-decisions",
+        user_id="-",
+        session_id="-",
+        memory_key=key,
+        memory_type="decision",
+        value="Ship on Friday",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=AT,
+        expires_at=None,
+    )
+
+
+def _folding_list(monkeypatch: pytest.MonkeyPatch, *, own: bool = True) -> None:
+    """A dashboard list of the collection folds in the decision at KEY from its mirror: the
+    collection holds a decision of its own unless `own` is false, its rows read no trust
+    flag, instruction or protection mark, and its counts are read afresh."""
     from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory import store as memory_repo
     from server.memory.app import query
 
-    def row(namespace: str, key: str, at: datetime) -> Any:
-        return memory_repo.MemoryRow(
-            memory_id=f"m-{namespace}",
-            org=ORG,
-            namespace=namespace,
-            agent="loom-decisions",
-            user_id="-",
-            session_id="-",
-            memory_key=key,
-            memory_type="decision",
-            value="Ship on Friday",
-            confidence=1.0,
-            version=1,
-            pinned=False,
-            created_at=at,
-            expires_at=None,
-        )
-
-    held = {COLLECTION: [row(COLLECTION, "decision:own", AT)], MIRROR: [row(MIRROR, KEY, AT)]}
+    held = {
+        COLLECTION: [_decision_row(COLLECTION, "decision:own")] if own else [],
+        MIRROR: [_decision_row(MIRROR, KEY)],
+    }
 
     async def scope(org: str, targets: list[str]) -> LabelScope:
         return LabelScope(targets=(COLLECTION,))
@@ -1012,32 +1042,69 @@ async def test_a_folded_page_serves_a_per_item_decision_with_no_check_flags(
         return held[identity.namespace][:limit]
 
     async def count_by_namespace(identity: Any, **_: Any) -> int:
-        return 1
+        return len(held[identity.namespace])
 
-    async def trust(org: str, pairs: Any, **_: Any) -> None:
-        for entry, _row in pairs:
-            _flagged(entry)
+    async def no_op(*_: Any, **__: Any) -> None:
+        return None
 
     async def no_refs(*_: Any) -> dict[str, Any]:
         return {}
-
-    async def unmarked(*_: Any) -> None:
-        return None
 
     query.reset_list_counts_cache()
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
     monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
     monkeypatch.setattr(memory_repo, "count_by_namespace", count_by_namespace)
-    monkeypatch.setattr(query, "apply_page_trust", trust)
+    monkeypatch.setattr(query, "apply_page_trust", no_op)
     monkeypatch.setattr(query, "_instruction_refs", no_refs)
-    monkeypatch.setattr(query, "mark_protected", unmarked)
+    monkeypatch.setattr(query, "mark_protected", no_op)
     _mirror_of(monkeypatch)
-    _admitting(monkeypatch, {KEY})
     per_item_scope.bind(DASHBOARD)
+
+
+async def test_a_folded_page_serves_a_per_item_decision_with_no_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.list serves a per-item decision it folds in with check flags,
+    which carry its words and its recording's times and might be said in another item,
+    since a list reads no quoted document; or takes them from a collection row."""
+    from server.memory.app import query
+
+    async def trust(org: str, pairs: Any, **_: Any) -> None:
+        for entry, _row in pairs:
+            _flagged(entry)
+
+    _folding_list(monkeypatch)
+    monkeypatch.setattr(query, "apply_page_trust", trust)
+    _admitting(monkeypatch, {KEY})
     out = await query._handle_memory_list(_list(mirror_cursor=""), None)
     served = {e.memory_key: (e.access, len(e.check_flags)) for e in out.entries}
     assert served == {"decision:own": ("", 1), KEY: ("per_item", 0)}
+
+
+@pytest.mark.parametrize(("own", "filed"), [(True, [["decision:own"]]), (False, [])])
+async def test_a_marked_list_files_exposure_rows_without_the_decisions_it_folds_in(
+    monkeypatch: pytest.MonkeyPatch, own: bool, filed: list[list[str]]
+) -> None:
+    """Fails when memory.list, marked as a read of a mirror once its check admits the
+    per-item decision it folds in, names that decision in an exposure row, or files no
+    row for the collection's own decision served beside it; a marked list that served
+    nothing else files no row at all."""
+    from server.core import request_work
+    from server.memory.app import exposure_ledger, query
+    from server.settings import settings
+
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
+    monkeypatch.setattr(exposure_ledger.EXPOSURES, "enqueue", written.extend)
+    _admitting(monkeypatch, {KEY}, marks=True)
+    _folding_list(monkeypatch, own=own)
+    with request_work.bind(request_work.RequestWork()):
+        out = await query.handle_memory_list(_list(mirror_cursor=""))
+        assert request_work.mirror_marked()
+    served = {(e.memory_key, e.access) for e in out.entries}
+    assert served == {(KEY, "per_item")} | ({("decision:own", "")} if own else set())
+    assert [row["returned_keys"] for row in written] == filed
 
 
 # --- a key read in the mirror -------------------------------------------------------------

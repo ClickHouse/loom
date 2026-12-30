@@ -667,7 +667,7 @@ async def test_a_preview_through_another_party_is_refused_where_a_class_is_hidde
 
     monkeypatch.setattr(sp.speaker_added, "person_record", no_record)
     # A preview of two namespaces needs the org-wide view: whoever administers both holds it.
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: world.admin_of == {"a", "b"})
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: world.admin_of == {"a", "b"})
     both = ["a", "b"]
     listed = [("a", ["Weekly planning"]), ("b", ["Call with ACME-7"])]
     alone = principal("admin", org=ORG, namespaces=("a", "b"), subject="ci", service_account=False)
@@ -737,8 +737,8 @@ async def test_an_org_admin_of_every_org_previews_no_speaker_across_namespaces(
     world: World,
 ) -> None:
     """An org admin administers its own org: a token of `*` that holds org_admin has no
-    org-wide view (`authz.org_wide_admin`), so a preview across its claim's namespaces, or
-    under `["*"]`, is refused, though it administers each of them by its claim."""
+    org-wide view (`authz.org_reach`), so a preview across its claim's namespaces, or under
+    `["*"]`, is refused, though it administers each of them by its claim."""
     world.admin_of = {"eng", "ops"}
     wide = replace(ORG_ADMIN, org="*")
     for named in (["eng", "ops"], ["*"]):
@@ -806,11 +806,15 @@ async def test_an_org_admin_is_refused_a_collection_it_may_not_read(world: World
     assert out.namespaces[0].namespace == collection
 
 
-async def test_a_platform_admin_previews_any_collection(world: World) -> None:
+async def test_a_platform_admin_previews_no_collection_without_an_admin_grant(
+    world: World,
+) -> None:
+    """Fails when a platform admin, which holds no role in the org, previews an erasure of a
+    collection it holds no admin grant on."""
     collection = f"{COLLECTION_PREFIX}team"
     world.admin_of = set()
-    out = await _preview(world, caller=PLATFORM_ADMIN, namespaces=[collection])
-    assert out.namespaces[0].namespace == collection
+    with pytest.raises(AuthInsufficientError, match=f"needs admin on '{collection}'"):
+        await _preview(world, caller=PLATFORM_ADMIN, namespaces=[collection])
 
 
 async def test_unknown_restricted_namespaces_refuse_the_org_wide_view(world: World) -> None:
@@ -961,8 +965,9 @@ async def test_nothing_matched_and_transcripts_without_emails_lead_with_the_gap(
 
 async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world: World) -> None:
     """Fails when a mirror's line is left out where the person has no items there, differs
-    with the count of their items, counts them for anyone but a platform admin, or does
-    not name the source whose copies its switch off `mirrored` is retiring."""
+    with the count of their items, counts them for any caller with auth on (a platform
+    admin included), or does not name the source whose copies its switch off `mirrored` is
+    retiring."""
     world.admin_of = {"eng"}
     world.sources = docs.SpeakerSources(
         ORG,
@@ -989,6 +994,8 @@ async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world
     }
     world.admin_of = {"eng"}
     out = await _preview(world, caller=PLATFORM_ADMIN)
+    assert out.namespaces[0].mirrors[0].count is None
+    out = await _preview(world, caller=None)  # auth off: the server's one user
     assert (out.namespaces[0].mirrors[0].count, out.namespaces[0].mirrors[0].derived) == (37, 0)
 
 
@@ -1090,7 +1097,7 @@ async def test_the_copies_are_searched_only_once_every_process_checks_their_rows
     assert out.namespaces[0].mirrors[0].model_dump()["sources"] == ["Team Drive"]
 
 
-async def test_copies_past_the_bound_cut_the_answer_for_a_platform_admin_alone(
+async def test_copies_past_the_bound_cut_the_answer_with_auth_off_alone(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A mirror holding more of the person's copies than the search reads sets
@@ -1100,11 +1107,11 @@ async def test_copies_past_the_bound_cut_the_answer_for_a_platform_admin_alone(
     world.docs.append(_ana(ns=MIRROR, uri="zoom://m/2"))
     monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 2)
     assert (await _preview(world)).truncated is False
-    assert (await _preview(world, caller=PLATFORM_ADMIN)).truncated is True
+    assert (await _preview(world, caller=None)).truncated is True
     # The copy past the bound is not read.
     assert asked["documents_from"][-1] == [(MIRROR, "zoom://m/1"), (MIRROR, "zoom://m/2")]
     monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 3)
-    assert (await _preview(world, caller=PLATFORM_ADMIN)).truncated is False
+    assert (await _preview(world, caller=None)).truncated is False
 
 
 async def test_a_copy_past_the_bound_goes_with_its_line_as_one_within_it(
@@ -1114,7 +1121,7 @@ async def test_a_copy_past_the_bound_goes_with_its_line_as_one_within_it(
     item and quote Ana there. One is a copy of hers past the bound the search from the
     line reads: it goes with its line, as a copy within the bound does, and is never a
     derived row. The other's turn map names only Ben: it is a derived row stored in the
-    mirror, counted on the line for a platform admin."""
+    mirror, counted on the line with auth off."""
     _mirrored_world(world, monkeypatch)
     listed, past = _ana(), _ana(ns=MIRROR, uri="zoom://m/2")
     said = listed.turns[0][2]
@@ -1132,7 +1139,7 @@ async def test_a_copy_past_the_bound_goes_with_its_line_as_one_within_it(
 
     monkeypatch.setattr(derived_rows, "documents_from", documents_from)
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
-    out = await _preview(world, caller=PLATFORM_ADMIN)
+    out = await _preview(world, caller=None)
     derived = [k for _p, kind, _ns, k in world.record if kind == speaker_items.PREVIEW_DERIVED]
     assert derived == [derived_rows.document_key(MIRROR, recap.uri)]
     assert out.namespaces[0].mirrors[0].derived == 1
@@ -1166,14 +1173,14 @@ async def test_a_copy_found_as_a_derived_row_goes_with_its_line_while_the_search
     """While a live process runs a build before PERSON_PER_ITEM_MIGRATION, the search from
     the line reads no copy; a copy of Ana's behind it that a link from her listed item
     finds is still no derived row, as it goes with its line. A document there whose turn
-    map names only Ben is one, counted on the line for a platform admin."""
+    map names only Ben is one, counted on the line with auth off."""
     _mirrored_world(world, monkeypatch)
     world.fleet_ready = False
     copy = _ana(ns=MIRROR, uri="zoom://m/2")
     recap = Doc(MIRROR, "zoom://m/recap", "Recap", [("Ben", "ben@acme.com", "")], [])
     recap.turns = [("Ben", 1, f"Ana said {_ana().turns[0][2]}")]
     _built_in_mirror(world, monkeypatch, copy, recap)
-    out = await _preview(world, caller=PLATFORM_ADMIN)
+    out = await _preview(world, caller=None)
     assert ("S1", MIRROR) not in world.reads
     assert _derived_keys(world) == [derived_rows.document_key(MIRROR, recap.uri)]
     assert out.namespaces[0].mirrors[0].derived == 1
@@ -1192,7 +1199,7 @@ async def test_a_mirror_document_naming_the_person_by_a_name_alone_stays_a_deriv
     namesake.turns = [("Ana Ruiz", 0, f"as noted, {said}")]
     _built_in_mirror(world, monkeypatch, namesake)
     ids = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"])
-    out = await _preview(world, caller=PLATFORM_ADMIN, identifiers=ids)
+    out = await _preview(world, caller=None, identifiers=ids)
     assert _derived_keys(world) == [derived_rows.document_key(MIRROR, namesake.uri)]
     assert (
         _rows(world, speaker_items.PREVIEW_DERIVED)[
@@ -1209,8 +1216,8 @@ async def test_a_document_linked_past_the_bound_is_hidden_from_a_namespace_admin
     """A document of the block's namespace built from its listed item, quoting Ana there,
     also links to a copy of hers past the bound the search from the line reads. A
     namespace admin, whom the answer does not tell the search was cut, is not shown it,
-    nor is a platform admin, for whom it counts on the line. Linked to no document of the
-    mirror, it is listed."""
+    nor is the server's one user with auth off, for whom it counts on the line. Linked to
+    no document of the mirror, it is listed."""
     _mirrored_world(world, monkeypatch)
     listed, past = _ana(), _ana(ns=MIRROR, uri="zoom://m/2")
     recap = Doc("eng", "wiki://acme/recap", "Recap", [("Ben", "ben@acme.com", "")], [])
@@ -1239,7 +1246,7 @@ async def test_a_document_linked_past_the_bound_is_hidden_from_a_namespace_admin
     out = await _preview(world)
     [block] = out.namespaces
     assert (block.derived_rows, block.derived_more, out.truncated) == ([], 0, False)
-    admin = await _preview(world, caller=PLATFORM_ADMIN)
+    admin = await _preview(world, caller=None)
     assert admin.namespaces[0].derived_rows == [] and admin.namespaces[0].mirrors[0].derived == 1
     links.clear()
     assert [r.key for r in (await _preview(world)).namespaces[0].derived_rows] == [recap.uri]
@@ -1256,7 +1263,7 @@ async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_check
     )
     out = await _preview(world)
     assert (out.namespaces[0].unchecked, out.leads_with_unchecked) == ([], True)
-    out = await _preview(world, caller=PLATFORM_ADMIN)
+    out = await _preview(world, caller=None)
     assert (out.namespaces[0].mirrors[0].count, out.leads_with_unchecked) == (0, False)
 
 

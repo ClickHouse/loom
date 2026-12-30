@@ -6,14 +6,17 @@ in place of the two stores' reconciliation, the replicas against each other."""
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from scripts.gates.fault_gate import plant_writes
+from scripts.gates.testsupport.fault_gate import child
 from scripts.gates.testsupport.fault_gate.oracle import (
     Erasure,
     Find,
@@ -28,11 +31,19 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     Write,
     judge,
     judge_rung,
+    reconcile,
     request_ref,
+    rewritten,
     rung_writes,
     settle,
     unfound,
 )
+from server.core import pg_code_repos, pg_registry, seal
+from server.core.rmt_carry import send_bound_s
+from server.core.write_deadline import DEADLINE_S
+from server.erasure.app import saga_steps
+from server.erasure.store import census, mutations
+from tests.integration import _stores
 
 A = "fg-a"
 NS = "ns-1"
@@ -77,9 +88,14 @@ class World:
         self.readback[w.ident()] = replace(rb, **kw)  # type: ignore[arg-type]
         head = (w.memory_id, w.version, False)
         self.snapshot.pg_heads[w.ident()] = head
+        self.snapshot.pg_shown[w.ident()] = f"active {w.sentinel}"
         for replica in range(2):
             self.snapshot.ch_heads[replica][w.ident()] = head
-            self.snapshot.ch_embeddings[replica][w.ident()] = (w.version, 1024)
+            self.snapshot.ch_embeddings[replica][w.ident()] = (
+                w.version,
+                1024,
+                f"active {w.sentinel}",
+            )
         self.snapshot.present.add(w.sentinel)
 
     def head(self, ident: Ident, head: tuple[str, int, bool] | None) -> None:
@@ -214,6 +230,72 @@ def test_an_open_write_read_back_below_the_last_writes_version_landed_first(
     _fails(world, "I1", "request 4")
 
 
+def test_only_the_extractors_rewrite_of_the_last_version_explains_a_later_one() -> None:
+    """The entity extractor stores its entities as a new version of the text. A version over
+    any other one, such as a write applied twice and then rewritten, stays unexplained."""
+    world = _world()
+    last = _set(3, "k-3", version=300)
+    world.writes.append(last)
+    world.stored(last, version=500)
+    world.head(last.ident(), (last.memory_id, 500, False))
+    _fails(world, "I1", "request 3")
+    world.snapshot.extracted[last.ident()] = {500: 400}
+    _fails(world, "I1", "request 3")
+    world.snapshot.extracted[last.ident()] = {500: 300}
+    _passes(world)
+    world.readback[last.ident()] = replace(world.readback[last.ident()], sentinels=())
+    _fails(world, "I1", "request 3")
+
+
+def test_only_a_key_read_back_above_its_acknowledged_versions_has_its_history_read() -> None:
+    world = _world()
+    assert rewritten(world.writes, world.readback) == []
+    last = _set(3, "k-3", version=300)
+    world.writes += [_set(4, "k-3", version=200), last]
+    world.stored(last, version=500)
+    assert rewritten(world.writes, world.readback) == [_ident("k-3")]
+    # One merged into another key answers a version, and stored none here.
+    world.writes.append(replace(_set(5, "k-3", version=900), merged_into="k-1"))
+    assert rewritten(world.writes, world.readback) == [_ident("k-3")]
+
+
+def test_the_extractors_rewrites_are_the_first_versions_of_a_text_with_entities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write of the same text over a version with entities keeps them, and one of another
+    text may carry them over: neither is a rewrite."""
+    history = [(1, "x", 0), (2, "x", 1), (3, "x", 1), (4, "y", 1), (5, "z", 0), (6, "z", 1)]
+    asked: list[bytes] = []
+
+    def query(sql: str, external_data: Any) -> Any:
+        asked.extend(f[1] for f in external_data.form_data.values())
+        return SimpleNamespace(result_rows=[(*_ident("k-1"), history)])
+
+    client = SimpleNamespace(query=query, close=lambda: None)
+    monkeypatch.setattr(child, "_ch", lambda port: client)
+    assert child._extracted(0, []) == {} and asked == []  # nothing to explain, nothing read
+    extracted = child._extracted(0, [_ident("k-1")])
+    assert extracted == {_ident("k-1"): {2: 1, 6: 5}}
+    assert [json.loads(line) for line in asked[0].splitlines()] == [list(_ident("k-1"))]
+    snap = Snapshot(extracted=extracted)
+    assert child.load(json.loads(json.dumps(child.dump(snap)))).extracted == snap.extracted
+
+
+def test_a_write_given_up_on_may_land_after_a_later_one() -> None:
+    """A server may start a write until its deadline after it admitted the call, so one whose
+    client stopped waiting can replace a write sent since. Past the deadline it cannot."""
+    world = _world()
+    slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    last = _set(4, "k-3", at=300.0, version=300_050_000_000)
+    world.writes += [slow, last]
+    world.stored(slow, version=310_000_000_000)
+    _fails(world, "I1", "request 4")
+    slow.given_up = True
+    _passes(world)
+    last.sent = slow.answered + DEADLINE_S + send_bound_s() + 2.0
+    _fails(world, "I1", "request 4")
+
+
 def test_an_open_delete_explains_a_key_tombstoned_after_the_last_version() -> None:
     """memory.bulk_get reports a deleted key as missing: its Postgres head gives the
     tombstone's version, and a key with no head lost its last write."""
@@ -284,6 +366,14 @@ def test_a_document_holds_any_revision_still_open_when_the_last_was_sent() -> No
     _passes(world)
     world.writes.append(doc(32, 80.0, 80.3))
     _fails(world, "I1", "request 32")
+    # One whose client gave up may commit until a server's deadline; one a kill cut may not.
+    cut = doc(33, 70.0, 70.5)
+    cut.status = 0
+    world.writes.append(cut)
+    world.docs[(A, NS, uri)] = ReadBack(True, sentinels=(cut.sentinel,))
+    _fails(world, "I1", "request 32")
+    cut.given_up = True
+    _passes(world)
 
 
 def test_a_turn_that_stored_nothing_is_no_write() -> None:
@@ -312,6 +402,38 @@ def test_a_merge_whose_content_is_not_at_its_key_fails_and_one_found_there_passe
         world.readback[_ident("k-2")], sentinels=("fg:fg-a:2", merge.sentinel)
     )
     _passes(world)
+
+
+def test_a_write_given_up_on_may_land_over_a_merge() -> None:
+    world = _world()
+    merge = _set(4, "k-9", at=80.0, verdict="merge", merged_into="k-3", version=0, memory_id="")
+    slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    world.writes += [slow, merge]
+    world.stored(slow, version=90_000_000_000)
+    _fails(world, "I1", "request 4")
+    slow.given_up = True
+    _passes(world)
+    # One that landed before the merge does not explain why its text is gone.
+    world.stored(slow, version=70_000_000_000)
+    _fails(world, "I1", "request 4")
+
+
+@pytest.mark.parametrize(("version", "lost"), [(90_000_000_000, False), (70_000_000_000, True)])
+def test_a_delete_given_up_on_may_land_over_a_merge(version: int, lost: bool) -> None:
+    world = _world()
+    merge = _set(4, "k-9", at=80.0, verdict="merge", merged_into="k-3", version=0, memory_id="")
+    slow = replace(
+        _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id=""),
+        op="memory.delete",
+        sentinel="",
+        given_up=True,
+    )
+    world.writes += [slow, merge]
+    world.head(_ident("k-3"), ("m-3", version, True))
+    if lost:
+        _fails(world, "I1", "request 4")
+    else:
+        _passes(world)
 
 
 def test_a_duplicate_read_back_under_another_status_fails() -> None:
@@ -348,6 +470,20 @@ def test_an_unknown_outcome_half_present_fails_and_wholly_either_way_passes() ->
     report = world.judge()
     assert not [v for v in report.violations if v.invariant == "I1"]  # wholly present
     world.readback[entries[1].ident()] = ReadBack(False)
+    _fails(world, "I1", "request 7")
+
+
+def test_a_write_given_up_on_may_land_over_an_entry_of_unknown_outcome() -> None:
+    world = _world()
+    slow = _set(3, "k-5", at=0.0, answered=20.0, status=0, version=0, memory_id="")
+    world.writes.append(slow)
+    entries = _bulk(world, 7, ["k-5", "k-6"], status=0, version=0, memory_id="")
+    world.stored(entries[1], version=31_000_000_000)
+    world.stored(slow, version=90_000_000_000)
+    _fails(world, "I1", "request 7")
+    slow.given_up = True
+    _passes(world)
+    world.stored(slow, version=20_000_000_000)  # it landed before the request
     _fails(world, "I1", "request 7")
 
 
@@ -415,7 +551,23 @@ def test_a_head_clickhouse_lacks_or_holds_at_another_version_fails(replica: int)
 
 def test_a_live_head_without_its_search_document_fails() -> None:
     world = _world()
-    world.snapshot.ch_embeddings[1][_ident("k-1")] = (100, 0)
+    world.snapshot.ch_embeddings[1][_ident("k-1")] = (100, 0, f"active fg:{A}:1")
+    _fails(world, "R", "k-1")
+
+
+def test_a_search_document_is_judged_by_what_it_shows_not_its_version() -> None:
+    """The entity extractor writes a head a new version and copies its search document to
+    one above the document's own, below the head's."""
+    world = _world()
+    world.head(_ident("k-1"), ("m-1", 500, False))
+    world.snapshot.extracted[_ident("k-1")] = {500: 100}
+    world.readback[_ident("k-1")] = replace(world.readback[_ident("k-1")], version=500)
+    for docs in world.snapshot.ch_embeddings:
+        docs[_ident("k-1")] = (101, 1024, f"active fg:{A}:1")
+    _passes(world)
+    world.snapshot.ch_embeddings[1][_ident("k-1")] = (102, 1024, f"tombstoned fg:{A}:1")
+    _fails(world, "R", "k-1")
+    world.snapshot.ch_embeddings[1][_ident("k-1")] = (600, 1024, "active an earlier text")
     _fails(world, "R", "k-1")
 
 
@@ -497,6 +649,85 @@ def test_a_vector_row_of_a_covered_write_fails() -> None:
     row = {"org": A, "namespace": NS, "user_id": "u-1"}
     world.snapshot.vectors.append(VectorRow("postgres", "pg:loom.memory_current", row, "m-1", 100))
     _fails(world, "I2", "request 1")
+
+
+@pytest.mark.parametrize(
+    ("version", "rewritten", "left"),
+    [
+        (100, False, True),
+        (101, False, True),  # the extractor's copy of the document
+        (900, True, False),  # a write after the erasure
+        (99, False, False),  # older than any write of the workload
+    ],
+)
+def test_a_search_document_left_of_a_covered_write_fails(
+    version: int, rewritten: bool, left: bool
+) -> None:
+    """It names its key, not its write."""
+    world = _world()
+    _erased(world)
+    if rewritten:
+        world.writes.append(_set(30, "k-1", at=900.0, version=900))
+    world.snapshot.census["user_id"].append("loom.memory_embeddings")
+    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    row = dict(zip(names, world.writes[0].ident(), strict=True))
+    world.snapshot.vectors.append(VectorRow("ch1", "loom.memory_embeddings", row, "", version))
+    found = [v.ref for v in world.judge().violations if "vector row" in v.detail]
+    assert found == (["erasure 50 request 1 (memory.set fg-a/ns-1/k-1)"] if left else [])
+
+
+@pytest.mark.parametrize(
+    ("sent", "status", "code", "left"),
+    [
+        (900.0, 0, "CONNECTION", 1),
+        (900.0, 503, "PUBLICATION_PENDING", 1),
+        (90.0, 503, "PUBLICATION_PENDING", 2),  # the erasure covers both writes
+        (90.0, 0, "CONNECTION", 1),  # it may have committed after the erasure
+    ],
+)
+def test_a_search_document_a_write_of_unknown_version_may_hold_is_judged_by_it(
+    sent: float, status: int, code: str, left: int
+) -> None:
+    """The document of a key written again after its erasure is no row left of it; a copy of
+    the first write, older than the second's send, is."""
+    world = _world()
+    first = world.writes[0] = replace(world.writes[0], version=int(10.05e9))
+    _erased(world)
+    world.snapshot.census["user_id"].append("loom.memory_embeddings")
+    later = _set(30, "k-1", at=sent, version=0, status=status, code=code, memory_id="")
+    world.writes.append(replace(later, unknown_outcome=not status, committed=bool(status) or None))
+    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    row = dict(zip(names, first.ident(), strict=True))
+    for version in (int(sent * 1e9), first.version + 1):  # its own, and a copy of the first
+        world.snapshot.vectors.append(VectorRow("ch1", "loom.memory_embeddings", row, "", version))
+    found = [v for v in world.judge().violations if "vector row" in v.detail]
+    assert len(found) == left
+
+
+@pytest.mark.parametrize("copied", [0, 1])
+@pytest.mark.parametrize("first_known", [True, False])
+def test_an_erased_writes_own_search_document_fails_beside_a_write_of_unknown_version(
+    first_known: bool, copied: int
+) -> None:
+    """Its version, or a copy's, which is one above, names its write though another was open
+    then, and a key all of whose writes the erasure covers has none that may stay, whatever
+    their versions."""
+    world = _world()
+    first = replace(world.writes[0], version=int(10.05e9))
+    other = _set(30, "k-1", at=10.2, version=0, status=0, code="CONNECTION", memory_id="")
+    if not first_known:
+        first = replace(first, version=0, status=503, code="PUBLICATION_PENDING", committed=True)
+        other = replace(first, id=30, sent=10.2, answered=10.3)
+    world.writes[0] = first
+    world.writes.append(other)
+    _erased(world)
+    world.snapshot.census["user_id"].append("loom.memory_embeddings")
+    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    row = dict(zip(names, first.ident(), strict=True))
+    version = int(10.05e9) + copied
+    world.snapshot.vectors.append(VectorRow("ch1", "loom.memory_embeddings", row, "", version))
+    found = [v.ref for v in world.judge().violations if "vector row" in v.detail]
+    assert len(found) == 1 and "request 1 " in found[0]
 
 
 def test_an_unreadable_sealed_row_in_a_plain_table_fails() -> None:
@@ -605,6 +836,29 @@ def test_a_current_get_or_history_answering_an_older_version_fails(op: str) -> N
         65, op, A, 50.0, 50.2, hits=(replace(older, version=100),), asked=_ident("k-1")
     )
     _passes(world)
+
+
+@pytest.mark.parametrize(
+    ("op", "sent", "judged"),
+    [
+        ("memory.history", 140.0, False),
+        ("memory.history", 185.0, True),  # past the fence
+        ("memory.get", 140.0, True),  # it has none
+    ],
+)
+def test_a_history_listing_nothing_soon_after_an_erasure_of_its_scope_is_not_judged(
+    op: str, sent: float, judged: bool
+) -> None:
+    world = _world()
+    later = _set(5, "k-5", at=130.0, user_id="u-1", version=130_050_000_000)
+    world.writes.append(later)
+    world.stored(later)
+    _erased(world)
+    world.reads.append(Read(67, op, A, sent, sent + 0.2, asked=later.ident(), found=False))
+    if judged:
+        _fails(world, "I1", "request 67")
+    else:
+        _passes(world)
 
 
 def test_a_pending_write_leaves_a_read_bound_by_the_last_answered_version() -> None:
@@ -735,11 +989,8 @@ def _stub_then_fill(world: World) -> list[Snapshot]:
     fill, lost = _ident("k-1"), _ident("k-2")
     del world.snapshot.ch_heads[1][lost]
     reads: list[Snapshot] = []
-    stages: list[tuple[tuple[int, int] | None, tuple[int, int]]] = [
-        (None, (100, 0)),
-        ((100, 0), (100, 1024)),
-        ((100, 1024), (100, 1024)),
-    ]
+    stub, filled = (100, 0, "text"), (100, 1024, "text")
+    stages = [(None, stub), (stub, filled), (filled, filled)]
     for n, docs in enumerate(stages):
         snap = deepcopy(world.snapshot)
         for rows, doc in zip(snap.ch_embeddings, docs, strict=True):
@@ -754,12 +1005,16 @@ def _stub_then_fill(world: World) -> list[Snapshot]:
     return reads
 
 
-def _reader(reads: list[Snapshot]) -> tuple[Callable[[Snapshot], None], list[Snapshot]]:
+def _reader(
+    reads: list[Snapshot],
+) -> tuple[Callable[[Snapshot], Awaitable[None]], list[Snapshot]]:
     """A `read` for `settle` that serves `reads` in turn, and the list of those it served."""
     served: list[Snapshot] = []
 
-    def read(snap: Snapshot) -> None:
+    async def read(snap: Snapshot) -> None:
         later = reads[len(served)]
+        snap.pg_heads, snap.pg_shown = deepcopy(later.pg_heads), deepcopy(later.pg_shown)
+        snap.pg_docs = deepcopy(later.pg_docs)
         snap.ch_heads[:] = deepcopy(later.ch_heads)
         snap.ch_embeddings[:] = deepcopy(later.ch_embeddings)
         snap.ch_docs[:] = deepcopy(later.ch_docs)
@@ -768,31 +1023,52 @@ def _reader(reads: list[Snapshot]) -> tuple[Callable[[Snapshot], None], list[Sna
     return read, served
 
 
-def test_a_key_written_during_two_reads_in_a_row_settles_and_a_lost_head_does_not() -> None:
+async def test_a_key_written_during_two_reads_in_a_row_settles_and_a_lost_head_does_not() -> None:
     """Workers still run while the gate reads, so a key's search document can differ
     between the replicas in two reads in a row. The third read settles it; a head replica
     2 lost differs in every read, and a key both held alike keeps its first read."""
     world = _clickhouse_only()
     read, served = _reader(_stub_then_fill(world))
-    settle(world.snapshot, read)
+    await settle(world.snapshot, read)
     assert len(served) == 3
     report = world.judge()
     assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(_ident("k-2")))]
     assert world.snapshot.ch_heads[1][_ident("k-1")] == ("m-1", 100, False)
-    assert world.snapshot.ch_embeddings[0][_ident("k-1")] == (100, 1024)
+    assert world.snapshot.ch_embeddings[0][_ident("k-1")] == (100, 1024, "text")
     # Two reads leave the second write between the replicas' reads.
     world = _clickhouse_only()
     read, _ = _reader(_stub_then_fill(world))
-    settle(world.snapshot, read, passes=2)
+    await settle(world.snapshot, read, passes=2)
     _fails(world, "R", "/".join(_ident("k-1")))
 
 
-def test_replicas_that_agree_are_read_once() -> None:
+async def test_replicas_that_agree_are_read_once() -> None:
     world = _clickhouse_only()
     read, served = _reader([deepcopy(world.snapshot)] * 3)
-    settle(world.snapshot, read)
+    await settle(world.snapshot, read)
     assert len(served) == 1
     _passes(world)
+
+
+async def test_a_head_rewritten_while_both_stores_are_read_settles() -> None:
+    """The entity extractor goes on after the writers stopped: k-1's head moves once Postgres
+    was read. The next read, of both stores, settles it; k-2, which replica 1 lost, and k-3,
+    which Postgres holds no head for, differ in every read."""
+    world = _world()
+    moved, lost, extra = _ident("k-1"), _ident("k-2"), _ident("k-3")
+    del world.snapshot.ch_heads[0][lost]
+    world.snapshot.ch_heads[1][extra] = ("m-3", 1, False)
+    first = deepcopy(world.snapshot)
+    for heads in (world.snapshot.pg_heads, *world.snapshot.ch_heads, *first.ch_heads):
+        heads[moved] = ("m-1", 500, False)
+    read, served = _reader([first, *[deepcopy(world.snapshot)] * 4])
+    settled = Snapshot()
+    await settle(settled, read, two_stores=True, passes=5)
+    # Two reads settle k-1, and the third finds the other two as they were: no fourth.
+    assert len(served) == 3 and settled.pg_heads[moved] == ("m-1", 500, False)
+    report = Report()
+    reconcile(settled, set(settled.pg_heads), report)
+    assert [v.ref for v in report.violations] == ["/".join(lost), "/".join(extra)]
 
 
 def test_rows_the_workload_did_not_write_are_not_compared() -> None:
@@ -841,3 +1117,143 @@ def test_a_rung_fails_a_judged_key_missing_and_passes_one_it_does_not_judge() ->
     assert report().notes == ["read by key: fg-a/ns-1"]
     del world.readback[world.writes[0].ident()]
     assert any(v.invariant == "I1" and "k-1" in v.ref for v in report().violations)
+
+
+class _ScannedTable:
+    """One table's column list and its one row, a String the client gives as its hex when it
+    is not UTF-8, or as bytes when the query asks for them."""
+
+    def __init__(self, row: bytes) -> None:
+        self.row = row
+
+    def query(self, sql: str, parameters: Any = None) -> SimpleNamespace:
+        kinds = [("org", "String"), ("df_state", "AggregateFunction(anyLast, String)")]
+        return SimpleNamespace(result_rows=kinds)
+
+    @contextmanager
+    def query_row_block_stream(
+        self, sql: str, parameters: Any = None, query_formats: Any = None
+    ) -> Iterator[Any]:
+        as_bytes = (query_formats or {}).get("String") == "bytes"
+        rows = [] if "memory_embeddings" in sql else [(self.row if as_bytes else self.row.hex(),)]
+        yield iter([rows])
+
+    def close(self) -> None:
+        pass
+
+
+def test_a_row_with_an_aggregate_state_is_scanned_for_sentinels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A state's bytes are not UTF-8: the scan reads the row's JSON all the same, and names
+    a sentinel inside the state."""
+    row = b'{"org":"fg-a","df_state":"\xa0\x99fg:fg-a:7 text\xe2"}'
+    monkeypatch.setattr(child, "_ch", lambda port: _ScannedTable(row))
+    monkeypatch.setattr(census, "content_tables", lambda: {"loom.memory_term_freq"})
+    scan = child.Scan({"orgs": ["fg-a"], "watched": ["fg:fg-a:7"]})
+    child._ch_scan(0, 1, scan)
+    assert [(f.store, f.table, f.sentinel, f.row) for f in scan.snap.finds] == [
+        ("ch1", "loom.memory_term_freq", "fg:fg-a:7", {"org": "fg-a"})
+    ]
+
+
+async def test_a_quiet_users_census_counts_as_the_sagas_verify_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under every spelling of the user, which the census refuses to go without, and up to
+    the request: the readers go on asking for an erased name."""
+
+    async def spellings(org: str, scope_type: str, value: object) -> list[str]:
+        return [f"{value}", f"{value}@example.com"]
+
+    async def contact_keys(org: str, scope_type: str, value: object) -> list[str]:
+        return ["person-key"]
+
+    async def residue(*scope: Any, **kw: Any) -> dict[str, int]:
+        given.append((scope, kw["spellings"], kw["contact_keys"], mutations.recorded().timestamp()))
+        return {"loom.memory": 2, "loom.events": 0}
+
+    @asynccontextmanager
+    async def no_stores() -> AsyncIterator[None]:
+        yield None
+
+    given: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(saga_steps, "census_spellings", spellings)
+    monkeypatch.setattr(saga_steps, "census_contact_keys", contact_keys)
+    monkeypatch.setattr(census, "residue_census", residue)
+    monkeypatch.setattr(_stores, "stores", no_stores)
+    quiet = [
+        Erasure(4, "user_id", A, "q-f1a-u", 1e9),
+        Erasure(5, "namespace_list", A, '["ns-3", "ns-4"]', 1e9),
+    ]
+    scan = child.Scan({"orgs": [A], "watched": [], "erasures": [e.scope() for e in quiet]})
+    await child._residue(scan)
+    users, lists = given
+    assert users == (
+        (A, "user_id", "q-f1a-u"),
+        ["q-f1a-u", "q-f1a-u@example.com"],
+        ["person-key"],
+        1e9,
+    )
+    # The census counts a list as the namespaces it names, not as a user called that.
+    assert lists[0] == (A, "namespace", ["ns-3", "ns-4"])
+    assert scan.snap.residue == {"4": {"loom.memory": 2}, "5": {"loom.memory": 2}}
+
+
+def test_a_namespace_lists_census_holds_the_namespace_only_tables() -> None:
+    """A row left in one is residue of a list as it is of one namespace, and a rung's scan
+    reads the table for it."""
+    assert "loom.knowledge_gaps" in child._census("namespace_list")
+    assert child._census("namespace_list") == child._census("namespace")
+    erased = {"org": A, "scope_type": "namespace_list", "value": '["ns-3", "ns-4"]'}
+    scan = child.Scan({"orgs": [A], "erasures": [erased], "rung": True})
+    assert scan.scoped("loom.knowledge_gaps") == [erased]
+
+
+class _Rows:
+    """A Postgres connection that answers one row for every table read, and keeps the
+    statements."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.asked.append(sql)
+        if "information_schema" in sql:
+            return [{"column_name": "org"}] if args == ("loom", "knowledge_published") else []
+        row = {"org": A, "namespace": "ns-1", "row": {"sealed": "text"}}
+        return [{**row, "r": row, "s": row["row"], "k": b"key"}]
+
+
+async def test_the_scan_opens_the_sealed_text_of_a_published_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The boot's list of sealed tables leaves the published copies out."""
+    monkeypatch.setattr(seal, "SEALED", "sealed")
+    monkeypatch.setattr(seal, "open_fields", lambda stored, key: {"text": "fg:fg-a:7"})
+    scan = child.Scan({"orgs": [A], "watched": ["fg:fg-a:7"], "erasures": []})
+    await child._pg_scan(_Rows(), scan)
+    assert "fg:fg-a:7" in scan.snap.present and scan.snap.unreadable == []
+
+
+async def test_a_code_repos_mirror_is_compared_without_the_token_postgres_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"org": A, "namespace": "ns-1", "repo": "acme/api"}
+
+    async def read(conn: Any, keys: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    def query(sql: str, parameters: Any) -> Any:
+        asked.append(sql)
+        return SimpleNamespace(named_results=lambda: [row])
+
+    asked: list[str] = []
+    for module in (pg_registry, pg_code_repos):
+        monkeypatch.setattr(module, "MIRROR", SimpleNamespace(table=module.MIRROR.table, read=read))
+    client = SimpleNamespace(query=query, close=lambda: None)
+    monkeypatch.setattr(child, "_ch", lambda port: client)
+    scan = child.Scan({"orgs": [A]})
+    await child._mirrors(_Rows(), [1], scan)
+    assert scan.snap.mirror_mismatches == [] and len(asked) == 2
+    assert "`repo`" in asked[1] and pg_code_repos.TOKEN not in asked[1]

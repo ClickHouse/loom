@@ -41,7 +41,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { repoRoleWord } from "../lib/namespace";
-import { administersAccess, claimGap, holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
+import { administersAccess, claimGap, holdsAdminGrant, holdsOrgAdmin, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows, useRepositoryRoleRead } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -2696,12 +2696,13 @@ function RepositorySettings({
   onChanged: (change: PendingSettings) => void;
 }) {
   const reason = useRepoActionReason(id, repo, "code.repo.update");
-  const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
+  // Whether the whole org reads the index is its org admins' call (`authz.org_reach`).
+  const orgAdmin = useStore((s) => isAuthDisabled() || holdsOrgAdmin(s.whoami, id.org));
   return (
     <SettingsTab
       id={id}
       canEdit={selfService && reason === null}
-      operator={operator}
+      orgAdmin={orgAdmin}
       initialRefreshAt={initialRefreshAt}
       onChanged={onChanged}
     />
