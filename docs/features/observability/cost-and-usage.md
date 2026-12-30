@@ -249,11 +249,13 @@ window and the deployment's traffic. A query log of 10.3 million rows in 30 days
 about 2 s to read over 7 days and about 10 s over 30 days on one thread: read compute
 over a short window, and a long one past the statement timeout answers 504. Every
 compute read by a caller who is not an org admin also reads the org's ledger rows in
-every namespace, from a day before the window to a day after it, whatever the summary's
-scope, and holds the marked and held calls among them in memory to leave them out, so
-its cost also grows with the org's traffic. For one namespace of an org of 3 million
-ledger rows over those three days, 10% of them held, that read added 3 million rows,
-150 MiB read and 37 MiB of memory to the statement.
+every namespace, from a day before the first day it counts to a day after the window,
+whatever the summary's scope, and holds the marked and held calls among them in memory
+to leave them out, so its cost also grows with the org's traffic. For the dashboard's
+7-day read of one namespace, in an org of 8 million ledger rows over those eight days
+with one call in ten held, that read added 8 million rows, 0.4 GiB read and 137 MiB of
+memory to the statement: about 170 bytes for each held or marked call. When no day of
+the window counts, no statement runs.
 
 What the measures leave out:
 
@@ -290,9 +292,16 @@ What the measures leave out:
   retention can drop a row while the query log still holds its statements. So for a
   caller who is not an org admin, compute counts no day before the first whose rows,
   and those of the day before, are all still kept: by the shortest of the org's
-  namespaces' retention, its default and the ledger's global window, and no earlier than
-  two days after the org last lengthened a retention, since rows written before may have
-  followed the shorter one. `compute_from` names that day.
+  namespaces' retention, its default and the ledger's global window (the lower of the
+  server's own setting and the one the retention leader last applied), and no earlier
+  than two days after the org last lengthened a retention, since rows written before may
+  have followed the shorter one. `compute_from` names that day. The bound is the org's,
+  not the caller's, since a call in a namespace the caller does not read can share the
+  tag of one it does. So one namespace's short retention, a retired namespace's too,
+  moves the compute of every such caller in the org (a retention of one day leaves no
+  day to count), a lengthening by any namespace's administrator counts no day before the
+  second after it, and `compute_from` can tell a caller that some namespace keeps its
+  rows only a few days.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide

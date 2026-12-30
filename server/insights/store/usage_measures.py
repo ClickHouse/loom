@@ -162,15 +162,16 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) 
 # held call's statements read depends on rows its caller may not be admitted to. The call
 # is left out whole, with every row of it in any namespace, since its statements carry only
 # its operation and request id: a call of the same operation that a caller sent under the
-# same id (`X-Request-Id`) shares them. Its rows are read from a day before the window to
-# a day after it, as a call's statements may fall on another day than its row. The term
-# reads the keys of `args` alone (`args.keys`), not its values.
+# same id (`X-Request-Id`) shares them. Its rows are read from a day before the first day
+# whose statements count (`counted_from`) to a day after the window, as a call's
+# statements may fall on another day than its row. The term reads the keys of `args` alone
+# (`args.keys`), not its values.
 _LEFT_OUT: Final = f"""
             WHERE (request_id, operation) NOT IN (
                 SELECT request_id, operation
                 FROM {ALL_EVENTS}
                 WHERE org = {{org:String}}
-                  AND toDate(ts) BETWEEN subtractDays({{from_d:Date}}, 1)
+                  AND toDate(ts) BETWEEN subtractDays({{counted_from:Date}}, 1)
                                      AND addDays({{to_d:Date}}, 1)
                   AND request_id != ''
                   AND (mirror_marked != 0 OR has(args.keys, '{STORE_PARTS_WITHHELD}'))

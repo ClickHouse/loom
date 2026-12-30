@@ -371,7 +371,7 @@ async def count_first(
 async def retention_bounds(org: str) -> tuple[int, Any]:
     """The shortest `retention_days` above 0 of the org's head rows, active or not (0: none
     sets one), and the latest `retention_lengthened_at` among them (None: no row), from
-    one statement."""
+    one statement, whose aggregate answers one row whatever the org holds."""
     if pg.unstorable(org):
         return 0, None
     row = await pg.fetchrow(
@@ -379,7 +379,7 @@ async def retention_bounds(org: str) -> tuple[int, Any]:
         " max(retention_lengthened_at) AS lengthened FROM loom.namespaces WHERE org = $1",
         org,
     )
-    return (int(row["days"]), row["lengthened"]) if row else (0, None)
+    return int(row["days"]), row["lengthened"]
 
 
 async def matches(where: str, *args: Any) -> bool:

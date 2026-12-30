@@ -20,13 +20,15 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import pg, pg_groups, replicas
+from server.core import pg, pg_groups, pg_registry, replicas
 from server.core.ch_params import FIELD_BYTES
 from server.core.event_source import STORE_PARTS_WITHHELD
+from server.core.retention_stamps import FOREVER_DAYS
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.domain import IndexState
+from server.identity.app import registration
 from server.identity.store import retention as retention_store
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as cost_app
@@ -41,6 +43,7 @@ from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
 from server.observability.cost_accumulator import _Accumulator
 from server.settings import settings
+from server.storage import retention_state
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
@@ -621,6 +624,7 @@ def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool
         ddl("agent_events_private"),
         ddl("namespaces"),
         ddl("org_retention"),
+        ddl("retention_tables"),
         insert_sql(
             "loom.namespaces",
             [
@@ -632,7 +636,8 @@ def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool
             "loom.agent_events",
             [
                 event_row(request_id="req-a", subject=ALICE),
-                # team-b's held row of req-h, filed five days ago, is gone.
+                # team-a's own call under req-h, five days ago. team-b's held row of req-h,
+                # filed the same day, is gone, so no row says req-h held its store parts.
                 event_row(ts=NOW - timedelta(days=5), request_id="req-h", subject=ALICE),
             ],
         ),
@@ -668,7 +673,8 @@ def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(usage_measures, "on_every_replica", on_every_replica)
         mp.setattr(cost_app, "_org_admin", lambda org: org_admin)
-        mp.setattr(retention_store, "_default_client", lambda: client)
+        mp.setattr(cost_app, "naive_utc_now", lambda: NOW.replace(tzinfo=None))
+        mp.setattr(settings, "retention_agent_events_days", 0)
         mp.setattr(pg, "enabled", lambda: False)
         (rows, total), compute_from = asyncio.run(
             cost_app._compute(
@@ -685,6 +691,151 @@ def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool
         assert (total, compute_from) == (2.0 + 9.0 + 0.25, TODAY - timedelta(days=5))
     else:
         assert (total, compute_from) == (2.0, TODAY - timedelta(days=1))
+
+
+# A namespace's and the org default's latest lengthenings, and the delay a row stamped
+# before one can still land in.
+_NS_LENGTHENED = datetime(2026, 3, 12, 9, 30, tzinfo=UTC)
+_ORG_EARLIER = datetime(2026, 3, 10, 8, tzinfo=UTC)
+_ORG_LATER = datetime(2026, 3, 14, 7, tzinfo=UTC)
+_DELAY = timedelta(seconds=600)
+
+
+def _naive(at: datetime) -> datetime:
+    return at.replace(tzinfo=None)
+
+
+@sql_test
+@pytest.mark.parametrize(
+    ("own_days", "org_default", "setting", "recorded", "expected"),
+    [
+        pytest.param(4, (8, _ORG_EARLIER), 30, 30, (4, _NS_LENGTHENED), id="namespace"),
+        pytest.param(12, (5, _ORG_LATER), 30, 30, (5, _ORG_LATER), id="org-default"),
+        pytest.param(12, (8, _ORG_EARLIER), 3, 30, (3, _NS_LENGTHENED), id="setting"),
+        # The TTL leader recorded 2 days: this process, still on 30, counts no day dropped.
+        pytest.param(12, (8, _ORG_EARLIER), 30, 2, (2, _NS_LENGTHENED), id="recorded"),
+        pytest.param(0, None, 0, FOREVER_DAYS, (0, _NS_LENGTHENED), id="forever"),
+    ],
+)
+def test_the_ledger_retention_is_the_shortest_days_and_the_latest_lengthening(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    own_days: int,
+    org_default: tuple[int, datetime] | None,
+    setting: int,
+    recorded: int,
+    expected: tuple[int, datetime],
+) -> None:
+    """The org's ledger keeps every row at least the fewest days of its namespaces' own
+    retention, its default, this process's global window and the one the TTL leader
+    recorded for a ledger table, a forever default counting none; and a row may have
+    followed a shorter retention until the latest lengthening of a namespace or the
+    default, plus the eligibility delay. Another org's rows and a table outside the
+    ledger change neither. A min taken as a max, a dropped source or a lengthening read
+    from one place alone fails a case."""
+    org_rows = [{"org": "globex", "retention_days": 1, "retention_lengthened_at": _ORG_LATER}]
+    if org_default is not None:
+        org_rows.append(
+            {
+                "org": "acme",
+                "retention_days": org_default[0],
+                "retention_lengthened_at": org_default[1],
+            }
+        )
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("org_retention"),
+        ddl("retention_tables"),
+        insert_sql(
+            "loom.namespaces",
+            [
+                {
+                    "org": "acme",
+                    "namespace": "team-a",
+                    "retention_days": 0,
+                    "retention_lengthened_at": epoch,
+                },
+                {
+                    "org": "acme",
+                    "namespace": "team-b",
+                    "retention_days": own_days,
+                    "retention_lengthened_at": _NS_LENGTHENED,
+                },
+                # Another org's one-day namespace, lengthened later than any of acme's.
+                {
+                    "org": "globex",
+                    "namespace": "team-z",
+                    "retention_days": 1,
+                    "retention_lengthened_at": _ORG_LATER + timedelta(days=3),
+                },
+            ],
+        ),
+        insert_sql("loom.org_retention", org_rows),
+        insert_sql(
+            "loom.retention_tables",
+            [
+                {"table_name": "loom.agent_events", "default_days": recorded},
+                {"table_name": "loom.agent_events_private", "default_days": FOREVER_DAYS},
+                {"table_name": "loom.memory", "default_days": 1},
+            ],
+        ),
+    )
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "retention_agent_events_days", setting)
+    monkeypatch.setattr(retention_state, "eligibility_delay_s", lambda: 600)
+    days, settled_at = asyncio.run(registration.ledger_retention("acme", ch=ch))
+    assert (days, settled_at) == (expected[0], _naive(expected[1]) + _DELAY)
+
+
+@sql_test
+def test_an_org_whose_retention_was_never_lengthened_has_no_settling_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("org_retention"),
+        ddl("retention_tables"),
+        insert_sql(
+            "loom.namespaces", [{"org": "acme", "namespace": "team-a", "retention_days": 6}]
+        ),
+    )
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "retention_agent_events_days", 0)
+    assert asyncio.run(registration.ledger_retention("acme", ch=ch)) == (6, None)
+    assert asyncio.run(registration.ledger_retention("initech", ch=ch)) == (0, None)
+
+
+def test_under_postgres_the_namespace_bounds_are_one_statement_on_the_head_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the shortest own retention and the latest lengthening
+    come from one statement on the org's head rows; asyncpg's aware time reads as naive
+    UTC, and an org with no row reads as none set. An org Postgres cannot store sends
+    nothing."""
+    answers = [
+        {"days": 4, "lengthened": _NS_LENGTHENED},
+        {"days": 4, "lengthened": _NS_LENGTHENED},
+        {"days": 0, "lengthened": None},
+    ]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        return answers[len(sent) - 1]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    assert asyncio.run(pg_registry.retention_bounds("acme")) == (4, _NS_LENGTHENED)
+    assert asyncio.run(retention_store.namespace_bounds("acme")) == (4, _naive(_NS_LENGTHENED))
+    assert asyncio.run(retention_store.namespace_bounds("initech")) == (0, datetime(1970, 1, 1))
+    assert asyncio.run(retention_store.namespace_bounds("ac\x00me")) == (0, datetime(1970, 1, 1))
+    assert [args for _, args in sent] == [("acme",), ("acme",), ("initech",)]
+    sql = sent[0][0]
+    assert "FILTER (WHERE retention_days > 0)" in sql and "max(retention_lengthened_at)" in sql
+    assert sql.endswith("FROM loom.namespaces WHERE org = $1")
 
 
 @sql_test

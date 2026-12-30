@@ -20,7 +20,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
-from server.core.background import gather_or_cancel
+from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import CHClient, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.naming import named
@@ -249,29 +249,37 @@ async def _compute(
     admin of the org no earlier than the first whose statements the org's ledger rows
     still cover (`ledger_kept_from`). Such a caller's read leaves a marked or held call out
     by its rows, and once retention drops a row the query log still holds the call's
-    statements, which would count again under a call sent with the same id. The first day
-    can fall after the window, which then counts nothing."""
-    org_admin = _org_admin(input.org)
-    kept_from = None
-    if not org_admin:
-        days, settled_at = await registration.ledger_retention(input.org)
-        kept_from = measures_domain.ledger_kept_from(
-            naive_utc_now().date(), shortest_days=days, settled_at=settled_at
-        )
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        usage_measures.compute_rows(
+    statements, which would count again under a call sent with the same id. The bound is
+    the org's, not the caller's namespaces': a call in a namespace the caller does not read
+    can share the tag of one it does. The retention read and then the statement run beside
+    the query log's read; when the first day falls after the window no statement runs and
+    nothing counts."""
+
+    def rows(counted_from: date | None, org_admin: bool) -> Coroutine[Any, Any, Any]:
+        return usage_measures.compute_rows(
             where,
             params,
             dims=dims,
             of_rows=raw_rows,
             org_admin=org_admin,
-            counted_from=kept_from,
+            counted_from=counted_from,
             groups=groups,
             ch=ch,
-        ),
-        usage_measures.compute_from(input.from_date, input.to_date, ch=ch),
-    )
-    computed, logged = await gather_or_cancel(*reads)
+        )
+
+    async def kept() -> tuple[tuple[list[dict[str, Any]], float], date | None]:
+        days, settled_at = await registration.ledger_retention(input.org, ch=ch)
+        kept_from = measures_domain.ledger_kept_from(
+            naive_utc_now().date(), shortest_days=days, settled_at=settled_at
+        )
+        if kept_from is not None and kept_from > input.to_date:
+            return ([], 0.0), kept_from
+        return await rows(kept_from, False), kept_from
+
+    logged_read = usage_measures.compute_from(input.from_date, input.to_date, ch=ch)
+    if _org_admin(input.org):
+        return await gather_pair_or_cancel(rows(None, True), logged_read)
+    (computed, kept_from), logged = await gather_pair_or_cancel(kept(), logged_read)
     if logged is None or kept_from is None:
         return computed, logged
     return computed, max(logged, kept_from)

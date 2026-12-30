@@ -63,14 +63,14 @@ async def namespace_bounds(org: str, *, ch: _CHClient | None = None) -> tuple[in
         days, lengthened = await pg_registry.retention_bounds(org)
         return days, read_time(lengthened)
     ch = ch or _default_client()
-    row = await ch.query_one(
+    # An aggregate with no GROUP BY answers one row whatever the org holds.
+    [row] = await ch.query_all(
         "SELECT minIf(retention_days, retention_days > 0) AS days,"
         " max(retention_lengthened_at) AS lengthened"
         " FROM loom.namespaces FINAL WHERE org = {org:String}" + _SEQUENTIAL,
         params={"org": org},
     )
-    row = row or {}
-    return int(row.get("days") or 0), read_time(row.get("lengthened"))
+    return int(row["days"] or 0), read_time(row["lengthened"])
 
 
 async def org_days(orgs: list[str], *, ch: _CHClient | None = None) -> dict[str, int]:

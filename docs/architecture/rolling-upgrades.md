@@ -28542,9 +28542,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       as well, even when it ran no statement. For a caller who is no org admin of the
       org on a token it uses itself, N's `cost.summary` compute read leaves out every
       call (operation and request id) of which any row of the org is marked or carries
-      that key, from a day before the window to a day after it, the namespace-day totals
-      included, and counts no day before the org's ledger retention allows, which its
-      `compute_from` names. N-1 leaves out the marked rows alone, and none in the
+      that key, from a day before the first day it counts to a day after the window, the
+      namespace-day totals included, and counts no day before the org's ledger retention
+      allows, which its `compute_from` names. N-1 leaves out the marked rows alone, and none in the
       namespace-day totals, and counts from the query log's first day. A call sent under
       the same request id as such a call, in any namespace, is left out with it, since
       its statements carry the same tag. N-1 writes no such entry, so N counts the

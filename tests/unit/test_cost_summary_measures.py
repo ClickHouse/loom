@@ -49,13 +49,15 @@ def _row(**dims: Any) -> dict[str, Any]:
 
 class _Reads:
     """The store's reads, each recorded: the ledger rows, storage, CPU and its first day,
-    and the org's ledger retention, none set unless a test sets `retention`."""
+    and the org's ledger retention, none set unless a test sets `retention`. `counted_from`
+    is the compute statement's first day, or "no statement" when none ran."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.rows = rows
         self.retention: tuple[int, datetime | None] = (0, None)
         self.logged_from: date | None = date(2026, 3, 10)
+        self.counted_from: date | None | str = "no statement"
         monkeypatch.setattr(h.registration, "ledger_retention", self.ledger_retention)
         monkeypatch.setattr(h, "get_client", lambda: object())
         monkeypatch.setattr(cost_store, "summary_rows", self.summary_rows)
@@ -284,8 +286,9 @@ def test_only_an_org_admin_reads_the_compute_of_marked_and_held_calls(
             date(2026, 3, 22),
             id="lengthened",
         ),
+        # The first day kept is past the window: no statement runs.
         pytest.param(
-            False, (1, None), date(2026, 3, 10), date(2026, 3, 31), date(2026, 3, 31), id="1-day"
+            False, (1, None), date(2026, 3, 10), "no statement", date(2026, 3, 31), id="1-day"
         ),
         pytest.param(False, (5, None), None, date(2026, 3, 27), None, id="log-holds-none"),
         pytest.param(True, (5, None), date(2026, 3, 10), None, date(2026, 3, 10), id="org-admin"),
@@ -296,18 +299,20 @@ def test_a_viewers_compute_starts_where_the_orgs_ledger_retention_allows(
     org_admin: bool,
     retention: tuple[int, datetime | None],
     logged_from: date | None,
-    counted_from: date | None,
+    counted_from: date | None | str,
     compute_from: date | None,
 ) -> None:
     """For a caller who is not an org admin, compute counts no statement before the first
     day the org's ledger retention still covers (here on the 30th of March), and
     `compute_from` names the later of that day and the query log's first: a held call
     whose row retention dropped would otherwise count again under a call sent with its
-    id. An org admin's read does not read the retention."""
+    id. When that day is past the window no statement runs and the total is 0. An org
+    admin's read does not read the retention."""
     monkeypatch.setattr(h, "_org_admin", lambda org: org_admin)
     monkeypatch.setattr(h, "naive_utc_now", lambda: datetime(2026, 3, 30, 12))
     reads = _Reads(monkeypatch, [_row()])
     reads.retention, reads.logged_from = retention, logged_from
     out, _ = _summary([], measures=["compute"])
     assert (reads.counted_from, out.compute_from) == (counted_from, compute_from)
+    assert out.total_compute_cpu_s == (0.0 if counted_from == "no statement" else 6.0)
     assert (("retention", "acme") in reads.calls) is not org_admin
