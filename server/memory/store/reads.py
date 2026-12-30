@@ -1408,8 +1408,9 @@ async def served_key_rows(
     )
 
 
-# (agent, user_id, session_id, memory_key) of a memory in the namespaces read.
-HoldKey = tuple[str, str, str, str]
+# (namespace, agent, user_id, session_id, memory_key) of a memory row, by the namespace the
+# row is stored in (for a labelled row, its target's shadow).
+HoldKey = tuple[str, str, str, str, str]
 
 
 class Hold(NamedTuple):
@@ -1420,10 +1421,10 @@ class Hold(NamedTuple):
 
 
 def hold_key(row: Mapping[str, Any]) -> HoldKey:
-    agent, user_id, session_id, memory_key = (
-        str(row.get(c) or "") for c in ("agent", "user_id", "session_id", "memory_key")
+    namespace, agent, user_id, session_id, memory_key = (
+        str(row.get(c) or "") for c in ("namespace", "agent", "user_id", "session_id", "memory_key")
     )
-    return agent, user_id, session_id, memory_key
+    return namespace, agent, user_id, session_id, memory_key
 
 
 async def fetch_holds(
@@ -1433,19 +1434,22 @@ async def fetch_holds(
     *,
     ch: _Reads,
 ) -> dict[HoldKey, Hold]:
-    """The hold of the newest version at each of `idents` in `label`'s namespaces, read by
-    the table's sort key without FINAL."""
+    """The hold of the newest version of each row of `idents`, each in the namespace it is
+    stored in among `label`'s names on `loom.memory` (a shadow whose sets are read on the
+    reader's own rows alone included, as the fact leg reads it), read by the table's sort
+    key without FINAL. A row of the target and one of its shadow under the same identity
+    are two rows: a version the reader's labels hide answers for its own row alone."""
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT agent, user_id, session_id, memory_key,
+        SELECT namespace, agent, user_id, session_id, memory_key,
                argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold
         FROM loom.memory
-        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
-          AND (agent, user_id, session_id, memory_key)
-              IN {{idents:Array(Tuple(String, String, String, String))}}
-        GROUP BY agent, user_id, session_id, memory_key
+        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params, table="loom.memory")}
+          AND (namespace, agent, user_id, session_id, memory_key)
+              IN {{idents:Array(Tuple(String, String, String, String, String))}}
+        GROUP BY namespace, agent, user_id, session_id, memory_key
         """,
         params,
         "idents",
@@ -2500,7 +2504,7 @@ _KEY_LABELS_SQL = """
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
-          AND memory_key IN {keys:Array(String)}
+          AND memory_key IN {keys:Array(String)}/*scope*/
         GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces,
                  row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
@@ -2518,6 +2522,7 @@ _WRITER_LABELS_SQL = """
         WHERE org = {org:String}
           AND /*label*/
           AND (agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}
+          /*scope*/
         GROUP BY agent, uid, memory_key, namespace, label_set_id, reach_removed,
                  input_namespaces, row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
@@ -2570,7 +2575,15 @@ async def hidden_keys(
         return HiddenKeys(set(), set())
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     judged = await _judged(
-        org, namespace, _KEY_LABELS_SQL, params, "keys", _key, ch=ch, step="hidden_keys"
+        org,
+        namespace,
+        _KEY_LABELS_SQL,
+        params,
+        "keys",
+        _key,
+        ch=ch,
+        step="hidden_keys",
+        scope=WHOLE_NAMESPACE,
     )
     read = {
         k: [r for r, admitted in zip(j.rows, j.admitted, strict=True) if admitted]
@@ -2578,6 +2591,37 @@ async def hidden_keys(
         if any(j.admitted)
     }
     return HiddenKeys(judged.keys() - read.keys(), {k for k, j in judged.items() if j.live}, read)
+
+
+async def keys_held_in_scope(
+    org: str,
+    namespace: str,
+    keys: Collection[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of `keys`, those a live row inside the read `scope` holds, whatever its status, in
+    the namespace or its derived shadow, that the request's label scope admits: a key
+    `hidden_keys` reads as live, under the read scope. The label judge reads every writer's
+    rows, so a read that serves links to a request bound below the namespace keeps the ends
+    this holds. Reads as `_judged`: ClickHouse's copy under the Postgres authority too, so a
+    row it has not received yet holds no key."""
+    if not keys:
+        return set()
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    judged = await _judged(
+        org,
+        namespace,
+        _KEY_LABELS_SQL,
+        params,
+        "keys",
+        _key,
+        ch=ch,
+        step="keys_held_in_scope",
+        scope=scope,
+    )
+    return {k for k, j in judged.items() if j.live and any(j.admitted)}
 
 
 async def withheld_writer_keys(
@@ -2606,6 +2650,7 @@ async def withheld_writer_keys(
         _writer_key,
         ch=ch,
         step="withheld_writer_keys",
+        scope=WHOLE_NAMESPACE,
     )
     return {w for w, j in judged.items() if not all(j.admitted)}
 
@@ -2628,6 +2673,7 @@ async def _judged[K](
     *,
     ch: _CHClient | None,
     step: str,
+    scope: ReadFilters,
 ) -> dict[K, _Judged]:
     """Each key, or writer's key, of the label sets `sql` answers (`_KEY_LABELS_SQL`,
     `_WRITER_LABELS_SQL`), as `group` names it, with `params[sliced]` bound a slice at a
@@ -2635,16 +2681,18 @@ async def _judged[K](
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
-    authority, as memory.keys does. The request's read scope is not tested: both callers,
-    memory.export_evidence and memory.backlinks, refuse a request bound below the
-    namespace, as the transports do first. Each row is judged under the rows the request
-    serves (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's
-    own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
+    authority, as memory.keys does. It reads only the rows inside the read `scope` its
+    caller names: `hidden_keys` and `withheld_writer_keys` name the whole namespace, since
+    memory.export_evidence and memory.backlinks refuse a request bound below it, as the
+    transports do first, and memory.provenance keeps for one only the link ends a live row
+    inside its read scope holds (`keys_held_in_scope`). Each row is judged under the rows
+    the request serves (`per_item_scope.rows_served`), by its writer too, so `own` admits
+    the caller's own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
     label = await label_scope.scope(org, [namespace])
     # `admits` compares a shadow row's writer with the scope's alone.
     params.update(suffix=SHADOW_SUFFIX, own_actor=label.own_actor)
     every = label_scope.every_row(namespace, shadow_of(namespace))
-    sql = label_scope.fill(sql, every, params)
+    sql = label_scope.fill(sql, every, params).replace("/*scope*/", scope_and(scope, params))
     with query_step_tag(step), decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(), sql, params, sliced, ceiling=_KEY_LABELS_MAX
