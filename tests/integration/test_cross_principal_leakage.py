@@ -99,6 +99,7 @@ from tests.integration._payloads import _post, _Seed, _synth_payload, unsent
 from tests.integration._proven import held_sources as held_sources  # the fixture
 from tests.integration._resources import (
     as_person,
+    committed_unpublished,
     decided_nothing_for_a_writer,
     grant_row,
     grant_rows,
@@ -26380,7 +26381,29 @@ def _noted_tokens(s: _Seed, mint_test_token: Any) -> dict[str, str]:
     }
 
 
-def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedTeam:
+class _CaptureUnpublished(AssertionError):
+    """The capture of a team's session is committed and its ClickHouse rows did not land
+    while it waited."""
+
+
+def _seed_noted_team(
+    base: str, mint_test_token: Any, *, noted: bool, within: float = 180.0
+) -> _NotedTeam:
+    """`_noted_team_once`'s team, complete: when its capture is committed but unpublished,
+    whose later steps (chunks, evidence links, summary) the server may have left out, that
+    team is left as it is and another is made in an org of its own, until one is complete or
+    `within` seconds have passed. The capture is never sent again, and no other refusal
+    starts a new team."""
+    until = time.monotonic() + within
+    while True:
+        try:
+            return _noted_team_once(base, mint_test_token, noted=noted)
+        except _CaptureUnpublished:
+            if time.monotonic() >= until:
+                raise
+
+
+def _noted_team_once(base: str, mint_test_token: Any, *, noted: bool) -> _NotedTeam:
     """A team, a session of Pat's in it and a teammate's memory. When `noted`, Pat holds two
     private notes about the team: the session is served both, reports them as used, then
     twice as misleading, and repeats them in its turns, its brief and its report. Else it
@@ -26400,6 +26423,8 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
         r = past_rate_limit_sync(
             lambda: httpx.post(f"{base}/v1/{op}", json=sent, headers=headers, timeout=30.0)
         )
+        if op == "memory.set_from_messages" and committed_unpublished(r):
+            raise _CaptureUnpublished(f"{op}: {r.status_code} {r.text[:500]}")
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
         return dict(r.json())
 

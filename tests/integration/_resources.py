@@ -116,6 +116,17 @@ async def past_admission_contention(
     return await send()
 
 
+def committed_unpublished(r: httpx.Response) -> bool:
+    """Whether `r` refuses a write that is committed and whose ClickHouse rows did not land
+    while it waited: 503 `PUBLICATION_PENDING` with `committed: true`."""
+    try:
+        detail = r.json()["detail"] if r.status_code == 503 else None
+    except (ValueError, KeyError, TypeError):
+        return False
+    pending = isinstance(detail, dict) and detail.get("code") == "PUBLICATION_PENDING"
+    return pending and detail.get("committed") is True
+
+
 def past_pending_publication_sync(
     send: Callable[[], httpx.Response], *, within: float = 60.0
 ) -> httpx.Response:
@@ -130,13 +141,7 @@ def past_pending_publication_sync(
     until = time.monotonic() + within
     while True:
         r = send()
-        try:
-            detail = r.json()["detail"] if r.status_code == 503 else None
-        except (ValueError, KeyError, TypeError):
-            detail = None
-        if not isinstance(detail, dict) or detail.get("code") != "PUBLICATION_PENDING":
-            return r
-        if detail.get("committed") is not True or time.monotonic() >= until:
+        if not committed_unpublished(r) or time.monotonic() >= until:
             return r
         time.sleep(1)
 

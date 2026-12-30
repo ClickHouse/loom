@@ -3,12 +3,14 @@ again only a 503 `PUBLICATION_PENDING` that says `committed`, until a deadline."
 
 from __future__ import annotations
 
-from typing import Any
+from contextlib import nullcontext
+from typing import Any, cast
 
 import httpx
 import pytest
 
 from tests.integration import _resources
+from tests.integration import test_cross_principal_leakage as leakage
 from tests.integration._resources import past_pending_publication_sync
 
 
@@ -97,3 +99,39 @@ def test_rows_that_never_land_leave_the_refusal_at_the_deadline(clock: _Clock) -
 
     assert past_pending_publication_sync(server, within=5.0) is _PENDING
     assert (server.sends, clock.now) == (6, 5.0)
+
+
+_TEAM = leakage._NotedTeam(cast(Any, None), {})
+
+
+@pytest.mark.parametrize(
+    ("ends", "made", "raised"),
+    [
+        ([leakage._CaptureUnpublished("503"), None], 2, None),
+        ([AssertionError("another refusal")], 1, AssertionError),
+        ([leakage._CaptureUnpublished("503")] * 9, 4, leakage._CaptureUnpublished),
+    ],
+    ids=["a-new-team", "another-refusal", "the-deadline"],
+)
+def test_a_team_whose_capture_is_unpublished_is_made_anew(
+    monkeypatch: pytest.MonkeyPatch,
+    ends: list[AssertionError | None],
+    made: int,
+    raised: type[AssertionError] | None,
+) -> None:
+    # Fails when a team that may lack its chunks is used, when another refusal starts a new
+    # team, or when nothing bounds the teams made.
+    clock, teams = _Clock(), []
+
+    def once(*_: Any, **__: Any) -> leakage._NotedTeam:
+        teams.append(clock.now)
+        clock.sleep(20.0)
+        if (end := ends[len(teams) - 1]) is not None:
+            raise end
+        return _TEAM
+
+    monkeypatch.setattr(leakage, "time", clock)
+    monkeypatch.setattr(leakage, "_noted_team_once", once)
+    with pytest.raises(raised) if raised else nullcontext():
+        assert leakage._seed_noted_team("", None, noted=True, within=70.0) is _TEAM
+    assert len(teams) == made
