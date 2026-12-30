@@ -1266,7 +1266,7 @@ def test_a_reader_can_see_why_a_decision_by_key_has_no_reviewer(
     assert reason in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("source", ["worklist", "queue", "filter", "others", "roles"])
+@pytest.mark.parametrize("source", ["worklist", "queue", "filter", "others", "roles", "facts"])
 def test_a_failed_access_check_does_not_mean_no_decisions_wait(
     server: _Server, capsys: pytest.CaptureFixture[str], source: str
 ) -> None:
@@ -1278,12 +1278,17 @@ def test_a_failed_access_check_does_not_mean_no_decisions_wait(
         args = ("--kind", "owner_unadmitted")
     elif source == "roles":
         missed = "decision_trust: roles_unread (TimeoutError)"
+    elif source == "facts":
+        missed = "decision_trust: item_facts_unread (TimeoutError)"
+        args = ("--mine",)
     else:
         missed = "decision_trust: reviewers_unread"
         if source == "others":
             args = ("--mine",)
             server.queue.append(_page())
     server.queue.append(_page(degraded=[] if source == "worklist" else [missed]))
+    if source == "facts":
+        server.queue.append(_page())
     assert _list_cmd(*args) == 0
     result = capsys.readouterr()
     assert not result.out.strip()

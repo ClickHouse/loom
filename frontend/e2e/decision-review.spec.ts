@@ -289,6 +289,41 @@ test("Browse lets you open older decisions when roles are unread", async ({ page
   await expect(page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" })).toBeVisible();
 });
 
+test("Retry checks follows the new cursor to the last page the participant read", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installApi(page);
+  let passes = 0;
+  const cursors: string[] = [];
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({
+      json: { kinds: (posted(r).kinds as string[]).map((kind) => ({ kind, total: 0, settle_role: "writer" })) },
+    }),
+  );
+  await page.route("**/v1/decision.review_queue", (r) => {
+    const read = posted(r);
+    const first = queueRow("decision-rollout");
+    if (read.limit === 1) return r.fulfill({ json: { ...queuePage([first]), participant_items: 2, total: 2 } });
+    const cursor = String(read.cursor ?? "");
+    cursors.push(cursor);
+    if (!cursor) {
+      passes++;
+      return r.fulfill({ json: { ...queuePage([first]), next_cursor: "part-" + passes } });
+    }
+    if (cursor === "part-1")
+      return r.fulfill({ json: { ...queuePage([]), degraded: ["decision_trust: item_facts_unread"] } });
+    const later = queueRow("decision-staffing", { outcome: "Hire two engineers" });
+    return r.fulfill({ json: queuePage(read.participant_mine ? [later] : []) });
+  });
+  await page.goto("/admin/review_queue?tab=meetings_chat");
+  await page.getByRole("button", { name: "Load more", exact: true }).click();
+  const retry = page.getByRole("button", { name: "Retry checks" });
+  await retry.click();
+  await expect(page.getByText("Hire two engineers", { exact: true })).toBeVisible();
+  await expect(page.getByText("Roll out payments in Rusk at 18%", { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(cursors).toEqual(["", "part-1", "", "part-2"]);
+});
+
 test("retrying an incomplete owner check keeps the decision list open", async ({ page }) => {
   await installApi(page);
   let checked = false;

@@ -321,7 +321,7 @@ _ACTIONS_UNREAD_NOTES = ("decision_trust: item_facts_unread", "decision_trust: r
 _ACCESS_UNREAD_NOTES = (
     "decision_people: owners_unjudged",
     "decision_trust: reviewers_unread",
-    "decision_trust: roles_unread",
+    *_ACTIONS_UNREAD_NOTES,
 )
 _ACCESS_UNREAD = "Some ownership and access checks are unavailable. Run the command again."
 # A queue row's first line: fields separated by two spaces, so no field holds two.

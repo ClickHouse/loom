@@ -1279,11 +1279,12 @@ The editor and the interactive `loom review correct` command read the active dec
 If the decision changed or you lost access to its source, reload it before trying again.
 The editor sends only the fields you change. Previewing a correction leaves the stored decision untouched.
 
-A private decision with no eligible reviewer stays out of the queue. Its readers see **No eligible reviewer** when
-they open it directly. Namespace admins see a count across all dates and sources, even with filters applied. The
-count reveals no content. Check access to both the source item and the namespace for a namespace writer, an admin
-or a verified participant in the original discussion. **Retry checks** reloads failed ownership and access checks
-without hiding the available decisions. If an empty page has a **Load more** button, later pages may have results.
+A private decision with no eligible reviewer stays out of the default queue. Readers who open it by key see
+**No eligible reviewer**. On the first **Waiting** page, namespace admins see a count across all dates and sources.
+Changing the date or origin filter does not narrow that count. A list for one kind, decision key or source item omits it.
+The count reveals no content. Check that a namespace writer, admin or verified participant in the discussion can read
+both the source item and the namespace. If the list was incomplete, **Retry checks** reads every loaded page again.
+If only the count or owner lookup failed, the list stays open. **Load more** can find decisions after an empty page.
 
 `loom review list` shows the same counts. With `--key`, `--source-uri` or `--source` it omits unrelated ownership
 tasks. To list private decisions whose owner lost access, run

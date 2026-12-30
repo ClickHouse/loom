@@ -13,6 +13,7 @@ import {
   type QueueRow,
   type ReturnedOut,
   type ReviewQueueFilters,
+  type ReviewQueuePage,
   UNADMITTED_KIND,
 } from "../../api/reviewQueue";
 import { decisionCheckFailed, type ReviewWork } from "../../api/reviewWork";
@@ -134,9 +135,13 @@ export const ACTIONS_UNREAD =
 const ROLES_UNREAD = "decision_trust: roles_unread";
 const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", ROLES_UNREAD];
 
-// A failed role lookup also withholds the admin count and writer-only rows.
+function actionsUnread(notes: string[] | undefined) {
+  return notes?.some((n) => ACTIONS_UNREAD_NOTES.some((note) => n.startsWith(note)));
+}
+
+// Missing roles or item facts can hide decisions from a participant.
 function incompleteQueue(notes: string[] | undefined) {
-  return decisionCheckFailed(notes) || !!notes?.some((note) => note.startsWith(ROLES_UNREAD));
+  return decisionCheckFailed(notes) || !!actionsUnread(notes);
 }
 const OLDER_CHIP = `Include older than ${WINDOW_DAYS} days`;
 const NO_ENTRIES: DecisionEntries = { entries: [], more: 0 };
@@ -153,6 +158,7 @@ export function entriesWait(work: ReviewWork | "failed" | undefined): boolean {
 }
 
 interface Listed {
+  pages: number;
   rows: QueueRow[];
   cursor: string;
   olderTotal: number;
@@ -163,6 +169,19 @@ interface Listed {
   noReviewer: number;
   /** Whether that count is a floor. */
   noReviewerCapped: boolean;
+}
+
+function appendPage(previous: Listed | null, page: ReviewQueuePage): Listed {
+  return {
+    pages: (previous?.pages ?? 0) + 1,
+    rows: previous ? [...previous.rows, ...page.rows] : page.rows,
+    cursor: page.next_cursor,
+    olderTotal: previous?.olderTotal ?? page.older_total,
+    total: previous?.total ?? page.total,
+    degraded: [...new Set([...(previous?.degraded ?? []), ...(page.degraded ?? [])])],
+    noReviewer: previous?.noReviewer ?? page.no_reviewer_count ?? 0,
+    noReviewerCapped: previous?.noReviewerCapped ?? page.no_reviewer_capped ?? false,
+  };
 }
 
 export const MEETINGS_UNAVAILABLE = "Available once every Loom replica runs this version.";
@@ -260,7 +279,8 @@ function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () =
         })
         .catch((e) => {
           const unavailable = e instanceof ApiError && e.status === 503 && e.code === "OVERLOADED";
-          if (live()) setProbe(unavailable ? "unavailable" : { total: 0, participant_items: 0, empty: false });
+          if (live())
+            setProbe(unavailable ? "unavailable" : { total: 0, participant_items: 0, empty: false, incomplete: true });
         });
     },
     [identity.org, identity.namespace, reviews],
@@ -314,8 +334,8 @@ export function DiscussionReviewPanel({
   // The worklist read that lists the entries counts every kind: it is made only while the
   // Review queue's counts, read again after each review, say an entry waits.
   const entriesWaiting = useStore((s) => entriesWait(s.reviewWork[`${identity.org}/${identity.namespace}`]));
-  // Bumped by each list read: a later page read for an earlier list is dropped.
-  const generation = useRef(0);
+  // Every page uses the current list’s signal. A filter change aborts them all.
+  const listSignal = useRef<AbortSignal | null>(null);
   const marked = view === "marked";
   // One item or one decision, from a link: every date, so it is there whatever its date.
   const pinned = sourceUri !== "" || memoryKey !== "";
@@ -372,22 +392,14 @@ export function DiscussionReviewPanel({
 
   useAbortableEffect(
     (signal, live) => {
-      generation.current += 1;
+      listSignal.current = signal;
       setListed(null);
       setError(null);
       setMore(false);
       listReviewQueue(identity, filters(), { signal })
         .then((p) => {
           if (!live()) return;
-          setListed({
-            rows: p.rows,
-            cursor: p.next_cursor,
-            olderTotal: p.older_total,
-            total: p.total,
-            degraded: p.degraded ?? [],
-            noReviewer: p.no_reviewer_count ?? 0,
-            noReviewerCapped: p.no_reviewer_capped ?? false,
-          });
+          setListed(appendPage(null, p));
         })
         .catch((e) => {
           if (live()) setError(e);
@@ -396,31 +408,29 @@ export function DiscussionReviewPanel({
     [identity.org, identity.namespace, filters, reload],
   );
 
-  const loadMore = () => {
-    if (!listed?.cursor || more) return;
-    const asked = generation.current;
-    const current = () => asked === generation.current;
+  const readPages = async (mode: "next" | "retry") => {
+    const signal = listSignal.current;
+    if (!listed || !signal || signal.aborted || more || (mode === "next" && !listed.cursor)) return;
     setMore(true);
-    listReviewQueue(identity, { ...filters(), cursor: listed.cursor })
-      .then((p) => {
-        if (!current()) return;
-        setListed((held) =>
-          held
-            ? {
-                ...held,
-                rows: [...held.rows, ...p.rows],
-                cursor: p.next_cursor,
-                degraded: [...new Set([...held.degraded, ...(p.degraded ?? [])])],
-              }
-            : held,
-        );
-      })
-      .catch((e) => {
-        if (current()) setError(e);
-      })
-      .finally(() => {
-        if (current()) setMore(false);
-      });
+    try {
+      // A retry must cover every page that contributed a warning. Follow the new
+      // cursors and keep the current rows until the whole read succeeds.
+      let held: Listed | null = mode === "next" ? listed : null;
+      const limit = mode === "next" ? 1 : listed.pages;
+      for (let i = 0; i < limit; i++) {
+        const page = await listReviewQueue(identity, { ...filters(), cursor: held?.cursor }, { signal });
+        if (signal.aborted) return;
+        held = appendPage(held, page);
+        if (!held.cursor) break;
+      }
+      setListed(held);
+    } catch (e) {
+      if (!signal.aborted) {
+        toastError(mode === "next" ? "Couldn't load more decisions" : "Couldn't recheck decisions", e, { read: true });
+      }
+    } finally {
+      if (!signal.aborted) setMore(false);
+    }
   };
   const reviewed = () => {
     setReload((n) => n + 1);
@@ -513,8 +523,9 @@ export function DiscussionReviewPanel({
           <Button
             type="secondary"
             htmlType="button"
+            disabled={more}
             onClick={() => {
-              if (queueIncomplete) setReload((n) => n + 1);
+              if (incompleteQueue(listed?.degraded)) void readPages("retry");
               setReviews((n) => n + 1);
               onReviewed?.();
             }}
@@ -568,10 +579,9 @@ export function DiscussionReviewPanel({
       {error === null && listed === null && <TableSkeleton label="Loading decisions" />}
       {error === null && listed !== null && (
         <>
-          {listed.rows.length > 0 &&
-            listed.degraded.some((n) => ACTIONS_UNREAD_NOTES.some((note) => n.startsWith(note))) && (
-              <p className="m-0 text-sm text-text-muted">{ACTIONS_UNREAD}</p>
-            )}
+          {listed.rows.length > 0 && actionsUnread(listed.degraded) && (
+            <p className="m-0 text-sm text-text-muted">{ACTIONS_UNREAD}</p>
+          )}
           {listed.noReviewer > 0 && (
             <p className="m-0 text-sm text-text-muted">{noReviewerLine(listed.noReviewer, listed.noReviewerCapped)}</p>
           )}
@@ -614,7 +624,7 @@ export function DiscussionReviewPanel({
             </ul>
           )}
           {listed.cursor && (
-            <Button type="secondary" htmlType="button" disabled={more} onClick={loadMore}>
+            <Button type="secondary" htmlType="button" disabled={more} onClick={() => void readPages("next")}>
               Load more
             </Button>
           )}
