@@ -523,19 +523,26 @@ async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, 
         else:
             fit = max(1, document_links.NAMING_MAX // each)
             reads = [(part, None) for part in batched(wanted, fit)]
-        edges: list[LinkRow] = []
+        left: list[Key] = []
+        # One read's edges at a time, at most NAMING_MAX, and of each document's pages the
+        # first `limit + 1` found, which decide what is listed and `more`.
         for part, past in reads:
-            edges += await document_links.naming(
+            edges = await document_links.naming(
                 org, part, kind="derived_from", limit=each * len(part), per_target=each, after=past
             )
-        for target, page in await _dependants(org, edges):
-            into[target].append(page)
-        read: dict[Key, list[Key]] = defaultdict(list)
-        for e in edges:
-            read[(e["target_namespace"], e["target_uri"])].append((e["namespace"], e["source_uri"]))
-        wanted = [k for k in wanted if len(read[k]) == each and len(into[k]) <= limit]
-        after = {k: max(read[k]) for k in wanted}
-        each = min(each * 2, document_links.NAMING_MAX)
+            for target, page in await _dependants(org, edges):
+                into[target].append(page)
+            read: dict[Key, list[Key]] = defaultdict(list)
+            for e in edges:
+                read[(e["target_namespace"], e["target_uri"])].append(
+                    (e["namespace"], e["source_uri"])
+                )
+            for k in part:
+                del into[k][limit + 1 :]
+                if len(read[k]) == each and len(into[k]) <= limit:
+                    left.append(k)
+                    after[k] = max(read[k])
+        wanted, each = left, min(each * 2, document_links.NAMING_MAX)
     return {k: (sorted(into[k], key=_address)[:limit], len(into[k]) > limit) for k in docs}
 
 

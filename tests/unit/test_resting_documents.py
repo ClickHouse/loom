@@ -292,6 +292,7 @@ async def test_documents_the_caller_may_not_read_take_no_place_among_those_count
     from server.transport.http import server_timing_header
 
     pages = [("team", f"doc-{i:04}.md") for i in range(1000)]
+    asked: list[int] = []
 
     def read(rows: int) -> None:
         request_work.note_ch_summary(
@@ -299,6 +300,7 @@ async def test_documents_the_caller_may_not_read_take_no_place_among_those_count
         )
 
     async def resting_pages(org, namespace, keys, *, limit, after=None, ch=None):
+        asked.append(limit)
         return sorted(p for p in pages if after is None or p > after)[:limit]
 
     async def readable(org, targets):
@@ -334,6 +336,7 @@ async def test_documents_the_caller_may_not_read_take_no_place_among_those_count
     assert (got[0].total, got[3]) == (without[0].total, without[3])
     assert got == without
     assert without[0].total == 1000 and without[1].startswith("1000 documents rest on")
+    assert asked == [1000, 1000, 2000]  # one read without them, a second twice as wide with
     assert without[3]["out_ch_read_rows"] == "1020"  # 1,000 heads and 20 titles
 
 

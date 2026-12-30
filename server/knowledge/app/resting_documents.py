@@ -25,7 +25,7 @@ from server.memory.domain.provenance import copied_of
 
 RESTING_LISTED: Final = 20  # not a setting: the documents an answer lists
 # Not a setting: the resting documents the caller may know of that an answer counts, and
-# the rows one read of them takes.
+# the rows the first read of them takes.
 RESTING_COUNTED: Final = 1000
 
 
@@ -94,20 +94,20 @@ async def _known_resting(
     org: str, namespace: str, keys: Sequence[str]
 ) -> list[link_targets.Address]:
     """The first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
-    any of `keys` and that the caller may know of: reads of RESTING_COUNTED rows, each
-    from the last document the one before read, until they hold that many or the rows
-    end, so a document the caller may not read takes no place among them."""
+    any of `keys` and that the caller may know of: reads of RESTING_COUNTED rows, then
+    twice as many each time up to `document_links.NAMING_MAX`, each from the last
+    document the one before read, until they hold that many or the rows end, so a
+    document the caller may not read takes no place among them."""
     known: list[link_targets.Address] = []
     after: link_targets.Address | None = None
+    take = RESTING_COUNTED
     while len(known) < RESTING_COUNTED:
-        pages = await document_links.resting_pages(
-            org, namespace, keys, limit=RESTING_COUNTED, after=after
-        )
+        pages = await document_links.resting_pages(org, namespace, keys, limit=take, after=after)
         readable = await link_targets.readable_rows(org, pages) if pages else set()
         known += [p for p in pages if p in readable]
-        if len(pages) < RESTING_COUNTED:
+        if len(pages) < take:
             break
-        after = pages[-1]
+        after, take = pages[-1], min(take * 2, document_links.NAMING_MAX)
     return known[:RESTING_COUNTED]
 
 

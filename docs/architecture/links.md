@@ -1597,14 +1597,22 @@ decision, run the same way, and their bounds count only rows the reader may read
 `derived_into` reads `loom.document_links` through its reverse table, where an edge of a
 page the reader may not read takes a place in a read and so decides whether the document
 reads on and which pages are checked and titled: every statement it sends, the titles read
-included, runs as private work. A document reads on from the last page it read until it
-holds 101 readable live pages or its edges end, at most 10,000 edges a read, so that bound
-never cuts what it lists or `derived_into_more`. The documents that rest on a decision
-(`resting_documents`) are found by reads of `loom.document_link_targets` whose rows include
-documents the caller may not read. Those reads and the checks of what they found run as
-private work, 1,000 rows a read, until they hold 1,000 documents the caller may know of or
-the rows end, so a document it may not read takes no place among the 1,000 counted. The
-heads and titles of the documents the caller may know of count as the caller's own work.
+included, runs as private work. A document reads on from the last page it read, twice as
+many edges each time up to 10,000, until it holds 101 readable live pages or its edges
+end, so no bound cuts what it lists or `derived_into_more`. Each read returns at most its
+edges, which are decided before the next read runs, and its cursor is compared column by
+column: of a document that E live edges name, a read reads at most the E rows of its key
+in the reverse table, from its cursor on, and the granules of `loom.document_links` that
+hold the edges it returns. Its reads number at most 7 + ⌈(E − 12,827)/10,000⌉, so in all
+they read at most that many times E rows of the reverse table. The documents that rest on
+a decision (`resting_documents`) are found by reads of `loom.document_link_targets` whose
+rows include documents the caller may not read. Those reads and the checks of what they
+found run as private work: 1,000 rows, then twice as many each time up to 10,000, each
+from the last document the one before took, until they hold 1,000 documents the caller may
+know of or the rows end, so a document it may not read takes no place among the 1,000
+counted. Of the R documents resting on the keys, a read reads at most the R rows from its
+cursor on, over at most 4 + ⌈(R − 15,000)/10,000⌉ reads. The heads and titles of the
+documents the caller may know of count as the caller's own work.
 
 ### Resolution and visibility
 

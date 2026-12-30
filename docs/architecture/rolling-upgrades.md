@@ -29214,23 +29214,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the upgrade needs no operator step. `tests/unit/test_derived_erasure_heads.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1127. **The pages built from a document and the documents resting on a decision are read on
-      until their bound holds rows the reader may read** (no migration, no setting, no
+1127. **The pages built from a document and the documents resting on a decision are read
+      on until their bound holds rows the reader may read** (no migration, no setting, no
       wire field; no stored row changes shape; `links_read.derived_into`,
       `resting_documents._known_resting`, the `after` of `document_links.naming` and
       `document_links.resting_pages`). N's `derived_into` reads a document's edges on from
       the last page it read until it holds 101 readable live pages or its edges end, at
       most 10,000 edges a read, and its first read takes as many documents as fit in
-      10,000 edges. N-1 reads every document left from the start, twice as many edges
-      each time, and stops once such a read would pass 10,000 edges, answering from the
-      edges it read. N's `resting_documents` reads the documents resting on a decision
-      1,000 rows at a time until it holds 1,000 the caller may know of or the rows end;
-      N-1 reads the first 1,000 rows, documents the caller may not read among them. So
-      where such documents take places in those reads, N-1 can list fewer pages built
-      from a document, answer `derived_into_more: false`, or name and count fewer resting
-      documents (`resting_documents_total`, the `next` sentence, `memory.backlinks`) than
-      N. While both serve, those answers follow the build that served the request. A
-      rollback needs no step. `tests/unit/test_links_read.py` and
+      10,000 edges. N-1 reads every document left from the start, twice as many edges each
+      time, and stops once such a read would pass 10,000 edges, answering from the edges
+      it read. N's `resting_documents` reads the documents resting on a decision 1,000
+      rows, then twice as many each time up to 10,000, until it holds 1,000 the caller may
+      know of or the rows end; N-1 reads the first 1,000 rows, documents the caller may
+      not read among them. So where such documents take places in those reads, N-1 can
+      list fewer pages built from a document, answer `derived_into_more: false`, or name
+      and count fewer resting documents (`resting_documents_total`, the `next` sentence,
+      `memory.backlinks`) than N. While both serve, those answers follow the build that
+      served the request. A rollback needs no step. `tests/unit/test_links_read.py` and
       `tests/unit/test_resting_documents.py` check N's side; the mixed-version gate does
       not check this rule.
 

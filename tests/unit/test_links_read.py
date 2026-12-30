@@ -237,11 +237,14 @@ def _dependants(target: tuple[str, str], n: int, namespace: str = NS) -> list[Li
 
 
 class _Naming:
-    """`document_links.naming` over the edges a test sets, each call's bounds kept."""
+    """`document_links.naming` over the edges a test sets, each call's bounds kept, and
+    the edges its reads returned since the pages they name were last decided
+    (`links_read._dependants`), which may never pass NAMING_MAX."""
 
     def __init__(self) -> None:
         self.edges: list[LinkRow] = []
         self.calls: list[tuple[int, int | None]] = []
+        self.held = 0
 
     async def read(
         self,
@@ -264,13 +267,22 @@ class _Naming:
             if t in taken and (per_target is None or taken[t] < per_target):
                 taken[t] += 1
                 out.append(e)
+        self.held += len(out[:limit])
+        assert self.held <= document_links.NAMING_MAX, "edges held past NAMING_MAX"
         return out[:limit]
 
 
 @pytest.fixture
 def naming(monkeypatch: pytest.MonkeyPatch) -> _Naming:
     fake = _Naming()
+    decide = links_read._dependants
+
+    async def dependants(org: str, edges: Any) -> Any:
+        fake.held = 0
+        return await decide(org, edges)
+
     monkeypatch.setattr(document_links, "naming", fake.read)
+    monkeypatch.setattr(links_read, "_dependants", dependants)
     return fake
 
 
@@ -331,20 +343,29 @@ _OPERATOR = AuthInfo(
 
 
 @pytest.mark.parametrize(
-    ("documents", "hidden"), [(50, 1), (1, 300)], ids=["fifty-documents", "one-document"]
+    ("documents", "hidden", "naming_max"),
+    [(50, 1, None), (1, 300, 250), (4, 150, 300)],
+    ids=["fifty-documents", "one-document", "edges-held"],
 )
 async def test_more_dependants_than_a_read_takes_list_the_same_with_hidden_ones(
-    naming: _Naming, monkeypatch: pytest.MonkeyPatch, documents: int, hidden: int
+    naming: _Naming,
+    monkeypatch: pytest.MonkeyPatch,
+    documents: int,
+    hidden: int,
+    naming_max: int | None,
 ) -> None:
     """Fails when a bound of the reverse reads lets pages the reader may not read cut the
-    answer: each document has 101 readable dependants, and pages of a namespace the
-    caller does not reach, first by address, take places in its first read. Fifty
-    documents with one such page each are all short of 101 after the first read, and a
-    second read twice as wide for all of them would pass NAMING_MAX; one document with
-    300 under a NAMING_MAX of 250 reaches its readable pages only past that bound. Each
-    lists 100 and says more exist, with the hidden pages or without."""
-    if documents == 1:
-        monkeypatch.setattr(document_links, "NAMING_MAX", 250)
+    answer, or when the read holds more than NAMING_MAX edges at once: each document has
+    101 readable dependants, and pages of a namespace the caller does not reach, first by
+    address, take places in its first read. Fifty documents with one such page each are
+    all short of 101 after the first read, and a second read twice as wide for all of
+    them would pass NAMING_MAX; one document with 300 under a NAMING_MAX of 250 reaches
+    its readable pages only past that bound; four documents with 150 each under a
+    NAMING_MAX of 300 take two reads in their first round, whose edges held together
+    would pass it. Each lists 100 and says more exist, with the hidden pages or
+    without."""
+    if naming_max is not None:
+        monkeypatch.setattr(document_links, "NAMING_MAX", naming_max)
     docs = [(NS, f"kb/source-{i:02}.md") for i in range(documents)]
     readable = [e for d in docs for e in _dependants(d, 101)]
     naming.edges = readable
@@ -374,12 +395,17 @@ async def test_derived_from_counts_in_the_request(monkeypatch: pytest.MonkeyPatc
         _read(1)
         return {}
 
+    async def readable(org: str, targets: Any) -> set[tuple[str, str]]:
+        _read(1)  # the gate's check and the withheld-copies read
+        return {t for t in targets if t[0] == NS}
+
     async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
         _read(len(addresses))
         return [_title_row(a, f"Title of {a[1]}") for a in addresses]
 
     monkeypatch.setattr(document_links, "of_documents", of_documents)
     monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
+    monkeypatch.setattr(link_targets, "readable", readable)
     monkeypatch.setattr(documents, "page_documents", page_documents)
 
     with request_work.http_owner({}):
@@ -388,8 +414,8 @@ async def test_derived_from_counts_in_the_request(monkeypatch: pytest.MonkeyPatc
         header = server_timing_header(9, 8, narrowed=False)
 
     assert [s.readable for s in sources[PAGE]] == [True, False]
-    assert request_work_columns(bag)["out_ch_statements"] == "3"
-    assert 'desc="3 statements' in header
+    assert request_work_columns(bag)["out_ch_statements"] == "4"
+    assert 'desc="4 statements' in header
 
 
 def _statement() -> None:
