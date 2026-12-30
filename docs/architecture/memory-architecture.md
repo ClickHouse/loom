@@ -3041,7 +3041,9 @@ the delete writes its governance record and then the check it owes in
 `loom.delete_version_checks`, before the tombstone, and marks the check done once it has
 run. A tombstone the fence refuses leaves neither, and a check is never owed without the
 record a retry or the worker finishes it under ([governance
-journal](governance-journal.md#the-write-rule)). If the check's insert fails, the call
+journal](governance-journal.md#the-write-rule)). A refusal from the tombstone's checks,
+such as a protection placed since the call's own check or a review rule, is the call's
+answer, not a 503, since nothing is owed. If the check's insert fails, the call
 answers the same 503 as below: nothing is deleted unless the insert committed anyway, and
 then a retry or the worker finishes the delete. If the tombstone's insert or the read
 after it fails, the delete answers 503 and retires nothing. The transport audits only a

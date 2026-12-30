@@ -20,7 +20,11 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import governance_journal, pg
-from server.core.errors import GovernanceOutboxUnavailable
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    GovernanceOutboxUnavailable,
+)
 from server.core.store import governance_outbox
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryDeleteVersionOutput
 from server.memory.app import handlers
@@ -75,8 +79,9 @@ class _Store:
     bodies: list[dict[str, Any]] = field(default_factory=list)
     # Raised by the fence's rules, after its reads and before its head compare.
     refusal: BaseException | None = None
-    # Raised by the outbox's insert.
+    # Raised by the outbox's insert: every one, or each after the first `outbox_takes`.
     outbox_down: bool = False
+    outbox_takes: int | None = None
 
     def records(self) -> list[str]:
         return [kind for what, kind in self.sent if what == "record"]
@@ -96,7 +101,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     client = RecordingCH(strict=False).install(monkeypatch, "server.memory.app.handlers")
 
     async def outbox(rows: list[dict[str, Any]], **_: Any) -> None:
-        if s.outbox_down:
+        if s.outbox_down or (s.outbox_takes is not None and len(s.records()) >= s.outbox_takes):
             raise OSError("outbox down")
         s.sent.extend(("record", row["kind"]) for row in rows)
         s.bodies.extend(json.loads(row["body"]) for row in rows)
@@ -347,10 +352,14 @@ async def test_a_postgres_delete_whose_commit_is_refused_writes_no_record_on_the
 
 
 # What the fence refuses besides a moved head, before the removal's record: a protection
-# placed since the removal's own check (423), and a cancel before its first send.
+# placed since the removal's own check (423), a review rule (403), and a cancel before its
+# first send.
 FENCE_REFUSALS: dict[str, Callable[[], BaseException]] = {
     "a protection placed since": lambda: MemoryProtectedError(
         "key", "pin", "delete", memory_id=_head().memory_id, version=10
+    ),
+    "a refused rule": lambda: AuthInsufficientError(
+        "a review rule refuses the change", reason="review_required"
     ),
     "a cancel": asyncio.CancelledError,
 }
@@ -365,25 +374,48 @@ async def test_any_refusal_before_the_first_send_leaves_no_record(
     reason than a moved head keeps a governance record: nothing of the tombstone was sent,
     and the way out would write the record of a removal that did not happen."""
     store.refusal = FENCE_REFUSALS[refusal]()
-    with contextlib.suppress(MemoryProtectedError, asyncio.CancelledError, *STOPPED):
+    with contextlib.suppress(
+        MemoryProtectedError, AuthInsufficientError, asyncio.CancelledError, *STOPPED
+    ):
         await PATHS[path]()
     assert store.sent == []
 
 
-async def test_a_failed_reconciliation_writes_no_record(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("refusal", ["a protection placed since", "a refused rule"])
+async def test_a_refused_first_tombstone_answers_its_refusal(store: _Store, refusal: str) -> None:
+    """Fails when memory.delete_version, whose first tombstone the fence's checks refused,
+    answers the deferred 503 that says a retry or the worker finishes the delete: nothing
+    was sent and nothing is owed, so the refusal is the answer, as for memory.delete."""
+    store.refusal = FENCE_REFUSALS[refusal]()
+    with pytest.raises(type(store.refusal)):
+        await _delete_version()
+    assert store.sent == []
+
+
+# What stops memory.delete_version's reconciliation before it sends a tombstone, and what
+# the call then raises.
+RECONCILIATION_STOPS: dict[str, tuple[Callable[[], BaseException], type[BaseException]]] = {
+    "a failure": (lambda: RuntimeError("the key's history is unread"), handlers._DeleteDeferred),
+    "a cancel": (asyncio.CancelledError, asyncio.CancelledError),
+}
+
+
+@pytest.mark.parametrize("stop", list(RECONCILIATION_STOPS))
+async def test_a_reconciliation_stopped_before_its_tombstone_writes_no_record(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
-    """Fails when memory.delete_version, whose tombstone was refused and whose
-    reconciliation then failed before it wrote any tombstone, has its record written on the
-    way out: a tombstone the reconciliation sends records first, so the way out has nothing
-    to record."""
+    """Fails when memory.delete_version, whose tombstone was refused over a moved head and
+    whose reconciliation then failed or was cancelled before it wrote any tombstone, has
+    its record written on the way out: a tombstone the reconciliation sends records first,
+    so the way out has nothing to record."""
     store.heads = [MOVED]
+    error, raised = RECONCILIATION_STOPS[stop]
 
     async def unread(*_: Any, **__: Any) -> list[MemoryRow]:
-        raise RuntimeError("the key's history is unread")
+        raise error()
 
     monkeypatch.setattr(memory_repo, "fetch_version_rows", unread)
-    with pytest.raises(handlers._DeleteDeferred):
+    with pytest.raises(raised):
         await _delete_version()
     assert store.sent == []
 
@@ -497,3 +529,41 @@ async def test_a_removal_of_several_versions_records_only_those_it_removes(
     else:
         assert sent == ["record", "tombstone", "record", "tombstone"]
         assert [b["ids"] for b in store.bodies] == [[FIRST.memory_id], [SECOND.memory_id]]
+
+
+async def test_a_refused_record_after_the_served_version_went_does_not_say_nothing_changed(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.delete, whose served version went, answers
+    governance_outbox_unavailable because the record of the version under the other name
+    was refused: that answer says nothing changed, and the served version is gone."""
+    store.goes_on = True
+    store.heads = [FIRST, SECOND]
+    store.outbox_takes = 1
+    _unannounced_followers(monkeypatch)
+    with pytest.raises(BackendUnavailableError) as raised:
+        await _served_with_other_name()
+    assert not isinstance(raised.value, GovernanceOutboxUnavailable)
+    assert [what for what in store.kinds() if what != "refusal"] == ["record", "tombstone"]
+    assert [b["ids"] for b in store.bodies] == [[FIRST.memory_id]]
+
+
+async def test_versions_gone_before_a_refused_record_are_judged_and_counted(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete of versions its caller is not served, whose first version went
+    before the record of the second was refused, answers that none went or leaves the
+    summaries that cite the key unjudged: the version that went is gone all the same."""
+    store.goes_on = True
+    store.heads = [FIRST, SECOND]
+    store.outbox_takes = 1
+    _unannounced_followers(monkeypatch)
+    judged: list[str] = []
+
+    async def judge(row: Any) -> None:
+        judged.append(row.memory_id)
+
+    monkeypatch.setattr(handlers, "_judge_unserved_summaries", judge)
+    assert await _unserved_pair() is True
+    assert judged == [FIRST.memory_id]
+    assert store.kinds() == ["record", "tombstone"]

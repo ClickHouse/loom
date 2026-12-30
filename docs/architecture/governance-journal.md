@@ -21,9 +21,13 @@ A removal runs inside `governance_journal.removal(path, ...)`:
 
 1. Its record goes to the outbox first. When the write fails, the removal is refused
    with `BACKEND_UNAVAILABLE` and `reason: "governance_outbox_unavailable"`, which is
-   retryable, and nothing is removed. A `memory.delete` that finds only versions its
-   caller is not served removes nothing and answers as for a missing key instead, so
-   the error does not say such a version exists ([labels](labels.md#one-current-version-per-key)).
+   retryable, and nothing is removed. A memory removal of several versions writes one
+   record per version, each with its tombstone (item 3), so when a later version's record
+   fails the versions before it are gone. A `memory.delete` answers as for a missing key
+   instead when it finds only versions its caller is not served, so the error does not
+   say such a version exists, and answers a plain `BACKEND_UNAVAILABLE` when its served
+   version went before the record of another version it is served failed
+   ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
 3. A removal whose store writes its record with its first write waits for that write
@@ -54,21 +58,24 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    `knowledge.delete`, a `knowledge.bulk_delete` or the source side of a `knowledge.move`
    whose tombstone the document store refused before writing anything, because a legal
    hold was placed since the call's check or the holds could not be read, or under the
-   Postgres authority because the head moved or an erasure removed the document; a memory
-   removal whose tombstone raised (`handlers._no_record_unless_sent`), since its record
-   goes with the tombstone: one refused over a head that moved since its read, a
-   protection placed since the call's check, a refused rule or a lease not taken, or
-   cancelled, removed nothing, and one that failed later holds its record already; a
-   `memory.delete_version` whose tombstone was refused and whose reconciliation of the key,
-   inside the same removal, found it moved on or erased, or failed, since a tombstone the
-   reconciliation sent carried the record; and under the Postgres authority a
-   `memory.demote` that found no live head. The tombstone a reconciliation writes carries
-   the record, and the check after it. A memory removal of several versions (the versions
-   a `memory.delete` caller is not served, or those under the other name) records each
-   version with its own tombstone, so no record names a version that stayed. A record
-   written before the refusal stays: a `knowledge.bulk_delete` that retired chunks first
-   keeps it. Postgres keeps a row per record id, so a record written twice is stored once.
-   A failed write on the way out never hides the block's own error.
+   Postgres authority because the head moved or an erasure removed the document; and under
+   the Postgres authority a `memory.demote` that found no live head. A record written
+   before the refusal stays: a `knowledge.bulk_delete` that retired chunks first keeps it.
+   Postgres keeps a row per record id, so a record written twice is stored once. A failed
+   write on the way out never hides the block's own error.
+
+   A memory removal's record goes with its tombstone, so one whose tombstone raised drops
+   it (`handlers._no_record_unless_sent`): a tombstone refused over a head that moved
+   since its read, a protection placed since the call's check, a refused rule or a lease
+   not taken, or cancelled, removed nothing, and one that failed later holds its record
+   already. A `memory.delete_version` whose tombstone was refused reconciles the key
+   inside the same removal: a tombstone the reconciliation writes carries the record and
+   the check after it, and the record is dropped when the reconciliation finds the key
+   moved on or erased, fails, or is cancelled. A memory removal of several versions (the
+   versions a `memory.delete` caller is not served, or the version under the other name)
+   records each version with its own tombstone, so no record names a version that
+   stayed, and when a version's record cannot be written, it and the versions after it
+   stay while those before it are gone.
 
 A handler that reads before it writes enters its removal once the read found something to
 remove and its preconditions held, so a refused removal writes no record:

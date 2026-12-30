@@ -46,6 +46,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
     GovernanceOutboxUnavailable,
+    LoomServerError,
     PastTimeUnsupportedError,
     ValidationError,
 )
@@ -1456,20 +1457,18 @@ def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
 
 
 @contextmanager
-def _no_record_unless_sent(*, unless: type[BaseException] | None = None) -> Iterator[None]:
-    """Around a removal's tombstone (`_write_tombstone_row`) that its record must precede.
-    An error out of it means nothing of the tombstone was sent, or its record is in already
-    (written inside the write fence before the first send, or in the tombstone's own
-    Postgres commit), so the record still pending is dropped (`removed_nothing`) and the
-    way out does not write it for a version that stayed: a moved head, a protection
-    placed since the removal's check, a refused rule, a lease not taken, a cancel.
-    `unless`: an error after which the block writes another tombstone that the record
-    must still precede (memory.delete_version's reconciliation)."""
+def _no_record_unless_sent() -> Iterator[None]:
+    """Around what writes a removal's tombstones (`_write_tombstone_row`), each of which
+    its record must precede. An error out of it means no tombstone was sent, or the
+    record is in already (written inside the write fence before the first send, or in a
+    tombstone's own Postgres commit), so the record still pending is dropped
+    (`removed_nothing`) and the way out does not write it for a version that stayed: a
+    moved head, a protection placed since the removal's check, a refused rule, a lease
+    not taken, a cancel."""
     try:
         yield
-    except BaseException as e:
-        if unless is None or not isinstance(e, unless):
-            governance_journal.removed_nothing()
+    except BaseException:
+        governance_journal.removed_nothing()
         raise
 
 
@@ -1735,7 +1734,14 @@ async def _retire_other_names(
     )
     if left is not None:
         if pair.admitted(others):
-            raise left  # reads now serve that version: the caller deletes again
+            # Reads now serve that version: the caller deletes again. `existing` went, so
+            # the answer is no refused record's, which says nothing changed.
+            if isinstance(left, GovernanceOutboxUnavailable):
+                raise BackendUnavailableError(
+                    "The delete removed the version it was served, but another version of "
+                    "the key stays: its governance record could not be written. Retry."
+                ) from left
+            raise left
         # Only hidden versions stay, for the next delete or keyed write: an error would say
         # they exist.
         log.warning(
@@ -1757,26 +1763,33 @@ async def _delete_unserved(rows: Sequence[Any], asked: Any, *, judge: bool = Tru
     the delete judges them as `judge` does. Returns whether a version went. Each version
     goes in a removal of its own, whose record names it alone and goes only with its
     tombstone, so a version whose tombstone is refused is named by no record. When a
-    record cannot be written its version stays, and when a write fails what it did not
-    remove stays: either way the delete answers as if the versions were not stored (an
-    error would tell the caller the key holds one), and what stays goes with the next
-    delete or keyed write. A version only a person may delete stays the same way, and no
-    record names it."""
+    record cannot be written its version and those after it stay, and when a write fails
+    what it did not remove stays; those that went before are judged as above all the
+    same. Either way the delete answers as if the versions were not stored (an error
+    would tell the caller the key holds one), and what stays goes with the next delete or
+    keyed write. A version only a person may delete stays the same way, and no record
+    names it."""
     gone: list[Any] = []
     try:
         rows = await protection_gate.left_to(rows, "delete")
         if not rows:
             return False
-        gone = await tombstone_unannounced(
-            rows,
-            trace=DELETED_LABEL_TRACE,
-            op="memory.delete",
-            recorded=lambda row: _removal("memory.delete", asked, {"ids": [str(row.memory_id)]}),
-        )
-        if gone and judge:
-            # On the path of the versions' records, as quorum writes.
-            with governance_journal.journalled_by("memory.delete"):
-                await _judge_unserved_summaries(gone[0])
+        try:
+            await tombstone_unannounced(
+                rows,
+                trace=DELETED_LABEL_TRACE,
+                op="memory.delete",
+                recorded=lambda row: _removal(
+                    "memory.delete", asked, {"ids": [str(row.memory_id)]}
+                ),
+                gone=gone,
+            )
+        finally:
+            # What went before a failure is judged all the same, on the path of the
+            # versions' records, as quorum writes.
+            if gone and judge:
+                with governance_journal.journalled_by("memory.delete"):
+                    await _judge_unserved_summaries(gone[0])
     except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden version
         log.warning("memory.delete: versions the caller is not served stay: %s", error_summary(e))
     return bool(gone)
@@ -1905,6 +1918,7 @@ async def tombstone_unannounced(
     superseded: bool = False,
     key_retired: Collection[str] = (),
     recorded: Callable[[Any], AbstractAsyncContextManager[Any] | None] | None = None,
+    gone: list[Any] | None = None,
 ) -> list[Any]:
     """Tombstone each of `rows`, live versions of a key that a keyed write or delete leaves
     behind (those under the other name than the row it stored or deleted, or those the
@@ -1922,8 +1936,10 @@ async def tombstone_unannounced(
     resolve the two names by the served version. `recorded`, for a delete: a row's own
     governance removal (None when another removal of the delete names it already), around
     its tombstone and what retires with it, so its record goes only when the tombstone
-    does and names no version that stayed. Returns the rows tombstoned."""
-    done = []
+    does and names no version that stayed. Returns the rows tombstoned; `gone`, when
+    given, is the list they are appended to, so a caller still holds those that went when
+    a later one raises."""
+    done = gone if gone is not None else []
     retired = set(key_retired)
     for row in rows:
         version = version_over(row)
@@ -2067,40 +2083,42 @@ async def _delete_version_locked(
         body["withdrawn"] = True  # the record says the removal refused no text
     # The recovery and the check run inside the removal too: a tombstone the recovery
     # writes commits the record, and what the check retires goes as quorum writes.
+    reconciling = False
     async with _removal("memory.delete_version", existing, body):
         try:
-            # `exact`: a withdrawal takes no forget fence, so the head compare under the
-            # key fence is asked for by name, not left to follow from the refusal.
-            with _no_record_unless_sent(unless=AdmissionContendedError):
-                await _write_tombstone_row(
-                    existing,
-                    version=version,
-                    trace=_own_trace(check),
-                    refuse_value=check["refuse_value"],
-                    exact=True,
-                    owed=check,
-                )
-        except AdmissionContendedError:
-            # The tombstone was refused before it was sent: reconcile the newer head rather
-            # than treat it as an uncertain insert. The refusal came before the record and
-            # the check (under Postgres the refused commit took both with it), so a
-            # tombstone written now writes them.
-            try:
-                answer = await rerun_delete_check(check, owes_check=True)
-            except Exception as e:  # a recorded check must remain owed on an uncertain result
-                # A tombstone the reconciliation sent carried the record (written inside
-                # its write fence, or in its own Postgres commit), so what is still pending
-                # names a removal that did not happen.
-                governance_journal.removed_nothing()
-                if isinstance(e, GovernanceOutboxUnavailable):
-                    raise  # its tombstone's record was refused: nothing was written
-                raise _check_deferred(e) from e
-            if answer is None or not answer.tombstoned:
-                governance_journal.removed_nothing()  # the key moved on, or was erased
-            return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
-        except GovernanceOutboxUnavailable:  # its record was refused: nothing was written
+            # The tombstone, and a reconciliation after it, record first: whatever stops
+            # either before a tombstone was sent leaves no record.
+            with _no_record_unless_sent():
+                try:
+                    # `exact`: a withdrawal takes no forget fence, so the head compare under
+                    # the key fence is asked for by name, not left to follow from the refusal.
+                    await _write_tombstone_row(
+                        existing,
+                        version=version,
+                        trace=_own_trace(check),
+                        refuse_value=check["refuse_value"],
+                        exact=True,
+                        owed=check,
+                    )
+                except AdmissionContendedError:
+                    # The tombstone was refused before it was sent: reconcile the newer head
+                    # rather than treat it as an uncertain insert. The refusal came before
+                    # the record and the check (under Postgres the refused commit took both
+                    # with it), so a tombstone written now writes them.
+                    reconciling = True
+                    answer = await rerun_delete_check(check, owes_check=True)
+                    if answer is None or not answer.tombstoned:
+                        governance_journal.removed_nothing()  # the key moved on, or was erased
+                    return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
+        except GovernanceOutboxUnavailable:  # a tombstone's record was refused: nothing written
             raise
         except Exception as e:  # a retry finishes it, or the worker once the check is recorded
+            if not reconciling and isinstance(e, LoomServerError) and e.status_code < 500:
+                # The first tombstone's checks refused it (a protection placed since the
+                # call's own check, a rule), in its write fence or its Postgres commit:
+                # nothing was sent and nothing is owed, so the refusal is the answer. One
+                # met while reconciling may follow its tombstone, so it answers the 503.
+                raise
             raise _check_deferred(e) from e
         try:
             try:
