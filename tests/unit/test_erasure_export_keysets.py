@@ -196,7 +196,7 @@ def test_the_audit_log_pages_in_its_tables_order_a_requests_rows_together(limit:
 def test_a_subject_read_holds_each_row_whose_stored_subject_holds_the_needle() -> None:
     """A user's audit rows match the id as a substring of the stored subject, so a row
     naming an id that holds another matches both reads. The export decides which read
-    serves it, on the subject as its caller is answered it (`handlers._user_audit_page`)."""
+    serves it, on the subject as its caller is answered it (`handlers._audit_page`)."""
     ch = _audit_ch(
         [
             ("eng", "memory.set", "2026-01-01 00:00:01", "r1", "ana"),

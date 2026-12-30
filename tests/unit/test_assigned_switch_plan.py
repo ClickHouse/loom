@@ -2,12 +2,15 @@
 `mirrored`: which way the plan goes, what a call that leaves `access` out keeps, the
 fleet gate, the retirement each side queues and when, the `preview_sha256` a widening is
 confirmed with, who a preview says reads the copies and loses reach, the decisions it
-says move or retire, and the moves a stored widening runs."""
+says move or retire and a narrowing splits, the moves a stored widening runs, and the
+split a stored narrowing runs under its switch's change."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -20,12 +23,15 @@ from server.core import request_work
 from server.core.errors import LoomServerError
 from server.identity.app import collection_readers, direct_roles
 from server.knowledge.api.models_sources import (
+    AFFECTED_DECISIONS_MAX,
     DecisionSwitchPreview,
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import mirrors, source_controls
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.source_narrowing import SPLIT_OWED
+from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
@@ -33,9 +39,12 @@ from server.knowledge.domain.assigned_source import (
     with_reads_as,
 )
 from server.knowledge.domain.audience_admission import Binding, Enrolment
+from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
-from server.memory.app import decision_moves
+from server.memory.app import decision_moves, decision_narrowing
+from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.test_assigned_source import HOME, HOST, _as, _assign, _body, _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
@@ -51,8 +60,9 @@ class _World:
     reviewed (`unreviewed`), the places their dry run read (`counted`), each widening's
     moves with whether the source's copies were in transit (`widened`) and the keys it
     leaves (`left`), whether the request may read a mirror (`marked`), each
-    `decisions_left` noted, its mirror ('' for none), each full turn asked for, each
-    source whose pending retention change was cancelled, the stale copies
+    `decisions_left` noted, its mirror ('' for none), each full turn asked for and the
+    state changes written with it (`asked_with`), each source whose pending retention
+    change was cancelled, the stale copies
     `count_stale_lists` answers per source, and how many times the lineage's grants were
     read."""
 
@@ -72,9 +82,18 @@ class _World:
     noted: list[tuple[str, str]] = field(default_factory=list)
     mirror: str = ""
     full: list[KnowledgeSource] = field(default_factory=list)
+    asked_with: list[dict[str, str] | None] = field(default_factory=list)
     retention_cancelled: list[KnowledgeSource] = field(default_factory=list)
     stale: int = 0
     cutoffs: list[datetime] = field(default_factory=list)
+    # The kept decisions a narrowing splits, each narrowing's call (collection, source
+    # name, source id, change), and the decisions it leaves.
+    affected: list[decision_narrowing.Affected] = field(default_factory=list)
+    narrowed: list[tuple[str, str, str, str]] = field(default_factory=list)
+    left: dict[str, str] = field(default_factory=dict)
+
+
+KEPT = decision_narrowing.Affected("decision:storage", "storage retries", ("r1",), ("r2",), ())
 
 
 @pytest.fixture
@@ -125,8 +144,9 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
         if reason == "decisions_left":
             state.noted.append((op, reason))
 
-    async def full(src: KnowledgeSource) -> None:
+    async def full(src: KnowledgeSource, *, changes: dict[str, str] | None = None) -> None:
         state.full.append(src)
+        state.asked_with.append(changes)
 
     async def live_mirror(org: str, namespace: str) -> str:
         return state.mirror
@@ -154,6 +174,20 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(source_controls, "cancel_pending_retention", cancel_pending_retention)
     monkeypatch.setattr(registry, "count_stale_lists", count_stale_lists, raising=False)
+
+    async def preview(
+        org: str, collection: str, source_name: str
+    ) -> tuple[decision_moves.MoveCounts, list[decision_narrowing.Affected]]:
+        return await dry_run(org, collection, source_name), list(state.affected)
+
+    async def narrow(org: str, **kw: Any) -> decision_narrowing.Narrowed:
+        state.narrowed.append(
+            (kw["collection"], kw["source_name"], kw["source_id"], kw["change_id"])
+        )
+        return decision_narrowing.Narrowed(left=dict(state.left))
+
+    monkeypatch.setattr(decision_narrowing, "preview", preview)
+    monkeypatch.setattr(decision_narrowing, "narrow", narrow)
     return state
 
 
@@ -188,8 +222,9 @@ def test_a_narrowing_switches_at_once_and_retires_the_namespace_copies(
 ) -> None:
     """Fails when a namespace source sent `access: mirrored` is refused, is written
     without the retirement of its namespace copies queued under the namespace, asks for
-    no full turn, keeps a pending retention change it no longer takes, or is answered
-    without `switch: narrow`."""
+    no full turn or one whose state write does not mark the split of its kept decisions
+    owed under the entry's time, keeps a pending retention change it no longer takes, or
+    is answered without `switch: narrow`."""
     _assign()
     held = registry.rows["notes"]
     registry.put(held.source_id, "page-1", "page-2")
@@ -202,6 +237,7 @@ def test_a_narrowing_switches_at_once_and_retires_the_namespace_copies(
     entry = registry.queue[held.source_id]
     assert (entry.home, entry.reason) == (HOME, ACCESS_CHANGED)
     assert [src.source_id for src in world.full] == [held.source_id]
+    assert world.asked_with == [{SPLIT_OWED: entry.queued_at}]
     assert world.retention_cancelled == [held]
     assert world.widened == []
 
@@ -210,7 +246,8 @@ def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _W
     """Fails when a mirrored source is widened without the preview's hash or with one a
     later grant changed, when the refusals write anything, when a confirm with the
     current hash does not switch it and queue the retirement of its mirror copies, or
-    when the decisions mined from those copies are not moved after it, and only then."""
+    marks a split owed, or when the decisions mined from those copies are not moved after
+    it, and only then."""
     held = _mirrored(registry, world)
     written = len(registry.written)
     refusal = _refused(access="namespace")
@@ -234,6 +271,7 @@ def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _W
     assert registry.rows["notes"].access == domain.NAMESPACE_ACCESS
     entry = registry.queue[held.source_id]
     assert (entry.home, entry.reason) == (MIRROR, ACCESS_CHANGED)
+    assert world.asked_with == [None]
     assert world.retention_cancelled == []
     assert world.widened == [(MIRROR, HOME, "notes", held.source_id, True)]
 
@@ -309,6 +347,157 @@ def test_a_widening_whose_mirror_cannot_be_read_for_its_moves_still_answers(
     assert registry.queue[held.source_id].home == MIRROR
     assert world.widened == []
     assert world.noted == [("knowledge.source.worker_assign", "decisions_left")]
+
+
+def test_a_widening_whose_switch_meets_unreadable_controls_queues_nothing(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirmed widening that also sends `mine_decisions`, over controls
+    this build cannot read, is refused after the retirement of the mirror's copies was
+    queued or the full turn asked for: the refusal says that nothing was written."""
+    held = _mirrored(registry, world)
+    confirmed = _preview(access="namespace").preview_sha256
+    written = len(registry.written)
+
+    async def unreadable(src: KnowledgeSource) -> Any:
+        raise ControlsUnreadable("a later build's value")
+
+    monkeypatch.setattr(source_controls, "stored_controls", unreadable)
+    refusal = _refused(access="namespace", mine_decisions=True, preview_sha256=confirmed)
+    assert (refusal["status"], refusal["reason"]) == (409, "retention_unreadable")
+    assert registry.rows["notes"] == held and registry.queue == {}
+    assert len(registry.written) == written and world.full == []
+
+
+def test_a_widening_reads_the_controls_of_its_switch_once_before_it_queues_the_retirement(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirmed widening that also sends `mine_decisions` reads its source's
+    controls again for the write, after the retirement of the mirror's copies is queued:
+    a read that answers once and fails after then refuses the call with the retirement
+    queued and the full turn asked for."""
+    held = _mirrored(registry, world)
+    confirmed = _preview(access="namespace").preview_sha256
+    queued: list[bool] = []  # at each read of the controls: whether a retirement is queued
+    written: list[controls_domain.Controls] = []
+
+    async def once(src: KnowledgeSource) -> controls_domain.StoredControls:
+        queued.append(bool(registry.queue))
+        if len(queued) > 1:
+            raise controls_domain.ControlsReadFailed("store down")
+        return controls_domain.StoredControls(controls_domain.defaults(src.kind, src.source_id), "")
+
+    async def write(src: KnowledgeSource, controls: controls_domain.Controls, **_: Any) -> None:
+        written.append(controls)
+
+    monkeypatch.setattr(source_controls, "stored_controls", once)
+    monkeypatch.setattr(source_controls, "write_controls", write)
+    out = _assign(access="namespace", mine_decisions=True, preview_sha256=confirmed)
+    assert queued == [False]
+    assert (out.changed, out.switch) == (True, "widen")
+    assert held.source_id in registry.queue and len(world.full) == 1
+    assert [json.loads(c.mining_json)["mine_decisions"] for c in written] == [True]
+
+
+@pytest.mark.parametrize("way", ["widen", "narrow"])
+def test_a_switch_over_controls_that_do_not_decode_names_the_step_the_held_source_takes(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Fails when a switch that also sends `mine_decisions`, or its preview, over a
+    controls row this build does not decode names the step of the access it asks for: a
+    widening told to save retention, which the source refuses while it is mirrored, or a
+    narrowing told to wait for a build though a retention save rewrites its row. Also when
+    the refused call queues the retirement, asks for the full turn that marks a
+    narrowing's split owed, or runs that split."""
+    save, wait = "knowledge.source.set_retention", "once every Loom server runs the version"
+    confirm: dict[str, Any] = {}
+    if way == "widen":
+        _mirrored(registry, world)
+        to, step, other = "namespace", wait, save
+        confirm = {"preview_sha256": _preview(access=to).preview_sha256}
+    else:
+        _assign()
+        to, step, other = "mirrored", save, wait
+    held = registry.rows["notes"]
+
+    async def unreadable(src: KnowledgeSource) -> Any:
+        raise ControlsUnreadable("a later build's value")
+
+    monkeypatch.setattr(source_controls, "stored_controls", unreadable)
+    with pytest.raises(LoomServerError) as previewed:
+        _preview(access=to, mine_decisions=True)
+    refusals = [
+        previewed.value.to_detail(),
+        _refused(access=to, mine_decisions=True, **confirm),
+    ]
+    for detail in refusals:
+        assert detail["reason"] == "retention_unreadable"
+        assert step in detail["message"] and other not in detail["message"]
+    assert registry.rows["notes"] == held and registry.queue == {}
+    assert world.full == [] and world.asked_with == [] and world.narrowed == []
+
+
+def test_a_widening_that_turns_mining_on_under_bounded_terms_is_judged_as_the_source_it_leaves(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirmed widening that also sends `mine_decisions: true`, or its
+    preview, for a mirrored source whose worker declared terms that bound its copies is
+    refused as the per-item source it held: the call leaves a namespace source, which is
+    mined under a window, and the switch is stored."""
+    held = _mirrored(registry, world)
+    digest = decode_assigned_source(held)[0].profile_digest
+    week = {"storage": "bounded", "bounded_days": 7}
+    declared = {assigned.conformance.CONTRACT_KEY: {"digest": digest, "contract": {"terms": week}}}
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(declared)}
+    written: list[controls_domain.Controls] = []
+
+    async def stored(src: KnowledgeSource) -> controls_domain.StoredControls:
+        return controls_domain.StoredControls(controls_domain.defaults(src.kind, src.source_id), "")
+
+    async def write(src: KnowledgeSource, controls: controls_domain.Controls, **_: Any) -> None:
+        written.append(controls)
+
+    monkeypatch.setattr(source_controls, "stored_controls", stored)
+    monkeypatch.setattr(source_controls, "write_controls", write)
+    # While the source stays mirrored, the window refuses the switch.
+    assert _refused(mine_decisions=True)["message"] == assigned.mining.WINDOWED_NOT_MINED
+    preview = _preview(access="namespace", mine_decisions=True)
+    assert preview.switch == "widen"
+    out = _assign(access="namespace", mine_decisions=True, preview_sha256=preview.preview_sha256)
+    assert (out.changed, out.switch) == (True, "widen")
+    assert registry.rows["notes"].access == domain.NAMESPACE_ACCESS
+    assert [json.loads(c.mining_json)["mine_decisions"] for c in written] == [True]
+
+
+def test_a_switch_sent_with_terms_that_lift_the_bound_is_judged_under_the_terms_it_leaves(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later call that sends `mine_decisions: true` with the terms that lift
+    the bound a mirrored source's card puts on its copies, or its preview, is refused
+    under the window the stored card gives: the call leaves a source no window bounds,
+    so its preview accepts it and the switch is stored."""
+    _mirrored(registry, world)
+    week = json.dumps({"storage": "bounded", "bounded_days": 7})
+    written: list[controls_domain.Controls] = []
+
+    async def cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): {**catalog_store.CARD_DEFAULTS, "terms_override": week} for k in keys}
+
+    async def stored(src: KnowledgeSource) -> controls_domain.StoredControls:
+        return controls_domain.StoredControls(controls_domain.defaults(src.kind, src.source_id), "")
+
+    async def write(src: KnowledgeSource, controls: controls_domain.Controls, **_: Any) -> None:
+        written.append(controls)
+
+    monkeypatch.setattr(catalog_store, "read_cards", cards)
+    monkeypatch.setattr(source_controls, "stored_controls", stored)
+    monkeypatch.setattr(source_controls, "write_controls", write)
+    # Under the card's terms as stored, the window refuses the switch.
+    assert _refused(mine_decisions=True)["message"] == assigned.mining.WINDOWED_NOT_MINED
+    lifted = {"storage": "allowed"}
+    assert _preview(mine_decisions=True, terms=lifted).changed is True
+    assert _assign(mine_decisions=True, terms=lifted).changed is True
+    assert [json.loads(c.mining_json)["mine_decisions"] for c in written] == [True]
 
 
 def test_a_reassignment_keeps_the_reads_as_mapping_and_a_widening_drops_it(
@@ -533,3 +722,184 @@ def test_a_widening_names_nobody_losing_reach(registry: _Registry, world: _World
         DecisionSwitchPreview(move=1, retire=6),
         [(MIRROR, held.source_id)],
     )
+
+
+def test_a_narrowing_preview_lists_the_kept_decisions_it_splits_outside_the_hash(
+    registry: _Registry, world: _World
+) -> None:
+    """Fails when a narrowing's preview reads the kept decisions apart from its counts,
+    leaves out a kept decision whose versions move or its record ids, or answers a hash."""
+    _assign()
+    world.affected = [KEPT]
+    world.frozen = 1
+    preview = _preview(access="mirrored")
+    assert preview.decisions is not None and preview.decisions.affected_total == 1
+    assert (preview.decisions.move, world.counted) == (1, [(HOME, "")])
+    [listed] = preview.decisions.affected
+    assert (listed.memory_key, listed.moving, listed.staying, listed.rederive) == (
+        "decision:storage",
+        ["r1"],
+        ["r2"],
+        [],
+    )
+    assert preview.preview_sha256 == ""
+
+
+def test_a_narrowing_preview_lists_at_most_its_wire_bound_and_counts_them_all(
+    registry: _Registry, world: _World
+) -> None:
+    """Fails when a narrowing's preview lists more kept decisions than its answer holds,
+    which fails the answer's validation, or counts only those it lists."""
+    _assign()
+    world.affected = [
+        dataclasses.replace(KEPT, memory_key=f"decision:{n:03}")
+        for n in range(AFFECTED_DECISIONS_MAX + 1)
+    ]
+    preview = _preview(access="mirrored")
+    assert preview.decisions is not None
+    assert preview.decisions.affected_total == AFFECTED_DECISIONS_MAX + 1
+    listed = [a.memory_key for a in preview.decisions.affected]
+    assert listed == [a.memory_key for a in world.affected[:AFFECTED_DECISIONS_MAX]]
+
+
+@pytest.mark.parametrize(
+    ("narrowed", "degraded"),
+    [
+        (decision_narrowing.Narrowed(), False),
+        (decision_narrowing.Narrowed(left={"decision:storage": "busy"}), True),
+        (decision_narrowing.Narrowed(left={"decision:storage": "edited"}), True),
+        (decision_narrowing.Narrowed(waiting=True), True),
+        (decision_narrowing.Narrowed(running=True), False),
+        (None, True),
+    ],
+    ids=["none left", "busy", "edited", "waiting", "running", "raised"],
+)
+def test_a_narrowing_names_decisions_left_unless_another_run_splits_them(
+    registry: _Registry,
+    monkeypatch: pytest.MonkeyPatch,
+    narrowed: decision_narrowing.Narrowed | None,
+    degraded: bool,
+) -> None:
+    """Fails when a stored narrowing whose split left a decision, raised, or read none
+    before every live server reads a scoped decision key, answers no `decisions_left`, or
+    names one while another run of the source's split, which the retirement of its copies
+    waits for, holds them; or when the run writes the source's sync state, whose owed
+    mark the switch wrote with its entry."""
+    _assign()
+    queued_at = "2026-03-01T09:00:00+00:00"
+    state = dict(registry.states["notes"])
+
+    async def split(
+        row: KnowledgeSource, queued_at: str, spent: Callable[[], bool]
+    ) -> decision_narrowing.Narrowed:
+        assert not spent()
+        if narrowed is None:
+            raise RuntimeError("the store refused")
+        return narrowed
+
+    monkeypatch.setattr(assigned.source_narrowing, "split_decisions", split)
+    with degradations.scoped() as noted:
+        asyncio.run(assigned._narrow_decisions(registry.rows["notes"], queued_at))
+    assert any("decisions_left" in str(n) for n in noted) is degraded
+    assert registry.states["notes"] == state
+
+
+def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision a rerun cannot split stays readable to the whole namespace once the
+    copies retire. Fails when the switch's note leaves one out or its reason, or names one
+    a rerun of the split takes again."""
+    _assign()
+    left = {
+        "decision:b": "refused",
+        "decision:a": "edited",
+        "decision:c": "busy",
+        "decision:d": "edited",
+        "decision:e": "unread",
+    }
+
+    async def split(
+        row: KnowledgeSource, queued_at: str, spent: Callable[[], bool]
+    ) -> decision_narrowing.Narrowed:
+        return decision_narrowing.Narrowed(left=left)
+
+    monkeypatch.setattr(assigned.source_narrowing, "split_decisions", split)
+    with degradations.scoped() as noted:
+        asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
+    assert [str(n) for n in noted] == [
+        "knowledge.source.worker_assign: decisions_left "
+        "(edited: decision:a, decision:d; refused: decision:b; unread: decision:e)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("unasked", "counted"), [(1, "1 document"), (2, "2 documents")], ids=["one", "several"]
+)
+def test_a_narrowing_that_leaves_nothing_counts_the_documents_an_ask_missed(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, unasked: int, counted: str
+) -> None:
+    """A document another source holds whose decision the switch's run retired, and that
+    the run failed to ask to be mined again, keeps no edge any later run could find. Fails
+    when a run that left no decision answers nothing about such documents, which its
+    private work logs nowhere."""
+    _assign()
+
+    async def split(
+        row: KnowledgeSource, queued_at: str, spent: Callable[[], bool]
+    ) -> decision_narrowing.Narrowed:
+        return decision_narrowing.Narrowed(retired=["decision:a"], unasked=unasked)
+
+    monkeypatch.setattr(assigned.source_narrowing, "split_decisions", split)
+    with degradations.scoped() as noted:
+        asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
+    assert [str(n) for n in noted] == [
+        f"knowledge.source.worker_assign: documents_unasked ({counted})"
+    ]
+
+
+def test_a_full_turn_request_writes_its_changes_in_its_own_state_write(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the changes a full turn's request carries, a narrowing's owed split, are
+    not written in the state write that stores the request, so a request could be stored
+    without them, or when they replace the rest of the source's sync state."""
+    _assign()
+    before = json.loads(registry.states["notes"]["detail"])
+    writes: list[dict[str, Any]] = []
+    write = registry.write_state
+
+    async def write_state(*args: Any, detail: dict[str, Any], **kw: Any) -> None:
+        writes.append(dict(detail))
+        await write(*args, detail=detail, **kw)
+
+    async def no_turn(name: str) -> None:
+        return None
+
+    monkeypatch.setattr(registry, "write_state", write_state)
+    monkeypatch.setattr(registry, "turn_holder", no_turn, raising=False)
+    owed = {SPLIT_OWED: "2026-03-01T09:00:00+00:00"}
+    asyncio.run(source_ops.request_full_turn(registry.rows["notes"], changes=owed))
+    (written,) = writes
+    assert written["full"] is True and written.items() >= {**before, **owed}.items()
+
+
+@pytest.mark.parametrize("left", [{}, {"decision:storage": "busy"}])
+def test_a_stored_narrowing_splits_the_kept_decisions_under_its_switchs_change(
+    registry: _Registry, world: _World, left: dict[str, str]
+) -> None:
+    """Fails when a narrowing stored does not split the decisions mined from the
+    namespace's copies, with the source's id, which names its copies in the mirror and so
+    the item each moved decision is read through, under a change named by the source and
+    the time its retirement entry was queued, which each retirement pass reads alike, or
+    when a decision left refuses the switch."""
+    _assign()
+    held = registry.rows["notes"]
+    world.left = left
+    out = _assign(access="mirrored")
+    assert out.switch == "narrow"
+    entry = registry.queue[held.source_id]
+    change = f"narrowed:{held.source_id}:{entry.queued_at}"
+    assert world.narrowed == [(HOME, "notes", held.source_id, change)]
+    assert registry.rows["notes"].access == domain.MIRRORED_ACCESS
+    assert world.asked_with == [{SPLIT_OWED: entry.queued_at}]

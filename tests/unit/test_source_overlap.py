@@ -20,7 +20,12 @@ from server.core import upstream_budget
 from server.knowledge.app import mirrors, overlap, source_covering, source_draw, source_sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import TurnResult
-from server.knowledge.domain.sources import MIRRORED_ACCESS, OBSERVED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    OBSERVED_ACCESS,
+    KnowledgeSource,
+)
 from server.knowledge.store import documents
 from server.knowledge.store import sources as source_store
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -338,9 +343,11 @@ async def test_inspect_names_only_active_registrations_the_caller_reads(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gone = dataclasses.replace(LEDGER, source_id="sid-gone", active=False)
+    # Read whole by every reader of its namespace, so its count is shown.
+    teams = dataclasses.replace(TEAMS, access=NAMESPACE_ACCESS)
 
     async def latest_by_id(org: str, ids: list[str]) -> list[KnowledgeSource]:
-        return [s for s in [WIKI, TEAMS, LEDGER, gone] if s.source_id in ids]
+        return [s for s in [WIKI, teams, LEDGER, gone] if s.source_id in ids]
 
     async def readable(org: str, namespaces: list[str], *, unverified: str) -> list[str]:
         return [ns for ns in namespaces if ns != "finance"]
@@ -348,21 +355,20 @@ async def test_inspect_names_only_active_registrations_the_caller_reads(
     monkeypatch.setattr(source_store, "latest_by_id", latest_by_id)
     monkeypatch.setattr(authz, "readable_among", readable)
     detail = {overlap.OVERLAPS_KEY: {"sid-teams": 3, "sid-ledger": 9, "sid-gone": 4, "x": "y"}}
-    shown = await overlap.shown(WIKI, detail, figures=True)
+    shown = await overlap.shown(WIKI, detail)
     assert shown is not None
     assert [(o.namespace, o.name, o.items) for o in shown] == [
         ("", "", 9),
         ("support", "teams", 3),
     ]
-    assert await overlap.shown(WIKI, {}, figures=True) is None
+    assert await overlap.shown(WIKI, {}) is None
 
 
-async def test_a_count_against_copies_read_per_item_goes_to_a_caller_shown_their_figures(
+async def test_a_count_against_copies_read_per_item_goes_to_no_caller(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a reader below platform admin is shown how many items a registration
-    whose copies are read per item also holds: a count of copies some readers of its
-    namespace may not read."""
+    """Fails when any caller is shown how many items a registration whose copies are read
+    per item also holds: a count of copies some readers of its namespace may not read."""
 
     async def latest_by_id(org: str, ids: list[str]) -> list[KnowledgeSource]:
         return [s for s in [TEAMS, LEDGER] if s.source_id in ids]
@@ -373,10 +379,5 @@ async def test_a_count_against_copies_read_per_item_goes_to_a_caller_shown_their
     monkeypatch.setattr(source_store, "latest_by_id", latest_by_id)
     monkeypatch.setattr(authz, "readable_among", readable)
     detail = {overlap.OVERLAPS_KEY: {"sid-teams": 3, "sid-ledger": 9}}
-    reader = await overlap.shown(WIKI, detail, figures=False)
-    assert reader is not None and [(o.name, o.items) for o in reader] == [("ledger", 9)]
-    admin = await overlap.shown(WIKI, detail, figures=True)
-    assert admin is not None and [(o.name, o.items) for o in admin] == [
-        ("ledger", 9),
-        ("teams", 3),
-    ]
+    shown = await overlap.shown(WIKI, detail)
+    assert shown is not None and [(o.name, o.items) for o in shown] == [("ledger", 9)]

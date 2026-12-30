@@ -846,6 +846,36 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+def _doctor_empty_parts_check(settings: Any) -> tuple[str, str, str]:
+    """The `remove_empty_parts` doctor line: WARN naming each replicated table of
+    sequential quorum inserts that `loom migrate` has still to set it on
+    (`server/core/schema/quorum_parts.py`): a boot with no pending file does not."""
+    from server.core.schema import quorum_parts
+
+    try:
+        rows = _doctor_ch_query(
+            settings,
+            quorum_parts.KEEPING_SQL + " FORMAT JSONEachRow",
+            {"db": database(), "tables": list(quorum_parts.TABLES)},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("remove_empty_parts", WARN, f"could not read system.tables: {e}")
+    lacking = quorum_parts.lacking((r["name"], r["engine_full"]) for r in rows)
+    if not lacking:
+        detail = (
+            "no table `loom migrate` sets it on lacks it (it leaves out a loom.namespaces "
+            "partitioned by org)"
+        )
+        return ("remove_empty_parts", PASS, detail)
+    return (
+        "remove_empty_parts",
+        WARN,
+        f"{', '.join(lacking)}: `loom migrate` has still to set `remove_empty_parts = 0`, last "
+        "of the settings. On a table without it, a delete that empties the last part of a "
+        "quorum insert makes every sequentially consistent read fail with code 289.",
+    )
+
+
 def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
     """The `restore_backlog` doctor line: WARN while `loom.restore_backlog`, the scratch
     table of a reconcile after a ClickHouse restore, is left: the run stopped before its
@@ -1437,6 +1467,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "replica_consistency",
                     "run_reads_durability",
                     "block_number_columns",
+                    "remove_empty_parts",
                     "restore_backlog",
                     "org_layer_name",
                     "repo_audience_config",
@@ -1465,6 +1496,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_replica_consistency_check(settings),
         _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
+        _doctor_empty_parts_check(settings),
         _doctor_restore_backlog_check(settings),
         _doctor_org_layer_name_check(settings),
         _doctor_repo_audience_check(settings),
@@ -2133,6 +2165,9 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
+    # 4e. The content warehouses' backups and deleted orgs' warehouses (Postgres only).
+    if settings_ok:
+        checks += _content_backups_checks() + _deleted_org_warehouse_checks()
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
@@ -2174,6 +2209,64 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
         return asyncio.run(asyncio.wait_for(go(), timeout=_SQL_SURFACE_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("sql_surface", WARN, f"not checked: {_read_failure(e, _SQL_SURFACE_READ_S)}")]
+
+
+_CONTENT_BACKUPS_READ_S = 60.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _content_backups_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `content_backups` line: what keeps a content
+    warehouse from a window of restorable backups (`content_backups.findings`): what the
+    boot refuses, a Cloud configuration that falls short and a shard with no recent
+    complete backup; nothing under ClickHouse-only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.app import content_backups
+
+    passed = "every content warehouse holds a backup window"
+    return _findings_line("content_backups", content_backups.findings, passed)
+
+
+def _deleted_org_warehouse_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `deleted_org_warehouses` line: each service of a
+    deleted org's dedicated warehouses that still answers once their backups expired, to
+    delete (`org_delete_content.findings`). A line of its own: a failed read here leaves
+    the `content_backups` line's findings standing. Nothing under ClickHouse-only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.erasure.app import org_delete_content
+
+    passed = "no deleted org's warehouse is left to delete"
+    return _findings_line("deleted_org_warehouses", org_delete_content.findings, passed)
+
+
+def _findings_line(
+    line: str, findings: Callable[[], Awaitable[list[tuple[str, str]]]], passed: str
+) -> list[tuple[str, str, str]]:
+    """Doctor line `line` from `findings`' (grade, text) pairs, read within
+    `_CONTENT_BACKUPS_READ_S`: a WARN when the read fails, `passed` when it finds nothing."""
+    import asyncio
+
+    from server.core import pg
+
+    async def go() -> list[tuple[str, str]]:
+        try:
+            return await findings()
+        finally:
+            # No pool keyed by this loop stays behind once it closes.
+            await pg.close_pool()
+
+    try:
+        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_BACKUPS_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return [(line, WARN, f"not checked: {_read_failure(e, _CONTENT_BACKUPS_READ_S)}")]
+    if not found:
+        return [(line, PASS, passed)]
+    return [(line, FAIL if grade == FAIL else WARN, text) for grade, text in found]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

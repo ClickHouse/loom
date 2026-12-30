@@ -861,6 +861,35 @@ def test_a_sample_keeps_the_whole_tree_s_edge_pass_owed(
     assert store.state["git_head"] == "f" * 40
 
 
+@pytest.mark.parametrize("pin", ["a" * 40, "f" * 40], ids=["new-pin", "same-pin"])
+def test_a_sample_starts_the_worker_s_owed_edge_pass_over(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, pin: str
+) -> None:
+    """The worker resolved `a.py` before the sample indexed both files again. Stopped
+    before it clears its cursor, the sample leaves the worker no file to index: from the
+    old position it would resolve `b.py` only, and `a.py`'s calls into it stay unbound."""
+    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    store.state |= {
+        "backfill_cursor:index": "2" if pin != "f" * 40 else "",
+        "backfill_head:index": pin,
+        "backfill_edges_owed:index": "first-index:1:5:0:0:",
+        "bootstrap_stage": "indexing",
+    }
+    set_state = store.set_state
+
+    async def stops_at_the_cursor(org: str, ns: str, key: str, value: str, **k: Any) -> None:
+        if key == "backfill_cursor:index" and not value and plan["batches"]:
+            raise _Interrupted("cursor")
+        await set_state(org, ns, key, value, **k)
+
+    store.set_state = stops_at_the_cursor  # type: ignore[method-assign]
+    with pytest.raises(_Interrupted):
+        _backfill(limit=2, commit="f" * 40, no_edges_second_pass=True)
+    assert store.state["backfill_head:index"] == "f" * 40
+    assert store.state["backfill_cursor:index"] == "2" and plan["edges"] == 0
+    assert store.state["backfill_edges_owed:index"] == "first-index"
+
+
 def test_an_interrupted_first_sample_leaves_the_whole_tree_s_edge_pass_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

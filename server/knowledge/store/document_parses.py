@@ -16,7 +16,7 @@ from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 
 from server.core import label_scope
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.knowledge.domain.anchor_rows import version_after
 from server.knowledge.domain.sections import SectionCol
 
@@ -195,6 +195,38 @@ async def page_parses(
         if is_current(cast(TextStamp, r), content_sha256=sha, version=version):
             current[key] = dict(r["properties"])
     return PageParses(counts, current, bounds, decision_counts)
+
+
+async def link_targets(
+    org: str,
+    heads: Mapping[tuple[str, str], tuple[str, int]],
+    *,
+    links_since: int,
+    ch: _Reads | None = None,
+) -> dict[tuple[str, str], list[tuple[str, str, str]]]:
+    """Local targets and their alternate addresses for the current text of a search page."""
+    if not heads:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"""
+        SELECT namespace, source_uri, content_sha256, doc_version, tombstoned_at,
+               arrayMap(l -> [l.target_namespace, l.target_uri, l.alt_uri], md_links) AS targets
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{docs:Array(Tuple(String, String))}}
+          AND tombstoned_at IS NULL AND parse_version >= {{since:UInt16}}
+        LIMIT {{n:UInt32}}
+        """,
+        {"org": org, "docs": sorted(heads), "since": links_since, "n": len(heads)},
+    )
+    found: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for row in rows:
+        key = (row["namespace"], row["source_uri"])
+        sha, version = heads[key]
+        if is_current(cast(TextStamp, row), content_sha256=sha, version=version):
+            found[key] = [(ns, uri, alt) for ns, uri, alt in row["targets"]]
+    return found
 
 
 async def records(
@@ -458,12 +490,14 @@ async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> No
 
 # A record is current for the live document when it holds the same text: the same
 # content_sha256, or for a record stored without one the same version (`is_current`).
-# `p` is the record, `d` the document row.
+# `p` is the record, `d` the document row, matched by namespace and address: a target and
+# its derived shadow may each hold a document at one address, and the request may read
+# only one of them.
 CURRENT_SQL = (
     "if(p.content_sha256 != '', p.content_sha256 = d.content_sha256, p.doc_version = d.version)"
 )
 _LIVE_DOCUMENTS = (
-    "SELECT source_uri, {cols} FROM loom.documents FINAL WHERE org = {{org:String}}"
+    "SELECT namespace, source_uri, {cols} FROM loom.documents FINAL WHERE org = {{org:String}}"
     " AND {names}{one} AND superseded_at IS NULL{checked}"
 )
 
@@ -484,7 +518,7 @@ async def _scoped(
     return names, label_scope.key_sql(scope, params, alias=alias)
 
 
-def _current_of_live(source_uri: str, names: str, *, checked: bool = False) -> str:
+def current_of_live(source_uri: str, names: str, *, checked: bool = False) -> str:
     """CURRENT_SQL as a semi-join on `p`, the records current for the live documents
     `names` (the label scope's condition) keeps, or for the one at `source_uri` (with
     `checked`, only those the content checks measure: `check_off` unset): two key-prefix
@@ -495,9 +529,9 @@ def _current_of_live(source_uri: str, names: str, *, checked: bool = False) -> s
         "checked": " AND check_off = 0" if checked else "",
     }
     return (
-        "((p.content_sha256 != '' AND (p.source_uri, p.content_sha256) IN ("
+        "((p.content_sha256 != '' AND (p.namespace, p.source_uri, p.content_sha256) IN ("
         + _LIVE_DOCUMENTS.format(cols="content_sha256", **kw)
-        + ")) OR (p.content_sha256 = '' AND (p.source_uri, p.doc_version) IN ("
+        + ")) OR (p.content_sha256 = '' AND (p.namespace, p.source_uri, p.doc_version) IN ("
         + _LIVE_DOCUMENTS.format(cols="version", **kw)
         + f"))){_one('p.source_uri', source_uri)}"
     )
@@ -540,14 +574,15 @@ async def parse_coverage(
                countIf({current} AND p.parse_version >= {{since:UInt16}}
                        AND p.md_links_cut = 1) AS links_cut,
                countIf({current} AND p.parse_version < {{bytes_since:UInt16}}) AS before_bytes
-        FROM (SELECT source_uri, version, content_sha256 FROM loom.documents FINAL
+        FROM (SELECT namespace, source_uri, version, content_sha256 FROM loom.documents FINAL
               WHERE org = {{org:String}} AND {names}
                 AND superseded_at IS NULL{_one("source_uri", source_uri)}) AS d
-        LEFT JOIN (SELECT source_uri, doc_version, content_sha256, parse_version, md_links_cut
+        LEFT JOIN (SELECT namespace, source_uri, doc_version, content_sha256, parse_version,
+                          md_links_cut
                    FROM {TABLE} FINAL
                    WHERE org = {{org:String}} AND {keys}
                      AND tombstoned_at IS NULL{_one("source_uri", source_uri)}) AS p
-        ON p.source_uri = d.source_uri
+        ON p.namespace = d.namespace AND p.source_uri = d.source_uri
         """,
         params,
     )
@@ -583,7 +618,7 @@ async def warned(
         SELECT p.source_uri AS uri, p.anchor_warnings AS warnings
         FROM {TABLE} AS p FINAL
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
-          AND p.anchor_warnings != '[]' AND {_current_of_live(source_uri, names)}
+          AND p.anchor_warnings != '[]' AND {current_of_live(source_uri, names)}
           AND p.source_uri >= {{after:String}}
         ORDER BY p.source_uri
         LIMIT {{limit:UInt32}}
@@ -635,7 +670,7 @@ def _links_of_live(source_uri: str, where: str, scoped: tuple[str, str]) -> str:
         FROM (SELECT source_uri, md_links FROM {TABLE} AS p FINAL
               WHERE p.org = {{org:String}} AND {keys}
                 AND p.tombstoned_at IS NULL AND p.parse_version >= {{since:UInt16}}
-                AND {_current_of_live(source_uri, names)}) AS p
+                AND {current_of_live(source_uri, names)}) AS p
         ARRAY JOIN p.md_links AS l, arrayEnumerate(p.md_links) AS i
         WHERE {where}"""
 
@@ -769,12 +804,12 @@ async def over_budget(
                toString(d.format) AS format, d.ingestion_id AS ingestion_id
         FROM {TABLE} AS p FINAL
         INNER JOIN (
-            SELECT source_uri, version, content_sha256, tags, metadata, actor, format,
-                   ingestion_id
+            SELECT namespace, source_uri, version, content_sha256, tags, metadata, actor,
+                   format, ingestion_id
             FROM loom.documents FINAL
             WHERE org = {{org:String}} AND {names}{_one("source_uri", source_uri)}
               AND superseded_at IS NULL AND check_off = 0 AND ingestion_id = '' AND format = ''
-        ) AS d ON d.source_uri = p.source_uri
+        ) AS d ON d.namespace = p.namespace AND d.source_uri = p.source_uri
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND {CURRENT_SQL} AND p.parse_version >= {{bytes_since:UInt16}} AND p.fm_check != 0
           AND (p.content_bytes > {{doc:UInt32}} OR arrayExists(b -> b > {{sec:UInt32}},
@@ -812,7 +847,8 @@ class IdenticalBody(TypedDict):
 
     body_sha256: str
     documents: int
-    places: list[tuple[str, str]]  # (source_uri, section key), in order
+    # (source_uri, section key, the namespace whose record holds it), in order
+    places: list[tuple[str, str, str]]
 
 
 async def identical_bodies(
@@ -826,8 +862,10 @@ async def identical_bodies(
     """The section texts of at least `min_chars` characters that the current records of
     two or more of the namespace's live documents hold, by text hash, each with its first
     IDENTICAL_PLACES places: documents with `check_off` or `loom-check: false` left out.
-    With `source_uri`, only the texts that document holds, its own places first. True
-    when texts past the first IDENTICAL_BODIES_MAX were left."""
+    Documents count by address and a place is one address and section key, named with
+    the namespace whose record holds it: the target's when the documents of both names
+    there hold it. With `source_uri`, only the texts that document holds, its own places
+    first. True when texts past the first IDENTICAL_BODIES_MAX were left."""
     params: dict[str, Any] = {
         "org": org,
         "uri": source_uri,
@@ -850,18 +888,25 @@ async def identical_bodies(
         if source_uri
         else ("", "")
     )
+    # One row a place: a target's name sorts before its shadow's, so `min` names a place
+    # both hold by the target's record.
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT tupleElement(s, 'body_sha256') AS body, uniqExact(p.source_uri) AS documents,
+        SELECT body, uniqExact(address) AS documents,
                arraySlice(arraySort(x -> (tupleElement(x, 1) != {{uri:String}}, x),
-                                    groupArray((p.source_uri, tupleElement(s, 'key')))),
+                                    groupArray((address, section_key, stored_in))),
                           1, {{places:UInt32}}) AS places
-        FROM {TABLE} AS p FINAL
-        ARRAY JOIN p.sections AS s
-        WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
-          AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
-          AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
-          AND {_current_of_live("", names, checked=True)}{own}
+        FROM (
+            SELECT tupleElement(s, 'body_sha256') AS body, p.source_uri AS address,
+                   tupleElement(s, 'key') AS section_key, min(p.namespace) AS stored_in
+            FROM {TABLE} AS p FINAL
+            ARRAY JOIN p.sections AS s
+            WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
+              AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
+              AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
+              AND {current_of_live("", names, checked=True)}{own}
+            GROUP BY body, address, section_key
+        )
         GROUP BY body
         HAVING documents >= 2{held}
         ORDER BY body
@@ -873,7 +918,7 @@ async def identical_bodies(
         IdenticalBody(
             body_sha256=str(r["body"]),
             documents=int(r["documents"]),
-            places=[(str(u), str(k)) for u, k in r["places"]],
+            places=[(str(u), str(k), str(n)) for u, k, n in r["places"]],
         )
         for r in rows[:IDENTICAL_BODIES_MAX]
     ]

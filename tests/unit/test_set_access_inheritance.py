@@ -309,7 +309,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(repos_app, "listing_gates", listing_gates)
     monkeypatch.setattr(maintainers, "holds_own_admin", holds_own_admin)
     monkeypatch.setattr(direct_roles, "namespace_grants", namespace_grants)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.org_admin)
     monkeypatch.setattr(authz, "may_act_in_org", lambda auth, org: True)
     # No repository names an audience until a test stores one (`audiences`).
     monkeypatch.setattr(code_repo_audience, "read_one", none)
@@ -2331,6 +2331,7 @@ async def test_only_an_org_admin_with_a_direct_grant_names_a_group_on_a_restrict
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_grants_on")
 async def test_public_is_added_by_an_org_admin_through_a_confirmed_dry_run(
     world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2389,6 +2390,38 @@ async def test_public_is_added_by_an_org_admin_through_a_confirmed_dry_run(
 
 
 @pytest.mark.asyncio
+async def test_public_is_refused_while_the_org_s_public_grants_are_off(
+    world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `public` is added or answered a dry run while the org's public grants
+    are off, when a caller who is no org admin is told the switch rather than its own
+    refusal, or when a list that keeps a stored `public`, or removes it, is refused."""
+    from server.core import public_grants
+
+    async def off(org: str) -> bool:
+        return False
+
+    monkeypatch.setattr(public_grants, "_enabled", off)
+    _signed_in(monkeypatch)
+    world.org_admin = False
+    with pytest.raises(AuthInsufficientError) as e:
+        await _call(TRUNK, audience_grants=["public"])
+    assert e.value.to_detail().get("reason") is None
+    world.org_admin = True
+    for sent in ({}, {"dry_run": True}):
+        with pytest.raises(AuthInsufficientError) as e:
+            await _call(TRUNK, audience_grants=["group:eng", "public"], **sent)
+        assert (e.value.status_code, e.value.to_detail()["reason"]) == (403, "public_grants_off")
+    assert audiences.writes == [] and audiences.counted == []
+    # a `public` stored while they were on stays through an edit, and is removed as any grant
+    audiences.store(TRUNK, ["public"])
+    kept = await _call(TRUNK, audience_grants=["public", "group:ops"])
+    assert kept.audience_grants == ["group:ops", "public"] and kept.audience_preview is None
+    assert (await _call(TRUNK, audience_grants=[])).audience_grants == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("public_grants_on")
 async def test_the_counts_name_only_the_branches_the_listing_shows(
     world: World, audiences: Audiences
 ) -> None:

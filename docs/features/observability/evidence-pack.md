@@ -6,11 +6,11 @@ seo:
 
 # Evidence pack
 
-An org admin, or a platform admin for any org, exports an evidence pack: a zip of what
-their own reads of the audit trail return for a window, and of who holds access and
-credentials and where the data is kept at the export, with a manifest that names each
-file's SHA-256 and size and a signed note over the manifest. `loom compliance verify`
-checks a pack offline: no login, no configuration, no network.
+An org admin exports an evidence pack of their org: a zip of what their own reads of the
+audit trail return for a window, and of who holds access and credentials and where the
+data is kept at the export, with a manifest that names each file's SHA-256 and size and a
+signed note over the manifest. `loom compliance verify` checks a pack offline: no login, no
+configuration, no network.
 
 ```bash
 loom compliance export --from 2026-01-01 --to 2026-01-31
@@ -35,28 +35,20 @@ downloaded pack is outside Loom: no erasure reaches it.
 | `credentials.jsonl`   | each credential `credentials.list` lists the caller in the org, with its age and uses, never its value                                                      |
 | `governance.jsonl`    | the sources, live sources, tracker sources and legal holds of each namespace in scope, each source with its upstream host                                   |
 | `residency.jsonl`     | the deployment's residency statement, then the stores, endpoints and trace destinations its settings name, the same in every pack                           |
-| `canaries.jsonl`      | each [security canary](../../architecture/security.md#security-canary) check of the rounds of `security_canary_org` in the window ([below](#canary-rows))   |
 | `manifest.json`       | the format, org, window, role and its scope sentence, the integrity sentence, each file's `name`, `sha256` and `bytes`, the signing key and the key history |
 | `manifest.sig`        | a signed note whose body is `loom-evidence-pack/1` and `sha256:<the manifest's SHA-256>`, signed by the audit key                                           |
 
 `sections` selects among `audit`, `reads_summary`, `erasures`, `grants`, `bots`,
-`credentials`, `governance`, `residency` and `canaries` (default: all of them);
+`credentials`, `governance` and `residency` (default: all of them);
 the files keep the order above whatever order they were sent in. Each line is one row as
 JSON with sorted keys, keeping only the fields its section lists: no stored row hash,
 content hash or digest of an operation's input reaches a pack. An `audit.jsonl` row
 carries `mirror`, `false` on each: an org-wide `audit.list` answers no purge in a
-namespace's mirror. Every zip entry carries the same timestamp, so two exports of the
+namespace's mirror. A restricted namespace that `audit.jsonl` rows name, such as a copy's
+source or a moved document's other end, leaves one `namespace.restricted_access` audit row
+a pack, written before the first rows that name it stream, however the rows the caller is
+served fall into the section's reads. Every zip entry carries the same timestamp, so two exports of the
 same rows differ only in the manifest's `created_at` and its signature.
-
-### Canary rows
-
-`canaries.jsonl` lists each check of the rounds that started in the window in the
-deployment's `security_canary_org`, whatever org the pack is of, to a platform admin
-alone: an org admin's pack holds none. The rows are read from the store of the server
-that exports the pack. On a cell deployment they live only on the cell that takes
-`security_canary_org`'s work, where the rounds run: a pack exported there holds the same
-rows for every org and platform admin of a window, and a pack exported on another cell
-holds none.
 
 ### Access and residency rows
 
@@ -126,16 +118,19 @@ region is the one the provider SDK's own configuration chooses.
 ### What the caller's reads leave out
 
 The pack holds what the exporting admin's own reads return, so its rows are those the
-dashboard's Audit log shows them. The manifest states the limit in one fixed sentence per
-role, the same bytes in every pack of that role:
+dashboard's Audit log shows them. The manifest names the role, `org_admin`, and states the
+limit in one fixed sentence, the same bytes in every pack: "This pack holds what an org
+admin's own reads return for the window. Those reads leave out restricted namespaces
+without the admin's direct grant and literal claim, and collections the admin holds no
+grant on."
 
-- Org admin: "This pack holds what an org admin's own reads return for the window. Those
-  reads leave out restricted namespaces without the admin's direct grant and literal
-  claim, and collections the admin holds no grant on."
-- Platform admin: "This pack holds what a platform admin's own reads return for the
-  window. Those reads leave out restricted namespaces other than repositories without the
-  admin's direct grant and literal claim, bot ceilings and bot keys' uses aside, which
-  are listed to platform admins as the bot registry lists them."
+The audit file's label filter loads the items of the label sets of the derived shadow of
+each target whose labelled rows the file's rows name, within the bounds a page of
+`audit.list` has
+([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)),
+but its pages cannot end early: once the export has loaded 40,000 item rows for those
+shadows' label sets, the rest load within its own bounds, and a row whose label set no
+longer fits there is left out of the file.
 
 ### What the signature proves
 
@@ -174,13 +169,15 @@ The plan and the stream refuse the same way:
 - **One pack at most `compliance_export_max_bytes`** (default 2 GiB): the estimate is the
   rows each file's read counts times a fixed size per row (`audit` 235 bytes,
   `reads_summary` 160, `reads` 420, `erasures` 2,048, `grants` 200, `bots` 300,
-  `credentials` 400, `governance` 1,024, `canaries` 300; `residency` is 8,192 for the
-  whole file). The access files are counted from one page each: `grants` is
+  `credentials` 400, `governance` 1,024; `residency` is 8,192 for the whole file). The access files are counted from one page each: `grants` is
   `admin.users`' count of users times the grants per user on its first page, `bots` the
   org's bots, `credentials` its first page, and `governance` one row a namespace in scope.
-  A larger pack answers 422
-  `pack_too_large` with each file's estimate in `sections`. A pack that grows past the
-  limit while it streams stops there.
+  The `audit` count takes only the rows whose subject carries no labels (`row_labels`),
+  which every reader of their namespace is served, and each adds its mean subject's
+  length to the 235 bytes: the estimate depends on no row a caller can be refused, so a
+  caller who reads labelled rows gets a file larger than its estimate. A larger pack
+  answers 422 `pack_too_large` with each file's estimate in `sections`. A pack that grows
+  past the limit while it streams stops there, the audit file's labelled rows included.
 - **One export per org at a time**: another answers 409 `export_running`.
 - **Every section readable before the first byte**: each section's first page is read
   before the stream starts, so a section that cannot be read answers 503

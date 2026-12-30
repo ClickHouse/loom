@@ -31,6 +31,7 @@ _JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 # Type checks and property tests sit beside the code they exercise. The SQL
 # reader uses the same expression as the test and symbol lookups.
 TS_TEST_VARIANT = re.compile(r"[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$")
+TS_TEST_DIR_PATTERN = r"(?:^|/)test-d/.*[.](?:[cm]?ts|tsx)$"
 _TS_TEST_RE = re.compile(r"\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$")
 _JAVA_TEST_RE = re.compile(r"(^Test[A-Z]\w*|Tests?|IT)\.java$")
 _SCALA_TEST_RE = re.compile(r"(Spec|Suite|Tests?|IT)\.scala$")
@@ -49,6 +50,13 @@ MIRROR_ROWS = 5
 
 def _segments(path: str) -> list[str]:
     return [s for s in path.split("/") if s]
+
+
+def in_type_test_dir(path: str) -> bool:
+    """The RE2 directory rule without rescanning a suffix for each test-d/ in Python."""
+    return path.endswith((".ts", ".tsx", ".mts", ".cts")) and (
+        path.startswith("test-d/") or "/test-d/" in path
+    )
 
 
 def is_test_unit_path(path: str) -> bool:
@@ -74,7 +82,7 @@ def is_test_unit_path(path: str) -> bool:
             or base == "conftest.py"
             or in_test_dir
         )
-    if TS_TEST_VARIANT.search(path.strip()):
+    if TS_TEST_VARIANT.search(path.strip()) or in_type_test_dir(path.strip()):
         return True
     if base.endswith(_JS_EXTS):
         return (

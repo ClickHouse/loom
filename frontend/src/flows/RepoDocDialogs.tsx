@@ -27,7 +27,16 @@ import { TabTrigger } from "../components/ui/TabTrigger";
 import { Loading } from "../components/ui/Loading";
 import { slugify } from "../lib/docFiles";
 import { FollowLost, fileVerdict, type IngestPhase, ingestFile, ingestStep } from "../lib/fileIngest";
-import { AllowPartial, IngestProgress, PickedFile, readableFormats, useKnowledgeFormats } from "./FileIngest";
+import {
+  AllowPartial,
+  IngestProgress,
+  MAIL_FORMAT,
+  MAIL_UPLOAD_WORDS,
+  PickedFile,
+  readableFormats,
+  refuseMail,
+  useKnowledgeFormats,
+} from "./FileIngest";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 /** `repo-doc://Org/repo/<slug>`, suffixed `-2`, `-3`… past the URIs taken. */
@@ -76,8 +85,9 @@ export function RepoDocAddDialog({
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formats = useKnowledgeFormats({ org, namespace }, open);
-  const verdict = file ? fileVerdict(file, formats) : null;
-  const readable = readableFormats(formats);
+  // A repository document is one document at one address, and a mail file becomes one document a thread.
+  const verdict = file ? refuseMail(fileVerdict(file, formats), MAIL_UPLOAD_WORDS.notRepoDoc) : null;
+  const readable = readableFormats(formats, [MAIL_FORMAT]);
   // Closing (the card unmounts the dialog) stops the upload and the following.
   const following = useRef<AbortController | null>(null);
   useEffect(() => () => following.current?.abort(), []);

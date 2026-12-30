@@ -3,13 +3,13 @@
 A full listing notes each item it saw and did not read, with its reason (`Entry`), into
 two parts that share no field (`Tally`, then `Part`): `private` holds every entry of a
 source whose every item is private, such as a mirrored source's or one that reads private
-chat channels, and is served to platform admins alone; `shared` holds every entry of any
-other source and is served to every namespace admin. So nothing an admin below platform
-admin is shown is computed from a private entry, and that admin's answer is the same with
-or without one. The source's sync state keeps the listing's exact counts per reason
-(`Summary`, under `SUMMARY_KEY`); the store keeps a sample of the addresses, at most
-`UNREAD_SAMPLE_MAX` a part, drawn round robin across the reasons (`sample`), each part
-apart, and how many rows it kept (`Part.stored_rows`).
+chat channels, and is served to no one; `shared` holds every entry of any other source and
+is served to every namespace admin. So nothing an admin is shown is computed from a
+private entry, and its answer is the same with or without one. The source's sync state
+keeps the listing's exact counts per reason (`Summary`, under `SUMMARY_KEY`); the store
+keeps a sample of the addresses, at most `UNREAD_SAMPLE_MAX` a part, drawn round robin
+across the reasons (`sample`), each part apart, and how many rows it kept
+(`Part.stored_rows`).
 
 A document a person erasure's keep-out entry kept out whole is counted per entry
 (`PersonLine`): the entry's id, its date and how many documents, never an address, a
@@ -269,9 +269,9 @@ def person_lines(held: Mapping[str, int], dated: Mapping[str, str]) -> list[Pers
 
 
 def merged(a: Part, b: Part) -> Part:
-    """`a` and `b` as a platform admin is shown them: a reason uncounted in either is
-    uncounted and left out of the counts, every other reason's counts summed, truncated
-    when either is, the lines of both, oldest first, and the rows both stored."""
+    """`a` and `b` as one part, as the listing metric counts them: a reason uncounted in
+    either is uncounted and left out of the counts, every other reason's counts summed,
+    truncated when either is, the lines of both, oldest first, and the rows both stored."""
     uncounted = set(a.uncounted) | set(b.uncounted)
     counts = {
         r: a.counts.get(r, 0) + b.counts.get(r, 0)

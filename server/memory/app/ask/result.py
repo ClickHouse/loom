@@ -182,12 +182,6 @@ def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
     return provenance.copied_of(*classes)
 
 
-def _by_keys(memories: list[Any], keys: list[str]) -> list[Any]:
-    """The grounding memories whose key is in `keys`, in grounding order."""
-    want = set(keys)
-    return [m for m in memories if str(getattr(m, "memory_key", "") or "") in want]
-
-
 def _is_chunk_hit(r: Any) -> bool:
     return str(getattr(r, "memory_key", "") or "").startswith("chunk:")
 

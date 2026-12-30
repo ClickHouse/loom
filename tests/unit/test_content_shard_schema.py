@@ -27,6 +27,7 @@ TABLES = content_schema.tables()
 DERIVED = {"postings", "term_df", "chunk_terms", "vectors", "vector_codes", "vector_centres"} | {
     "access_principal_groups",
     "term_changes",
+    "vector_codes_org",
 }
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 GiB = 1 << 30
@@ -36,6 +37,13 @@ PARTITIONED = {"heads", "segments", "vectors", "vector_codes", "postings", "chun
 }
 # The tables whose key puts the write-ordered content version ahead of (org_id, ns_id).
 WRITE_ORDERED = {"segments", "vectors", "chunk_terms"}
+# The tables whose key puts when a row was queued between org_id and ns_id: the embedding
+# drain reads an org's queue newest first.
+QUEUE_ORDERED = {"embed_queue"}
+# The org lists' code rows, keyed by the org and its list ahead of the namespace, so a
+# probed list is one range of each part across the org's namespaces, and partitioned by the
+# list.
+ORG_ORDERED = {"vector_codes_org"}
 # Each table's merge ceiling: heads' 8 GiB, postings' 128 GiB (16 parts a partition), and
 # 4 GiB for every other table.
 CEILINGS = {"heads": 8 * GiB, "postings": 128 * GiB}
@@ -69,6 +77,7 @@ SHARD_OWN = {
     "segments",
     "vectors",
     "vector_codes",
+    "vector_codes_org",
     "vector_centres",
     "access_principal_groups",
     "postings",
@@ -111,8 +120,15 @@ def test_the_set_is_the_shard_tables_and_the_moved_tables() -> None:
 
 def test_every_key_leads_with_the_directory_ids() -> None:
     for name in TABLES:
-        lead = _key(name)[1:3] if name in WRITE_ORDERED else _key(name)[:2]
-        assert lead == ("org_id", "ns_id"), name
+        key = _key(name)
+        if name in ORG_ORDERED:
+            assert key[0] == "org_id" and "ns_id" in key, name
+        elif name in QUEUE_ORDERED:
+            assert key[1] == "ins_time", name
+            assert (key[0], key[2]) == ("org_id", "ns_id"), name
+        else:
+            lead = key[1:3] if name in WRITE_ORDERED else key[:2]
+            assert lead == ("org_id", "ns_id"), name
         assert TABLES[name].columns["org_id"] == "UInt64", name
         assert TABLES[name].columns["ns_id"] == "UInt64", name
 
@@ -304,14 +320,28 @@ def test_a_file_drops_a_table_only_after_refusing_a_shard_where_it_holds_rows() 
         dropped = [name for s in statements if (name := _dropped(s))]
         if not dropped:
             continue
-        # The file's first statement refuses a shard whose tables it drops hold a row.
-        refusal = statements[0]
-        assert refusal.startswith("SELECT throwIf(countIf(total_rows > 0) > 0, "), path.name
-        assert refusal.endswith(
-            "FROM system.tables\nWHERE database = currentDatabase() AND name IN "
-            f"({', '.join(repr(n) for n in dropped)})"
-        ), path.name
+        # The file refuses a shard whose tables it drops hold a row before it drops one: by
+        # counting the one table's rows, which skips those a lightweight delete hid, once a
+        # first statement made the table as the file leaves it, so a run cut after the drop
+        # has a table to count when it runs the file again; or, in the files before that
+        # form, first, by `system.tables.total_rows`, which counts the hidden rows.
+        if statements[1].startswith("SELECT throwIf(count() > 0, "):
+            [table] = dropped
+            made, refusal, drop = statements[:3]
+            assert made.startswith(f"CREATE TABLE IF NOT EXISTS {table}\n"), path.name
+            assert made == statements[-1], path.name
+            assert refusal.endswith(f"\nFROM {table}"), path.name
+            assert drop == f"DROP TABLE IF EXISTS {table}", path.name
+        else:
+            refusal = statements[0]
+            assert refusal.startswith("SELECT throwIf(countIf(total_rows > 0) > 0, "), path.name
+            assert refusal.endswith(
+                "FROM system.tables\nWHERE database = currentDatabase() AND name IN "
+                f"({', '.join(repr(n) for n in dropped)})"
+            ), path.name
         remade += dropped
+    # The embedding queue's file made it again.
+    assert "embed_queue" in remade
     # The lexical layout made postings and term_df again.
     assert {"postings", "term_df"} <= set(remade)
 
@@ -504,6 +534,16 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
         *("doc_key", "content_version", "chunk"),
     )
     assert "group_index" in TABLES["vector_codes"].columns
+    # An org list's code row: the code row's columns, and `summed` closing the key, so a
+    # writer's row never replaces the one its generation's re-list placed.
+    org = TABLES["vector_codes_org"]
+    assert org.clause("ENGINE =") == "ReplacingMergeTree(ins_time)"
+    assert _key("vector_codes_org") == (
+        *("org_id", "model", "list", "ns_id"),
+        *("doc_key", "content_version", "chunk", "summed"),
+    )
+    assert set(org.columns) == set(TABLES["vector_codes"].columns) | {"summed"}
+    assert org.columns["summed"] == "UInt8 DEFAULT 0"
     assert _key("vector_centres") == ("org_id", "ns_id", "model", "generation", "level", "list")
     bitmaps = TABLES["access_principal_groups"]
     assert bitmaps.clause("ENGINE =") == "AggregatingMergeTree"
@@ -608,6 +648,8 @@ def test_partitions_projections_and_skip_indexes() -> None:
         partition = table.clause("PARTITION BY")
         if name in PARTITIONED:
             assert partition == "ns_id % 64", name
+        elif name in ORG_ORDERED:
+            assert partition == "list % 64", name
         elif name == "pass_sets":
             assert partition == "run"
         elif name == "term_changes":

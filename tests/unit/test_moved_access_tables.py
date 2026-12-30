@@ -10,8 +10,8 @@ with what it is:
 
 - `orgs`, `patch`, `skip`: a mirror read under that scope (`server.core.pg_mirrors`), with
   what its caller answers when the barrier gives up (503 MIRROR_BEHIND) and, after a `;`,
-  why it reads the mirror and not the head: `beside` the ClickHouse tables its statement
-  reads, or the reason `OWN_REASON` gives it; a `skip` scan never waits, and an org owing a
+  why it reads the mirror and not the head: `beside` the `loom` tables its statement reads,
+  or the reason `OWN_REASON` gives it; a `skip` scan never waits, and an org owing a
   delivery waits for a later pass;
 - `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source, or a
   user erasure's change of the frozen source a copy left;
@@ -38,13 +38,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = "loom.namespaces"
 
-# The mirror reads kept off the head for a reason other than the ClickHouse tables they read
+# The mirror reads kept off the head for a reason other than the `loom` tables they read
 # beside, and the reason each entry gives.
 _NO_HEAD_INDEX = (
     "a count over every org's rows that no head index serves, so it stays on the column store"
 )
+_IN_THE_PARTS_STATEMENT = (
+    "the count is read in the statement that sums system.parts, which only ClickHouse holds"
+)
 OWN_REASON = {
-    "server/insights/store/ops.py::capacity_class_reading": _NO_HEAD_INDEX,
+    "server/insights/store/ops.py::capacity_class_reading": _IN_THE_PARTS_STATEMENT,
     "server/observability/otel_probes.py::_agent_marks": _NO_HEAD_INDEX,
 }
 
@@ -132,7 +135,7 @@ SITES = {
     "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
     "server/auth/aliases.py::_ties_in_clickhouse": "ch_only: _ties_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_ties_in_postgres": "pg: the heads joined",
-    "server/auth/aliases.py::account_handle": "ch_only: pg_registry.select reads the head under Postgres",
+    "server/auth/aliases.py::account_handles": "ch_only: pg_registry.select reads the head under Postgres",
     "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held and _account_held read the heads under Postgres",
     "server/auth/default_namespace.py::_warn_on_stranded_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/default_namespace.py::ensure_default_namespace_cached": "ch_only: the head's writer or reader under Postgres",
@@ -205,6 +208,7 @@ SITES = {
     "server/core/governance_replay.py::version_column": "mention: the version column a replay writes for a table not versioned by `version` (VERSION_COLUMNS)",
     "server/core/grant_cache.py::_pg_read_sql": "pg: the heads joined",
     "server/core/grant_cache.py::_read": "ch_only: _read_in_postgres joins the heads under Postgres",
+    "server/core/org_admins.py::holds_others": "ch_only: pg_registry.matches reads the head under Postgres",
     "server/core/pg_registry.py::_copy_page": "copy: the boot copy",
     "server/core/pg_registry.py::_read_keys": "pg: the head's own statements",
     "server/core/pg_registry.py::_upsert_sql": "pg: the head's own statements",
@@ -297,7 +301,7 @@ SITES = {
     "server/insights/store/adoption_telemetry.py::window_report": "patch: the pass runs again; beside agent_events",
     "server/insights/store/analytics_export.py::_hashed": "builder: parquet",
     "server/insights/store/analytics_export.py::parquet": "patch: the pass runs again; beside memory",
-    "server/insights/store/ops.py::capacity_class_reading": f"patch: the capacity check fails; {_NO_HEAD_INDEX}",
+    "server/insights/store/ops.py::capacity_class_reading": f"patch: the capacity check fails; {_IN_THE_PARTS_STATEMENT}",
     "server/insights/store/pg_sql_access.py::restricted": "pg: the head",
     "server/insights/store/sql_access.py::restricted": "ch_only: pg_sql_access.restricted reads the head under Postgres",
     "server/knowledge/store/attribution_optout.py::namespaces_with_lists": "ch_only: the head's writer or reader under Postgres",
@@ -402,6 +406,7 @@ GRANT_SITES = {
     "server/code/app/repos.py::_keyed_grants": "ch_only: the head under Postgres",
     "server/code/app/repos.py::_maintained_entries": "ch_only: the head under Postgres",
     "server/core/grant_cache.py::_read": "ch_only: the ranks from the head under Postgres (_read_in_postgres)",
+    "server/core/org_admins.py::holds_others": "ch_only: pg_grants.exists reads the head under Postgres",
     "server/core/pg_grants.py::_copy_page": "copy: the boot copy",
     "server/core/pg_grants.py::count": "pg: the head's own statements",
     "server/core/pg_grants.py::delete_subject": "pg: the head's own statements",
@@ -976,10 +981,15 @@ def test_each_mirror_read_says_why_it_is_not_on_the_head() -> None:
             )
         if site in OWN_REASON:
             assert reason == OWN_REASON[site], site
+            # A reason that names a ClickHouse system table is held to the site's statements.
+            for table in re.findall(r"\bsystem\.\w+", reason):
+                assert re.search(rf"\b{re.escape(table)}(?!\w)", _read_text(site)), (
+                    f"{site} says its statement reads {table}, but no statement of it names it"
+                )
         elif reason:
             assert reason.startswith("beside "), (
                 f"{site}: only an OWN_REASON site stays on the mirror for a reason other than "
-                "the ClickHouse tables it reads beside"
+                "the `loom` tables it reads beside"
             )
             text = _read_text(site)
             for table in _beside(reason):

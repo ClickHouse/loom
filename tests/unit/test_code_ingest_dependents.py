@@ -1488,12 +1488,18 @@ async def test_edges_only_keeps_a_live_inherited_call_when_the_hierarchy_read_fa
 
 
 @pytest.mark.asyncio
-async def test_an_edge_pass_keeps_every_header_bound_edge_when_the_header_lookup_fails() -> None:
+@pytest.mark.parametrize("fails", ["lookup", "parse-could-not-run", "parse-past-its-limits"])
+async def test_an_edge_pass_keeps_every_header_bound_edge_when_its_header_fails(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
     """Without its header a C++ source binds fewer constructor calls: applied, that
-    derivation would retire the calls the last pass bound through the header."""
+    derivation would retire the calls the last pass bound through the header. A parse past
+    its limits is not tried again, by this file or the next one that includes the header."""
     pytest.importorskip("tree_sitter_cpp")
     from server.code.app.index import ingest_headers
     from server.code.app.index.edge_pass import _Resolver
+    from server.code.domain.extract.bounded_parse import ParseTimeout
+    from server.code.domain.extract.edges_treesitter import HeaderDecls
     from tests.unit.test_code_ctor_edges_header import _HEADER, _SOURCE, _chunks_rows
 
     path, header = "src/Processors/Holder.cpp", "src/Processors/Holder.h"
@@ -1511,22 +1517,35 @@ async def test_an_edge_pass_keeps_every_header_bound_edge_when_the_header_lookup
             return _chunks_rows(p, _HEADER) if p == header else []
 
     async def one(repo: _HeaderRepo) -> _Resolver:
-        ingest_headers._header_cache.clear()
         cfg = SimpleNamespace(org="o", namespace="n", label="code")
         resolver = _Resolver(cfg, repo, SHA, embedding_model="m", denylist=None, stop_after=None)
         await resolver._one(repo, path, _SOURCE)
         return resolver
 
+    ingest_headers.forget_headers()
     healthy = _HeaderRepo()
     await one(healthy)
     saved = [r for t, rows in healthy.inserts if t == "code_edges" for r in rows]
     assert any(e["to_qualified_name"] == "DB::Widget::Widget" and e["line"] == 13 for e in saved)
 
     repo = _HeaderRepo(existing_edges=saved)
-    repo.timed_out = True
-    resolver = await one(repo)
-    assert resolver.failed == [path]
-    assert [r for t, rows in repo.inserts if t == "code_edges" for r in rows] == []
+    repo.timed_out = fails == "lookup"
+    parses: list[str] = []
+    if fails != "lookup":
+
+        def stopped(_self: Any, p: str, _source: bytes) -> None:
+            parses.append(p)
+            raise ParseTimeout("stopped", ran=fails == "parse-past-its-limits")
+
+        monkeypatch.setattr(HeaderDecls, "add_source", stopped)
+    ingest_headers.forget_headers()
+    past_limits = fails == "parse-past-its-limits"
+    for _ in range(2):
+        resolver = await one(repo)
+        assert resolver.failed == ([] if past_limits else [path])
+        assert [r for t, rows in repo.inserts if t == "code_edges" for r in rows] == []
+    assert len(parses) == {"lookup": 0, "parse-could-not-run": 2}.get(fails, 1)
+    ingest_headers.forget_headers()
 
 
 @pytest.mark.asyncio
@@ -1667,6 +1686,9 @@ async def test_tombstone_file_returns_what_it_retired() -> None:
                     "created_at": None,
                 },
             ]
+
+        async def live_facets_for_path(self, *_):
+            return []
 
         async def live_contracts_for_path(self, *_):
             return []
@@ -1816,6 +1838,9 @@ async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_fr
             return None
 
         async def flush(self) -> None:
+            return None
+
+        def check_landed(self) -> None:
             return None
 
     async def nothing(*a: Any, **k: Any) -> None:

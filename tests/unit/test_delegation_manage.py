@@ -20,7 +20,7 @@ from server.auth import aliases, authz, consent, fail_closed, machines, org_view
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
-from server.core import admission, ch
+from server.core import admission, ch, request_work
 from server.core.admission import PayloadTooLargeError
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import (
@@ -41,8 +41,8 @@ CID = "a" * 32
 LISTING = consent.listing
 # The org-wide view's read, which the `world` fixture replaces.
 ORG_WIDE_VIEW = org_view.org_wide_view
-# The org-wide admin check, which the `world` fixture replaces.
-ORG_WIDE_ADMIN = authz.org_wide_admin
+# The org admin check, which the `world` fixture replaces.
+ORG_REACH = authz.org_reach
 # A subject, which no rule bounds, of four `FIELD_BYTES` in characters past the BMP (four
 # UTF-8 bytes each).
 LONG_SUBJECT = "\U0001f5dd" * FIELD_BYTES
@@ -82,7 +82,9 @@ class World:
 
     def __init__(self) -> None:
         self.consents = [_consent()]
-        self.view: OrgWideView | None = OrgWideView(hidden=frozenset({"secret"}), readable=None)
+        self.view: OrgWideView | None = OrgWideView(
+            hidden=frozenset({"secret"}), readable=frozenset()
+        )
         self.listed: list[dict[str, Any]] = []
         self.used: dict[str, datetime] | None = {CID: datetime(2026, 12, 20, tzinfo=UTC)}
         self.used_asked: list[list[str]] = []
@@ -171,7 +173,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(org_view, "org_wide_view", view)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(aliases, "aliases_of", tied)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.org_admin)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(
         fail_closed, "note_answered_unverified", lambda: setattr(w, "unverified", w.unverified + 1)
@@ -190,7 +192,7 @@ def failing_shares(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     async def tree(org: str) -> Any:
         raise RuntimeError("collection tree unreadable")
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", ORG_WIDE_VIEW)
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", nothing_hidden)
     monkeypatch.setattr(auth_context, "repositories_hidden", nothing_hidden)
@@ -234,7 +236,7 @@ async def test_a_person_lists_their_consents_cut_to_their_view(world: World) -> 
 async def test_an_uncut_row_answers_its_last_use_and_whether_renewal_is_due(
     world: World,
 ) -> None:
-    world.view = OrgWideView(hidden=frozenset(), readable=None)
+    world.view = OrgWideView(hidden=frozenset(), readable=frozenset())
     world.consents = [_consent(expires_at=datetime.now(UTC) + timedelta(days=2))]
     [row] = (await _list(_person())).delegations
     assert row.last_used_at == datetime(2026, 12, 20, tzinfo=UTC)
@@ -437,7 +439,7 @@ async def test_a_view_read_that_raises_keeps_a_failure_noted_before_it(
     async def outage(auth: AuthInfo, org: str, **_: Any) -> OrgWideView | None:
         raise BackendUnavailableError("the grant store is away")
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", outage)
     with pytest.raises(BackendUnavailableError):
         await org_view.org_wide_view_read(_person(), "acme")
@@ -653,28 +655,25 @@ async def test_a_group_consent_that_does_not_hold_the_caller_answers_as_missing(
     assert world.opted == [] and world.revoked == []
 
 
-async def test_an_operator_from_another_org_is_no_member_whose_consents_it_ends(
+async def test_an_operator_from_another_org_ends_no_consent_there(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an operator's sign-in in acme is taken for acme's member who shares its
-    handle, or ends a consent there in that member's name. As every platform admin is, it
-    is acme's org-wide admin (the real `org_wide_admin`): it revokes the member's consent
-    as `platform:<subject>`, the `by` of the tombstone, the token revocation and the audit
-    row, and opts the member out of no group consent. In its own org it is the person."""
-    monkeypatch.setattr(authz, "org_wide_admin", ORG_WIDE_ADMIN)
+    handle, or ends a consent there: a platform admin is no admin of acme (the real
+    `org_reach`), so the member's consent and a group consent answer it as missing. In its
+    own org it is the person."""
+    monkeypatch.setattr(authz, "org_reach", ORG_REACH)
     operator = _person(
         org="ops", namespaces=("*",), roles=(authz.Role.PLATFORM_ADMIN,), first_party=True
     )
     world.consents.append(_covered().covering[0])
     world.coverage = {"helpdesk": _covered()}
-    with pytest.raises(ValidationError) as group:
-        await _revoke(operator, GROUP_CID)
-    assert group.value.extra["reason"] == "use_admin_consent_revoke"
-    await _revoke(operator)
-    assert world.revoked == [(CID, "platform:ada@example.com", "delegation_revoked")]
-    assert world.opted == [] and world.covering_asked == []
+    for cid in (GROUP_CID, CID):
+        with pytest.raises(NotFoundError):
+            await _revoke(operator, cid)
+    assert world.revoked == world.opted == world.covering_asked == []
     await _revoke(replace(operator, org="acme"))
-    assert world.revoked[1:] == [(CID, "ada@example.com", "delegation_revoked")]
+    assert world.revoked == [(CID, "ada@example.com", "delegation_revoked")]
 
 
 async def test_a_group_consent_whose_hold_cannot_be_read_answers_as_missing_and_says_so(

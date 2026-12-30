@@ -1,8 +1,11 @@
-"""Loom as a CrewAI crew's memory.
+"""Loom as a CrewAI crew's memory, and as tools for documents, code and one fact.
 
 ``LoomCrewMemory`` is a ``crewai.memory.Memory``, so a crew takes it as
 ``memory=``; set it on the crew, not on an agent, which CrewAI rebuilds with
-its own memory when it copies the crew. What a crew run asks of its memory
+its own memory when it copies the crew. CrewAI's ``StorageBackend`` searches
+by an embedding vector the framework computes. This adapter does not implement
+it: Loom embeds the query on the server, so the crew's memory is a ``Memory``
+whose reads and saves call Loom. What a crew run asks of its memory
 goes to Loom:
 
 - after a task, the crew asks memory to extract facts from the output and
@@ -29,26 +32,42 @@ the server::
         crew.kickoff()
 
 Every agent of the crew shares the namespace's memory; identity and isolation
-come from the Loom agent. Install with ``pip install 'clickhouse-loom[crewai]'``.
+come from the Loom agent.
+
+``loom_tools`` returns ``crewai.tools.BaseTool`` subclasses an agent calls.
+``loom_search_documents`` runs ``knowledge.search`` as a read the client makes
+on its own (``Agent.automatic_read``). ``loom_search_code`` runs ``code.search``
+of one code namespace, and ``loom_save_memory`` writes one ``memory.set``. The
+model chooses those two calls, so they send no automatic mark. A call Loom
+refuses returns its message and the run goes on. Install with
+``pip install 'clickhouse-loom[crewai]'``.
 """
 
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from typing import Any, Literal
 
 try:
     from crewai.memory.types import MemoryMatch, MemoryRecord
     from crewai.memory.unified_memory import Memory
-    from pydantic import Field, PrivateAttr
+    from crewai.tools import BaseTool
+    from pydantic import BaseModel, Field, PrivateAttr
 except ImportError as e:  # the framework is an optional extra
     raise ImportError(
         "loom.integrations.crewai needs crewai: pip install 'clickhouse-loom[crewai]'"
     ) from e
 
+from loom.errors import LoomError
+from loom.file_selection import preview_request
 from loom.integrations._outside import write_from_outside
 from loom.integrations._session_protection import _CallbackProtection
+from loom.integrations._stale_signal import stale_signal
+from loom.knowledge import SearchHit, search_body, search_hits
 from loom.memory import recall_body, search_result
+from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
 
@@ -120,7 +139,7 @@ class LoomCrewMemory(Memory):
         text = content.strip()
         if not text:
             raise ValueError("nothing to remember: the content is empty")
-        key = f"{self.key_prefix}/{hashlib.sha256(text.encode('utf-8')).hexdigest()[:20]}"
+        key = _fact_key(self.key_prefix, text)
         tags = self._tags(categories)
         scope_for = self._protection.automatic if automatic_roots() else self._protection.observing
         with scope_for(bound):
@@ -283,3 +302,279 @@ def _refuse_private(private: bool) -> None:
             "LoomCrewMemory has no private records: a memory is visible to its namespace, "
             "or to one end user with user_id"
         )
+
+
+def _fact_key(prefix: str, text: str) -> str:
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:20]
+    return f"{prefix}/{digest}"
+
+
+def _check_top_k(top_k: object) -> None:
+    if type(top_k) is not int or top_k < 1:
+        raise ValueError("top_k must be a positive int")
+
+
+def _check_code_namespace(namespace: str) -> None:
+    if (
+        not isinstance(namespace, str)
+        or not namespace
+        or namespace in {"-", "*"}
+        or namespace != namespace.strip()
+    ):
+        raise ValueError("code_namespace must name a code namespace")
+
+
+def _prepare_tool(tool: Any) -> None:
+    if not isinstance(tool.agent, SyncAgent):
+        raise TypeError(
+            f"{type(tool).__name__} needs a loom.SyncAgent: CrewAI calls a tool synchronously"
+        )
+    if "top_k" in type(tool).model_fields:
+        _check_top_k(tool.top_k)
+    if "code_namespace" in type(tool).model_fields:
+        _check_code_namespace(tool.code_namespace)
+    if "namespace_scope" in type(tool).model_fields and tool.namespace_scope not in (
+        "this",
+        "all_mine",
+    ):
+        raise ValueError("namespace_scope must be 'this' or 'all_mine'")
+    tool._protection = _CallbackProtection(tool.agent.transport.session_protection)
+
+
+@contextmanager
+def _entered(tool: Any) -> Iterator[None]:
+    """The tool's retained session family: automatic when a producer owns the call."""
+    bound = tool.agent.transport.session_protection
+    tool._protection.remember(bound)
+    chosen = tool._protection.automatic if automatic_roots() else tool._protection.observing
+    with chosen(bound):
+        yield
+
+
+def _failed(name: str, error: LoomError) -> str:
+    return f"{name} failed: {error}"
+
+
+class _QueryInput(BaseModel):
+    query: str = Field(..., description="What to look for.")
+
+
+class _TextInput(BaseModel):
+    text: str = Field(..., description="The fact to save, as one or two sentences.")
+
+
+def _passage(namespace: str, hit: SearchHit) -> str:
+    source_ns = hit.namespace or namespace
+    source = f"{source_ns}/{hit.source_uri}#{hit.chunk_idx}"
+    signal = stale_signal(hit)
+    suffix = f" (code_state={signal['code_state']})" if signal.get("code_state") else ""
+    note = signal.get("stale_note")
+    if note:
+        suffix = f"{suffix} {note}"
+    return f"[{source}] {hit.content}{suffix}"
+
+
+def _save_text(key: str, answer: Mapping[str, Any]) -> str:
+    """Whether ``memory.set`` stored a row, from the same receipt fields a model tool reads.
+
+    A row was stored when the answer has a memory id and a version and is not a
+    noop or a dry run. ``merge`` reinforces an existing row and sets ``noop``.
+    ``dry_run`` writes nothing. A stored ``conflict``, ``duplicate``, ``refines``
+    or ``pending`` is named so the crew does not read it as a plain save.
+    """
+    verdict = str(answer.get("conflict_verdict") or "")
+    stored = bool(
+        answer.get("memory_id")
+        and answer.get("version")
+        and not answer.get("noop")
+        and not answer.get("dry_run")
+    )
+    if not stored:
+        if answer.get("dry_run"):
+            why = f"dry_run {verdict}".strip()
+        else:
+            why = verdict or "noop"
+        return f"not saved {key}: {why}"
+    if verdict in ("", "clear"):
+        return f"saved {key}"
+    return f"saved {key} ({verdict})"
+
+
+def _code_text(answer: Mapping[str, Any]) -> str:
+    if answer.get("abstain"):
+        reason = answer.get("abstain_reason") or answer.get("abstain_code") or "no match"
+        return f"abstain: {reason}"
+    blocks: list[str] = []
+    for hit in answer.get("results") or []:
+        if not isinstance(hit, Mapping):
+            continue
+        path = str(hit.get("path") or "")
+        start, end = hit.get("start_line"), hit.get("end_line")
+        span = f":{start}-{end}" if isinstance(start, int) and isinstance(end, int) else ""
+        symbol = str(hit.get("symbol") or hit.get("signature") or "")
+        head = f"{path}{span} {symbol}".strip()
+        body = str(hit.get("body") or "").rstrip()
+        blocks.append(head if not body else f"{head}\n{body}")
+    return "\n\n".join(blocks)
+
+
+class LoomSearchDocumentsTool(BaseTool):
+    """Document chunks from ``knowledge.search``, one passage line per chunk.
+
+    A line is ``[<namespace>/<source_uri>#<chunk_idx>] <text>``, and names
+    ``code_state`` and ``stale_note`` when the hit carries them. The search is
+    a read the client makes on its own. ``tags`` keep chunks carrying any of
+    them; ``uri_prefix`` keeps documents whose ``source_uri`` starts with one
+    of the prefixes; ``namespace_scope`` ``this`` reads the agent's namespace.
+    """
+
+    name: str = "loom_search_documents"
+    description: str = (
+        "Search the team's documents in ClickHouse Loom. Returns matching passages, "
+        "each prefixed with its source to cite."
+    )
+    args_schema: type[BaseModel] = _QueryInput
+    agent: Any = Field(description="The loom.SyncAgent the tool calls.")
+    top_k: int = 5
+    tags: list[str] = Field(default_factory=list)
+    uri_prefix: list[str] | None = None
+    namespace_scope: Literal["this", "all_mine"] = "this"
+    _protection: _CallbackProtection = PrivateAttr()
+
+    def model_post_init(self, __context: Any) -> None:
+        super().model_post_init(__context)
+        _prepare_tool(self)
+
+    def _run(self, query: str) -> str:
+        text = query.strip()
+        if not text:
+            return ""
+        kwargs: dict[str, Any] = {"top_k": self.top_k, "namespace_scope": self.namespace_scope}
+        if self.tags:
+            kwargs["tags"] = list(self.tags)
+        if self.uri_prefix:
+            kwargs["uri_prefix"] = list(self.uri_prefix)
+        body = search_body(text, **kwargs)
+        try:
+            with _entered(self):
+                answer = self.agent.automatic_read("knowledge.search", body)
+        except LoomError as error:
+            return _failed(self.name, error)
+        warn_left_out(self, answer)
+        return "\n".join(_passage(self.agent.namespace, hit) for hit in search_hits(body, answer))
+
+
+class LoomSearchCodeTool(BaseTool):
+    """Spans from ``code.search`` of one code namespace.
+
+    The model chooses this call, so it is not an automatic read. The body is
+    ``preview_request``: ``bodies`` ``preview`` (up to three files, each with up
+    to three verified numbered lines), ``rerank`` ``none`` and ``llm_legs``
+    ``none``, so the deployment's reranker and model-backed legs do not run.
+    The query embedding is the one model call. An abstaining answer returns
+    ``abstain:`` and the server's reason.
+    """
+
+    name: str = "loom_search_code"
+    description: str = (
+        "Search the code index in ClickHouse Loom. Returns matching paths, symbols "
+        "and short source previews from one code namespace."
+    )
+    args_schema: type[BaseModel] = _QueryInput
+    agent: Any = Field(description="The loom.SyncAgent the tool calls.")
+    code_namespace: str = Field(description="The code namespace the search reads.")
+    top_k: int = 5
+    _protection: _CallbackProtection = PrivateAttr()
+
+    def model_post_init(self, __context: Any) -> None:
+        super().model_post_init(__context)
+        _prepare_tool(self)
+
+    def _run(self, query: str) -> str:
+        text = query.strip()
+        if not text:
+            return ""
+        body = preview_request(text)
+        body["top_k"] = self.top_k
+        body["namespace"] = self.code_namespace
+        try:
+            with _entered(self):
+                answer = self.agent.call("code.search", body)
+        except LoomError as error:
+            return _failed(self.name, error)
+        return _code_text(answer)
+
+
+class LoomSaveMemoryTool(BaseTool):
+    """One ``memory.set`` under ``<key_prefix>/<first 20 hex of sha256(text)>``.
+
+    The same text saves the same key as ``LoomCrewMemory.remember``. A save
+    refused because the run read nothing in Loom and declared nothing is sent
+    once more with ``labels=[]``. The text says ``saved`` only when the answer
+    stored a row. ``tags`` are stamped on the row.
+    """
+
+    name: str = "loom_save_memory"
+    description: str = (
+        "Save one fact in ClickHouse Loom so a later crew can recall it. Pass the fact as text."
+    )
+    args_schema: type[BaseModel] = _TextInput
+    agent: Any = Field(description="The loom.SyncAgent the tool calls.")
+    user_id: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    key_prefix: str = "crewai"
+    _protection: _CallbackProtection = PrivateAttr()
+
+    def model_post_init(self, __context: Any) -> None:
+        super().model_post_init(__context)
+        _prepare_tool(self)
+
+    def _run(self, text: str) -> str:
+        fact = text.strip()
+        if not fact:
+            raise ValueError("nothing to save: the text is empty")
+        key = _fact_key(self.key_prefix, fact)
+        try:
+            with _entered(self):
+                answer = write_from_outside(
+                    self.agent.memory.set,
+                    key,
+                    fact,
+                    tags=self.tags or None,
+                    user_id=self.user_id,
+                    wait_for_verdict=True,
+                )
+        except LoomError as error:
+            return _failed(self.name, error)
+        return _save_text(key, answer)
+
+
+def loom_tools(
+    agent: SyncAgent,
+    *,
+    user_id: str | None = None,
+    code_namespace: str | None = None,
+    top_k: int = 5,
+    tags: list[str] | None = None,
+    uri_prefix: list[str] | None = None,
+) -> list[BaseTool]:
+    """Document search, a one-fact save, and code search when ``code_namespace`` is set.
+
+    Pass the list as an agent's ``tools``. The code search reads ``code_namespace``,
+    which is the indexed repository's namespace and may differ from the agent's.
+    """
+    if not isinstance(agent, SyncAgent):
+        raise TypeError("loom_tools needs a loom.SyncAgent: CrewAI calls a tool synchronously")
+    stamped = list(tags) if tags else []
+    tools: list[BaseTool] = [
+        LoomSearchDocumentsTool(
+            agent=agent,
+            top_k=top_k,
+            tags=stamped,
+            uri_prefix=list(uri_prefix) if uri_prefix else None,
+        ),
+        LoomSaveMemoryTool(agent=agent, user_id=user_id, tags=stamped),
+    ]
+    if code_namespace is not None:
+        tools.append(LoomSearchCodeTool(agent=agent, code_namespace=code_namespace, top_k=top_k))
+    return tools

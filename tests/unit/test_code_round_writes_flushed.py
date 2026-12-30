@@ -10,15 +10,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import types
+import uuid
 from typing import Any
 
 import pytest
 
 from server.cli import code_backfill
-from server.code.app.index import bootstrap, gitrepo, ingest, reconcile
+from server.code.app.index import bootstrap, gitrepo, ingest, pass_commit, reconcile
 from server.code.app.index.ingest_stats import FileIngestStats
+from server.code.app.index.pass_budget import CodeIngestResult
+from server.code.app.index.round_reads import RoundReads
+from server.code.store.index import build_row
 from server.llm import customer
 from server.settings import settings
+from tests.unit import code_paths_kit as kit
 from tests.unit.code_fixtures import repo_config
 
 
@@ -280,3 +285,130 @@ async def test_a_failed_write_stops_either_pass_with_its_rows_counted(
         "TimeoutError: ClickHouse write statement exceeded 60 s\n"
     )
     assert "second edge pass stopped: a write failed: files=2 edges=+0 errors=0" in said.out
+
+
+# -- a write a step swallowed -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_round_names_the_error_of_a_write_a_step_swallowed() -> None:
+    """A step that logs its own failure (a disclosure table's rows) swallows a flush it
+    started too. The round's later flushes land, and the round still says it lost rows."""
+    reads = RoundReads(_TimesOutOnce(), "o", "n")
+    await reads.insert_rows("code_edges", [{"path": "a.py"}])
+    with pytest.raises(TimeoutError):
+        await reads.flush()  # as a best-effort step's read starts it, and logs it
+    await reads.insert_rows("code_edges", [{"path": "b.py"}])
+    await reads.flush()
+    assert reads.unwritten == {"code_edges": 1}
+    with pytest.raises(TimeoutError, match="exceeded 60 s"):
+        reads.check_landed()
+
+    landed = RoundReads(_Repo(), "o", "n")
+    await landed.insert_rows("code_edges", [{"path": "a.py"}])
+    await landed.flush()
+    landed.check_landed()
+
+
+@pytest.mark.asyncio
+async def test_a_dependents_batch_whose_round_lost_a_write_fails() -> None:
+    """b.py's re-extraction needs the buffer written, and that write, which holds a.py's
+    edge rows too, does not land. b.py is one failed path and the batch goes on. Fails when
+    the batch counts a.py re-derived anyway: its edges are never written. The batch raises
+    instead, before its caller settles the paths."""
+    from server.code.app.index import dependents
+
+    async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> bytes:
+        return b"x = 1\n"
+
+    async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+        await reads.insert_rows("code_edges", [{"path": path}])
+        if path == "b.py":
+            await reads.flush()  # as a read that could see the buffered rows does
+        return FileIngestStats(path=path)
+
+    async def batch(repo: Any) -> Any:
+        return await dependents.reextract_paths(
+            repo,
+            "o",
+            "n",
+            ["a.py", "b.py"],
+            commit_sha="a" * 40,
+            git_dir="repo.git",
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model="m",
+        )
+
+    repo = _TimesOutOnce()
+    with pytest.raises(TimeoutError):
+        await batch(repo)
+    assert repo.written == []
+
+    out = await batch(repo)
+    assert out.reingested == 2 and out.errors == 0
+    assert sorted(repo.written) == [("code_edges", "a.py"), ("code_edges", "b.py")]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_whose_delete_lost_its_edge_tombstones_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deleted path is not prefetched, so each read `tombstone_file` makes of it writes
+    the path's buffered rows first: the caller-guard read writes its edge tombstones. That
+    write fails, and the guard step logs it as its own. Fails when the commit lands anyway:
+    the file row goes at the round's end, the edge row stays live with no file row, and no
+    later pass deletes the path again. The next pass ingests the commit and retires it."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)  # one round, no prefetch
+    store = kit.MemoryStore()
+    path = "web/orders.ts"
+    held = {
+        "code_chunks": {"chunk_id": str(uuid.uuid4()), "embedding_model": "m"},
+        "code_symbols": {"tier": "treesitter", "qualified_name": "orders", "symbol_id": "s1"},
+        "code_edges": {
+            "tier": "treesitter",
+            "edge_kind": "calls",
+            "from_symbol_id": "s1",
+            "to_symbol_id": "s9",
+            "line": 3,
+        },
+        "code_contract_facets": {"facet_kind": "http_call", "name": "GET /v1/orders"},
+        "code_files": {},
+    }
+    for table, columns in held.items():
+        row = build_row(table, org=kit.ORG, namespace=kit.NS, path=path, **columns)
+        await store.insert_rows(table, [row])
+
+    async def newer_paths(*a: Any, **k: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(pass_commit, "newer_paths", newer_paths)
+
+    async def commit() -> Any:
+        return await pass_commit._ingest_commit_files(
+            store,
+            kit.ORG,
+            kit.NS,
+            "repo.git",
+            "a" * 40,
+            [types.SimpleNamespace(path=path, status="D")],
+            embedder=types.SimpleNamespace(model_name="m"),
+            llm=None,
+            describe=False,
+            embed_reuse_from="",
+            denylist=None,
+            result=CodeIngestResult(),
+            gitrepo=types.SimpleNamespace(show_file=None, is_ancestor=None),
+            ingest_file=None,
+            tombstone_file=ingest.tombstone_file,
+        )
+
+    store.fail_inserts_into = "code_edges"
+    with pytest.raises(ConnectionError):
+        await commit()
+    assert len(store.live("code_edges", kit.ORG, kit.NS)) == 1
+
+    files = await commit()
+    assert files.done == 1
+    for table in held:
+        assert store.live(table, kit.ORG, kit.NS) == [], table

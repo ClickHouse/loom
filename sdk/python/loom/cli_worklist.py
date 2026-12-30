@@ -55,11 +55,14 @@ prints after its key whether the document it cites changed (`source_changed`) or
 (`source_gone`). Anything else that waits prints its reference first, which is what the
 kind's command takes; then its label when that says more, its state or, for a kind that
 counts, `N open` (an entity kind's open suggestions, or under `decision_owner_inactive` the
-person's open decisions and under `kept_person_inactive`, on the person's first row, the
-memories kept for the person), what it names with the agent of a memory, for how long it
-has waited, and its steward. Under each row of `label_item_gone` and `kept_person_inactive`
-a `settle:` line is the `loom call memory.delete_unreadable` that deletes that memory by
-its id, printed as the kind's command is.
+person's open decisions, under `decision_orphaned` the collection's orphaned decisions,
+under `decision_owner_unadmitted` the private decisions whose owner can no longer read them
+and under `kept_person_inactive`, on the person's first row, the memories kept for the
+person; `at least N open` when the server stopped counting at its cap), what it names with
+the agent of a memory, for how long it has waited, and its steward. Under each row of
+`label_item_gone` and `kept_person_inactive` a `settle:` line is the
+`loom call memory.delete_unreadable` that deletes that memory by its id, printed as the
+kind's command is.
 
 `--kind upstream_changed` lists the memories resting on an upstream key that changed
 after they were written or confirmed, under one header per upstream key: the key, how it
@@ -151,6 +154,14 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "decision_owner_inactive": (
         "review list --kind owner_inactive --namespace {ns}",
         "it lists the decisions whose owner left, every departed owner's",
+    ),
+    "decision_owner_unadmitted": (
+        "review list --kind owner_unadmitted --namespace {ns}",
+        "it lists the private decisions whose owner can no longer read them",
+    ),
+    "decision_orphaned": (
+        "review purge-orphaned --namespace {ns}",
+        "it counts the collection's orphaned decisions and prints the hash a purge takes",
     ),
     # No command reads one duplicate: the pairs list holds the ids and the canonical key
     # memory.dedup_resolve takes, which a worklist row does not carry.
@@ -528,8 +539,8 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
         # A label that repeats the reference or the target's key says nothing more.
         _line(label) if label not in (None, "", entry.get("ref"), entry.get("target_key")) else "",
         # An entity kind's entry counts its open suggestions, a decision kind's its open
-        # decisions.
-        f"{_line(opened)} open"
+        # decisions; a capped count is a floor, said as the kind lines say theirs.
+        f"{'at least ' if entry.get('state') == 'capped' else ''}{_line(opened)} open"
         if (opened := entry.get("open_count")) is not None
         else _line(entry.get("state") or "-"),
         target,

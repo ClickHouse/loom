@@ -14,15 +14,19 @@ worker, which the restore drills would verify, remove or refuse, and
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
-refuses it as contended. `as_person` runs an in-process handler call as a person's token,
-and `as_caller` awaits one as any caller's.
+refuses it as contended, and `past_pending_publication_sync` one that answered that it is
+committed and its rows have yet to land. `as_person` runs an in-process handler call as a
+person's token, and `as_caller` awaits one as any caller's.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
 `register_rows` writes namespace registry rows where the server keeps them, and
 `seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
-builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
-a sync helper.
+builds a live grant row, which `grant_rows` writes on the caller's loop and `seed_grants`
+from a sync helper, for a subject no server has read. `granted_to_everyone` writes
+collections every reader of an org reads. `in_postgres` runs a Postgres call
+from a sync helper. `place_org` has a cell hold a fresh org before an operator's first
+request.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 `add_insert_settings` adds settings to a client's inserts, such as `compatibility =
@@ -110,6 +114,36 @@ async def past_admission_contention(
             return r
         await asyncio.sleep(float(detail.get("retry_after_s") or 1))
     return await send()
+
+
+def committed_unpublished(r: httpx.Response) -> bool:
+    """Whether `r` refuses a write that is committed and whose ClickHouse rows did not land
+    while it waited: 503 `PUBLICATION_PENDING` with `committed: true`."""
+    try:
+        detail = r.json()["detail"] if r.status_code == 503 else None
+    except (ValueError, KeyError, TypeError):
+        return False
+    pending = isinstance(detail, dict) and detail.get("code") == "PUBLICATION_PENDING"
+    return pending and detail.get("committed") is True
+
+
+def past_pending_publication_sync(
+    send: Callable[[], httpx.Response], *, within: float = 60.0
+) -> httpx.Response:
+    """The answer to `send()`. A write that is committed but whose ClickHouse rows did not
+    land while it waited (503 `PUBLICATION_PENDING`, `committed: true`) is sent again each
+    second until it answers otherwise or `within` seconds have passed: for a setup write
+    that sets the same state when it is repeated. `namespace.register` and
+    `conversation.set_logging` write the row on each call, so their 200 says that it landed.
+    `collection.settings_set` finds the values stored and writes nothing, so its 200 after a
+    refusal says only that they are committed. Any other answer, another code under 503 and
+    the refusal the deadline leaves included, is returned as it came."""
+    until = time.monotonic() + within
+    while True:
+        r = send()
+        if not committed_unpublished(r) or time.monotonic() >= until:
+            return r
+        time.sleep(1)
 
 
 # What a write may declare its content derives from: any one of them is a declaration.
@@ -408,6 +442,22 @@ def _copy_to_heads(ch_client: Any, keys: set[tuple[str, str]]) -> None:
     in_postgres(lambda conn: conn.executemany(sql, heads))
 
 
+def place_org(base: str, org: str) -> None:
+    """A read of `org` with a token of its own, which a cell takes the org in for. An
+    operator's request never does, so a case whose first request is one places the org
+    before it. A server that is no cell answers the read alone."""
+    from server.auth.jwt import mint_token
+
+    token = mint_token(subject="placer", org=org, namespaces=["*"], roles=["viewer"])
+    r = httpx.post(
+        f"{base}/v1/memory.get",
+        json={"org": org, "namespace": "placed", "agent": "a", "memory_key": "none"},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=60.0,
+    )
+    assert r.status_code == 200, r.text[:400]
+
+
 def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
     """`work(conn)` on a Postgres connection and a loop of its own, so a sync helper runs
     it from a sync or an async test alike and leaves the pool of the test's loop alone."""
@@ -416,9 +466,11 @@ def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
     async def run() -> T:
         import asyncpg
 
+        from server.core import pg
         from server.settings import settings
 
-        conn = await asyncpg.connect(settings.pg_dsn)
+        # Marked as the server marks its own sessions, or a cell refuses a seed's new org.
+        conn = await asyncpg.connect(settings.pg_dsn, server_settings=pg.marker_settings())
         try:
             return await work(conn)
         finally:
@@ -433,7 +485,8 @@ GRANT_COLUMNS = ("org", "namespace", "subject", "role", "granted_by", "version")
 
 
 def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
-    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` to write."""
+    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` or
+    `seed_grants` to write."""
     return {
         "org": org,
         "namespace": namespace,
@@ -445,6 +498,29 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
         "reason": "",
         "version": time.time_ns(),
     }
+
+
+def seed_grants(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    """Grant rows (`grant_row`) where the server keeps them, from a sync or an async test: in
+    `loom.namespace_grants` through the sync client `ch_client`, or under the Postgres
+    authority in the head. A seed names a subject no server has read in the org, so no cache
+    holds its grants and no generation moves."""
+    from server.core import pg, pg_grants
+    from server.core.grant_cache import Writing
+
+    if not pg.enabled():
+        ch_client.insert(
+            "loom.namespace_grants",
+            [list(r.values()) for r in rows],
+            column_names=list(rows[0]),
+        )
+        return
+
+    async def write(conn: Any) -> None:
+        async with conn.transaction():
+            await pg_grants.put(Writing(conn, []), rows)
+
+    in_postgres(write)
 
 
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
@@ -459,6 +535,40 @@ async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         await pg_grants.write(rows)
     else:
         await ch.insert("loom.namespace_grants", rows)
+
+
+async def public_grants_on(ch: Any, org: str) -> None:
+    """The org's public grants switch turned on, as `org.set_public_grants` stores it, and
+    every server process told (`public_grants.change`): a grant to `public` serves only
+    while it is on. The switch is ClickHouse's under either authority, written through
+    `ch`, a `server.core.ch` client."""
+    from server.core import public_grants
+
+    row = {
+        "org": org,
+        "enabled": 1,
+        "reason": "",
+        "updated_by": "it",
+        "updated_at": datetime.now(UTC).replace(tzinfo=None),
+        "version": time.time_ns(),
+    }
+    async with public_grants.change(org):
+        await ch.insert(public_grants.TABLE, [row], settings={"async_insert": 0})
+
+
+async def granted_to_everyone(org: str, *names: str) -> None:
+    """Collections of `org`, each granted to everyone in it, as collection.create and
+    grants.create write them: a row that reads one carries a removal of it, and
+    every reader of a namespace linked to one reads it too, so mining may compare their
+    decisions."""
+    from server.core import grant_cache
+    from server.identity.store import collections as collections_repo
+    from server.identity.store import grants as grants_repo
+
+    for n in names:
+        await collections_repo.write(collections_repo.collection_row(org, n))
+    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
+    await grants_repo.insert_rows([grant_row(org, n, "everyone", "viewer") for n in names])
 
 
 async def stored_grants(ch: Any, org: str) -> list[dict[str, Any]]:
@@ -684,15 +794,17 @@ _PG_KEPT_PURGED = ("loom.scope_generations", "loom.erased_memories", "loom.erase
 
 
 def _pg_tables() -> tuple[str, ...]:
-    """The Postgres tables `purge_pg` empties: those an org's deletion empties, in its order
-    (children before parents), its audit outbox and `_PG_KEPT_PURGED`. A test org's row
+    """The Postgres tables `purge_pg` empties: those an org's deletion empties but its
+    content directory rows, in its order (children before parents), its audit outbox and
+    `_PG_KEPT_PURGED`. A test org's row
     left in one outlives the session, and the drills that run after it read the whole
     database: a restore's republication reads the journal (`restore_backlog`), and a live
     mirror row sets the mirror latch again (`latch_boot.reassert_after_restore`)."""
     from server.erasure.store import org_scope
 
     batches = (b.table for b in org_scope.PG_ORG_BATCHES)
-    return (*batches, org_scope.PG_ORG_PUBLISHED, *_PG_KEPT_PURGED)
+    keys = org_scope.CONTENT_KEY_TABLES  # the content key step's, before every batch
+    return (*keys, *batches, org_scope.PG_ORG_PUBLISHED, *_PG_KEPT_PURGED)
 
 
 async def purge_pg(dsn: str, orgs: frozenset[str]) -> dict[str, int]:

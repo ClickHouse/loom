@@ -166,6 +166,61 @@ def test_a_module_imported_under_a_patch_is_imported_again_with_the_real_names(
     result.assert_outcomes(passed=3)
 
 
+# `_op_registry_imported` of tests/conftest.py, in a fresh process whose one test file imports
+# no registry, as in a run of a few files. A module-scoped fixture is set up after every
+# session-scoped one and before the first function-scoped one, where
+# `_test_double_bound_at_import_dropped` takes its snapshot: the registry it finds was
+# imported outside every test's window.
+#
+# `_platform_seams_wired` runs here under a name that sorts before the import's. pytest sets
+# up the autouse fixtures of one scope in the order of their names, so in this process only
+# the fixture's own request for the import puts the import first, and the wiring it calls
+# fails the run when the registry is not held yet.
+_REGISTRY_CONFTEST = """
+import sys
+
+import server.wiring
+from tests.conftest import _op_registry_imported  # noqa: F401
+from tests.conftest import _platform_seams_wired as _a_seams_wired  # noqa: F401
+
+_wire = server.wiring.wire
+
+
+def _wire_after_the_registry():
+    assert "server.operations.registry" in sys.modules, "wired before the op registry"
+    _wire()
+
+
+server.wiring.wire = _wire_after_the_registry
+"""
+_REGISTRY_TESTS = """
+import sys
+
+import pytest
+
+
+@pytest.fixture(scope="module")
+def registry_held():
+    return "server.operations.registry" in sys.modules
+
+
+def test_the_registry_is_held_before_the_first_function_scoped_fixture(registry_held):
+    assert registry_held
+"""
+
+
+def test_the_op_registry_is_imported_before_the_first_function_scoped_fixture(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest(_REGISTRY_CONFTEST)
+    pytester.makepyfile(test_inner=_REGISTRY_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=1)
+
+
 _PROVIDER_TESTS = """
 def test_a_function_left_in_the_llm_cache():
     from server.llm import client

@@ -10,7 +10,7 @@ the rows a search pooled, or of the ids they name, scopes each namespace by its 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -19,7 +19,7 @@ from server.core import ch_params, final_reads, label_scope, pg
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.protection import protected_sql
 from server.memory.domain.search_types import RowKey
@@ -27,8 +27,8 @@ from server.memory.domain.temporal_sql import DUPLICATE_SQL
 from server.memory.store import pg_memory
 from server.memory.store.embeddings import mirror_status_to_embeddings
 from server.memory.store.lifecycle import insert_versions_over_heads
-from server.memory.store.reads import get_by_id
-from server.memory.store.rows import build_memory_version_row, version_over
+from server.memory.store.reads import heads_by_ids_for_write, statuses_by_ids
+from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
 
 
 def _s(row: Mapping[str, Any], name: str) -> str:
@@ -149,6 +149,8 @@ class CanonicalRow:
     temporal_confidence: float = 0.0
     source_resource_id: str = ""
     entities: tuple[str, ...] = ()
+    expires_at: datetime | None = None
+    valid_to: datetime | None = None
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -175,6 +177,8 @@ class CanonicalRow:
             temporal_confidence=float(r.get("temporal_confidence") or 0.0),
             source_resource_id=_s(r, "source_resource_id"),
             entities=tuple(str(e) for e in (r.get("entities") or []) if e),
+            expires_at=r.get("expires_at"),
+            valid_to=r.get("valid_to"),
         )
 
 
@@ -353,10 +357,17 @@ async def find_duplicate_clusters(
     Each cluster is one canonical row plus the duplicates pointing at it.
     Ordered by duplicate count desc; bounded by `limit` clusters and 50
     duplicates per cluster in the groupArray.
+
+    The label condition names `loom.memory`, so the caller's own duplicates of a set read
+    on its own rows are listed, as the worklist's duplicate kind lists them; as a listing
+    that reports on the namespace's rows, it reads no version an open publication request
+    lets in.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await ch.query_all(
         f"""
         SELECT
@@ -526,7 +537,7 @@ async def canonical_rows_by_ids(
                value, tags, entities, version, agent, session_id, user_id, run_id,
                source_class, sensitivity,
                toString(temporal_anchor) AS temporal_anchor, temporal_confidence,
-               source_resource_id,
+               source_resource_id, expires_at, valid_to,
                content_sha256, verified_by, verified_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
@@ -694,6 +705,32 @@ async def _successors_from_heads(
     ]
 
 
+async def successor_ids(
+    org: str,
+    namespaces: list[str],
+    memory_ids: list[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], str]:
+    """The id that replaced each `superseded` row of `memory_ids`, by (target namespace, id):
+    the next link of a chain, from the memory authority. A row outside `scope` or the
+    request's label scope, or of another status, is absent. Malformed ids are skipped."""
+    ids = _uuid_strings(memory_ids)
+    nss = sorted({target_of(str(n)) for n in namespaces if n})
+    if not ids or not nss:
+        return {}
+    if pg.enabled():
+        links = await pg_memory.successor_ids(org, nss, ids, scope=scope)
+        return {(target_of(ns), mid): by for (ns, mid), by in links.items() if by}
+    return {
+        (ns, r["memory_id"]): r["superseded_by"]
+        for ns in nss
+        for r in await statuses_by_ids(org, ns, ids, scope=scope, ch=ch)
+        if r["status"] == "superseded" and r["superseded_by"]
+    }
+
+
 async def find_duplicate_pairs(
     org: str,
     namespace: str,
@@ -740,22 +777,30 @@ async def clear_duplicate_tag(
     namespace: str,
     duplicate_of: str,
     ch: _CHClient | None = None,
+    skip: Callable[[MemoryRow], bool] | None = None,
 ) -> bool:
     """Flip `namespace`'s `status='duplicate'` row back to 'active' and clear
     `duplicate_of`. Used by `memory.dedup_resolve` decisions
     `keep_duplicate` (the dup wins; it becomes the canonical) and
-    `keep_both` (both stay live as peers).
+    `keep_both` (both stay live as peers). `namespace` is the name the row is stored
+    under, a labelled row's derived shadow, whose head is read current with no label
+    condition (`heads_by_ids_for_write`); `skip(head)` leaves a head the caller may not
+    act on, as one gone.
 
     A new version carrying every column (so `memory_versions`, history and
     rollback record the flip), and the embeddings mirror re-emitted with the
     new status, which is what memory.search reads. False when no live row
-    has that id, or it is no longer a duplicate of `duplicate_of` (resolved or
-    flagged anew since)."""
+    has that id, `skip` leaves it, or it is no longer a duplicate of `duplicate_of`
+    (resolved or flagged anew since)."""
     ch = ch or _default_client()
-    existing = await get_by_id(
-        memory_id, org=org, namespace=namespace, ch=ch, strong=True, scope=WHOLE_NAMESPACE
-    )
-    if existing is None or existing.status != "duplicate" or existing.duplicate_of != duplicate_of:
+    heads = await heads_by_ids_for_write(org, namespace, [memory_id], ch=ch, strong=True)
+    existing = heads.get(memory_id)
+    if (
+        existing is None
+        or (skip is not None and skip(existing))
+        or existing.status != "duplicate"
+        or existing.duplicate_of != duplicate_of
+    ):
         return False
     row = build_memory_version_row(
         existing, status="active", duplicate_of="", version=version_over(existing)

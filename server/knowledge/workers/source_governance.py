@@ -3,14 +3,16 @@ was revoked (the revocation leg, `server.knowledge.app.revocation_purge`), appli
 source changes, removes documents past their source's retention
 (`server.knowledge.app.source_governance`), removes what a rolling source holds past its
 window (the rolling leg, `server.knowledge.app.rolling_sweep`), runs what a released legal
-hold let go (the release leg, `server.knowledge.app.hold_release`), brings the copies of
-every card owner to its card's tags (the catalogue leg, `server.knowledge.app.catalog_leg`),
-rewrites the stored meeting maps that name a person on their namespace's attribution
-opt-out list (the opt-out leg, `server.knowledge.app.attribution_optout`), counts the
-source extractor versions whose audit is below the precision floor for their alert (the
-floor leg, `server.knowledge.app.link_audits`), and computes each namespace's daily mode
-advice (the advice leg, `server.knowledge.app.mode_advice`), even when source syncing is
-off (docs/architecture/source-governance.md, docs/architecture/legal-holds.md).
+hold let go (the release leg, `server.knowledge.app.hold_release`, and under the Postgres
+authority its part on content shards, `server.knowledge.app.content_holds`), brings the
+copies of every card owner to its card's tags (the catalogue leg,
+`server.knowledge.app.catalog_leg`), rewrites the stored meeting maps that name a person on
+their namespace's attribution opt-out list (the opt-out leg,
+`server.knowledge.app.attribution_optout`), counts the source extractor versions whose audit
+is below the precision floor for their alert (the floor leg,
+`server.knowledge.app.link_audits`), and computes each namespace's daily mode advice (the
+advice leg, `server.knowledge.app.mode_advice`), even when source syncing is off
+(docs/architecture/source-governance.md, docs/architecture/legal-holds.md).
 
 The revocation leg runs first and starts no entry past a quarter of the pass's deadline;
 the per-source legs start no source past half of it and the rolling leg none past
@@ -29,12 +31,16 @@ whose only failures are the floor and advice legs', waits the worker's interval.
 
 from __future__ import annotations
 
+import logging
 import time
 
+from server.core import pg
 from server.core.ch import query_tag
 from server.knowledge.app import (
     attribution_optout,
     catalog_leg,
+    content_erasure,
+    content_holds,
     hold_release,
     link_audits,
     mode_advice,
@@ -46,6 +52,8 @@ from server.knowledge.store import revocation_queue
 from server.observability import metrics_gauges
 from server.workers import pass_context
 from server.workers.status import record_pass, set_worker_identity
+
+log = logging.getLogger(__name__)
 
 WORKER = "knowledge_source_governance"
 MAX_PASS_SECONDS = 600.0  # not a setting: within the 900 s cadence
@@ -66,7 +74,7 @@ CATALOG_SHARE = 0.95  # not a setting: the catalogue leg starts no owner past it
 async def run_pass() -> dict[str, int]:
     set_worker_identity(WORKER)
     started = time.monotonic()
-    reads = source_governance.PassReads()  # deployment-wide reads, made once for both legs
+    reads = source_governance.PassReads()  # deployment-wide reads, made once for its legs
     with record_pass(WORKER) as rec:
         revoked = await _revocation_leg(stop_at=started + MAX_PASS_SECONDS * REVOCATION_SHARE)
         set_worker_identity(WORKER)
@@ -75,6 +83,8 @@ async def run_pass() -> dict[str, int]:
         rolling = await _rolling_leg(reads, stop_at=started + MAX_PASS_SECONDS * ROLLING_SHARE)
         set_worker_identity(WORKER)
         leg = await hold_release.run_pass(stop_at=started + MAX_PASS_SECONDS * RELEASE_SHARE)
+        set_worker_identity(WORKER)
+        held = await _content_holds_leg(stop_at=started + MAX_PASS_SECONDS * RELEASE_SHARE)
         set_worker_identity(WORKER)
         catalog = await _catalog_leg(
             reads,
@@ -100,6 +110,7 @@ async def run_pass() -> dict[str, int]:
             "sources": tally.counts(),
             "rolling": rolling.counts(),
             "release": leg.outcome(),
+            "content_holds": held.counts(),
             "catalog": catalog.counts(),
             "optout": optout.counts(),
             "advice": advice.counts(),
@@ -121,6 +132,7 @@ async def run_pass() -> dict[str, int]:
         or tally.behind
         or rolling.behind
         or leg.behind
+        or held.left
         or catalog.behind
         or optout.behind
     ):
@@ -132,6 +144,7 @@ async def run_pass() -> dict[str, int]:
         or tally.any()
         or rolling.any()
         or leg.any()
+        or held.any()
         or catalog.any()
         or optout.any()
         or advice.any()
@@ -152,6 +165,26 @@ def _failures() -> int:
     """The failures noted on the pass so far."""
     ctx = pass_context.current()
     return ctx.count if ctx is not None else 0
+
+
+async def _content_holds_leg(*, stop_at: float) -> content_holds.Released:
+    """Under the Postgres authority, the release leg's part on content shards: the hold rule
+    and the key deletion of each hold released, then the user erasures their holds kept a
+    document from. Each step notes the failure of one hold, shard or namespace on the pass
+    and goes on to the others; a failure that stops a step is noted here and leaves the rest
+    to the next pass."""
+    released = content_holds.Released()
+    if not pg.enabled():
+        return released
+    with query_tag("worker.knowledge_source_governance.content_holds"):
+        try:
+            await content_holds.release_holds(released, stop_at)
+            await content_erasure.finish_waits(released, stop_at)
+        except Exception as e:  # noqa: BLE001 — the content shards' release must not stop the pass
+            pass_context.note_failure(e, "content legal holds")
+            log.warning("%s: content legal holds left for the next pass: %s", WORKER, e)
+            released.left = True
+    return released
 
 
 async def _revocation_leg(*, stop_at: float) -> revocation_purge.Tally:

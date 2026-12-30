@@ -52,9 +52,8 @@ class KnowledgeGapsResult:
 
 async def first_pass_due() -> bool:
     """Due at start when some namespace has misses or a live gap and no build is newer
-    than `knowledge_gaps_interval_seconds`: a daily pass would otherwise wait out the
-    boot stagger on processes that live a few hours, and a restart must not rebuild what
-    a pass just wrote."""
+    than `knowledge_gaps_interval_seconds`: a daily pass would otherwise wait up to a day
+    after boot, and a restart must not rebuild what a pass just wrote."""
     pairs, _ = await gaps_store.namespaces_to_build(
         gaps_store.MISS_DAYS, 1, refused=(), min_askers=settings.knowledge_gaps_min_askers
     )

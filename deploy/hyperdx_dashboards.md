@@ -460,7 +460,8 @@ and use a time-series tile if you need rate. For a windowed count prefer the
 
 The metric carries no namespace. One namespace's writes are its `memory.set` rows in
 `loom.agent_events`, a refusal by its error code (`PINNED_CONFLICT`, `BLACKLISTED`,
-`CHAR_LIMIT_EXCEEDED`, `PRECONDITION_FAILED`):
+`CHAR_LIMIT_EXCEEDED`, `PRECONDITION_FAILED`, `LOCKED`, `CHECKS_REQUIRED`,
+`KEY_HOLDS_FACT`):
 
 ```sql
 SELECT if(success, 'ok', error_code) AS outcome, count() AS writes
@@ -474,31 +475,62 @@ ORDER BY writes DESC
 The row outcomes of the batch write path (`memory.bulk_set`, `memory.set_from_messages`,
 `memory.import`) are counted only deployment-wide.
 
-Outcome is a thirteen-value enum set in `memory/app/set_commit.count_write`:
+Outcome is an enum of the values below, counted in
+`memory/app/set_commit.count_write` and, for the entries of a batch, in
+`memory/app/bulk_set._bulk_record_write_metrics`:
 
 | Outcome               | Means                                                                                                                                                                  |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `created`             | a write to a key with no live version (a new key, or one written again after a delete), or on the point path to one whose live version the caller's label scope hides  |
-| `updated`             | a new version over a live version of the key                                                                                                                           |
+| `updated`             | a new version over a live version of the key, or on the bulk/extract path over the version an earlier entry of the same batch wrote                                    |
 | `merged`              | canonical-form match — caller restated something Loom already knew, **no row inserted**                                                                                |
 | `duplicate`           | very-high similarity but canonical mismatch; inserted with `status='duplicate'`                                                                                        |
 | `conflicted`          | close-but-different peers; inserted and both sides flagged                                                                                                             |
-| `rejected`            | a pinned peer blocked the write (409 PINNED_CONFLICT), or the body was refused (422 VALIDATION_FAILED, SCOPE_UNKNOWN)                                                  |
+| `rejected`            | a refusal no other row names: a pinned row (409 PINNED_CONFLICT), a required suite (409 CHECKS_REQUIRED), any other 4xx, an entry past a call's bound on writes alone  |
 | `blacklisted`         | value matched a blacklist pattern (422 BLACKLISTED)                                                                                                                    |
-| `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED)                                                                                                                  |
+| `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED); on the bulk/extract path only for an entry written alone for its label                                          |
 | `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                     |
 | `protected`           | a person pinned or verified the memory, and only people change it in this namespace (423 LOCKED, `reason: memory_protected`); the bulk/extract path skips the entry    |
-| `error`               | any other failure — a CH outage or a namespace-config bug, deliberately NOT labelled `rejected` so an infrastructure failure is not read as a policy refusal           |
-| `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form conflict merge on the point path |
+| `error`               | any other failure — a CH outage or a namespace-config bug, not a policy refusal (`rejected`); on the bulk/extract path only for an entry written alone for its label   |
+| `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form match with a row of another key. |
 | `deduplicated`        | bulk/extract path only: a new key whose bytes a live row of the same agent and user holds, under any key in any session; that row is reinforced, **no row inserted**   |
 
-The four refusal outcomes are mapped once at the handler boundary from the
-`code` in the raised `HTTPException` (`_WRITE_OUTCOME_BY_ERROR_CODE`), not
-counted at each raise site, so a namespace whose writes are all being
-blacklisted or all failing `if_match_sha256` still emits, and does not look
-identical to one receiving no traffic. A body refused with a `ValidationError`
-counts `rejected` at the same boundary, and a write to a memory a person
-protects (`MemoryProtectedError`) counts `protected` there.
+The four refusal outcomes of `_WRITE_OUTCOME_BY_ERROR_CODE` are mapped once at
+the handler boundary from the `code` of the raised refusal, not counted at
+each raise site, so a namespace whose writes are all being blacklisted or all
+failing `if_match_sha256` still emits, and does not look identical to one
+receiving no traffic. Any other refusal with a 4xx status counts `rejected` at
+the same boundary (a locked key, the review rule, a body refused with a
+`ValidationError`, a required suite's `ChecksRequiredError`), and a write to a
+memory a person protects (`MemoryProtectedError`) counts `protected` there.
+The bulk/extract path counts each entry of a batch once, after the batch's
+verdicts are settled, under the outcome a write that waits for its verdict
+counts on the point path for the same verdict or refusal; an entry skipped for
+a text its writer dropped in review before counts `rejected`. A batch that
+fails before then counts none of its entries, where the point path counts
+`too_large`, `rejected` or `error`: an entry over its `char_limit` or the
+org's quota refuses the whole call, and a 5xx ends it; an entry
+[written alone](../docs/architecture/labels.md#each-entry-of-a-bulk-write) for
+its label is a point-path write and counts as one. A settle that raises still
+counts each entry, under the verdict stamped before it, so a conflict whose
+mark was never tried counts `conflicted`.
+
+`conflicted` counts the `conflict` verdict, not the row's status, for a write
+that waits for its verdict and for a batch. A write that would retire an older
+row of its key, or in a batch an earlier entry, whose standing is above its
+own leaves that row live and is flagged `conflicted` beside it: the response
+says so, in `status` on the point path and in the `conflicted` list of a
+batch, while its verdict is not `conflict`, so on both paths it counts under
+that verdict, as `created`, `updated` or `duplicate`. A `memory.set` that
+answers before its verdict (`conflict_verdict: pending`, the HTTP default for
+an ordinary write) is counted after the answer: as `created` or `updated`,
+unless its verdict lands a status on the stored row. It counts `conflicted`
+for a row flagged under two verdicts besides `conflict`: `rejected`, for a row
+close to a pinned one, where a write that waits is refused (409
+`PINNED_CONFLICT`), and `refines`, for a substitution a row of higher standing
+refuses, which a write that waits answers as `conflict`. A canonical-form
+match found after the answer counts `duplicate`, not `merged`: its row is
+stored.
 
 `created` vs `updated` cannot be read off the response: `memory_id` is reused
 when a row already exists for that key, so both shapes return an identical

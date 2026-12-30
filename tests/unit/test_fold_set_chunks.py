@@ -39,6 +39,7 @@ def _hit(
         rank_score=score,
         source=source,
         parent_memory_key=parent,
+        row_namespace="n",
     )
 
 
@@ -244,7 +245,9 @@ def test_a_chunk_folds_onto_the_row_it_was_cut_from() -> None:
     mine = replace(_hit("lesson_a", 0.5), identity=("a", "u1", "s1"))
     theirs = replace(_hit("lesson_a", 0.4), identity=("a", "u2", "s2"))
     rows = {
-        ChunkId("a", "u2", "lesson_a", 0, _SHA): SetChunkRow(("a", "u2", "s2"), 7, (), "", False)
+        ChunkId("a", "u2", "lesson_a", 0, _SHA, "n"): SetChunkRow(
+            ("a", "u2", "s2"), 7, (), "", False
+        )
     }
     out = fold_set_chunks([mine, theirs, _writer_chunk("u2")], rows)
     by_writer = {h.identity: h for h in out}
@@ -256,7 +259,9 @@ def test_a_chunk_folds_onto_the_row_it_was_cut_from() -> None:
 def test_a_chunk_of_a_newer_value_leaves_an_older_session_row_alone() -> None:
     # the chunks hold the writer's newest value (s2); only the s1 row is pooled
     older = replace(_hit("lesson_a", 0.5), identity=("a", "u", "s1"))
-    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, (), "", False)}
+    rows = {
+        ChunkId("a", "u", "lesson_a", 0, _SHA, "n"): SetChunkRow(("a", "u", "s2"), 7, (), "", False)
+    }
     out = fold_set_chunks([older, _writer_chunk("u", "the s2 passage")], rows)
     by_session = {h.identity[2]: h for h in out}
     assert by_session["s1"].content_excerpt == "lesson_a"
@@ -266,7 +271,9 @@ def test_a_chunk_of_a_newer_value_leaves_an_older_session_row_alone() -> None:
 
 def test_a_hit_made_from_a_chunk_carries_its_rows_tags() -> None:
     rows = {
-        ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ("t",), "", False)
+        ChunkId("a", "u", "lesson_a", 0, _SHA, "n"): SetChunkRow(
+            ("a", "u", "s2"), 7, ("t",), "", False
+        )
     }
     (hit,) = fold_set_chunks([_writer_chunk("u")], rows)
     assert hit.tags == ["t"]
@@ -274,7 +281,9 @@ def test_a_hit_made_from_a_chunk_carries_its_rows_tags() -> None:
 
 def test_a_named_chunk_never_folds_onto_a_fact_that_names_no_row() -> None:
     bare = _hit("lesson_a", 0.5)  # a leg that read no identity
-    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, (), "", False)}
+    rows = {
+        ChunkId("a", "u", "lesson_a", 0, _SHA, "n"): SetChunkRow(("a", "u", "s2"), 7, (), "", False)
+    }
     out = fold_set_chunks([bare, _writer_chunk("u")], rows)
     assert {h.identity for h in out} == {None, ("a", "u", "s2")}
 
@@ -340,7 +349,9 @@ def test_under_private_scope_a_lifted_passage_keeps_the_row_s_class_and_attestat
     copied = replace(
         _writer_chunk("u", "the passage"), source_class=chunk, repeats_unattested_external=repeats
     )
-    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, (), "", False)}
+    rows = {
+        ChunkId("a", "u", "lesson_a", 0, _SHA, "n"): SetChunkRow(("a", "u", "s2"), 7, (), "", False)
+    }
     (folded,) = fold_set_chunks([row, copied], rows)
     assert (folded.content_excerpt, folded.rank_score) == ("the passage", 0.9)
     assert (folded.source_class, folded.verified, folded.repeats_unattested_external) == (
@@ -433,7 +444,7 @@ def test_under_private_scope_a_set_chunk_made_its_row_s_hit_takes_its_row_s_clas
         _writer_chunk("u", "the passage"), source_class=chunk, repeats_unattested_external=True
     )
     row = SetChunkRow(("a", "u", "s2"), 7, (), stored, verified)
-    (hit,) = fold_set_chunks([copied], {ChunkId("a", "u", "lesson_a", 0, _SHA): row})
+    (hit,) = fold_set_chunks([copied], {ChunkId("a", "u", "lesson_a", 0, _SHA, "n"): row})
     assert (hit.memory_key, hit.source, hit.content_excerpt) == ("lesson_a", "fact", "the passage")
     assert (hit.source_class, hit.verified, hit.repeats_unattested_external) == (
         stored,
@@ -594,4 +605,4 @@ def test_under_shared_scope_a_converted_chunk_names_the_promoted_row() -> None:
     )
     # so a later leg that reads that row (key-match, digest descent) finds it pooled
     promoted = {"agent": "_shared", "user_id": "-", "session_id": "-", "memory_key": "lesson_z"}
-    assert hit_row_key(hit, "ns") == row_key_of("ns", promoted)
+    assert hit_row_key(hit, "n") == row_key_of("n", promoted)

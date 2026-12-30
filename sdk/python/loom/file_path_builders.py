@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from functools import cache
 from typing import TYPE_CHECKING
 
-from loom.file_intent import location_request, simple_report
+from loom.file_intent import WITHIN_QUESTION, location_request, simple_report
 from loom.file_keyed_records import private, replacements
 from loom.file_lookups import _body, _function, _params
 from loom.file_scoped_pairs import directories_agree
@@ -149,6 +149,18 @@ def needs_join(catalog: FileCatalog, query: str) -> bool:
         and not _ordered_anchors(query)
         and all(m.path.endswith(".py") for m in catalog._modules)
     )
+
+
+# The path is the result of the join, not another part of the report.
+_JOINED = re.compile(
+    rf"\b(?:combine|join|merge) {WITHIN_QUESTION}+ with {WITHIN_QUESTION}+?"
+    rf" (?:to|into|for) ({WITHIN_QUESTION}+)"
+)
+
+
+def requested(query: str) -> bool:
+    """Joining two operands to a default path needs the join check, however they are named."""
+    return any(_PATH.search(goal[1]) for goal in _JOINED.finditer(query.lower()))
 
 
 def paths(

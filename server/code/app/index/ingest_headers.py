@@ -34,10 +34,10 @@ logger = logging.getLogger("loom.code_index.ingest")
 HEADER_EXTS = (".h", ".hpp", ".hh", ".hxx")
 _SOURCE_EXTS = (".cpp", ".cc", ".cxx")
 _HEADER_CAP = 12  # headers read per source file, sibling included
-# (org, ns, path) -> the header's text, None when the index holds none (or parsing it ran
-# out of time); kept until a write to the path forgets it, or the server caches' erasure
-# bound passes.
-_header_cache: TtlCache[tuple[str, str, str], str | None] = TtlCache(
+# (org, ns, path) -> the header's text, None when the index holds none, a `ParseTimeout`
+# when its parse ran past its limits; kept until a write to the path forgets it, or the
+# server caches' erasure bound passes.
+_header_cache: TtlCache[tuple[str, str, str], str | ParseTimeout | None] = TtlCache(
     ENTRY_LIFE_MAX_S, name="code.header_texts", maxsize=4096
 )
 
@@ -105,9 +105,15 @@ def header_text_of_chunks(rows: list[dict[str, Any]]) -> str:
     return "\n".join(kept)
 
 
-async def _header_text(repo: Any, org: str, ns: str, path: str) -> tuple[str | None, bool]:
+def _past_limits(path: str) -> ParseTimeout:
+    return ParseTimeout(f"the parse of the header {path} ran past its limits")
+
+
+async def _header_text(
+    repo: Any, org: str, ns: str, path: str
+) -> tuple[str | ParseTimeout | None, bool]:
     """(text, read from the database?) — None when the index holds no live
-    chunk of the path."""
+    chunk of the path, a `ParseTimeout` when an earlier parse of it ran past its limits."""
     key = (org, ns, path)
     hit = _header_cache.get(key, MISS)
     if hit is not MISS:
@@ -176,7 +182,9 @@ async def header_context(
 ) -> HeaderDecls | None:
     """The declarations of the headers this source file reaches, for the
     sites the file alone could not bind; None when there are none, when the
-    path is not a C++ source, or when no reachable header is indexed."""
+    path is not a C++ source, or when no reachable header is indexed. A header that cannot
+    be parsed is left out, and raises for an edges-only file: without it the edges bound
+    through it would be retired."""
     if pf.lang != "cpp" or pf.tree is None or not path.endswith(_SOURCE_EXTS):
         return None
     if not _needs_header(pf, None):
@@ -217,16 +225,18 @@ async def header_context(
         stats.headers_read += int(from_db)
         if text is None:
             continue
+        if isinstance(text, ParseTimeout):
+            if stats.edges_only:
+                raise _past_limits(hp)
+            continue
         try:
-            cost, timed_out = await asyncio.to_thread(_add_header, hd, hp, text)
-        except ParseTimeout:  # it could not run: a later parse may answer, so none is cached
+            spent += await asyncio.to_thread(_add_header, hd, hp, text)
+        except ParseTimeout as e:
+            spent += settings.code_parse_timeout_s
+            if ran_here(e):  # one that could not run is parsed again: it may answer later
+                _header_cache.put((org, ns, hp), _past_limits(hp))
             if stats.edges_only:
                 raise
-            spent += settings.code_parse_timeout_s
-            continue
-        spent += cost
-        if timed_out:
-            _header_cache.put((org, ns, hp), None)  # read as not indexed, not parsed again
             continue
         if hp in sibling_set:
             sibling_includes[hp] = tuple(_INCLUDE_RE.findall(text))
@@ -236,17 +246,10 @@ async def header_context(
     return hd if hd.paths else None
 
 
-def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, bool]:
-    """`hd.add_source` of one header: (an estimate of the CPU seconds it took, whether
-    its parse ran past its limits; such a parse counts as a whole deadline). Its parse
+def _add_header(hd: HeaderDecls, path: str, text: str) -> float:
+    """`hd.add_source` of one header: an estimate of the CPU seconds it took. Its parse
     runs twice, in `bounded_parse`'s child and then here, and this thread's clock sees
-    one of them, so the estimate counts that clock twice. A parse that could not run
-    raises."""
+    one of them, so the estimate counts that clock twice."""
     start = time.thread_time()
-    try:
-        hd.add_source(path, text.encode("utf-8", "replace"))
-    except ParseTimeout as e:
-        if not ran_here(e):
-            raise
-        return settings.code_parse_timeout_s, True
-    return 2 * (time.thread_time() - start), False
+    hd.add_source(path, text.encode("utf-8", "replace"))
+    return 2 * (time.thread_time() - start)

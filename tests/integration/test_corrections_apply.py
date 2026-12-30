@@ -6,8 +6,9 @@ auth seam: an accept killed between an item's write and its outcome, between a
 definition's write and its promotion and after it, two reviewers at once, a cancel
 racing an accept, a claim that expires between two items, the erasure of the filer and
 of the accepter, and the largest plan. The reports a plan resolves follow: each resolved
-on the revision its item published, held open with a reason, or settled by a dismissal,
-with a resolve that fails once and an accept killed before it stored the lines."""
+on the revision its item published or on a later copy of that row, held open with a
+reason, or settled by a dismissal, with a resolve that fails once and an accept killed
+before it stored the lines."""
 
 from __future__ import annotations
 
@@ -1970,7 +1971,8 @@ async def test_two_reviewers_accepting_a_procedure_item_at_once_revise_once(
     assert [r["revision"] for r in value["revisions"]] == [2] and value["revision"] == 2
 
 
-# The report phase: each report a plan resolves is resolved on what its item published.
+# The report phase: each report a plan resolves is resolved on the revision readers are
+# served of what its item published.
 
 
 async def _report(team: _Team, token: str, report_id: str) -> dict[str, Any]:
@@ -2128,6 +2130,69 @@ async def test_a_report_without_a_target_is_resolved_on_the_added_row(team: _Tea
     ) == ("resolved", "memory", "pricing/refund", "cli", outcome["version_text"])
     added = await team.call(ann, "memory.get", agent="cli", memory_key="pricing/refund")
     assert added["version_text"] == outcome["version_text"]
+
+
+# Two keys that each name a word of their own value: a pair `memory.set` judges a
+# `conflict`, both rows served and flagged.
+TWIN = "Tier {n} costs {cost} dollars for each seat every month."
+
+
+@pytest.mark.parametrize("order", ["revise, add", "add, revise"])
+async def test_a_report_is_resolved_on_the_flagged_copy_a_conflicting_write_stores(
+    team: _Team, order: str
+) -> None:
+    """A plan revises a reported fact and adds its near twin for a report with no target.
+    The later write of the two is answered `conflict` and stores its own row and the
+    earlier item's row again, flagged `conflicted`, each at a later version than its
+    write answered. Fails when a row holds no later copy than the version its outcome
+    names (the case then proves nothing), a report stays open, a report is resolved on
+    the version its item's write answered or on a version that is no copy of the plan's
+    row, the report record holds another revision than the line, or the plan does not
+    end `applied`."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    fact = await _fact(team, ann, key="pricing/wide-0", value=TWIN.format(n=0, cost=15))
+    document = await _handbook(team, ann)
+    on_fact = await _report_on(team, ann, key="pricing/wide-0")
+    missing = await _missing(team, ann)
+    cited = [_cite(document)]
+    items = {
+        "revise": _revise(
+            fact, "tier-0", value=TWIN.format(n=0, cost=20), citations=cited, resolves=[on_fact]
+        ),
+        "add": _add(
+            "pricing/wide-1",
+            "tier-1",
+            value=TWIN.format(n=1, cost=21),
+            citations=cited,
+            resolves=[missing],
+        ),
+    }
+    plan = [items[name] for name in order.split(", ")]
+    cid, sha = await _awaiting(team, ann, plan, [f"report:{on_fact}", f"report:{missing}"])
+    accepted = await _accept(team, bob, cid, sha)
+    assert accepted.status_code == 200, accepted.text
+    answer = accepted.json()
+    assert [o["state"] for o in answer["outcomes"]] == ["applied", "applied"], answer
+    lines = {line["report_id"]: line for line in answer["reports"]}
+    fixed = {"tier-0": ("pricing/wide-0", on_fact), "tier-1": ("pricing/wide-1", missing)}
+    for outcome in answer["outcomes"]:
+        key, report = fixed[outcome["item"]]
+        stored = await _versions_of(team.org, team.ns, key, cid)
+        versions = [str(v["version"]) for v in stored]
+        # The version the write answered, then each copy a conflict mark stored of the row.
+        assert versions[0] == outcome["version_text"] and len(versions) > 1, (outcome, versions)
+        assert {v["content_sha256"] for v in stored} == {outcome["content_sha256"]}, stored
+        head = await team.call(ann, "memory.get", agent="cli", memory_key=key)
+        assert head["status"] == "conflicted", head
+        line = lines[report]
+        assert (line["state"], line["reason"]) == ("resolved", ""), (order, line)
+        assert line["resolution_revision"] in versions[1:], (order, line, versions)
+        filed = await _report(team, bob, report)
+        assert (filed["state"], filed["resolution_revision"]) == (
+            "resolved",
+            line["resolution_revision"],
+        )
+    assert answer["correction"]["plan_state"] == "applied"
 
 
 async def test_a_resolve_the_report_record_refuses_keeps_its_reason(team: _Team) -> None:
@@ -2463,7 +2528,7 @@ async def test_a_resolve_that_fails_after_publication_is_retried_by_the_next_acc
     org = unique_org("corrf")
     cid, sha, report = await _reported_in_process(monkeypatch, org)
     _as(monkeypatch, org, "bob", Role.ADMIN)
-    update = corrections_tests.reports_app.handle_knowledge_reports_update
+    update = corrections_tests.reports_app.updated_report
     failed: list[str] = []
 
     async def fails_once(input: KnowledgeReportsUpdateInput) -> Any:
@@ -2472,9 +2537,7 @@ async def test_a_resolve_that_fails_after_publication_is_retried_by_the_next_acc
             raise ConnectionError("the store did not answer")
         return await update(input)
 
-    monkeypatch.setattr(
-        corrections_tests.reports_app, "handle_knowledge_reports_update", fails_once
-    )
+    monkeypatch.setattr(corrections_tests.reports_app, "updated_report", fails_once)
     first = await _apply(org, cid, sha)
     assert failed == [report]
     (outcome,) = first.outcomes
@@ -2509,14 +2572,14 @@ async def test_an_accept_killed_after_the_resolve_reads_the_report_as_resolved(
     org = unique_org("corrl")
     cid, sha, report = await _reported_in_process(monkeypatch, org)
     _as(monkeypatch, org, "bob", Role.ADMIN)
-    update = corrections_tests.reports_app.handle_knowledge_reports_update
+    update = corrections_tests.reports_app.updated_report
     resolves: list[str] = []
 
     async def counted(input: KnowledgeReportsUpdateInput) -> Any:
         resolves.append(input.report_id)
         return await update(input)
 
-    monkeypatch.setattr(corrections_tests.reports_app, "handle_knowledge_reports_update", counted)
+    monkeypatch.setattr(corrections_tests.reports_app, "updated_report", counted)
     store = corrections_app.write_version
     dropped: list[int] = []
 

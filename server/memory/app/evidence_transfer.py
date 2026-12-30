@@ -38,10 +38,11 @@ from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, CursorInvalidError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
@@ -51,6 +52,7 @@ from server.memory.api.models_evidence_transfer import (
     MemoryImportEvidenceInput,
     MemoryImportEvidenceOutput,
 )
+from server.memory.app.chunk_links import ChunkAddress
 from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
@@ -72,22 +74,28 @@ log = logging.getLogger(__name__)
 
 
 def _encode_cursor(*parts: str | int) -> str:
-    """A page's cursor: a chunk's `(session_id, chunk_index)`, or a link's `(from_key,
+    """A page's cursor: a chunk's address, or a link's `(from_key,
     to_key, relation)`."""
     raw = json.dumps(list(parts)).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def _decode_cursor(cursor: str) -> tuple[str, int] | None:
+def _decode_cursor(cursor: str) -> ChunkAddress | None:
     if not cursor:
         return None
     try:
         pad = "=" * (-len(cursor) % 4)
-        sid, idx = json.loads(base64.urlsafe_b64decode(cursor + pad).decode())
-        return str(sid), int(idx)
-    except Exception as exc:  # noqa: BLE001 — a bad cursor restarts the page, not the request
-        degradations.partial("memory.export_evidence", "cursor_reset", exc)
-        return None
+        parts = json.loads(base64.urlsafe_b64decode(cursor + pad).decode())
+        if not isinstance(parts, list):
+            raise ValueError
+        sid, idx, owner, sha = parts
+        return str(sid), int(idx), str(owner), str(sha)
+    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+        # Returning page one can keep a client paging forever across different builds.
+        raise CursorInvalidError(
+            "The chunk cursor is invalid on this server. Please restart the export.",
+            field="cursor",
+        ) from exc
 
 
 def _text(v: Any) -> str:
@@ -154,7 +162,10 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
         # A link follows the items at its ends: one that names a row the caller does not
         # read, or a session digest the export leaves out, is left out.
         ends = await judged_ends(
-            input.org, input.namespace, {str(r[end]) for r in rows for end in _ENDS}
+            input.org,
+            input.namespace,
+            {str(r[end]) for r in rows for end in _ENDS},
+            scope=WHOLE_NAMESPACE,
         )
         ends_read.update(ends.read)
         return [r for r in rows if not any(str(r[end]) in ends.unserved for end in _ENDS)]
@@ -257,8 +268,19 @@ async def _export_evidence(input: MemoryExportEvidenceInput) -> MemoryExportEvid
     )
 
 
-def _chunk_at(row: dict[str, Any]) -> tuple[str, int]:
-    return str(row["session_id"]), int(row["chunk_index"])
+def _chunk_at(row: dict[str, Any]) -> ChunkAddress:
+    return (
+        str(row["session_id"]),
+        int(row["chunk_index"]),
+        str(row["import_user_id"]),
+        _text(row.get("content_sha256")),
+    )
+
+
+def _link_at(row: dict[str, Any]) -> ChunkAddress:
+    # Captures and older links identify a position, even across edits.
+    session, index, owner, sha = _chunk_at(row)
+    return session, index, owner, sha if owner else ""
 
 
 async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any]) -> str:
@@ -275,27 +297,31 @@ async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any])
 async def _export_chunks(
     input: MemoryExportEvidenceInput, where: list[str], params: dict[str, Any]
 ) -> MemoryExportEvidenceOutput:
-    """`kind: chunks`: the live chunks `where` admits, paged by `(session_id, chunk_index)`,
+    """`kind: chunks`: the live chunks `where` admits, paged by session, index, importer and hash,
     each with its links to the keys the caller reads a row of."""
     from server.memory.app.chunk_links import chunk_memory_keys
 
     ch = get_client()
-    links: dict[tuple[str, int], list[str]] = {}
+    links: dict[ChunkAddress, list[str]] = {}
     hidden: set[str] = set()
 
-    async def read_chunks(after: tuple[str, int] | None, size: int) -> list[dict[str, Any]]:
+    async def read_chunks(after: ChunkAddress | None, size: int) -> list[dict[str, Any]]:
         clauses, bound = list(where), {**params, "lim": size}
         if after is not None:
-            clauses.append("(session_id, chunk_index) > ({c_sid:String}, {c_idx:UInt32})")
-            bound["c_sid"], bound["c_idx"] = after
+            clauses.append(
+                "(session_id, chunk_index, import_user_id, toString(content_sha256)) > "
+                "({c_sid:String}, {c_idx:UInt32}, {c_owner:String}, {c_sha:String})"
+            )
+            bound.update(c_sid=after[0], c_idx=after[1], c_owner=after[2], c_sha=after[3])
         return await ch.query_all(
             f"""
-            SELECT session_id, chunk_index, content_sha256, content, agent, user_id,
+            SELECT session_id, chunk_index, import_user_id, content_sha256, content, agent, user_id,
                    parent_memory_key, line_start, line_end, created_at, source_url, embedding_dim,
                    namespace, label_set_id, reach_removed
             FROM loom.memory_chunks FINAL
             WHERE {" AND ".join(clauses)}
-            ORDER BY session_id ASC, chunk_index ASC
+            ORDER BY session_id ASC, chunk_index ASC, import_user_id ASC,
+                     toString(content_sha256) ASC
             LIMIT {{lim:UInt32}}
             """,
             params=bound,
@@ -306,7 +332,7 @@ async def _export_chunks(
         # out when the caller reads no row of that key or does not read one of its writer's
         # rows of it, and its link to a key the caller reads no row of is dropped.
         found = await chunk_memory_keys(
-            ch, org=input.org, namespace=input.namespace, chunks=[_chunk_at(r) for r in rows]
+            ch, org=input.org, namespace=input.namespace, chunks=[_link_at(r) for r in rows]
         )
         links.update(found)
         parents = [_parent(r) for r in rows]
@@ -345,7 +371,7 @@ async def _export_chunks(
             agent=str(r.get("agent") or ""),
             user_id=str(r.get("user_id") or "-"),
             parent_memory_key=str(r.get("parent_memory_key") or ""),
-            memory_keys=links.get(_chunk_at(r), []),
+            memory_keys=links.get(_link_at(r), []),
             line_start=int(r.get("line_start") or 0),
             line_end=int(r.get("line_end") or 0),
             created_at=_iso(r.get("created_at")),
@@ -359,8 +385,8 @@ async def _export_chunks(
         input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in shown], hidden
     )
     # The run's record takes each chunk served with the label columns of its own row.
-    served = {(c.session_id, c.chunk_index) for c in kept}
-    note_served_rows(r for r in shown if _chunk_at(r) in served)
+    served = {id(c) for c in kept}
+    note_served_rows(r for r, c in zip(shown, chunks, strict=True) if id(c) in served)
     return MemoryExportEvidenceOutput(
         chunks=kept,
         has_more=last is not None,
@@ -515,11 +541,13 @@ def _chunk_row(
     """The `loom.memory_chunks` row of an imported chunk, before its vector. It stores the
     class of copied evidence, so memory.ask judges it by its parent's read alone
     (`probation.chunk_held_by_row`)."""
+    owner = user or c.user_id or "-"
     return {
         "org": input.org,
         "namespace": input.namespace,
         "agent": input.agent,
-        "user_id": user or c.user_id or "-",
+        "user_id": owner,
+        "import_user_id": named(owner) or "",
         "session_id": c.session_id,
         "chunk_index": int(c.chunk_index),
         "content_sha256": hashlib.sha256(c.content.encode("utf-8")).hexdigest(),
@@ -543,9 +571,19 @@ async def _read_hold(chunks: list[EvidenceChunk]) -> list[bool]:
     (`joined_overlaps_high`)."""
     if not chunks:
         return []
-    return await asyncio.to_thread(
-        joined_overlaps_high, [(c.session_id, c.chunk_index, c.content) for c in chunks]
-    )
+
+    def scan() -> list[bool]:
+        # Keep the session check when a pin joins several file users. Also check
+        # each user's stream, where a different user's edit cannot break a join.
+        held = joined_overlaps_high([(c.session_id, c.chunk_index, c.content) for c in chunks])
+        if len({c.user_id for c in chunks}) < 2:
+            return held
+        separate = joined_overlaps_high(
+            [((c.user_id, c.session_id), c.chunk_index, c.content) for c in chunks]
+        )
+        return [a or b for a, b in zip(held, separate, strict=True)]
+
+    return await asyncio.to_thread(scan)
 
 
 async def _held_by_either(
@@ -624,7 +662,7 @@ async def _write_chunks(
             input.namespace,
         )
     written: list[dict[str, Any]] = []
-    link_specs: list[tuple[str, int, str, int, int, list[str]]] = []
+    link_specs: list[tuple[dict[str, Any], list[str]]] = []
     for (c, row, _), e in zip(kept, embedded, strict=True):
         if not e.written:
             out.skipped += 1
@@ -635,22 +673,11 @@ async def _write_chunks(
             out.embedding_dim = len(e.vector)
         row.update(embedding=e.vector, embedding_dim=len(e.vector))
         written.append(row)
-        link_specs.append(
-            (
-                c.session_id,
-                int(c.chunk_index),
-                row["content_sha256"],
-                int(c.line_start or 0),
-                int(c.line_end or 0),
-                [k for k in c.memory_keys if k],
-            )
-        )
+        link_specs.append((row, c.memory_keys))
     if written:
         await refusals.insert_content_rows(ch, "loom.memory_chunks", written)
         out.chunks_written = len(written)
-    link_rows = import_link_rows(
-        org=input.org, namespace=input.namespace, agent=input.agent, chunks=link_specs, now=now
-    )
+    link_rows = import_link_rows(link_specs)
     if link_rows:
         await ch.insert(
             SOURCES_TABLE,

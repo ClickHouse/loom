@@ -69,6 +69,7 @@ def test_is_test_path(path, expected) -> None:
         ("tests/fixtures/data.json", "", True),
         ("web/app.test-d.ts", "", True),
         ("web/app.test-prop.ts", "", True),
+        ("web/test-d/app.ts", "", True),
     ],
 )
 def test_run_recipes(path, run, unknown) -> None:
@@ -323,14 +324,17 @@ def test_run_first_of_leads_only_names_none_and_says_so() -> None:
     assert none["note"] == "no test is tied to the change itself"
 
 
-def test_variant_tests_cannot_borrow_the_command_for_a_runtime_suite() -> None:
-    paths = ["src/join.test-d.ts", "src/join.test-prop.ts", "src/join.test.ts"]
+@pytest.mark.parametrize("directory, typed", [("src", "join.test-d.ts"), ("test-d", "join.ts")])
+def test_variant_tests_cannot_borrow_the_command_for_a_runtime_suite(
+    directory: str, typed: str
+) -> None:
+    paths = [f"{directory}/{name}" for name in (typed, "join.test-prop.ts", "join.test.ts")]
     gate = tg.build_gate(tg.GateInputs(paths, [], {}, []))
     brief = tg.run_first(gate.tests, tests_total=3, must_run_total=3, tests_unnamed=0)
     assert {t["test_path"]: (t["run"], t["run_unknown"]) for t in brief["tests"]} == {
         paths[0]: ("", True),
         paths[1]: ("", True),
-        paths[2]: ("npx vitest run src/join.test.ts", False),
+        paths[2]: (f"npx vitest run {paths[2]}", False),
     }
     assert brief["must_run_left_out"] == 0
 

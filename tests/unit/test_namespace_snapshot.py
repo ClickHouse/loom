@@ -120,9 +120,11 @@ def test_the_audit_tail_cuts_an_erasure_failure_an_older_build_wrote(monkeypatch
         async def query_all(self, sql, params=None):
             if "loom.audit_log" not in sql:
                 return []
+            # Rows as the tail's read returns them (`audit_repo.list_page`).
+            row = {"ts": now, "org": "o", "namespace": "n", "actor": "a", "request_id": "r"}
             return [
-                {"ts": now, "event_type": "erasure.failed", "actor": "a", "subject_json": failed},
-                {"ts": now, "event_type": "memory.set", "actor": "a", "subject_json": other},
+                {**row, "event_type": "erasure.failed", "subject": failed},
+                {**row, "event_type": "memory.set", "subject": other},
             ]
 
         async def query_one(self, sql, params=None):
@@ -254,8 +256,11 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
         return {
             "ts": datetime.now(UTC),
             "event_type": "memory.cross_promote",
+            "org": "o",
+            "namespace": "n",
             "actor": "a",
-            "subject_json": json.dumps(subject),
+            "subject": json.dumps(subject),
+            "request_id": f"r-{source}",
         }
 
     class _CH:

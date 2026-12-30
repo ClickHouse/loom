@@ -58,7 +58,8 @@ scope asked to compare again (`compare_keys`, `decision_lineage_write.ask_compar
 mined again at its revision, comparing them as decisions that run no link from it yet.
 Once it is mined, a key stays only for a decision the run left on the document without
 comparing it (`ExtractReport.asked_left`), for the document's next mining. A rolling
-source mines only once an admin turned mining on for it (`mining.switch_of`): before its
+source mines only once an admin turned mining on for it, a per-item source a worker
+feeds never under a window (`mining.switch_of`): before its
 copies are mined, each one's revision and derivation time is recorded in its sync state,
 which the governance pass stamps the decisions by before the copy's window ends, and a
 copy whose decisions would come due too soon waits for its next derivation
@@ -110,7 +111,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import LLMDisabledError
 from server.identity.app import upload_mining
-from server.knowledge.app import collection_wide_ack, mining_budget, mirrors
+from server.knowledge.app import collection_wide_ack, mining_budget, mirrors, source_windows
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
 from server.knowledge.app.mining_budget import TurnBudget
 from server.knowledge.app.source_sync import SourceTally, as_source
@@ -462,14 +463,17 @@ async def mining_sources(
     """The sources of `eligible` that mine, with their quiet periods and options: one
     controls read for all of them, since a native source's options are in its controls
     too. A controls row that does not decode reads as no mining option: an assigned source
-    does not mine, a native one mines with the deployment's quiet period and budget. A
-    source withheld for an acknowledgement or a declaration past its deadline
-    (`collection_wide_ack.withheld`) mines nothing until a person acknowledges or declares.
-    Then the uploads of each of the namespaces `uploads`, with the deployment's quiet
-    period and budget. A per-item source names its namespace's mirror, where its documents
-    live; one whose namespace has no mirror holds no document and is left out."""
+    does not mine, a native one mines with the deployment's quiet period and budget. An
+    assigned source whose switch no admin set, and a per-item one whatever its switch,
+    mines only while no window bounds its copies (`mining.window_holds`): the windows of
+    those are read once, a read that fails failing the org's pass. A source withheld for
+    an acknowledgement or a declaration past its deadline (`collection_wide_ack.withheld`)
+    mines nothing until a person acknowledges or declares. Then the uploads of each of the
+    namespaces `uploads`, with the deployment's quiet period and budget. A per-item source
+    names its namespace's mirror, where its documents live; one whose namespace has no
+    mirror holds no document and is left out."""
     rows = await controls_store.read_controls_across(org, [(s.namespace, s.name) for s in eligible])
-    found = []
+    found, held = [], []
     # A per-item source's documents live in its namespace's mirror; one with none holds none.
     for s in await mirrors.homed_all(org, eligible):
         if not has_home(s):
@@ -481,6 +485,11 @@ async def mining_sources(
             options = controls_domain.MiningOptions.parse(raw)
             quiet = options.quiet_s(settings.knowledge_mining_quiet_period_seconds)
             found.append(Mining(s, quiet, options))
+            if mining.window_holds(s, raw):
+                held.append(s)
+    if held:
+        windows = await source_windows.windows(held)
+        found = [m for m in found if windows.get(m.sid) is None]
     quiet_s = settings.knowledge_mining_quiet_period_seconds
     found.extend(Mining(mining.uploads_source(org, ns), quiet_s) for ns in uploads)
     return found
@@ -706,21 +715,23 @@ async def _clear_mined(src: KnowledgeSource) -> None:
 
 
 async def _record_rolling(
-    turn: _Turn, rows: Sequence[MiningRow], heads: Mapping[tuple[str, str], MiningHead]
+    turn: _Turn,
+    window: rolling.Rolling | None,
+    rows: Sequence[MiningRow],
+    heads: Mapping[tuple[str, str], MiningHead],
 ) -> dict[str, rolling.Recorded | None] | None:
-    """Before a rolling source's turn mines its `rows`, record in one state write the
-    revision and derivation time of each copy it hands to the extractor (`rolling.MINED_KEY`,
-    `rolling.record_mined`), under the source's mining lease the caller holds: the
-    governance pass judges the edges under that lease, so it never reads an edge of a copy
-    this turn mines before the copy's range. Address -> the copy recorded, at the revision
-    the extractor mines, or None for one whose decisions would come due within
-    `rolling.MINING_MARGIN`, which is not mined; an address the read of the live revisions
-    missed is absent. None for a source that is not rolling
-    (docs/architecture/source-governance.md#rolling-sources)."""
-    src = turn.m.src
-    window = rolling.rolling_of(src)
+    """Before the turn of a source under `window` (`source_windows.window`) mines its
+    `rows`, record in one state write the revision and derivation time of each copy it
+    hands to the extractor (`rolling.MINED_KEY`, `rolling.record_mined`), under the
+    source's mining lease the caller holds: the governance pass judges the edges under
+    that lease, so it never reads an edge of a copy this turn mines before the copy's
+    range. Address -> the copy recorded, at the revision the extractor mines, or None for
+    one whose decisions would come due within `rolling.MINING_MARGIN`, which is not mined;
+    an address the read of the live revisions missed is absent. None for a source under no
+    window (docs/architecture/source-governance.md#rolling-sources)."""
     if window is None:
         return None
+    src = turn.m.src
     handed = []
     for r in rows:
         head = heads.get((r.doc_namespace, r.source_uri))
@@ -1027,8 +1038,8 @@ async def mine_batch(
 class _Turn:
     """One source as a pass mines it under its lease: its channel entries a chat
     document's notice hold reads, its budget for the turn, the facets of its chosen
-    documents an exclusion rule names, a rolling source's recorded revisions, and how many
-    rows its options left out."""
+    documents an exclusion rule names, its window and a rolling source's recorded
+    revisions, and how many rows its options left out."""
 
     m: Mining
     # `mining.notice_entries`: {} for a source of another kind.
@@ -1037,6 +1048,9 @@ class _Turn:
     # (document namespace, address) -> facet -> values: only the excluded facets' values,
     # of the documents whose facets are derived at their revision.
     facets: Mapping[tuple[str, str], Mapping[str, Sequence[str]]]
+    # The source's window as the turn read it (`source_windows.window`), by which the
+    # extractor judges each copy with no read of its own.
+    window: rolling.Rolling | None
     # A rolling source's copies recorded before they are mined (`_record_rolling`): address
     # -> the copy recorded, None for one whose decisions would come due too soon. None for
     # a source that is not rolling.
@@ -1143,9 +1157,10 @@ async def _mine_source(
     """Mine one source's chosen rows in order under its lease, as the source's work
     (`as_source`: its tenant's model calls, the sync's writer actor, which wrote the
     decisions mined before); a busy lease leaves them to the process that holds it, and
-    the rows a stop leaves are chosen again. A rolling source's turn does not start while
-    the governance pass waits for the lease (`_stamp_wanted`), and its copies are
-    recorded before any is mined (`_record_rolling`). The source's budget is read once the
+    the rows a stop leaves are chosen again. The turn of a source under a window
+    (`source_windows.window`, a worker-fed source's from its terms in force) does not
+    start while the governance pass waits for the lease (`_stamp_wanted`), and its copies
+    are recorded before any is mined (`_record_rolling`). The source's budget is read once the
     lease is held, so it counts what every earlier turn of the source spent. A turn whose
     options left rows out checks them against the stored ones before the lease goes
     (`_rejudge`)."""
@@ -1172,14 +1187,20 @@ async def _mine_source(
                 def may_write() -> bool:
                     return lease.held and not pass_context.stop_requested()
 
-                if rolling.rolling_of(src) is not None and await _stamp_wanted(src):
+                # A read that fails fails the turn, which mines nothing.
+                window = (await source_windows.windows([src]))[src.source_id]
+                # A window that bounded the copies since the pass read it keeps a per-item
+                # source from being mined (`mining.window_refuses`).
+                if window is not None and mining.window_refuses(src):
+                    return
+                if window is not None and await _stamp_wanted(src):
                     return  # the lease goes to the decision step; the rows are chosen again
                 budget = await TurnBudget.open(
                     src.org, src.namespace, src.source_id, m.budget_usd, utc_now()
                 )
                 ready = mining.mines_per_item(src) and await decision_gates.per_item_ready()
-                turn = _Turn(m, channels, budget, facets, per_item_ready=ready)
-                turn.rolling_copies = await _record_rolling(turn, rows, heads)
+                turn = _Turn(m, channels, budget, facets, window, per_item_ready=ready)
+                turn.rolling_copies = await _record_rolling(turn, window, rows, heads)
                 try:
                     await _mine_rows(turn, rows, heads, clock, may_write, result)
                 finally:
@@ -1292,6 +1313,7 @@ async def _mine_row(
                 spend,
                 compare_again=row.compare_keys,
                 rolling_copy=(turn.rolling_copies or {}).get(row.source_uri),
+                window=turn.window,
             )
         )
     except LLMDisabledError:
@@ -1595,17 +1617,19 @@ async def _mine_one(
     spend: _Spend,
     *,
     compare_again: Sequence[str] = (),
+    window: rolling.Rolling | None,
     rolling_copy: rolling.Recorded | None = None,
 ) -> ExtractReport:
     """`extract_document` on one document of `src` stored in `doc_namespace` (its
     namespace, or a per-item source's mirror), comparing the decisions `compare_again` names
     with the link scopes again (`MiningRow.compare_keys`), a rolling copy as
-    `_record_rolling` recorded it alone (`rolling_copy`), its spend billed to the
-    source's namespace, which the cap reads, and kept in `spend`, whether the run ends or
-    raises. Run as its own task, so the cost accumulator it binds leaves the pass's own as
-    it was. Once its writes finished, the decisions it recorded from a held document that
-    quote a person a speaker erasure keeps out go (`speaker_saga.after_mined`): memory is
-    not held."""
+    `_record_rolling` recorded it alone (`rolling_copy`), the copy judged with no read by
+    `src` and `window`, the window its turn read, its spend billed to the source's
+    namespace, which the cap reads, and kept in `spend`, whether the run ends or raises.
+    Run as its own task, so the cost accumulator it binds leaves the pass's own as it was.
+    Once its writes finished, the decisions it recorded from a held document that quote a
+    person a speaker erasure keeps out go (`speaker_saga.after_mined`): memory is not
+    held."""
     from server.erasure.app import speaker_saga  # it imports this plane's app modules
     from server.memory.app.decision_extract import extract_document, finish_writes
     from server.workers.cost_event import emit_worker_cost_event_for
@@ -1626,6 +1650,7 @@ async def _mine_one(
             notice_checked=True,
             compare_again=compare_again,
             rolling_copy=rolling_copy,
+            mined_for=(src, window),
         )
     finally:
         try:

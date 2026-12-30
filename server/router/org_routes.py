@@ -2,11 +2,14 @@
 credential:
 
 - `POST /cells/v1/cells/<cell>/orgs/create`, `.../orgs/update`, `.../orgs/delete`,
-  `GET .../orgs/get?name=` and `GET .../orgs?after=&limit=&state=&cell=&origin=`: the
-  platform's org administration, for the first cell only, but for a get of an org placed
-  on the calling cell;
+  `GET .../orgs/get?name=` and `GET .../orgs?after=&limit=&state=&cell=&origin=&due=`: the
+  platform's org administration, for the first cell only, but for a get or a delete of an
+  org placed on the calling cell (a delete there takes its grace), and a list of the orgs
+  placed on it (`cell=` the calling cell), with which its org_delete job finds the orgs
+  whose scheduled deletion is due (`due=true`);
 - `GET .../orgs/changes?after=`: the feed of the calling cell's own orgs;
 - `POST .../orgs/claimed`: a cell spends the owner claim of an org placed on it;
+- `POST .../orgs/owner`: a cell sets the owner address of an org placed on it;
 - `POST .../orgs/deleted`: a cell posts that it erased an org placed on it;
 - `POST .../orgs/backfill`, `.../orgs/reconciled` and `.../orgs/carry`: a cell registers
   the orgs placed on it with no row, records that it read its feed to the end, and posts
@@ -37,6 +40,7 @@ if TYPE_CHECKING:
 _CREATE_ORIGINS = ("admin", "self_service")
 _ACTOR_MAX = 512  # not a setting: an audit row's actor is a subject, not a document
 _NONCE_MAX = 64  # not a setting: a sign-up link's nonce is 32 random bytes in base64
+_EMAIL_MAX = 320  # not a setting: an email address's longest form
 _CLAIM_TTL_MAX_S = 30 * 86400  # not a setting: org_owner_claim_ttl_hours' upper bound
 # A create of the build before owner claims names only the first four.
 _CREATE_KEYS = {"name", "display_name", "origin", "actor"}
@@ -46,6 +50,11 @@ _CLAIM_KEYS = {"nonce", "owner_claim_sha256", "owner_claim_ttl_s"}
 # creates stay on the first cell.
 _ANY_CELL = "any_cell"
 _BAD_CLAIM = "an owner claim is a SHA-256 in hex and a lifetime in seconds"
+# `due` is the org_delete job's move of an org past its `delete_after`, whose receipt's hash
+# is ''; `reissue` writes only the receipt's hash.
+_DELETE_KEYS = frozenset(
+    {"name", "actor", "grace_s", "immediate", "reason", "delete_receipt_sha256", "due", "reissue"}
+)
 _STATES = get_args(org_names.OrgState)
 
 
@@ -132,7 +141,7 @@ class OrgRoutes:
 
     async def create(self, request: Request) -> JSONResponse:
         body = await self.body(request)
-        allowed = _CREATE_KEYS | _CLAIM_KEYS | {_ANY_CELL}
+        allowed = _CREATE_KEYS | _CLAIM_KEYS | {_ANY_CELL, "owner_email"}
         if body is None or not _CREATE_KEYS <= set(body) <= allowed:
             return _refused(400, "a create names name, display_name, origin and actor")
         any_cell = body.get(_ANY_CELL, False)
@@ -142,13 +151,14 @@ class OrgRoutes:
         shown = _text(body, "display_name", org_names.DISPLAY_NAME_MAX_BYTES)
         actor = _text(body, "actor", _ACTOR_MAX)
         nonce = body.get("nonce", "")
+        owner_email = _text(body, "owner_email", _EMAIL_MAX) if "owner_email" in body else ""
         origin = body["origin"]
         try:
             claim = _claim(body)
         except ValueError:
             return _refused(400, _BAD_CLAIM)
-        if name is None or shown is None or actor is None:
-            return _refused(400, "a create's name, display_name and actor are text")
+        if name is None or shown is None or actor is None or owner_email is None:
+            return _refused(400, "a create's name, display_name, actor and owner_email are text")
         if not isinstance(nonce, str) or not _nonce_ok(nonce):
             return _refused(400, f"a create's nonce is printable ASCII of at most {_NONCE_MAX}")
         if origin not in _CREATE_ORIGINS:
@@ -169,6 +179,7 @@ class OrgRoutes:
                 refusal=self.placement_refusal,
                 nonce=nonce,
                 claim=claim,
+                owner_email=owner_email,
                 any_cell=any_cell,
             )
 
@@ -246,19 +257,43 @@ class OrgRoutes:
 
         return await self.call(request, work)
 
+    async def owner(self, request: Request) -> JSONResponse:
+        body = await self.body(request)
+        if body is None or set(body) != {"name", "owner_email", "actor"}:
+            return _refused(400, "an owner change names name, owner_email and actor")
+        name = cell_state.named_org(body["name"])
+        owner_email = _text(body, "owner_email", _EMAIL_MAX)
+        actor = _text(body, "actor", _ACTOR_MAX)
+        if name is None or owner_email is None or actor is None:
+            return _refused(400, "an owner change's name, owner_email and actor are text")
+
+        async def work(cell: str, presented: str) -> Any:
+            return await orgs.set_owner(
+                cell, presented, name=name, owner_email=owner_email, actor=actor
+            )
+
+        return await self.call(request, work)
+
     async def delete(self, request: Request) -> JSONResponse:
         body = await self.body(request)
-        keys = {"name", "actor", "grace_s", "immediate", "reason"}
-        if body is None or set(body) != keys:
-            return _refused(400, f"a delete names {', '.join(sorted(keys))}")
+        if body is None or set(body) != _DELETE_KEYS:
+            return _refused(400, f"a delete names {', '.join(sorted(_DELETE_KEYS))}")
         name = cell_state.named_org(body["name"])
         actor = _text(body, "actor", _ACTOR_MAX)
         reason = _text(body, "reason", _ACTOR_MAX)
-        grace_s, immediate = body["grace_s"], body["immediate"]
+        grace_s, immediate, due = body["grace_s"], body["immediate"], body["due"]
+        receipt, reissue = body["delete_receipt_sha256"], body["reissue"]
+        digest = _sha256(receipt) if receipt else None
         if name is None or actor is None or reason is None:
             return _refused(400, "a delete's name, actor and reason are text")
         if type(grace_s) is not int or grace_s < 0 or type(immediate) is not bool:
             return _refused(400, "a delete's grace_s is a whole number and immediate a boolean")
+        if type(due) is not bool or (receipt and digest is None):
+            return _refused(400, "a delete's due is a boolean and its receipt a SHA-256 in hex")
+        if type(reissue) is not bool or (reissue and (digest is None or immediate or due)):
+            return _refused(
+                400, "a delete's reissue is a boolean, with a receipt and no immediate or due"
+            )
         if immediate and not reason.strip():
             return _refused(400, "an immediate delete states its reason", code="VALIDATION_FAILED")
 
@@ -271,6 +306,9 @@ class OrgRoutes:
                 grace_s=grace_s,
                 immediate=immediate,
                 reason=reason,
+                receipt_sha256=digest,
+                due=due,
+                reissue=reissue,
             )
 
         return await self.call(request, work)
@@ -295,6 +333,9 @@ class OrgRoutes:
         if limit is None or limit < 1 or "\x00" in after:
             return _refused(400, "a list's limit is a positive integer")
         filters = {k: q.get(k) or None for k in ("state", "cell", "origin")}
+        due = q.get("due", "false")
+        if due not in ("true", "false"):
+            return _refused(400, "?due= is true or false")
         try:
             before = q.get("unclaimed_before")
             unclaimed_before = datetime.fromisoformat(before) if before else None
@@ -313,6 +354,7 @@ class OrgRoutes:
                 cell=filters["cell"],
                 origin=filters["origin"],
                 unclaimed_before=unclaimed_before,
+                due=due == "true",
             )
             return {"orgs": rows}
 

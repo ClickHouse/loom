@@ -69,8 +69,11 @@ def clock(
 
 
 async def _remove(subject: str = "ann") -> None:
+    """A platform admin removes `subject`, one of two org admins of acme: it never removes
+    the last one."""
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
+        await org_admins.grant("acme", "keeper")
         await handlers.handle_update(
             OrgUpdateInput(name="acme", version=1, remove_org_admin=subject)
         )
@@ -225,7 +228,11 @@ async def test_a_refresh_reads_the_org_admin_row_once_at_its_mint(
 
 
 async def test_a_failed_role_read_at_a_mint_saves_no_demotion(
-    clock: _Clock, cell_writes: _Cell, tokens: MemoryOAuthStore, monkeypatch: pytest.MonkeyPatch
+    clock: _Clock,
+    cell_writes: _Cell,
+    tokens: MemoryOAuthStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The refresh grant would carry writer for its whole chain: the mint raises, as for a
     failed revocation read, and its caller puts the credential back."""
@@ -239,6 +246,8 @@ async def test_a_failed_role_read_at_a_mint_saves_no_demotion(
     assert tokens.refresh == {}
     # A sign-in still goes on as writer, the lesser role.
     assert (await login.roles_at_issue("ann", "acme", ["org_admin"]))[0] == ["writer"]
+    warnings = [r for r in caplog.records if r.name == login.__name__ and r.levelname == "WARNING"]
+    assert [r.getMessage() for r in warnings] == ["Org admin lookup failed. Signing in as writer."]
 
 
 async def test_a_dashboard_sign_in_reads_the_role_after_its_issue_time(
@@ -265,30 +274,47 @@ async def test_a_dashboard_sign_in_reads_the_role_after_its_issue_time(
     assert clock.reads[-1][0] == before and revoked_at == [before]
 
 
-async def test_a_password_sign_in_is_issued_before_its_role_read(
-    clock: _Clock, cell_writes: _Cell, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("auth_attempts")  # the session limits count in memory
+@pytest.mark.parametrize("removed_before_the_issue", [False, True])
+async def test_a_password_sign_in_reads_the_role_again_at_its_session_issue(
+    clock: _Clock,
+    cell_writes: _Cell,
+    tokens: MemoryOAuthStore,
+    monkeypatch: pytest.MonkeyPatch,
+    removed_before_the_issue: bool,
 ) -> None:
-    """One role read per sign-in, inside `resolve_user_credentials`, after the issue time:
-    a removal it missed ends the token."""
+    """The password check resolves the role; the session's issue reads it again after its
+    issue time (`roles_at_issue`), as the dashboard's other sign-in does: a removal between
+    the two mints a writer, saved as the refresh grant's role, and one after the second read
+    ends the token."""
     before = int(clock.now)
 
     async def _checked(
         identifier: str, password: str, *, address: str = "", **kw: Any
     ) -> login.Identity:
         clock.now += 3  # the password check
-        return await login._with_org_admin(("ann", "acme", ["ann"], ["writer"]))
+        resolved = await login._with_org_admin(("ann", "acme", ["ann"], ["writer"]))
+        if removed_before_the_issue:
+            await _remove()
+        return resolved
 
-    monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(login, "resolve_user_credentials", _checked)
     await cell_writes.grant("acme", "ann")
     request = Request({"type": "http", "headers": [], "client": ("192.0.2.1", 1)})
     out = await login.login(login.LoginInput(identifier="ann", password="pw"), request)
     token = verify_token(out.token)
-    assert token.has_role(Role.ORG_ADMIN) and token.issued_at == before
-    assert out.expires_at == datetime.fromtimestamp(before + login._JWT_TTL_SECONDS, UTC).replace(
-        tzinfo=None
-    )
-    assert len(clock.reads) == 1 and clock.reads[0][0] == before + 3
-    await _remove()  # landed after the read
+    issued = before + 3
+    assert token.issued_at == issued and token.session_id and token.first_party
+    assert token.expires_at == issued + settings.oauth_access_token_ttl_seconds
+    assert out.expires_at == datetime.fromtimestamp(token.expires_at, UTC).replace(tzinfo=None)
+    # The password check's read, then the issue's.
+    assert [at for at, _ in clock.reads] == [issued, issued]
+    [refresh] = tokens.refresh.values()
+    assert refresh["client_id"] == "loom-dashboard" and refresh["family"] == token.session_id
+    if removed_before_the_issue:
+        assert token.roles == (Role.WRITER,) and refresh["roles"] == ["writer"]
+        return
+    assert token.has_role(Role.ORG_ADMIN) and refresh["roles"] == ["org_admin"]
+    await _remove()  # landed after the issue's read
     with pytest.raises(TokenError, match="org_admin role in its org was removed"):
         verify_token(out.token)

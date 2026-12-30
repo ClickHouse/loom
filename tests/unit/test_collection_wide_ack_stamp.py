@@ -10,21 +10,27 @@ import asyncio
 import contextlib
 import json
 import time
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.code.app.index.pass_budget import PassBudget
 from server.core.datetimes import utc_now
+from server.core.errors import OverloadedError
+from server.knowledge.app import catalog_admin, mail_guard, source_retirements
 from server.knowledge.app import collection_wide_ack as cwa
-from server.knowledge.app import source_retirements
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import exposure
+from server.knowledge.domain.assigned_source import ASSIGNMENT, MAX_STORED_CONFIG_BYTES
+from server.knowledge.domain.mail_guard import SHAPE
 from server.knowledge.domain.sources import KnowledgeSource, WorkerSourceHistory
 from server.settings import settings
+from tests.unit import clickhouse_local
 
 ACKED = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
 Place = tuple[str, str, str]
@@ -57,19 +63,22 @@ def _assigned(name: str, **fields: Any) -> KnowledgeSource:
 
 class _Registry:
     """The source registry the pass reads and writes: rows by (org, namespace, name), the
-    pages it read, and each row it wrote."""
+    pages it read, each row it wrote, the `mail` column the cards of the sources named in
+    `mail` hold, and the `acl_columns: ignore` those named in `acl` hold."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[KnowledgeSource]) -> None:
         self.rows = {(r.org, r.namespace, r.name): r for r in rows}
         self.pages: list[tuple[bool, tuple[str, str, str]]] = []
         self.written: list[KnowledgeSource] = []
         self.mail: set[str] = set()
+        self.acl: set[str] = set()
+        self.mail_column = json.dumps({"shape": SHAPE, "mailboxes": ["m"]})
         self.refused: list[str] | None = []
         monkeypatch.setattr(cwa.store, "collection_wide_page", self._page)
-        monkeypatch.setattr(cwa.catalog_store, "read_mail", self._read_mail)
+        monkeypatch.setattr(cwa.catalog_store, "read_ack_fields", self._read_ack_fields)
         monkeypatch.setattr(cwa, "_held_now", self._held_now)
         monkeypatch.setattr(cwa, "_write", self._write)
-        monkeypatch.setattr(cwa, "stored_mail", self._stored_mail)
+        monkeypatch.setattr(catalog_admin, "stored_card", self._stored_card)
         monkeypatch.setattr(cwa.org_registry, "work_refused", self._work_refused)
         monkeypatch.setattr(cwa.org_registry, "takes_work", lambda org, refused: org not in refused)
         monkeypatch.setattr(cwa.leases, "cluster_lease", _held)
@@ -90,10 +99,17 @@ class _Registry:
         )
         return [row for _, row in found[:limit]]
 
-    async def _read_mail(
+    async def _read_ack_fields(
         self, org: str, namespace: str, keys: list[tuple[str, str]]
-    ) -> dict[tuple[str, str], str]:
-        return {(n, s): '{"mailboxes": ["m"]}' for n, s in keys if n in self.mail}
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        return {
+            (n, s): {
+                "mail": self.mail_column if n in self.mail else "",
+                "acl_columns": "ignore" if n in self.acl else "",
+            }
+            for n, s in keys
+            if n in self.mail | self.acl
+        }
 
     async def _held_now(self, src: KnowledgeSource) -> KnowledgeSource | None:
         return self.rows.get((src.org, src.namespace, src.name))
@@ -102,8 +118,11 @@ class _Registry:
         self.written.append(row)
         self.rows[(row.org, row.namespace, row.name)] = row
 
-    async def _stored_mail(self, src: KnowledgeSource) -> bool:
-        return src.name in self.mail
+    async def _stored_card(self, src: KnowledgeSource) -> dict[str, str]:
+        return {
+            "mail": self.mail_column if src.name in self.mail else "",
+            "acl_columns": "ignore" if src.name in self.acl else "",
+        }
 
     async def _work_refused(self) -> list[str] | None:
         return self.refused
@@ -175,20 +194,91 @@ def test_an_acknowledgement_that_no_longer_covers_the_path_is_stamped(
     monkeypatch: pytest.MonkeyPatch, names_mail: None
 ) -> None:
     """Fails when a worker source that holds an acknowledgement but no declaration, or one
-    due only for the mail its card names, is left with no deadline, or when one declaring
-    `none` with no mail is stamped."""
+    due only for what its card says (the mail it names, or the ignored access columns its
+    worker last reported, which a paused worker reports no more), is left with no
+    deadline, or when one declaring `none` with neither is stamped."""
     registry = _Registry(
         monkeypatch,
         [
             _assigned("acked", collection_wide_ack=ACKED),
+            _assigned("ignoring", upstream_rights={"value": "none"}),
             _assigned("mailed", upstream_rights={"value": "none"}),
             _assigned("open", upstream_rights={"value": "none"}),
         ],
     )
+    registry.mail, registry.acl = {"mailed"}, {"ignoring"}
+    assert _pass().stamped == 3
+    carded = registry.mail | registry.acl
+    stamped = {r.name: cwa.state(r, by_card=r.name in carded) for r in registry.written}
+    assert stamped == {"acked": "declaration_due", "ignoring": "ack_due", "mailed": "ack_due"}
+    assert all(r.ack_due_at for r in registry.written)
+
+
+def _mapped(name: str, config_json: str | None = None) -> KnowledgeSource:
+    """A source assigned to a worker reading its upstream through a mapped spec, as its
+    stored row holds it (`config_json` in place of its assignment when given)."""
+    config = {
+        "version": 1,
+        "reader": "mcp_mapped",
+        "ref": "acme-wiki",
+        "generation": 1,
+        "profile_digest": "a" * 64,
+        "selection": "selected",
+        "changed_since": False,
+        "max_documents": 10,
+        "paused": False,
+    }
+    raw = json.dumps({ASSIGNMENT: json.dumps(config)}) if config_json is None else config_json
+    return replace(
+        _assigned(name),
+        source_id=str(uuid.uuid5(uuid.NAMESPACE_URL, name)),
+        worker_history=WorkerSourceHistory("", "mcp", raw, '[{"id": "page-1"}]', "{}"),
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_mapped_spec_that_declared_none_is_stamped_from_the_row_its_page_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the stamp pass's page (`collection_wide_page`) reads an assigned source
+    without its config, so a source running a mapped spec that declared `none` (which a
+    mapped spec no longer takes) reads as needing nothing and never gets a deadline, or
+    when it reads a config longer than any stored assignment holds."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("knowledge_sources"))
+    declared = exposure.with_ack(_mapped("wiki"), rights={"value": "none", "at": ACKED["at"]})
+    huge = _mapped("huge", "x" * (MAX_STORED_CONFIG_BYTES + 1))
+    stored = []
+    for src in (declared, huge):
+        assert src.worker_history is not None
+        stored.append(cwa.store._row(src, cwa.store._history_columns(src, src.worker_history)))
+    asyncio.run(ch.insert(cwa.store.TABLE, stored))
+    read = asyncio.run(cwa.store.collection_wide_page(stamped=False, after=START, limit=5, ch=ch))
+    assert [src.name for src in read] == ["huge", "wiki"]
+    big, wiki = read
+    assert big.worker_history is not None and big.worker_history.config_json == ""
+    assert wiki.worker_history is not None and declared.worker_history is not None
+    assert wiki.worker_history.config_json == declared.worker_history.config_json
+    assert wiki.upstream_rights.get("value") == "none"
+    registry = _Registry(monkeypatch, [wiki])
+    assert _pass().stamped == 1
+    [stamped] = registry.written
+    assert stamped.ack_due_at and cwa.state(stamped) == "ack_due"
+
+
+def test_a_mail_column_a_later_build_wrote_is_stamped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a worker source due only for the mail its card names is counted failed,
+    never stamped, because a later build wrote the card's `mail` column: the stamp pass
+    decides mail as its card read does (`exposure.names_mail`), not through the parser
+    that refuses such a column 503 `rollout_incomplete`."""
+    registry = _Registry(monkeypatch, [_assigned("mailed", upstream_rights={"value": "none"})])
     registry.mail = {"mailed"}
-    assert _pass().stamped == 2
-    stamped = {r.name: cwa.state(r, mail=r.name in registry.mail) for r in registry.written}
-    assert stamped == {"acked": "declaration_due", "mailed": "ack_due"}
+    registry.mail_column = json.dumps({"shape": f"{SHAPE}_v2", "mailboxes": ["m"]})
+    with pytest.raises(OverloadedError):
+        mail_guard.stored_config(registry.mail_column)
+    result = _pass()
+    assert (result.stamped, result.failed) == (1, 0)
+    [row] = registry.written
+    assert row.ack_due_at and cwa.state(row, by_card=True) == "ack_due"
 
 
 def test_an_assignment_that_outgrew_its_acknowledgement_before_the_mark_is_stamped(
@@ -209,7 +299,9 @@ def test_an_assignment_that_outgrew_its_acknowledgement_before_the_mark_is_stamp
     wider = replace(held, worker_history=replace(held.worker_history, items_json='[{"id": "p2"}]'))
     plan = assigned_sources._Plan("wiki", wider, created=False, changed=True, held=held)
     sent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
-    after, _ = asyncio.run(assigned_sources._acknowledged(plan, sent, mail=False, held_mail=False))
+    after, _ = asyncio.run(
+        assigned_sources._acknowledged(plan, sent, card=cwa.CardSays(), held_card=cwa.CardSays())
+    )
     assert cwa.state(after.row) == "ack_due" and not after.row.ack_due_at
     registry = _Registry(monkeypatch, [after.row])
     assert _pass().stamped == 1
@@ -390,14 +482,14 @@ def test_a_namespace_whose_cards_cannot_be_read_is_left_for_the_next_round(
             replace(_native("wiki"), namespace="b"),
         ],
     )
-    read_mail = registry._read_mail
+    read_cards = registry._read_ack_fields
 
     async def failing(org: str, namespace: str, keys: list[tuple[str, str]]) -> Any:
         if namespace == "a":
             raise ConnectionError("store down")
-        return await read_mail(org, namespace, keys)
+        return await read_cards(org, namespace, keys)
 
-    monkeypatch.setattr(cwa.catalog_store, "read_mail", failing)
+    monkeypatch.setattr(cwa.catalog_store, "read_ack_fields", failing)
     assert _pass() == cwa.StampPass(stamped=1, failed=1)
     assert [(r.namespace, r.name) for r in registry.written] == [("b", "wiki")]
 

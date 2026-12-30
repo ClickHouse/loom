@@ -2,7 +2,8 @@
 dry run's hash (docs/features/namespaces-and-sharing.md#public-grants).
 
 A collection admin who is also an org admin grants a shared collection that is not
-restricted to `public`, as viewer, once every live replica reads public grants. The dry
+restricted to `public`, as viewer, while the org's public grants are on
+(`server.core.public_grants`) and once every live replica reads public grants. The dry
 run counts what the grant opens and what stays withheld, over what the caller reads. It
 records its hash and what it counted as opened in an audit row of its own that it waits
 for, which the confirm reads back: a confirm by another caller, or a day later, finds no
@@ -31,7 +32,7 @@ from pydantic import ValidationError as ModelInvalid
 from server.auth import authz, machines, namespace_labels, reach
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change
-from server.core import grant_cache, label_scope, naming
+from server.core import grant_cache, label_scope, naming, public_grants
 from server.core.background import gather_or_cancel
 from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
@@ -90,7 +91,7 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
             raise AuthInsufficientError(str(e)) from e
     if await namespace_classification.is_restricted(org, ns):
         raise _restricted()
-    if auth is not None and not authz.org_wide_admin(auth, org):
+    if auth is not None and not authz.org_reach(auth, org):
         raise AuthInsufficientError(
             "granting a collection to public needs its admin who is also an org admin",
             reason="public_grant_admin",
@@ -103,6 +104,9 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
             "public reads no field class unmasked: send the grant without field_classes",
             reason="public_grant_field_classes",
         )
+    # Asked of an admin who may open the collection, so it tells no one else the switch,
+    # and past the checks of the request alone, which cost no read.
+    await public_grants.require_on(org)
     # Refused until every replica reads public grants: one opens only its own collection,
     # never the children an older build would serve under it.
     await machines.require_fleet(get_client(), reach.AUDIENCE_MIGRATION)

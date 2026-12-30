@@ -297,11 +297,7 @@ def writer(monkeypatch: pytest.MonkeyPatch) -> None:
     async def writer_only(org: str, namespace: str, role: Role, **_: Any) -> bool:
         return role <= Role.WRITER
 
-    async def refusal(message: str, *_: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     monkeypatch.setattr(app.authz, "row_in_scope", writer_only)
-    monkeypatch.setattr(app.authz, "scope_refusal", refusal)
 
 
 def test_an_update_patches_the_stored_options(
@@ -393,7 +389,7 @@ def test_mining_options_wait_for_every_process(
 def test_a_source_that_never_mines_takes_no_mining_options(
     fake: _Store, governed: _Governed
 ) -> None:
-    # A per-item rolling source: its decisions would outlive its copies in the mirror.
+    # A per-item rolling source, which is not mined while a window bounds its copies.
     mirrored = dataclasses.replace(_native(fake), access=MIRRORED_ACCESS, kind_options={})
     fake.rows[(ORG, NS, mirrored.name)] = mirrored
     with pytest.raises(BadConfigError) as refused:

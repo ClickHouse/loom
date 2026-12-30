@@ -458,11 +458,12 @@ maintainer's words.
 
 An accepted [correction plan](corrections.md#reports) resolves each report it names
 through this same update, as the reviewer who accepted it: a report about a memory row
-on the revision the plan's item published, and a report with no target by a reference to
-the row the plan added. Every rule above applies, so a resolution the rules refuse leaves
-the report open and the plan's line holds the refusal's code. A report someone resolved
-or dismissed meanwhile is left as it is. A plan resolves no report on a document: such a
-report is resolved or dismissed here, by a maintainer.
+on the revision readers are served of the row the plan's item published, which is the
+published version or that of a later copy of the row, and a report with no target by a
+reference to the row the plan added. Every rule above applies, so a resolution the rules
+refuse leaves the report open and the plan's line holds the refusal's code. A report
+someone resolved or dismissed meanwhile is left as it is. A plan resolves no report on a
+document: such a report is resolved or dismissed here, by a maintainer.
 
 Whether a resolve needs a revision or a reference is known only once the report is read, so
 these rules run under the report's claim (under the Postgres authority, before a write
@@ -892,17 +893,15 @@ ClickHouse step, a page per transaction that holds the org's report lock
 `pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, so such a
 writer waits for one bounded page. A user's pages, and the residue census and
 `loom reconcile` when they count a user's reports, read only the reports that name the user,
-through the GIN index on `person_keys`: `<org>/<name>` for the reporter, the user id, the
-assignee, `reason_by` and `written_by`, lower-cased, which every write of a row sets. The
-read stays on that index whatever share of the table names the user. A user erasure clears
-names in place and keeps the version, so a writer builds its change from a head it read
-after it started: the version of an earlier read cannot show that it is stale. The
-ClickHouse steps take no write fence under that authority: no build writes the ClickHouse
-table there, so the rows they reach are the frozen ones the first boot copied. Deleting a
-memory, a document or a source deletes no report: a report copies nothing from its target,
-which then reads as gone, so only the reporter reads the report's words. A reference to the
-deleted item stays too: its kind, key, agent and revision are served as stored, since
-nothing reads the item again.
+through the GIN index on `person_keys` ([person keys](#person-keys)). The read stays on that
+index whatever share of the table names the user. A user erasure clears names in place and
+keeps the version, so a writer builds its change from a head it read after it started: the
+version of an earlier read cannot show that it is stale. The ClickHouse steps take no write
+fence under that authority: no build writes the ClickHouse table there, so the rows they
+reach are the frozen ones the first boot copied. Deleting a memory, a document or a source
+deletes no report: a report copies nothing from its target, which then reads as gone, so
+only the reporter reads the report's words. A reference to the deleted item stays too: its
+kind, key, agent and revision are served as stored, since nothing reads the item again.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,
@@ -920,6 +919,48 @@ it holds the lock. A wait for the lock, or for a head another write holds, past
 `pg_commit_lock_timeout_ms` answers 503 with a retry. While a user erasure is open the
 check reads the spellings of the people the write names from the directory on the same
 connection, and a directory that cannot be read answers 409 as an erasure does.
+
+### Person keys
+
+Under the Postgres authority a report's row holds `person_keys`: one `<org>/<name>` for each
+of its five names, the reporter, the user id, the assignee, `reason_by` and `written_by`.
+`person_keys` in `server/erasure/domain/person_keys.py` makes a key of the org as stored and
+the name lower-cased by Python's `str.lower()` and otherwise unchanged, and leaves `''` and
+`-` out. Every write of a row sets its keys from its names (`write_version` in
+`server/knowledge/app/reports.py`), and a user erasure looks a row up by the keys the
+function makes of the user's spellings. A correction's row holds the keys of its own names
+([corrections](corrections.md#erasure)), and this section holds for both tables.
+
+A row whose keys name the user while none of its names does would match every page of the
+user: the page that reads one deletes and clears its other rows, and then the step fails.
+The erasure's `failure_reason`, its `erasure.failed` audit row and, once the saga is
+abandoned, the `last_error` of its `erasure.abandoned` audit row count such rows of the page
+and name none, and the server log names each by its namespace and id, as many as one line
+holds, with a count of the rest. Such a row is one of two kinds, and the reason and the log
+line read the same for both:
+
+- A newer build's row holds the key of a name this build does not read. Only a newer build
+  writes one, so a table no newer build has written to holds none. Nothing on this build
+  repairs it, and an operator leaves its keys as they are: keys set from the names this
+  build reads leave that name out, so the erasure would complete while the row names the
+  user, and no census would count the row. The erasure completes on a build that reads the
+  name.
+- A corrupt row fails every later run the same way after its page, until its keys are the
+  keys of its names as the newest build that has written to the table reads them. A later
+  write of the row by that build sets them, and so can an operator. `lower()` over the name
+  columns as declared, `COLLATE "C"`, lowers ASCII letters alone, so `JOSÉ@x.io` gives
+  `josÉ@x.io` there and `josé@x.io` on the server: an operator takes the key of a name
+  beyond ASCII from the function. A row whose key is folded another way stays when that
+  person is erased, and no census counts it.
+
+[Troubleshooting](../operations/troubleshooting.md#a-user-erasure-fails-with-person_keys-that-name-the-user)
+has the check that tells the two kinds apart. For either kind the erasure then completes
+when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume` does
+once recovery has stopped retrying it.
+
+A change that adds a name to either table's keys, in a new column or an existing one, needs
+a [rolling-upgrade rule](rolling-upgrades.md#the-rules) of its own: a write by the build
+before it sets a row's keys from the names that build reads, without the new name's key.
 
 ## Rolling upgrades
 

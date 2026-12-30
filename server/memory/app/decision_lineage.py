@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -17,6 +17,7 @@ from typing import Any, Final, Literal
 from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope
+from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
 from server.knowledge.app import document_state
@@ -525,10 +526,10 @@ MARK_PAGE: Final = 10_000  # not a setting: the edges one read of a source's edg
 class Marked:
     """What `mark_source` did: the edges it stamped, the kept edges it turned live, the
     addresses a hold left unstamped and those it left to the cascade (`pending`, both
-    sorted), whether it wrote every edge (False when an edge was rewritten since its read
-    or `stop` ended the pages early), and the keyset position its pages reached: past the
-    last page whose every edge was written, where the next call resumes, so it reads no
-    page written whole again."""
+    sorted), whether it wrote every edge (False when an edge was rewritten since its read,
+    the reader of the holds left a page, or `stop` ended the pages early), and the keyset
+    position its pages reached: past the last page whose every edge was written, where the
+    next call resumes, so it reads no page written whole again."""
 
     marked: int = 0
     restated: int = 0
@@ -545,23 +546,29 @@ async def mark_source(
     *,
     cause: str,
     pass_id: str,
-    held: Callable[[str], bool],
+    held: Callable[[Sequence[str]], Awaitable[Collection[str] | None]],
     uris: Sequence[str] | None = None,
     after: tuple[str, str] = ("", ""),
     stop: Callable[[], bool] | None = None,
     due: Callable[[LineageEdge], bool] | None = None,
+    uri_suffix: str = "",
 ) -> Marked:
     """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
     extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
-    that carry no privacy cause yet, that are `due` when it is given, and whose address
-    `held` does not cover: every such edge past the keyset position `after`, a page of
-    `MARK_PAGE` at a time until a page is written short or `stop` answers true between two
-    pages, or with `uris` those of these addresses alone.
+    whose address ends in `uri_suffix` (in a mirror, the source's `#<id>`: there a document
+    is its source's by that id, never by its name), that carry no privacy cause yet, that
+    are `due` when it is given, and whose address `held` does not cover: every such edge
+    past the keyset position `after`, a page of `MARK_PAGE` at a time until a page is
+    written short or `stop` answers true between two pages, or with `uris` those of these
+    addresses alone. `held` is asked once a page, beside its writes, with the sorted
+    distinct addresses of the edges the page would write, and answers the held ones of
+    them, or None to leave the page unwritten, none of its addresses answered in `Marked`,
+    and end the pages there.
     The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
     and the judged version stay, and the cascade then decides each decision by its rules.
     With `due`, which needs a provider's terms (`TERMS_CAUSES`) as `cause`, a `kept` edge
-    under the same `held` test is written `live` too, with its own cause when that is a
-    terms cause, else once `due` with `cause`, so the cascade purges its decision; a due
+    under the same answer of `held` is written `live` too, with its own cause when that is
+    a terms cause, else once `due` with `cause`, so the cascade purges its decision; a due
     edge that still carries another privacy cause's mark is left to the cascade, and its
     address answered in `Marked.pending` (docs/architecture/decision-lineage.md#terms-causes).
     ValueError for a cause that is no privacy cause, or `due` with another."""
@@ -585,15 +592,19 @@ async def mark_source(
         return due is not None and privacy_marked(e) and e.cause not in TERMS_CAUSES and due(e)
 
     async def stamp(edges: Sequence[LineageEdge]) -> None:
+        todo = [e for e in edges if stamped(e) or restated(e)]
+        # Asked once, beside the page's writes, and not at all for a page with none.
+        covered = await held(sorted({e.source_uri for e in todo})) if todo else ()
+        if covered is None:
+            # The page is left whole, none of its addresses answered: the next call
+            # reads it again.
+            out.complete = False
+            return
+        pending.update(e.source_uri for e in edges if awaited(e))
         groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
         turned: dict[str, list[LineageEdge]] = defaultdict(list)
-        for e in edges:
-            if awaited(e):
-                pending.add(e.source_uri)
-                continue
-            if not (stamped(e) or restated(e)):
-                continue
-            if held(e.source_uri):
+        for e in todo:
+            if e.source_uri in covered:
                 kept.add(e.source_uri)
             elif e.state == "kept":
                 turned[e.cause if e.cause in TERMS_CAUSES else cause].append(e)
@@ -612,23 +623,34 @@ async def mark_source(
             out.restated += written
             out.complete = out.complete and written == len(group)
 
-    if uris is not None:
-        found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
-        await stamp([e for e in found if e.source_name == source_name])
-    else:
-        out.after = after
-        while page := await store.edges_of_source(
-            org, namespace, source_name, after=out.after, limit=MARK_PAGE
-        ):
-            await stamp(page)
-            if not out.complete:
-                break  # an edge rewritten since its read: the next call reads this page again
-            out.after = (page[-1].key[4], page[-1].source_uri)
-            if len(page) < MARK_PAGE:
-                break
-            if stop is not None and stop():
-                out.complete = False
-                break
+    # Every statement is a decision statement: the reads pick the edges stamped, and each
+    # write's read back decides whether the stamping is complete.
+    with decision_reads():
+        if uris is not None:
+            found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
+            await stamp(
+                [
+                    e
+                    for e in found
+                    if e.source_name == source_name and e.source_uri.endswith(uri_suffix)
+                ]
+            )
+        else:
+            out.after = after
+            while page := await store.edges_of_source(
+                org, namespace, source_name, after=out.after, limit=MARK_PAGE, uri_suffix=uri_suffix
+            ):
+                await stamp(page)
+                if not out.complete:
+                    # An edge rewritten since its read, or a page the holds' reader left: the
+                    # next call reads this page again.
+                    break
+                out.after = (page[-1].key[4], page[-1].source_uri)
+                if len(page) < MARK_PAGE:
+                    break
+                if stop is not None and stop():
+                    out.complete = False
+                    break
     out.held, out.pending = sorted(kept), sorted(pending)
     return out
 

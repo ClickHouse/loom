@@ -6,6 +6,8 @@ import userEvent from "@testing-library/user-event";
  *  behind them: it ends once every read scheduled before it has left and the answers that
  *  were ready are drawn, however late the runner is. */
 async function painted(): Promise<void> {
+  // On the first render the poll loads before it can schedule its own afterPaint.
+  await act(() => vi.dynamicImportSettled());
   await act(async () => {
     await new Promise<void>((resolve) => {
       afterPaint(resolve);
@@ -16,9 +18,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { afterPaint } from "../lib/afterPaint";
 import { DOCS_URL } from "../lib/docsLinks";
-import { readReviewCounts, reviewDecided, useStore, viewHref } from "../lib/state";
+import { readReviewCounts } from "../lib/reviewCounts";
+import { reviewDecided, useStore, viewHref } from "../lib/state";
 import { SourcesList } from "../views/SourcesList";
 import { Sidebar } from "./Sidebar";
+import { SidebarPoll } from "./SidebarPoll";
 import { MobileNav } from "./MobileNav";
 import { invalidateShared, resetReviewWork } from "../lib/sharedReads";
 
@@ -678,6 +682,43 @@ describe("Sidebar admin drawer", () => {
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
   });
 
+  it("retries a refused count on the next minute for a decision made while the poll loaded", async () => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    try {
+      sessionStorage.clear();
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+      const { reviewDecisions, identity, whoami } = useStore.getState();
+      reviewDecided();
+      vi.mocked(readReviewWork)
+        .mockRejectedValueOnce(new Error("refused"))
+        .mockResolvedValueOnce(counted({ proposal: [2, "admin"] }));
+      render(
+        <SidebarPoll
+          initialDecisions={reviewDecisions}
+          identity={identity}
+          pollsBadges
+          roleHere="admin"
+          whoami={whoami}
+          badgeKey="admin-badges:dev/team-a"
+          wholeNamespace
+          memoryHere
+        />,
+      );
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(1);
+      const [minute] = intervals.mock.calls.find(([, ms]) => ms === 60_000) ?? [];
+      act(() => (minute as () => void)());
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(2);
+      expect(useStore.getState().reviewWork["dev/team-a"]).toEqual(counted({ proposal: [2, "admin"] }));
+      act(() => (minute as () => void)());
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(2);
+    } finally {
+      intervals.mockRestore();
+    }
+  });
+
   // A refused read after a decision shows no count, so the next draw reads again.
   it("reads again after a refused read until a count is shown", async () => {
     sessionStorage.clear();
@@ -748,7 +789,7 @@ describe("the admin list on every width", () => {
 
   it("is the same on the phone's More sheet: the drawer's entries in its order, and the rail's Review queue with its count", async () => {
     vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ conflict: [3, "admin"] }));
-    seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, [row("team-a", "admin")]);
+    seed({ ...viewer, roles: ["ORG_ADMIN", "PLATFORM_ADMIN"] }, [row("team-a", "admin")]);
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
     await painted();
@@ -816,7 +857,7 @@ describe("the admin list on every width", () => {
 
   it("shows no badge from the other org after an org switch", async () => {
     vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ conflict: [3, "admin"] }));
-    seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, null);
+    seed({ ...viewer, roles: ["ORG_ADMIN"], reads_org: true }, null);
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
     // The token names the namespace, so its rows are read first (the read fails here) and

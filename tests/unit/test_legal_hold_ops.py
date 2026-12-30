@@ -309,6 +309,34 @@ def test_a_hold_waits_out_a_content_erasure_between_its_hold_read_and_its_keys(
     assert asked == [(ORG, NS)] and len(corpus.writes) == written
 
 
+def test_an_update_that_adds_targets_waits_out_a_content_erasure_as_a_placement_does(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Added targets keep documents the erasure's hold read did not see: under the Postgres
+    authority the update writes under the directory row and answers ERASURE_RUNNING while a
+    content erasure is between its hold read and its key deletion."""
+    from server.core import pg
+    from server.core.errors import ErasureRunningError
+    from server.knowledge.store import pg_legal_holds
+
+    hold_id = place(_src("a")).hold.hold_id
+    asked: list[tuple[str, str]] = []
+
+    async def in_key_step(org: str, ns: str) -> bool:
+        asked.append((org, ns))
+        return True
+
+    monkeypatch.setattr(pg_legal_holds, "in_key_step", in_key_step)
+    written = len(corpus.writes)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    with pytest.raises(ErasureRunningError):
+        update(hold_id, add_targets=[_src("b")])
+    assert asked == [(ORG, NS)] and len(corpus.writes) == written
+    # ClickHouse-only has no content namespace: the update writes and asks nothing.
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert update(hold_id, add_targets=[_src("b")]).changed and asked == [(ORG, NS)]
+
+
 def test_an_org_default_never_reaches_documents_or_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     """org.set_retention has no hold check: its default exists only under Postgres, where
     a retention reaches neither table."""
@@ -1402,7 +1430,7 @@ def org_view(monkeypatch: pytest.MonkeyPatch, corpus: HoldsWorld) -> dict[str, A
         return SimpleNamespace(parent=view["tree"])
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: SimpleNamespace(org=ORG))
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: view["org_admin"])
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: view["org_admin"])
     monkeypatch.setattr(auth_context, "every_namespace_scope", scope)
     monkeypatch.setattr(sharing, "tree", tree)
     return view
@@ -1419,7 +1447,7 @@ def test_listing_every_namespace_needs_an_org_admin(org_view: dict[str, Any]) ->
 def test_an_org_admin_token_of_every_org_lists_no_hold_across_namespaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An org admin's token whose org is `*` holds no org-wide view (`authz.org_wide_admin`):
+    """An org admin's token whose org is `*` holds no org-wide view (`authz.org_reach`):
     the gate gives its role no reach past its claim and grants, so a list of every
     namespace's holds is refused before any read."""
     from server.auth import context as auth_context

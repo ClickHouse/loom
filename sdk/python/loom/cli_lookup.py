@@ -5,6 +5,11 @@
   loom lookup outline src/cli/parser.py --namespace code-api
   loom lookup paths "where are command options parsed?"
   loom lookup preview "where are command options parsed?"
+  loom lookup batch --extension .py "Where is parse_args defined?" "Where is load_config defined?"
+
+`batch QUESTION ...` asks for a single catalog and suggests files for each
+question from committed sources at HEAD. Local edits are outside this snapshot.
+Only `--search-misses` can send questions to the server. See `loom lookup batch --help`.
 
 `paths QUESTION` asks `code.search` for the first five distinct files among its
 first eight hits. It prints one repository-relative path per line in rank order.
@@ -47,9 +52,9 @@ a `path:line`, that have another version there and, for `callers`, the other cha
 source files, since a call in them may be missing. Git compares them on this machine,
 after the answer is printed, and nothing of a file is sent.
 
-`--json` prints the server's answer in place of the lines; what is said of the checkout
-is on standard error with it too. Without it, what the server did not apply or could not
-read is printed on standard error, after the lines.
+For other lookups, `--json` prints the server's answer in place of the lines.
+Checkout notes go to standard error with either format. Without `--json`, standard
+error also lists what the server did not apply or could not read.
 
 Exit 0 for an answer. Exit 3 for an ambiguous name. `def` prints each definition and
 exits 3 when they hold more than one qualified name; overloads of one name exit 0.
@@ -176,6 +181,49 @@ def add_parser(sub: Any) -> None:
         )
         k.add_argument("--json", action="store_true", help="print the server's answer")
         _session_options(k)
+
+    batch = kinds.add_parser(
+        "batch",
+        help="suggest files for several questions from one catalog at HEAD",
+        description=(
+            "Read one source catalog for a trusted Git checkout. Use regular Git blobs at HEAD, "
+            "ignoring local edits. Each numbered result suggests files to inspect. An open "
+            "result means no suggestion. Exit 4 if any question stays open or the catalog "
+            "cannot be verified. No model chooses files."
+        ),
+    )
+    batch.add_argument(
+        "target",
+        nargs="+",
+        metavar="QUESTION",
+        help="up to 32 questions of up to 256 printable characters each",
+    )
+    batch.add_argument(
+        "--namespace",
+        default="",
+        metavar="NS",
+        help="code namespace indexed at HEAD (default: this checkout's repository)",
+    )
+    batch.add_argument(
+        "--extension",
+        default="",
+        metavar="EXT",
+        help="limit the catalog and reported files to one extension, such as .py",
+    )
+    batch.add_argument(
+        "--search-misses",
+        action="store_true",
+        help=(
+            "send unresolved prose questions to search. If other file types block "
+            "inspection, retry once with --extension. Search may embed each request"
+        ),
+    )
+    batch.add_argument(
+        "--json",
+        action="store_true",
+        help="print the commit, scope and ordered suggestions as JSON",
+    )
+    _session_options(batch)
 
 
 def _named(kind: object, name: object, signature: object) -> str:
@@ -501,15 +549,20 @@ def _of_checkout(source: _Source, lookup: str, target: str, answer: Mapping[str,
 
 
 async def _run(args: argparse.Namespace, base_url: str | None) -> int:
-    op, request, render = _LOOKUPS[args.lookup]
-    search = op == "code.search"
-    target = args.target
     async with code_agent(args, base_url) as agent:
         if not args.org and not agent.transport.has_credential:
             hint = cli_output.sign_in(args)
             print(f"loom lookup: not signed in; {hint}, or pass --org", file=sys.stderr)
             return 2
         source = await _source(agent, args.namespace)
+        if args.lookup == "batch":
+            from loom.cli_lookup_batch import run as run_batch
+
+            checkout = _checkout.find() if args.namespace else source.checkout
+            return await run_batch(agent, source.namespace, checkout, args)
+        op, request, render = _LOOKUPS[args.lookup]
+        search = op == "code.search"
+        target = args.target
         if search and source.namespace.strip() in ("", "-"):
             print(
                 f"loom lookup {args.lookup}: name an indexed repository with --namespace",

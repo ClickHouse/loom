@@ -25,8 +25,9 @@ The governance pass removes every copy, retired copy and older version that reac
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
 `DERIVED_STORES`, with why it needs no step: its class says what this build writes and
-its reason why. Where an earlier build wrote text of such a copy there, the reason also
-says what those rows keep and what removes them.
+its reason why. Such text can still be there, written by an earlier build or derived from
+a worker-fed copy before its source's terms bound it: a store with a TTL keeps it to that
+TTL, and the reasons of the two with none say what removes it.
 """
 
 from __future__ import annotations
@@ -38,7 +39,9 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core.datetimes import as_aware_utc, parse_iso_aware
+from server.knowledge.domain.assigned_source import copy_source_id, is_copy_address
 from server.knowledge.domain.modes import Rung
+from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.source_fields import TERMS_KEY
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 
@@ -131,15 +134,29 @@ STAMP_WANTED_KEY: Final = "rolling_stamp_wanted_at"
 NEVER_WRITTEN: Final = "never written from a copy that may be rolling"
 NO_COPY_TEXT: Final = "holds no text of a copy"
 # Every such store, with its class and the reason (tests/unit/test_rolling_derived_stores.py
-# pins the list against the schema and the code that writes each).
+# pins the list against the schema and the code that writes each). A class judges a copy
+# when its text is written: a worker-fed copy whose source's terms bind none is then no
+# rolling copy, and text derived from it stays once they bind, since the rolling leg
+# removes only the copies, their versions and the decisions mined from them. A store with
+# a TTL keeps such text to it; the two with none say what removes it.
 DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     "loom.llm_response_cache": (
         NEVER_WRITTEN,
-        "memory.ask answers; an ask over a rolling passage bypasses the cache",
+        "memory.ask answers; an ask over a rolling passage bypasses the cache. An earlier "
+        "build judges a copy by its stamp and kind alone, so a row it cached during a roll "
+        "may hold text of an unstamped worker-fed copy under its source's window; the "
+        "cache's 7-day TTL removes it, or sooner an erasure of its namespace or user",
     ),
     "loom.learnings_queue": (
         NEVER_WRITTEN,
-        "curator draft answers; a question over a rolling copy ends rolling_source",
+        "curator draft answers; a question over a rolling copy ends rolling_source. A "
+        "draft written from a worker-fed copy while its source's terms bound none keeps the "
+        "copy's text once they bind, and an earlier build, which judges a copy by its stamp "
+        "and kind alone, may have drafted during a roll from an unstamped worker-fed copy "
+        "under its source's window. Under the Postgres memory authority a draft is kept in "
+        "Postgres loom.learning_candidates instead. Neither store has a TTL: a review keeps "
+        "the text, and only an erasure removes it, or for an accepted draft a redaction of "
+        "the fact it became",
     ),
     "loom.session_summaries": (NO_COPY_TEXT, "a session's digest of its own handoff rows"),
     "loom.entity_summaries": (NO_COPY_TEXT, "no code path derives a new summary; re-embed only"),
@@ -159,9 +176,11 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     "loom.query_nodes": (
         NEVER_WRITTEN,
         "past queries; a query Loom composed writes no node unless its composer read its "
-        "records as no copy that may be rolling. A node an earlier build wrote keeps such a "
-        "query with no TTL, and a provider rebuild embeds it again; no step but a namespace's "
-        "erasure removes it",
+        "records as no copy that may be rolling. A node of a query composed from a "
+        "worker-fed copy while its source's terms bound none (a mined decision's "
+        "restatement search) keeps the query once they bind, and a node an earlier build "
+        "wrote keeps any composed query. Neither has a TTL, a provider rebuild embeds it "
+        "again, and no step but a namespace's erasure removes it",
     ),
     "loom.code_search_trace": (NO_COPY_TEXT, "ids, paths and scores"),
     "loom.knowledge_gaps": (NO_COPY_TEXT, "the questions asked, as samples"),
@@ -173,10 +192,12 @@ Due = Literal["keep", "rederive", "purge"]
 @dataclass(frozen=True, slots=True)
 class Rolling:
     """A rolling window of `days` days: each copy is derived again before it ends, unless
-    `rederive` is off (strict mode)."""
+    `rederive` is off (strict mode). Of a source a worker feeds (`worker_fed`), only the
+    worker's next put of a copy derives it again, so none counts as overdue."""
 
     days: int
     rederive: bool
+    worker_fed: bool = False
 
     @property
     def expire_age(self) -> timedelta:
@@ -235,10 +256,23 @@ def rolling_kind(kind: object) -> bool:
 def rolling_of(src: KnowledgeSource) -> Rolling | None:
     """The window of a source the sync worker writes: every source of a rolling kind
     (`rolling_kind`), with `rolling_days` (default `DEFAULT_DAYS`) and `rolling_rederive`
-    (default on) from its `kind_options`. None for another kind, a source assigned to a
-    worker subject, and an attested source that sets no `rolling_days`, which keeps its
-    copies as any source."""
+    (default on) from its `kind_options`. None for another kind, an attested source that
+    sets no `rolling_days`, which keeps its copies as any source, and a source a worker
+    feeds, whose window its terms in force set (`worker_window`): a caller that decides
+    by the window of any source reads it with `source_windows.window`."""
     return None if is_worker_source(src) else window_of(src.kind, src.kind_options)
+
+
+def worker_window(terms: Terms) -> Rolling | None:
+    """The window of a worker-fed source whose terms in force are `terms`: bounded terms,
+    whose ceiling is `rolling(bounded_days)`, keep each copy that many days. The worker
+    holds the content, so Loom derives no copy again itself: a copy past the window is
+    purged and the next put of it is written anew (`rederive` on). A worker sends no
+    unchanged item again, so an old copy is no sign of a sweep behind (`worker_fed`). None
+    for other terms."""
+    if terms.storage != "bounded":
+        return None
+    return Rolling(terms.bounded_days, True, worker_fed=True)
 
 
 def rung_of(src: KnowledgeSource) -> Rung | None:
@@ -301,9 +335,12 @@ class Clock:
         on deriving its copies again: it derives again, it is `settled`, and that copy is
         `ALERT_GRACE` past its re-derive age, or halfway to its expire age where the margin
         leaves less than twice that, so a copy counts before the sweep removes it at any
-        margin. A strict source derives none again: never."""
+        margin. A strict source derives none again, and a worker-fed one's copy waits for
+        the worker's next put of it: never."""
+        if not self.rolling.rederive or self.rolling.worker_fed or not self.settled:
+            return False
         grace = min(ALERT_GRACE, (self.expire_age - self.rederive_age) / 2)
-        return self.rolling.rederive and self.settled and oldest >= self.rederive_age + grace
+        return oldest >= self.rederive_age + grace
 
     @property
     def sweep_every(self) -> timedelta:
@@ -504,28 +541,51 @@ def window_end(
     return None if held is None else held.derived_at + timedelta(days=window.days)
 
 
-def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
-    """Whether a document may be a copy of a rolling source: one stamped `source_terms:
-    rolling`, or any copy of a rolling kind (`rolling_kind`), since one derived before the
-    stamp existed carries none. A reader that keeps text derived from a document past its
-    request treats such a copy as rolling and keeps none of it."""
+def marked(metadata: Mapping[str, Any]) -> bool:
+    """Whether a copy's metadata marks it as a rolling source's: stamped `source_terms:
+    rolling`, or of a rolling kind (`rolling_kind`), since one derived before the stamp
+    existed carries none. The ask, the curator and the restatement check of a mined
+    decision count such a copy as rolling with no source read."""
     return metadata.get(TERMS_KEY) == TERMS or rolling_kind(metadata.get("source_kind"))
 
 
-def document_rolling(metadata: Mapping[str, Any], src: KnowledgeSource | None) -> Rolling | None:
-    """The window a document's copy is under, from its metadata and `src`, the source its
-    `source_name` names (None when none is registered): a stamped copy is rolling, under
-    its source's window or else the default; an unstamped copy of a rolling kind is under
-    its source's window, and the default when its source is gone or is now of another
-    kind; any other is under none."""
-    if not may_be_rolling(metadata):
-        return None
-    if src is not None and src.kind != metadata.get("source_kind"):
-        src = None  # a source added again under the name: not the one that wrote the copy
-    window = rolling_of(src) if src is not None else None
-    if metadata.get(TERMS_KEY) == TERMS or src is None:
-        return window or Rolling(DEFAULT_DAYS, True)
-    return window
+def unresolved_at(uri: str, metadata: Mapping[str, Any]) -> bool:
+    """Whether the document at `uri` is a copy at an assigned source's addresses
+    (`is_copy_address`) that `marked` does not mark: a worker-fed source rolls by its
+    terms in force, not by its kind, and its copy written before those terms bound its
+    copies, or by an earlier build, carries no stamp, so only its source's window says
+    whether it is rolling (`document_rolling`)."""
+    return is_copy_address(uri) and not marked(metadata)
+
+
+def may_be_rolling_at(uri: str, metadata: Mapping[str, Any]) -> bool:
+    """Whether the document at `uri` may be a copy of a rolling source: one `marked`
+    marks, or one at an assigned source's addresses, which its source's window decides
+    (`unresolved_at`)."""
+    return marked(metadata) or is_copy_address(uri)
+
+
+def document_rolling(
+    uri: str, metadata: Mapping[str, Any], src: KnowledgeSource | None, window: Rolling | None
+) -> Rolling | None:
+    """The window the document at `uri` is under, from its metadata and `src`, the source
+    the caller read for it (None when it found none), whose own window is `window`
+    (`source_windows.window`). A copy that `src` wrote is under `window`, stamped or not:
+    the terms in force of the source that wrote it decide, for a suite pin, `loom
+    decisions extract` and the decision mining worker, which hand a stamped copy here,
+    while the ask and the curator hand only a copy `marked` does not mark. `src` wrote a
+    copy at an assigned source's addresses when it is the source the address names, and
+    any other copy `marked` marks when it holds the copy's kind. A copy that may be
+    rolling (`may_be_rolling_at`) whose writer the caller did not find, a removed source
+    included, is under the default window, fail closed; any other document is under
+    none."""
+    if is_copy_address(uri):
+        wrote = src is not None and src.source_id == copy_source_id(uri)
+    else:
+        wrote = src is not None and marked(metadata) and src.kind == metadata.get("source_kind")
+    if wrote:
+        return window
+    return Rolling(DEFAULT_DAYS, True) if may_be_rolling_at(uri, metadata) else None
 
 
 __all__ = [
@@ -577,7 +637,8 @@ __all__ = [
     "decision_due",
     "document_rolling",
     "expired_map",
-    "may_be_rolling",
+    "marked",
+    "may_be_rolling_at",
     "mined_map",
     "mined_ranges",
     "record_mined",
@@ -587,6 +648,8 @@ __all__ = [
     "spread",
     "stamp_at",
     "stored_ranges",
+    "unresolved_at",
     "window_end",
     "window_of",
+    "worker_window",
 ]

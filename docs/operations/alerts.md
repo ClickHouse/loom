@@ -1734,11 +1734,15 @@ than four hours apart), and the count has held for two hours (gauge
 again before its window ends; a copy they do not reach is privacy-removed at its window
 less 24 hours, cause `rolling_expired`, so its document leaves search until a sync writes
 it again ([rolling sources](../architecture/source-governance.md#rolling-sources)). A strict
-source (`rolling_rederive` off) derives no copy again and is never counted.
+source (`rolling_rederive` off) derives no copy again and is never counted. Nor is a source
+a worker feeds by its copies' age: its worker sends no unchanged item again, so an old copy
+waits for its purge. Such a source counts only while the cards of its org cannot be read,
+which leaves its copies unswept.
 
 Causes: the sync worker cannot fetch the files, through a refused credential, an upstream
-rate limit or outage, or files past `knowledge_source_sync_max_file_bytes`; or the sync
-worker is off or behind.
+rate limit or outage, or files past `knowledge_source_sync_max_file_bytes`; the sync
+worker is off or behind; or, for a source a worker feeds, its org's source cards cannot be
+read (the governance pass logs `rolling sweep cards` failures).
 
 First steps: the alert carries no tenant label, so find the namespaces and sources in the
 WARNING lines `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`, logged
@@ -3251,6 +3255,15 @@ In the answer of `get` or `report`:
   the origin.
 - `public_default_origins` names the origins Loom's own public stratum passed, for
   comparison.
+
+The stored report counts no item or decision that carries a label and no per-item item,
+so it reads the same whichever admin reported. In a namespace that uses removals its
+recall is a lower bound: a mined decision that took a removal its document lacks pairs
+with no gold there, and the gold it finds reads as missed. Before acting on a recall
+figure, compare it with the answer of `action=report` from an admin whose label holds
+the namespace's removals, which counts those decisions and names how many items and
+decisions it added in `caller_counted` ([items that carry a
+label](../features/memory/decision-strata.md#items-that-carry-a-label)).
 
 Then the admin decides: turn mining of that origin off on the sources that fail
 (`mine_decisions`), keep it on and draw again after the miner changes, or keep it on as

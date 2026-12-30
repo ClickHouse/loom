@@ -40,8 +40,18 @@ from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord, WriterRecord
 from tests.unit.test_decision_review import MID, SHA, T0
 from tests.unit.test_decision_review_marks import RECORD, _mark, _Marks
-from tests.unit.test_decision_review_op import ANA, BEN, CARL, _Op, _review
+from tests.unit.test_decision_review_op import (
+    ANA,
+    BEN,
+    CARL,
+    GOVERNING,
+    _facts,
+    _Op,
+    _PerItem,
+    _review,
+)
 from tests.unit.test_decision_review_op import op as op  # the fixture
+from tests.unit.test_decision_review_op import per_item as per_item  # the fixture
 
 SAID = T0 - timedelta(hours=3)
 LEAD = {**RECORD, "owner": "Priya", "owner_basis": "field", "due": "2026-12-01"}
@@ -122,7 +132,7 @@ class _People:
                     "updated_at": m.op.clock,
                 }
             )
-            return WrittenDecision("rec-2", m.op.world.heads[MID].model_dump(), None)
+            return WrittenDecision("rec-2", m.op.world.heads[MID].model_dump(), payload)
 
         async def by_id(org: str, key: Any, proposal_id: str, **kw: Any) -> Proposal | None:
             p = people.proposal
@@ -255,6 +265,19 @@ async def test_a_text_correction_confirms_only_the_unconfirmed_people(people: _P
     payload = people.rewrites[0]["payload"]
     assert (payload["owner_basis"], payload["due_basis"]) == ("stated", "reviewed")
     assert people.m.op.world.records[0].fields == ("outcome",)
+
+
+async def test_a_correction_preserves_the_stored_alternatives(people: _People) -> None:
+    options = ["Keep both plans", "Delay the export"]
+    people.record["alternatives"] = "\n".join(options)
+    with pytest.raises(ValidationError) as e:
+        await _review(
+            BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(alternatives=options)
+        )
+    assert e.value.to_detail()["reason"] == "no_change"
+    await _review(BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(owner="Dana"))
+    assert people.rewrites[0]["payload"]["alternatives"] == options
+    assert people.m.op.world.records[0].fields == ("owner",)
 
 
 async def test_the_same_owner_changes_nothing(people: _People) -> None:
@@ -555,6 +578,28 @@ async def test_the_audit_row_names_the_revision(people: _People) -> None:
     )
     out = (await _decide(BEN, "decline")).model_dump()
     assert dr.review_audit_subject(inp, out)["proposed_revision_id"] == "p1"
+
+
+async def test_a_participant_decides_a_per_item_revision_under_the_collection_and_says_why(
+    people: _People, per_item: _PerItem
+) -> None:
+    """Fails when an accept or a decline of a per-item decision's revision by a reader who
+    took part in its governing item is not answered under the collection with
+    `review_rule: participant`, or when the audit row does not record the rule that let a
+    reader take a writer's action."""
+    people.m.op.writers.clear()
+    people.m.op.facts = _facts()  # the quoted item records nobody: only the governing item counts
+    per_item.participants = {GOVERNING: (frozenset({"ana@acme.com"}), frozenset())}
+    for pid, action in (("p1", "accept"), ("p2", "decline")):
+        people.propose(proposal_id=pid, base="r1")  # over the active record `per_item` holds
+        out = await _decide(ANA, action, pid)
+        assert (out.namespace, out.review_rule, out.changed) == ("ns", "participant", True)
+        inp = DecisionReviewInput(
+            org="o", namespace="ns", memory_id=MID, action=action, proposed_revision_id=pid
+        )
+        subject = dr.review_audit_subject(inp, out.model_dump(mode="json"))
+        assert subject["review_rule"] == "participant"
+    assert people.states == ["accepted", "declined"]
 
 
 # The class a reviewer's version stores, and the class the answer names

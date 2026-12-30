@@ -34,17 +34,31 @@ runs the workers.
 **One task per worker.** `WorkerSupervisor` (`server/workers/supervisor.py`)
 starts one asyncio task per enabled spec and owns its loop:
 
-- **Boot stagger.** The first pass waits `crc32(name) % interval` seconds (zero
-  for intervals under 2 s), so the workers do not all query ClickHouse in the
-  same boot tick. The hash is stable across processes and restarts.
+- **First pass after a restart.** A worker with a recorded last pass in
+  `loom.worker_status` runs its first pass one interval after that pass
+  finished, or at once when that time has passed, plus a phase its name picks
+  within 300 s, so the workers a boot finds due do not start in one tick. The
+  last pass is the newest any process of this deployment ran; a sharded worker
+  on a workers pod takes its own pod's when it has one. The plain interval
+  counts, not a shorter or longer wait the last pass chose (idle, behind, a
+  failed leg's or a failure's backoff). A pass an operator ran
+  (`trigger = 'manual'`) sets no due time.
+- **A pass a stop cut.** The next pass is due at once, plus the same name
+  phase, and resumes from its cursor; a sharded worker on a workers pod with no
+  cursor of its own starts over. When a stop cuts that rerun too, the worker
+  waits its interval, so a pass that keeps losing the workers lease does not
+  stop the workers every few minutes. A pass that did work in a private source
+  scope records only `ok` or `failed`, at its start, so a cut one waits its
+  interval from that start.
+- **Boot stagger.** A worker with no recorded pass waits
+  `crc32(name) % interval` seconds, a hash stable across processes and
+  restarts, so the workers do not all query ClickHouse in the same boot tick. A
+  worker with an interval under 2 s has no boot wait and starts at once.
 - **First pass due.** A worker whose output is missing runs at once instead.
   The check is the worker's own `first_pass_due` hook, or the generic rule
   derived from its `owned_tables`: due when an owned table holds no row for a
   namespace in scope (`server/workers/first_pass.py`). The check is bounded at
   30 s and reads "not due" on any error.
-- **Overdue.** A worker whose last recorded pass is older than its interval
-  starts within a 300 s spread of boot instead of after its full stagger, so
-  frequent restarts cannot keep pushing a daily pass back.
 - **Deadline.** Each pass runs under a timeout: the row's `max_pass_seconds`,
   else four intervals clamped to between 60 s and 900 s
   (`default_max_pass_seconds`). A pass past its deadline is cancelled and
@@ -76,8 +90,9 @@ starts one asyncio task per enabled spec and owns its loop:
   so a worker whose work arrives in bursts polls often while there is work and
   seldom while there is none.
 - **Shutdown.** Stopping the server cancels each task (a pass in flight is
-  cancelled, not finished), waits up to 10 s for the tasks to exit
-  (`WorkerSupervisor.stop_all`), then flushes pending status rows.
+  cancelled, not finished), waits for every task to exit, logging a warning
+  past a sixth of the lease TTL, at most 10 s (`WorkerSupervisor.stop_all`),
+  then flushes pending status rows.
 
 Every pass runs in the `background` traffic class (lower ClickHouse priority
 and capped threads, so a pass never competes with production reads on equal
@@ -260,8 +275,7 @@ The entries a deferred extraction did not write are not on its queue row. The
 the count and the keys: a pinned key, a locked key, a text a required regression suite
 holds, and a key that holds a fact where the namespace requires independent review
 ([under the review rule](../features/memory/extraction.md#under-the-review-rule)). The
-counter `loom.memory.writes` counts the pinned, the locked and the review-rule skips
-under the outcome `rejected`.
+counter `loom.memory.writes` counts each of these skips under the outcome `rejected`.
 
 ## Reading the table
 
@@ -336,11 +350,15 @@ adding its row.
 | `code_summary` | Weekly LLM file/module summary cards for code.map orientation. | `LOOM_CODE_SUMMARY_ENABLED`; needs a server-side LLM | False | `LOOM_CODE_SUMMARY_INTERVAL_SECONDS` | 604800 |
 | `code_vector_index` | Build, verify and drop the code vector index (chunks and file cards) of each namespace whose code method is `hnsw`. | always on |  | fixed | 60 |
 | `conflict_resolver` | Judge the writes the conflict check marked, one LLM call per row, up to `memory_conflict_resolver_concurrency` at once, and act on the verdicts (`memory.app.conflict_resolver`). | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`; needs a server-side LLM | True | `LOOM_MEMORY_CONFLICT_RESOLVER_INTERVAL_SECONDS` | 10.0 |
+| `content_backups` | The hourly look at the content shards Loom backs up (`server.knowledge.app.content_backups`). | always on under the Postgres memory authority |  | fixed | 3600 |
 | `content_compaction` | The compaction pass on content shards (`server.erasure.app.content_compaction`). | `LOOM_ERASURE_RECLAIM_ENABLED` under the Postgres memory authority | True | fixed | 600 |
+| `content_embed_drain` | The embedding drain: each pass sends the content shards' queued chunks to the content embedder and returns their vectors to their namespaces' writers (`server.knowledge.app.embed_drain`), after… | always on under the Postgres memory authority |  | `LOOM_CONTENT_EMBED_DRAIN_INTERVAL_SECONDS` | 10 |
 | `content_key_retire` | content_key_retire — retires the content key wraps that key deletes made owed, so the keys an erasure, a purge or a document's key drop deleted cannot be unwrapped (storage-authority.md, "Content… | always on under the Postgres memory authority |  | fixed | 10 |
 | `content_masking` | The hourly masking pass on content shards (`server.erasure.app.content_masking`). | always on under the Postgres memory authority |  | `LOOM_CONTENT_MASKING_INTERVAL_SECONDS` | 3600 |
+| `content_metering` | The hourly metering of content shards' stored bytes and search CPU (`server.knowledge.app.content_metering`). | always on under the Postgres memory authority |  | `LOOM_CONTENT_METERING_INTERVAL_SECONDS` | 300 |
 | `content_recall` | The daily recall check of content vector search (`server.knowledge.app.recall_check`): it raises the probes of each slice whose sampled recall@10 fell below the floor. | always on under the Postgres memory authority |  | fixed | 86400 |
-| `content_recount` | The daily recount of the term counts of content namespaces marked after a retried or lost count write (`server.knowledge.app.content_recount`). | always on under the Postgres memory authority |  | `LOOM_KNOWLEDGE_CONTENT_RECOUNT_INTERVAL_SECONDS` | 86400 |
+| `content_recount` | The daily recount of the term counts, documents and chunks without a vector of content namespaces marked after a retried or lost count write or an ended version… | always on under the Postgres memory authority |  | `LOOM_KNOWLEDGE_CONTENT_RECOUNT_INTERVAL_SECONDS` | 86400 |
+| `content_retired_purge` | The retired-version purge on content shards (`server.erasure.app.content_retired_purge`). | always on under the Postgres memory authority |  | fixed | 600 |
 | `content_term_stats` | The hourly refresh of the cell's term statistics from the term counts content shards changed (`server.knowledge.app.content_term_stats`). | always on under the Postgres memory authority |  | `LOOM_KNOWLEDGE_CONTENT_TERM_STATS_INTERVAL_SECONDS` | 3600 |
 | `context_offload_gc` | Deletes the context offload objects no head names, once a day old, under the Postgres authority. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` under the Postgres memory authority | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `conversation_embed_repair` | Conversation embedding repair: embed the recent turns left without a vector. | `LOOM_CONVERSATION_EMBED_REPAIR_ENABLED` | True | `LOOM_CONVERSATION_EMBED_REPAIR_INTERVAL_SECONDS` | 60 |
@@ -348,7 +366,7 @@ adding its row.
 | `conversations_vector_index` | Build, verify and drop the conversation vector index (turns and session digests) of each namespace whose conversation method is `hnsw`. | always on |  | fixed | 60 |
 | `copy_rule_runs` | The copy rule schedule worker: every 15 minutes, one pass that runs each copy rule whose schedule is live and due (`copy_rule_unattended.run_unattended`, the run a service account asks for). | always on |  | fixed | 900 |
 | `credential_upkeep` | credential_upkeep — counts, each hour, the deployment's stored credentials older than `credential_max_age_days`, by kind, for `loom.credentials.overdue` and the alert `LoomCredentialRotationDue`… | always on |  | fixed | 3600 |
-| `curator` | The curator's scheduled pass and its stored requests for opinions: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports, store the namespace's finding counts… | `LOOM_CURATOR_ENABLED` | False | fixed | 300 |
+| `curator` | The curator's scheduled pass and its stored requests for opinions: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports, store the namespace's finding counts… | `LOOM_CURATOR_ENABLED` | findings | fixed | 300 |
 | `decision_cascade` | Lineage backfill, decision cascade and review reconcile: gives each standing mined decision with no lineage edge of its own the edge its citation names, retires, deletes or keeps the decisions whose… | always on |  | fixed | 300 |
 | `decision_mining` | Mines decisions from the documents of every source that mines, newest said first, a thread once its quiet period passed (`server.knowledge.app.decision_mining`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`; needs a server-side LLM | False | fixed | 120 |
 | `decision_rederive` | States again each decision version a privacy removal stripped while another source still supports it, from its remaining sources' quotes, and purges each one not stated again by its deadline, 24… | always on |  | fixed | 60 |

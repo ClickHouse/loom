@@ -407,8 +407,10 @@ async def test_a_memory_ask_premise_check_is_judged_by_the_window(sent, monkeypa
     from server.memory.app.answer_consistency import TrustedRow
     from server.memory.app.ask import reader
 
-    async def pinned(search_input: object, memories: list[object]) -> list[TrustedRow]:
-        return [TrustedRow("k0", pinned=True)]
+    async def pinned(
+        search_input: object, memories: list[object]
+    ) -> list[tuple[object, TrustedRow]]:
+        return [(memories[0], TrustedRow("k0", pinned=True))]
 
     monkeypatch.setattr(settings, "memory_ask_premise_check", True)
     monkeypatch.setattr(reader, "_trusted_in_pool", pinned)

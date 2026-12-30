@@ -431,6 +431,10 @@ class DecisionReviewInput(PerItemInput, AudienceInput):
     # accept and decline only, and required there (refused otherwise:
     # proposed_revision_id): the `proposed_revision_id` of the decision's pending revision.
     proposed_revision_id: str = Field(default="", max_length=64)
+    # correct only (refused with another action: dry_run): check whether the correction's
+    # text may be stored and what it changes, and answer as the decision stands, storing
+    # and recording nothing; the blacklist and the version's other checks run on the save.
+    dry_run: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class DecisionReviewOutput(AudienceEcho):
@@ -454,7 +458,7 @@ class DecisionReviewOutput(AudienceEcho):
     # The decision's confirmation after the action.
     confirmation: Confirmation
     # The review record written, or for a repeat the record that stands; '' when none (a
-    # decline, which writes none).
+    # decline or a dry run, which write none).
     review_id: str = ""
     # Who that record names: `human:<subject>` for a person, `process:<subject>` for a
     # service account, whose confirm is recorded as a process's check.
@@ -472,16 +476,43 @@ class DecisionReviewOutput(AudienceEcho):
     reopened: bool = False
     # True when a namespace admin's withdraw undid another person's mark.
     as_admin: bool = False
+    # On a per-item decision, what let you review it: `writer` (you write its collection)
+    # or `participant` (you took part in the item it governs from); the list of that item
+    # admits you either way. '' for a confirm you make as a person who took part in the
+    # item a later version quotes, and on any other decision.
+    review_rule: Literal["", "writer", "participant"] = ""
     # After confirm, correct and accept: the decision's people fields as its record now
     # stores them, each with its basis, and which of them name no person (`unlinked`); null
-    # otherwise. Wherever the prompt fence runs on this answer, a person a source gave
-    # (`stated`, `field`, or no basis) is fenced, as on every read of the decision; MCP
-    # does not serve this op.
+    # otherwise and for a dry run. Wherever the prompt fence runs on this answer, a person
+    # a source gave (`stated`, `field`, or no basis) is fenced, as on every read of the
+    # decision; MCP does not serve this op.
     stored_people: DecisionPeopleOut | None = None
+    # Echoes the input's dry_run: nothing was stored, and the other fields describe the
+    # decision as it stands, its people fields left out (`stored_people` is null).
+    dry_run: bool = False
+
+
+class ReturnedOut(BaseModel):
+    """A version a narrowing stated again from the collection's other sources: its kept
+    text moved to a decision only its document's readers see."""
+
+    # The person whose confirmation or correction of the version stood, as the decision's
+    # review history names them; '' when it was kept for another reason (a pin, an edit,
+    # a recorded outcome).
+    confirmed_by: str = ""
+    # Whether you are that person.
+    by_you: bool = False
 
 
 # What a reviewer settles on a decision (decision.review_queue's `kind`).
-ReviewKind = Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]
+ReviewKind = Literal[
+    "proposed_revision",
+    "returned",
+    "unconfirmed",
+    "people_lead",
+    "owner_inactive",
+    "owner_unadmitted",
+]
 
 
 class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
@@ -492,11 +523,17 @@ class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     # decision maker no person confirmed (with marked_wrong, every origin).
     origin: Literal["meeting", "chat", "email", "issue", "document"] | None = None
     # Only decisions that wait for this: proposed_revision (a change a later statement made
-    # to a confirmed decision), unconfirmed (a mined decision no person confirmed),
-    # people_lead (an owner or decision maker no person confirmed) or owner_inactive (an
-    # open decision whose owner's account was deactivated or removed, at any date, listed
-    # to a writer of the namespace: below it 403 writer_required). Unset lists the first
-    # three; a decision that waits only for a new owner is listed only under its own kind.
+    # to a confirmed decision), returned (a kept version the collection's other sources
+    # stated again when its source stopped being read by the whole collection, at any
+    # date, its kept text moved to a decision only its document's readers see), unconfirmed
+    # (a mined decision no person confirmed), people_lead (an owner or decision maker no
+    # person confirmed), owner_inactive (an open decision whose owner's account was
+    # deactivated or removed, at any date: to a writer of the namespace every one, and to
+    # anyone else the per-item decisions they review, the list answering 403
+    # writer_required below writer only on a namespace with no live mirror read through its
+    # items) or owner_unadmitted (a per-item decision whose owner the list of its item no
+    # longer admits, at any date, listed to those who review it). Unset lists the first
+    # four; a decision that waits only for a new owner is listed only under its own kind.
     kind: ReviewKind | None = None
     # Only decisions mined from this source's documents (its name); '' lists every source.
     source: str = Field(default="", max_length=200)
@@ -619,30 +656,91 @@ class QueueRow(DecisionTrustOut):
     # What the decision waits for, the first of `kinds`; '' with marked_wrong.
     kind: str = ""
     # Every kind the decision waits for, whatever `kind` listed it, in the order
-    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
-    # namespace alone); [] with marked_wrong.
+    # proposed_revision, returned, unconfirmed, people_lead, owner_inactive and
+    # owner_unadmitted (those two named only to a person who reviews the decision); [] with
+    # marked_wrong.
     kinds: list[str] = Field(default_factory=list)
     # The pending revision a later statement proposed, while `kinds` holds
     # proposed_revision. A decision whose sensitivity is high names the changed fields with
     # `current` and `proposed` '' and quotes with text '', and refuses accept with reason
     # `sensitive`: its read by id serves the words.
     proposed_revision: ProposedRevisionOut | None = None
+    # While `kinds` holds returned: who had confirmed the version stated again.
+    returned: ReturnedOut | None = None
+    # `per_item` for a decision mined from a per-item source: only the people the list of
+    # the item it governs from admits are served it, and `namespace` names the collection.
+    # Its quotes, check flags and item's title, link and address come from that item alone,
+    # and a proposed revision stated in another item names its origin, said times and
+    # changed fields alone. Left out for a decision every reader of the namespace reads.
+    access: Literal["", "per_item"] = ""
+
+    def _left_out(self) -> list[str]:
+        return [*super()._left_out(), *(() if self.access else ("access",))]
 
 
 class DecisionReviewQueueOutput(AudienceEcho):
     # Newest said first; with marked_wrong, newest mark first.
     rows: list[QueueRow]
-    # About how many decisions the filters select, all pages: an upper bound, since a
-    # page drops the rows it finds confirmed or changed since the count was read.
+    # About how many decisions the filters select: of the namespace's own all pages, an
+    # upper bound, and of its per-item decisions those the mirror rows this page read
+    # admit, a floor. A page drops the rows it finds confirmed or changed since the count
+    # was read, and reads at most 1,000 of the mirror's rows from its position, so the
+    # per-item part can change from page to page. A page with no row past the first
+    # answers the first page's counts.
     total: int
     # Of `total`, those participant_mine keeps: mined from items you took part in (matched
     # by your verified emails and verified aliases, or by your person keys), owned or
     # decided by you, or confirmed by you; 0 with marked_wrong.
     participant_items: int
-    # When a window is set and the first page holds nothing: about how many decisions the
-    # same filters select outside the window (window_days 0 lists them); 0 otherwise.
+    # When a window is set on a view of a kind it bounds (every kind but owner_inactive and
+    # owner_unadmitted, which list every date) and the first page holds nothing and names
+    # no next_cursor: about how many decisions the same filters select outside the window
+    # (window_days 0 lists them); 0 otherwise.
     older_total: int = 0
+    # To an admin of the namespace, on a first page naming no kind, memory_key or
+    # source_uri: how many of its per-item decisions no person their item's list admits
+    # may review, at any date and whatever the other filters. At most 1,000 are read. No
+    # view lists them and no content of theirs is served; they wait until a member of the
+    # item with writer access, or an admin who can read the item, reviews them. 0 for
+    # anyone else.
+    no_reviewer_count: int = 0
+    # True when `no_reviewer_count` is above 0 and more per-item decisions follow the
+    # 1,000 read: the count is then a floor.
+    no_reviewer_capped: bool = False
     # Pass as `cursor` for the next page; '' on the last.
     next_cursor: str = ""
     # Reads that failed and what they left out, as "<plane>: <effect>" notes.
     degraded: list[str] = Field(default_factory=list)
+
+
+class DecisionPurgeOrphanedInput(BaseModel):
+    """Delete a collection's orphaned decisions by the hash a dry run counted.
+
+    The orphaned decisions are the per-item decisions no one can read, since no live item
+    of their list origin is left. A call without `preview_sha256` is the dry run: it
+    answers the count, whether it was capped and the hash of the set, and deletes nothing.
+    A call with that hash hands the set to the decision cascade, which deletes each
+    decision with every version and copy across its passes; a set changed since the dry
+    run is refused `preview_changed`. Every call is refused `cascade_off` before anything
+    is read when no decision cascade runs. No answer names a decision, its key or its
+    source."""
+
+    org: str
+    # The collection whose orphaned decisions are purged: per-item decisions no list admits
+    # anyone to, since no live item of their list origin is left.
+    namespace: str
+    # The hash the dry run answered; '' asks for the dry run, which deletes nothing.
+    preview_sha256: str = Field("", pattern=r"^([0-9a-f]{64})?$")
+
+
+class DecisionPurgeOrphanedOutput(BaseModel):
+    # The orphaned decisions of the collection, the first 10,000 by memory id.
+    count: int = Field(ge=0)
+    # True when more than 10,000 are orphaned: a purge takes the first 10,000.
+    capped: bool = False
+    # The hash of the counted set: send it back as `preview_sha256` to purge that set.
+    preview_sha256: str
+    # The decisions handed to the decision cascade, which deletes each with every version
+    # and copy across its passes; 0 on a dry run. Below `count` when a decision's lineage
+    # changed since it was read: it stays orphaned for the next call.
+    queued: int = Field(default=0, ge=0)

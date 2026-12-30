@@ -693,7 +693,7 @@ def test_rows_a_failed_write_left_out_keep_the_edge_pass_where_it_was(
     _wire(monkeypatch, ["a.cpp"], _Real())
 
     async def leave(reads: Any, *_exc: Any) -> None:
-        reads.unwritten = {"code_edges": 3}
+        reads._dropped = RuntimeError("the insert left rows out")
 
     monkeypatch.setattr(round_reads.RoundReads, "__aexit__", leave)
     repo = _Repo()
@@ -920,6 +920,49 @@ def test_a_first_index_keeps_its_commit_when_git_cannot_answer(
     assert repo.state[bs.HEAD_KEY] == ("a" if held else "b") * 40
     assert repo.state[bs.CURSOR_KEY] == ("800" if held else "")
     assert repo.state[edge_pass.EDGES_OWED_KEY] == (owed if held else "first-index")
+
+
+class _LosesAWrite(_Repo):
+    """Its first insert does not land."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.written: list[str] = []
+        self.lost = False
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        if not self.lost:
+            self.lost = True
+            raise ConnectionError("the insert did not land")
+        self.written += [r["path"] for r in rows]
+
+
+def test_a_slice_whose_round_lost_a_write_fails_before_its_cursor_moves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file's rows reach the round's row cap, so its insert writes the buffer, and that
+    write does not land. The file's error is counted and the slice goes on. Fails when the
+    cursor moves past the slice anyway: the rows the write held, of any file of the round,
+    are never written. The slice raises instead, and the next pass indexes it again."""
+    from server.code.app.index import ingest as ing
+
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)  # one round, no prefetch
+    monkeypatch.setattr(settings, "code_ingest_round_write_rows", 1)
+    _wire(monkeypatch, ["a.cpp", "b.cpp", "c.cpp"], _Real())
+
+    async def ingest_file(repo: Any, org: str, ns: str, **kw: Any) -> Any:
+        await repo.insert_rows("code_chunks", [{"path": kw["path"]}])
+        return SimpleNamespace(embedded=1, embed_stubs=0)
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _LosesAWrite()
+    with pytest.raises(ConnectionError):
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=2))
+    assert len(repo.written) == 1 and bs.CURSOR_KEY not in repo.state
+
+    asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=2))
+    assert sorted(repo.written[1:]) == ["a.cpp", "b.cpp"]
+    assert repo.state[bs.CURSOR_KEY] == "2"
 
 
 def test_a_slice_stores_stubs_while_the_breaker_is_open(monkeypatch: pytest.MonkeyPatch) -> None:

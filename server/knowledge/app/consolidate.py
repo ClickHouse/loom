@@ -288,7 +288,7 @@ async def _require_admin(input: KnowledgeSourceConsolidateInput) -> None:
     """An org admin's own authority in the org, who administers each namespace named; a
     namespace the caller does not administer answers as a missing source."""
     auth = current_auth()
-    if auth is not None and not authz.org_wide_admin(auth, input.org):
+    if auth is not None and not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             "an org admin consolidates registrations, in their own authority in the org"
         )
@@ -693,8 +693,7 @@ async def _opened(
     items it holds, at most CONSOLIDATE_OPENS_MAX, counted side by side: never the
     survivor, nor a registration the consolidation retires (`leaving`). A source read per
     item or by its owner alone is none: a grant opens of its copies only those an item's
-    list admits, and their count is a figure no namespace's admin is shown
-    (`sources.mirror_figures_shown`)."""
+    list admits, and their count is a figure no caller is shown."""
     org = survivor.org
     under = await collection_readers.below(org, survivor.namespace)
     skipped = {survivor.source_id, *leaving}

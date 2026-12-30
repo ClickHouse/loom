@@ -933,6 +933,16 @@ none of this.
   `discussion_turns.speaker_keys` holds the HMAC-SHA-256 of each normalised speaker key
   under it, and a speaker preview asks for the HMACs of the keys it looks for. The key has a
   table of its own, so the directory's tables hold no key and keep one writer.
+- **Legal hold keys** (`loom.content_hold_keys`, one row a hold;
+  `server/knowledge/store/hold_keys.py`): 32 random bytes Postgres makes and wraps under the
+  org's newest wrap the first time an erasure step needs the hold's key. The transaction
+  that deletes a namespace's source keys first re-wraps under each active hold's key the
+  source keys that seal a version the hold keeps (`loom.content_hold_source_keys`), in SQL,
+  so their bytes never leave the statement; a read whose source key is gone opens it through
+  an active hold's row. The document keys a `document` target keeps are wrapped under a
+  subkey of the hold's key into `held_keys` rows on the shard. The release leg deletes a
+  released hold's rows once the erasure it delayed has run ([legal
+  holds](legal-holds.md#holds-on-content-shards)).
 
 A request or a batch reads its source keys in one statement. The read statement returns the
 keys of the numbers a request's heads name, unwrapped, and makes none; it takes no lock. A
@@ -979,9 +989,10 @@ first page's re-wrap and its count of held rows each read the whole partition. T
 once a table pass and again after every wait for its held rows, and that wait reads the
 partition too. No row under `g` joins those behind the cursor after the claim, whose lock
 every statement that makes such a key takes shared. The list holds the source keys and the
-speaker key; a table of keys under another key, such as a legal hold's, needs no re-wrap.
+speaker key and the legal holds' keys; a table of keys under another key, such as the source
+keys under a hold's key (`content_keys.HOLD_WRAPPED_TABLES`), needs no re-wrap.
 `tests/unit/test_content_source_keys.py` fails on a `loom.content_*_keys` table, or a table
-a statement makes keys in under the org's newest wrap, that the list leaves out. A sealed
+a statement makes keys in under the org's newest wrap, that the lists leave out. A sealed
 row under a deleted source key stays readable to whoever holds the Postgres base backups and
 WAL from before the deletion until they expire, as for a content key.
 
@@ -1273,8 +1284,8 @@ an SQL function, as `loom.task_stamp()` takes one, are left to review. The drive
 session starts with `jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
-Postgres work is its statements. A request's `Server-Timing` `pg` metric, sent when the
-request reads the whole namespace and is not [marked](live-broker.md#marked-requests), and
+Postgres work is its statements. A request's `Server-Timing` `pg` metric, when [the response
+includes database details](../reference/http-api.md#headers), and
 its ledger row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements it ran on
 pooled connections and their time, each from send to answer as the driver measures it. The
 ledger row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait
@@ -1992,9 +2003,11 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on
-  a tie. A served row is picked inside the reader's scope; the recall, cited-used,
-  contradicted and acted credits are picked namespace-wide. A pick reads every head of the
-  key, so its cost grows with the key's copies. A failed pick raises as any Postgres
+  a tie. A served row is picked inside the reader's scope, and the recall, cited-used and
+  contradicted credits namespace-wide; for a request with a caller, each pick takes only
+  the heads its label condition admits. The usage fold's acted credit is picked
+  namespace-wide with no label condition. A pick reads every head of the key, so its cost
+  grows with the key's copies. A failed pick raises as any Postgres
   read does, and the request's credit is not written. The pick can name a head whose
   delivery is still owed. The usage fold raises the counters in
   `loom.memory_usage_counters` at once, since they need only the live head the pick named.
@@ -3588,9 +3601,10 @@ which then do not wait), and Postgres is not asked again in the call; the job se
 say so under their own name when their jobs were not compared. An owed or parked
 delivery or the outage makes `listed_complete` false; the job lines do not. An outage
 the memory sections' own wait finds first is named `projection: …`. A listed row is
-kept only while `get_many_by_uris` serves it at the version ClickHouse listed, live; a
-document rewritten or deleted in Postgres since leaves the listing, counted in
-`skipped` (`listed.heads: …`).
+kept only while `get_many_by_uris`, read in the namespace that stores the row (the
+target's derived shadow for a labelled document), serves it at the version ClickHouse
+listed, live; a document rewritten or deleted in Postgres since leaves the listing,
+counted in `skipped` (`listed.heads: …`).
 
 The removal of an assigned source and its sync turn ask which of the source's copies
 have a newest commit that still waits on its publication (`pg_documents.owed_heads`,
@@ -3814,6 +3828,14 @@ returns the older one until its retirement lands. Under the ClickHouse authority
 rule compares the versions among the hits, not the published one: chunks left by a write
 that failed before its document row, and whose cleanup also failed, are served in place
 of the published version until the address is written again.
+
+A person's kept document in the target's derived shadow beside the shared one in the
+target is a second document at the same address under either authority, and each keeps
+its own served version. `knowledge.outline` reads the chunks of the document it
+outlines, and the chunks `knowledge.synthesize` reads are those of the document
+`knowledge.get` serves there (`source_claims.served_document`), the one whose row holds
+the higher version among those the caller may read: none when that document has no chunk
+under the server's model. `knowledge.inspect` lists each as a document of its own.
 
 Two searches are outside the rule under the ClickHouse authority. A search ordered by
 date keeps one hit a document itself, the row dated latest, and a later page takes any
@@ -4229,7 +4251,10 @@ keys](#content-keys)). Every connection sets `synchronous_commit = on`. At boot 
 | `synchronous` (default) | refuses to start                  | warns (commits wait for one)        |
 | `local`                 | warns                             | warns                               |
 
-The server's own `synchronous_commit` default does not matter: Loom's sessions set it.
+The server's own `synchronous_commit` default does not matter: Loom's sessions set it. Nor
+does its `timezone`: every session starts with `TimeZone` set to `UTC`, so a bound of N days
+in a Postgres statement is the N times 24 hours a ClickHouse statement of Loom counts
+([Postgres operations](../operations/postgres.md#what-the-boot-checks)).
 
 |                               | ClickHouse Managed Postgres                   | Self-hosted Postgres                                                                                                               |
 | ----------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |

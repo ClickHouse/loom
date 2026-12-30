@@ -28,7 +28,7 @@ WORKER: Final = "knowledge_derived_share"
 
 async def first_pass_due() -> bool:
     """Always: a process that takes the workers' lease publishes the shares at once, not
-    after a boot stagger of up to an hour."""
+    after a boot wait of up to an hour."""
     return True
 
 

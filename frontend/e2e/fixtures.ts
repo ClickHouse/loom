@@ -200,12 +200,15 @@ function walk(seed: string): TraverseFixture {
 
 export const NAMESPACE = "bench";
 
+// An org admin's own token of the org, which the gate admits past its claim there
+// (`reads_org`).
 const WHOAMI = {
   authenticated: true,
   subject: "e2e@example.com",
   org: "dev",
   namespaces: [NAMESPACE],
-  roles: ["PLATFORM_ADMIN"],
+  roles: ["ORG_ADMIN"],
+  reads_org: true,
   is_service_account: false,
 };
 
@@ -1763,7 +1766,10 @@ export async function routeArchiveImports(page: Page, cases: string[]): Promise<
 }
 
 /** A token with the flat VIEWER role and no admin claim. */
-const WHOAMI_VIEWER = { ...WHOAMI, roles: ["VIEWER"] };
+const WHOAMI_VIEWER = { ...WHOAMI, roles: ["VIEWER"], reads_org: false };
+/** The org admin's sign-in as the deployment's platform admin too, which opens the
+ *  deployment's own views beside the org's. */
+const WHOAMI_PLATFORM_ADMIN = { ...WHOAMI, roles: ["ORG_ADMIN", "PLATFORM_ADMIN"] };
 
 // ---- Patterns mode: the tracker plane's answers for the bound namespace — the binding,
 // the board and gaps, a cell's area plan, the record of 97288 (caused by PR 90220, fixed
@@ -2139,8 +2145,13 @@ export interface InstallOptions {
   /** Answer `live.source.list` with these live sources, which an add, approval or remove
    *  changes for the next list, or 404 every `live.source.*` op ("absent"). Default: none. */
   liveSources?: "absent" | Record<string, unknown>[];
-  /** Sign in as a flat VIEWER instead of a platform admin. */
+  /** Sign in as a flat VIEWER instead of an org admin of the org. */
   viewer?: boolean;
+  /** Sign in as an org admin of the org who is also the deployment's platform admin, for
+   *  the deployment's views (default: an org admin alone). */
+  platformAdmin?: boolean;
+  /** Answer `org.public_grants` as off (default: on). */
+  publicGrantsOff?: boolean;
   /** The token's `namespaces` claim (default: `[NAMESPACE]`). */
   claims?: string[];
   /** The `namespace.list_mine` rows (default: `LIST_MINE.rows`, plus any joined tracker
@@ -2297,7 +2308,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     if (ns !== null) localStorage.setItem("loom_namespace_v1", ns);
   }, saved);
   const who = {
-    ...(options.viewer ? WHOAMI_VIEWER : WHOAMI),
+    ...(options.viewer ? WHOAMI_VIEWER : options.platformAdmin ? WHOAMI_PLATFORM_ADMIN : WHOAMI),
     ...(options.claims ? { namespaces: options.claims } : {}),
   };
   await page.route("**/v1/**", async (route) => {
@@ -2772,6 +2783,18 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ policy: "", updated_by: "", updated_at: null });
       case "/v1/org.model_calls":
         return json({ enabled: true, reason: "", updated_by: "", updated_at: null, locked: false, locked_by: "" });
+      // The org's public grants, on unless `publicGrantsOff`: on, the Share dialog and a
+      // repository's card offer a grant readable outside the org.
+      case "/v1/org.public_grants":
+        return json({
+          org: String(body.org ?? ""),
+          enabled: !options.publicGrantsOff,
+          reason: "",
+          updated_by: "",
+          updated_at: null,
+          collections: 0,
+          repositories: 0,
+        });
       case "/v1/webhook.list":
         return json({ webhooks: [] });
       case "/v1/facts.traverse":
@@ -2890,14 +2913,18 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       // No stored credential: a source's, a repository's or a registration's admin sees the
       // section's empty state, which the default answer's bare rows would make throw.
       case "/v1/credentials.list":
+      case "/v1/admin/credentials.list":
         return json({
           credentials: [],
           next_cursor: null,
           max_age_days: 0,
-          uses_note:
-            "Uses are shown only within your view (for a platform admin, a bot key's as /v1/admin/bots.list lists its roles); a credential shown with no use may be used outside it.",
+          uses_note: "Uses are shown only within your view; a credential shown with no use may be used outside it.",
           as_of: "2026-11-01T10:00:00Z",
         });
+      // No vector scope past its method's report share, in the org or in any org.
+      case "/v1/knowledge.vector_search_report":
+      case "/v1/admin/vector_search.report":
+        return json({ entries: [], next_cursor: null, last_pass_at: "2026-11-01T10:00:00Z", report_share: 0.8 });
       default:
         break;
     }

@@ -39,6 +39,7 @@ def _current_heads(monkeypatch: pytest.MonkeyPatch) -> None:
         }
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
 
 
 @pytest.fixture

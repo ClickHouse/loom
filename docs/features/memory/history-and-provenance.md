@@ -588,7 +588,12 @@ is the writer of the version it removed, not who removed it.
   turns is in the caller's [session reach](../../architecture/security.md#session-reach),
   and when the namespace directory or the thread could not be read, which `degraded` names
   as `thread_unread`);
-- the authored links (`memory.link`) touching the row;
+- the newest 50 authored links (`memory.link`) touching the key, both ways, leaving out a
+  link whose other end is a key the caller is not served, as `memory.backlinks` does. A
+  token narrowed to one user or one session is listed only the links whose other end holds
+  a live row of its own that it may read, whatever the row's status, or is a session digest
+  it is served. When the links cannot all be judged, none are listed and `degraded` names
+  `links_unread`;
 - for a key a copy wrote (`memory.copy_to`, `memory.cross_promote`, a copy rule's run),
   `copied_from_namespace` and `copied_from_memory_id`, the lineage the copy stores, and
   `copied_from_key`, the source's key while it is live there. Later writes to the key keep
@@ -958,7 +963,12 @@ nothing.
   `reviewed`, and `""` clears it. `category` and `scenario` must stay as they are (422
   `key_change`: a new key is a new decision, recorded with `decision.record`); a
   correction that changes nothing answers 422 `no_change`; `fields` with another action
-  answers 422 `fields`.
+  answers 422 `fields`. With `dry_run: true` the correction is checked and not made: it
+  takes no review lease, runs the review's checks, whether its text may be stored
+  ([labels](../../architecture/labels.md#decisions-and-user-corrections)) and what it
+  changes, and answers the decision as it stands with `dry_run: true`, storing and
+  recording nothing. The blacklist and the new version's other checks run on the save
+  alone. `dry_run` with another action answers 422 `dry_run`.
 - `action=accept` with `proposed_revision_id` makes the decision's pending proposed
   revision its current version, said when its statement was, and records a `correct` that
   confirms it; `action=decline` with `proposed_revision_id` drops the revision and writes
@@ -1025,19 +1035,20 @@ or `roles_unread` in `degraded`. The actions are decided on the source that spea
 decision, so a failed read of a later document its quote names offers none and names
 `decision_trust: item_facts_unread`.
 
-A review runs under the decision's review lease and decides on the head it reads there:
-two reviews of one decision are ordered, and a review whose decision changed while it
-waited answers 409. A correction whose decision was deleted, before or during its write,
-answers the 404 of a decision that is not there (`no decision with that id`); one whose
-writer has no live record with the decision still there answers 404 `the decision has no
-live record to correct; read it again`; one whose decision changed otherwise answers the
-same 409. Both 404s carry the `memory_id`. A repeat writes no record and finishes any
-write an earlier attempt left undone. A mark always beats a later write by the decision
-extractor; any other write after a review's record (a person's edit, another path's
-reject) wins over it. The audit row (`decision.review`) names the decision, the action,
-the record, whether the caller took part, and for a withdraw whether it reopened the
-decision as an admin, and for an accept or a decline the `proposed_revision_id`; never the
-reason, the note, a field's text or the decision's hashes, which the review's record
+Every review but a correction's dry run runs under the decision's review lease and
+decides on the head it reads there: two reviews of one decision are ordered, and a review
+whose decision changed while it waited answers 409. A correction whose decision was
+deleted, before or during its write, answers the 404 of a decision that is not there
+(`no decision with that id`); one whose writer has no live record with the decision still
+there answers 404 `the decision has no live record to correct; read it again`; one whose
+decision changed otherwise answers the same 409. Both 404s carry the `memory_id`. A
+repeat writes no record and finishes any write an earlier attempt left undone. A mark
+always beats a later write by the decision extractor; any other write after a review's
+record (a person's edit, another path's reject) wins over it. The audit row
+(`decision.review`) names the decision, the action, the record, whether the caller took
+part, and for a withdraw whether it reopened the decision as an admin, for an accept or a
+decline the `proposed_revision_id`, and for a correction's dry run `dry_run: true`; never
+the reason, the note, a field's text or the decision's hashes, which the review's record
 keeps.
 
 | Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                                                                                                              |
@@ -1113,7 +1124,9 @@ namespace got another text, was superseded or was set aside, after the memory wa
 written or confirmed. A memory with a `repo:` tag is marked by the decisions of its own
 repositories and by those with no such tag. An undecided memory, one about a stated time,
 and the types `episodic` and `experiment` are not marked, and a memory linked to the decision
-has its upstream note instead.
+has its upstream note instead. A memory stored in the namespace's derived shadow (a labelled
+memory, or a person's kept version) is marked by the namespace's decisions as any memory is,
+a kept version and the shared one at its key each by its own text.
 
 **Which names.** Products, packages, services, commands, flags, variables and paths that the
 old text used and the new one does not keep in force. The new text must say that the name is
@@ -1149,6 +1162,9 @@ Not found:
 - "gone" said in another language than English;
 - a memory imported after the replacement: it counts as written at its import;
 - a decision that was moved to another key, or deleted with nothing in its place;
+- a decision stored in the namespace's derived shadow: a labelled decision (one written
+  from reads of other namespaces) or a person's kept version. The list is kept for every
+  reader of the namespace, so it holds none;
 - a replaced decision past the newest 4,000 of a namespace, or past the newest 2,000 that
   dropped a name (`loom.memory.names_replaced.cut`, in
   [telemetry](../observability/telemetry.md#retrieval-quality));
@@ -1228,9 +1244,15 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   first. A scrubbed live profile is left out of renders, packs and profile search until the
   worker rebuilds it.
 - Both lock modes refuse it, on the memory's own key and on any profile key it reaches.
-- It deletes cached `memory.ask` and `code.ask` answers and precedents that quoted the key
-  or a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). For a profile key
-  it reaches, the deletion is org-wide: every user's profile has the same key, so it clears
+- It deletes cached `memory.ask` and `code.ask` answers and precedents that list the key or
+  a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). As the
+  [response cache](../../architecture/llm-architecture.md#response-cache) gives them, a
+  cached `memory.ask` answer lists the keys of the rows of its ask's window and of the
+  ranked rows the window leaves out: a memory's key is listed also when those rows hold
+  only a chunk of its long value, its current-state observation, a session digest that
+  compressed it, or a session passage whose extraction served that memory first. A
+  precedent lists the key when its window held the memory's row. For a profile key it
+  reaches, the deletion is org-wide: every user's profile has the same key, so it clears
   every cached answer and precedent in the org whose window held that key, in every
   namespace.
 - The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.

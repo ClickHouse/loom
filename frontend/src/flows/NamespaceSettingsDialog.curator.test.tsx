@@ -160,7 +160,9 @@ describe("NamespaceSettingsDialog curator mode", () => {
     const control = screen.getByLabelText("Curator");
     expect(control).toHaveTextContent(label);
     expect(control).toBeEnabled();
-    expect(control).toHaveAccessibleDescription(/It calls no model and changes no fact\./);
+    expect(control).toHaveAccessibleDescription(
+      /It calls no model\..*Either mode resumes any saved publication rule\./,
+    );
     expect(control).toHaveAccessibleDescription(/only where the operator of this deployment has turned the curator on/);
   });
 
@@ -247,6 +249,18 @@ describe("NamespaceSettingsDialog curator mode", () => {
     // The stored mode keeps the note, with nothing left to save.
     expect(note()).toHaveTextContent("Curator needs a team guide in this namespace.");
     expect(within(note()).queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("refreshes deployment availability when the stored mode changes to Assist", async () => {
+    await open({ curator_mode: "findings" });
+    await pick("Curator", ASSIST);
+    expect(note()).toHaveTextContent("LOOM_CURATOR_ENABLED=true");
+    expect(note()).not.toHaveTextContent("Scheduled reviews are disabled");
+    needs = { ...NEEDS, mode: "assist", setup: [need("deployment_on", "pass", "operator", false)] };
+    await userEvent.click(within(note()).getByRole("button", { name: "Save" }));
+    await settle();
+    expect(sent("curator.status")).toHaveLength(2);
+    expect(note()).toHaveTextContent("Scheduled reviews are disabled");
   });
 
   // Fails when the disclosure lacks the questions or the documents' passages: an admin

@@ -380,7 +380,8 @@ class ScopeStatus(BaseModel):
     # index holds. For the scope `derived`, an admin's, the shadow's vectors of the class
     # a scan of it ranks; memory's sums the shadow's private, shared and chunks scopes,
     # where `threshold.scope_vectors` counts the largest of them alone, as the watch
-    # judges it.
+    # judges it. The scope `mirror`'s go only with auth off: they count copies whose
+    # access lists may leave the caller out.
     rows: int | None = None
     indexed_rows: int | None = None
     # The share, 0 to 1, of the index's rows whose source row is no longer live.
@@ -488,7 +489,8 @@ class VectorSearchReportInput(BaseModel):
     """List the vector scopes past their method's report share, or whose graph is not
     helping their searches, ranked by their share of the deployment's scan CPU."""
 
-    # The org whose scopes are listed; null lists every org's, for a platform admin only.
+    # The org whose scopes are listed, which the op requires; null (every org's) is served
+    # only by /v1/admin/vector_search.report, to a platform admin.
     org: str | None = Field(default=None, max_length=128)
     # Only this vector class's scopes; null lists every class.
     vector_class: VectorClass | None = None

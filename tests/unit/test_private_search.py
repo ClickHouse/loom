@@ -211,6 +211,7 @@ def all_mine(world: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
     monkeypatch.setattr(namespace_visibility, "visibility_map", visibility)
     monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
+    monkeypatch.setattr(guidance, "judged_heads", taken_up.guidance_heads)
     return {"private": False, "namespace_scope": "all_mine"}
 
 

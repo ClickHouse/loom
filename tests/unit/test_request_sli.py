@@ -1638,8 +1638,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
         # The writer check of a review queue list of the owner_inactive kind, which names
-        # whose account left: it refuses the whole list `writer_required` and serves no
-        # part of it without the check, and an unverified verdict refuses and marks.
+        # whose account left: without it the list serves none of the namespace's own
+        # decisions, and is refused `writer_required` unless the collection has per-item
+        # decisions, of which it serves those the caller reviews; an unverified verdict
+        # marks.
         ("server/memory/app/review_queue.py", "departed_owner_tags", cond),
         # The admin check that adds the suggestions naming an entity address to the first
         # page of its `entity.history`: an unread check leaves them out and marks (also
@@ -1870,6 +1872,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A review's write and admin grants, which mark only where an unread one alone
         # refused the action (`_note_unread_grant`).
         ("server/memory/app/decision_review.py", "_review_reads", never),
+        # A review past the spellings read is refused either way; this picks the refusal,
+        # the 409 for an admin of the namespace. An unread grant answers the other one, a
+        # 503 (OVERLOADED), which the request's row already counts as the server's.
+        ("server/memory/app/decision_review.py", "_refusal", never),
         # A namespace's vector search status is answered either way; this picks whether it
         # carries the org's memory budget use and each scope's refusals, which only an
         # admin is told.

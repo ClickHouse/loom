@@ -671,14 +671,10 @@ def test_a_copy_between_namespaces_is_filed_in_the_one_it_writes_to(
     async def _reach(_org: str, namespace: str, _role: Role) -> bool:
         return namespace == "source" or admitted_on_destination
 
-    async def _refusal(message: str, *_a: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     async def _absent(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(authz, "row_reach", _reach)
-    monkeypatch.setattr(authz, "scope_refusal", _refusal)
     monkeypatch.setattr(memory_repo, "get_by_id", _absent)
     monkeypatch.setattr(memory_repo, "get_by_key", _absent)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
@@ -1328,7 +1324,6 @@ def test_a_verify_by_key_that_finds_no_row_is_filed_in_the_namespace_its_check_a
         return False
 
     monkeypatch.setattr(authz, "row_reach", _reach)
-    monkeypatch.setattr(memory_verify, "wielding_admits_read", _unnoted)
     monkeypatch.setattr(memory_repo, "get_by_key", _absent)
 
     async def answered() -> MemoryVerifyOutput | int:
@@ -1763,6 +1758,12 @@ _FINDS_IT_FOR = {
     ("server/memory/app/publish_requests.py", "_own_kept_row"): {
         ("server/memory/app/publish_requests.py", "handle_publish_request")
     },
+    # Finds the collection a per-item decision read by id is served under, once the caller
+    # reaches it as a viewer: the call is filed there, never under the mirror.
+    ("server/memory/app/decision_mirror.py", "collection_of_id"): {
+        ("server/memory/app/handlers.py", "handle_memory_get_by_id"),
+        ("server/memory/app/handlers.py", "_memory_get_by_id_at"),
+    },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names
 # or lists, and notes the namespace of no row. `live.query` reading a stored page by its
@@ -1992,6 +1993,8 @@ _GROUP_MEMBERS = "a group names several namespaces and the handler checks each m
 # Those whose row is filed under no namespace, each with the reason.
 _FILED_UNDER_NO_NAMESPACE = {
     "admin.users": _ORG_ADMIN_ONLY,
+    "audit.mirror_purges": "a platform admin's op: no role on the namespace decides it, and "
+    "its rows are of the namespace's mirrors, which no token names",
     "extraction_policy.clear": _ORG_ADMIN_ONLY,
     "extraction_policy.set": _ORG_ADMIN_ONLY,
     "ops.health": _ORG_ADMIN_ONLY,

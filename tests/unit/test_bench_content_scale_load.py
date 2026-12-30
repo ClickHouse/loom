@@ -348,7 +348,82 @@ async def test_a_directory_holding_another_org_or_an_earlier_run_is_refused(monk
     holds = {"org": load.ORG}  # an earlier run's: a new run starts on a fresh stack
     with pytest.raises(load.SharedStack, match=load.ORG):
         await load.register(load.Stack("w:1", "s:1", "db", 1 << 40))
-    assert asked == [(load.ORG, False), (load.ORG, True)]
+    assert asked == [(load.ladder_orgs(), False), (load.ladder_orgs(), True)]
+    assert load.ladder_orgs()[1:] == [load.neighbour(k) for k in range(1, 9)]
+
+
+@pytest.mark.parametrize(("count", "databases"), [(1, ["db"]), (3, ["db_0", "db_1", "db_2"])])
+async def test_a_stack_registers_one_shard_on_its_database_or_one_a_suffix(
+    monkeypatch, count, databases
+) -> None:
+    registered: list[tuple[Any, ...]] = []
+    migrated: list[int] = []
+
+    async def refuse_shared(*, fresh: bool = False) -> None:
+        assert fresh
+
+    class Writing:
+        async def __aenter__(self) -> str:
+            return "w"
+
+        async def __aexit__(self, *exc: Any) -> None:
+            return None
+
+    async def register_warehouse(w: str, *args: Any) -> None:
+        registered.append(("warehouse", *args))
+
+    async def register_shard(w: str, *args: Any) -> int:
+        registered.append(("shard", *args))
+        return 40 + len(registered)
+
+    async def apply_shard(shard: int) -> None:
+        migrated.append(shard)
+
+    monkeypatch.setattr(load, "refuse_shared", refuse_shared)
+    monkeypatch.setattr(content_directory, "writing", Writing)
+    monkeypatch.setattr(content_directory, "register_warehouse", register_warehouse)
+    monkeypatch.setattr(content_directory, "register_shard", register_shard)
+    monkeypatch.setattr(load.content_migrate, "apply_shard", apply_shard)
+
+    shards = await load.register(load.Stack("w:1", "s:1", "db", 1 << 40), count)
+
+    assert registered[0] == ("warehouse", load.WAREHOUSE, "w:1", "s:1")
+    assert [r[4] for r in registered[1:]] == databases
+    assert shards == migrated == list(range(42, 42 + count))
+
+
+async def test_a_namespace_is_placed_for_the_ladders_org_or_a_neighbour(monkeypatch) -> None:
+    placed: list[tuple[str, list[str], int]] = []
+
+    async def refuse_shared(*, fresh: bool = False) -> None:
+        assert not fresh
+
+    class Transaction:
+        async def __aenter__(self) -> str:
+            return "conn"
+
+        async def __aexit__(self, *exc: Any) -> None:
+            return None
+
+    async def place(conn: str, org: str, namespaces: list[str], *, shard: int) -> list[str]:
+        placed.append((org, namespaces, shard))
+        return namespaces
+
+    async def insert_placement(made: list[str]) -> None:
+        return None
+
+    async def resolve(org: str, namespaces: list[str]) -> Any:
+        return SimpleNamespace(placed={ns: (org, ns) for ns in namespaces})
+
+    monkeypatch.setattr(load, "refuse_shared", refuse_shared)
+    monkeypatch.setattr(load.pg, "transaction", Transaction)
+    monkeypatch.setattr(content_directory, "place", place)
+    monkeypatch.setattr(content_directory, "resolve", resolve)
+    monkeypatch.setattr(load.content_placement, "insert_placement", insert_placement)
+
+    assert await load.place(5, ["ns3"]) == {"ns3": (load.ORG, "ns3")}
+    assert await load.place(6, ["ns3"], load.neighbour(4)) == {"ns3": (load.neighbour(4), "ns3")}
+    assert placed == [(load.ORG, ["ns3"], 5), (load.neighbour(4), ["ns3"], 6)]
 
 
 async def test_a_resumed_run_takes_the_shard_an_earlier_run_registered(monkeypatch) -> None:
@@ -366,7 +441,7 @@ async def test_a_resumed_run_takes_the_shard_an_earlier_run_registered(monkeypat
     monkeypatch.setattr(load.pg, "fetchrow", fetchrow)
     monkeypatch.setattr(load.content_directory, "registry", registry)
 
-    assert await load.register(load.Stack("w:1", "s:1", "db", 1 << 40), resume=True) == 4
+    assert await load.register(load.Stack("w:1", "s:1", "db", 1 << 40), resume=True) == [4]
     with pytest.raises(load.SharedStack, match="no one shard"):
         await load.register(load.Stack("w:1", "s:1", "other_db", 1 << 40), resume=True)
 

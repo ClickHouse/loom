@@ -12,6 +12,7 @@ from loom import (
     file_class_questions,
     file_composition,
     file_paired_inputs,
+    file_passages,
     file_preview_owners,
     file_reported_owner,
     file_scoped_pairs,
@@ -43,7 +44,13 @@ _METHODS = {
     "function_declaration",
     "function_definition",
 }
-_QUESTION = re.compile(r"\b(?:where|why|how|what|which|who)\b", re.I)
+# "When a parcel arrives" can be a condition. "When does it arrive"
+# asks for a separate answer that one matching branch cannot establish.
+_QUESTION = re.compile(
+    rf"\b(?:where|why|how|what|which|who|when\s+(?:{file_passages.AUXILIARY}|"
+    r"is|are|am|was|were|has|have|had))\b",
+    re.I,
+)
 _OTHER = re.compile(
     r"\b(?:not|no|never|only|after|before|except|unless|another file|elsewhere|"
     r"declarations?|definitions?|implements?|defines?|instead|caller|callee|references?)\b|n['’]t\b",
@@ -96,6 +103,7 @@ def _observation(query: str, terms: _Terms) -> tuple[_Words, _Words, bool] | Non
     if (
         not re.match(r"(?:where|what|which) ", action, re.I)
         or len(_QUESTION.findall(query)) != 1
+        or re.search(r"(?:\b(?:and|or|plus|then|also)\b|,)\s*when\b", action, re.I)
         or any(
             p.asked
             or _COMMAND.match(p.action)

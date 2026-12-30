@@ -746,11 +746,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     async def work_refused() -> list[str]:
         return refused
 
-    async def registry() -> Any:
-        return SimpleNamespace(shards={1: None})
+    async def serving_shards() -> list[int]:
+        return [1]
 
     monkeypatch.setattr(content_directory, "writer_client", client)
-    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
     monkeypatch.setattr(org_registry, "work_refused", work_refused)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, r: org not in (r or ()))
     monkeypatch.setattr(ch, "get_client", lambda: cell)

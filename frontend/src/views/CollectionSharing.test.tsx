@@ -11,8 +11,8 @@ import { repeatedTitles } from "../lib/collections";
 import { useStore } from "../lib/state";
 import { PHONE_QUERY } from "../lib/useMedia";
 import { axeViolations } from "../test/axe";
-import { entry } from "../test/libraryCollections";
-import { type ReadAt, ShareButton, useCollectionSharing, whoCanSee } from "./CollectionSharing";
+import { entry, settle } from "../test/libraryCollections";
+import { type ReadAt, ShareButton, useAudience, useCollectionSharing, whoCanSee } from "./CollectionSharing";
 
 const api = vi.hoisted(() => ({
   listGrants: vi.fn(),
@@ -22,6 +22,12 @@ const api = vi.hoisted(() => ({
   isAuthDisabled: vi.fn(() => false),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
+// The org's public grants switch (`org.public_grants`), read by the header for an org admin.
+const guardrails = vi.hoisted(() => ({ getOrgPublicGrants: vi.fn() }));
+vi.mock("../api/guardrails", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/guardrails")>()),
+  ...guardrails,
+}));
 // A person is added through grants.invite; a principal through grants.create.
 const invites = vi.hoisted(() => ({
   invite: vi.fn(async (_id: unknown, subject: string, role: string) => ({
@@ -33,6 +39,7 @@ const invites = vi.hoisted(() => ({
     url: "",
     expires_at: null,
     emailed: false,
+    signs_up: false,
   })),
 }));
 vi.mock("../api/invites", async (importOriginal) => ({
@@ -107,16 +114,52 @@ describe("who can see a collection, in words", () => {
   });
 
   it("is readable outside the org when the public holds a grant on it, and not through a parent", () => {
-    const here = words([
+    const grants = [
       { namespace: "col-a", rows: [grant("ada"), grant("public"), grant("everyone")] },
       { namespace: "col-top", rows: [grant("bob")] },
-    ]);
+    ];
+    const here = words(grants, { publicSwitch: "on" });
     expect(here).toEqual({ who: "Public: readable outside the org", how: "", onlyYou: false });
     // A grant to the public opens its own collection alone.
-    const above = words([
-      { namespace: "col-a", rows: [grant("ada")] },
-      { namespace: "col-top", rows: [grant("public")] },
-    ]);
+    const above = words(
+      [
+        { namespace: "col-a", rows: [grant("ada")] },
+        { namespace: "col-top", rows: [grant("public")] },
+      ],
+      { publicSwitch: "on" },
+    );
+    expect(above).toEqual({ who: "Only you", how: "Not shared with anyone", onlyYou: true });
+  });
+
+  it("says the grant serves only while the org's public grants are on, when the switch was not read", () => {
+    // A caller who is no org admin is not told the switch, and an admin's read can fail.
+    const IF_ON = "Public: readable outside the org while the org's public grants are on";
+    const grants = [{ namespace: "col-a", rows: [grant("ada"), grant("public")] }];
+    expect(words(grants)).toEqual({ who: IF_ON, how: "", onlyYou: false });
+    expect(words(grants, { publicSwitch: "unread" })).toEqual({ who: IF_ON, how: "", onlyYou: false });
+  });
+
+  it("names who reads it, beside a note, while the org's public grants are off", () => {
+    const OFF = "Its grant readable outside the org serves nothing while public grants are off";
+    const off = words(
+      [
+        { namespace: "col-a", rows: [grant("ada"), grant("public"), grant("bob")] },
+        { namespace: "col-top", rows: [] },
+      ],
+      { publicSwitch: "off" },
+    );
+    // The public is no person counted here.
+    expect(off).toEqual({ who: "You and bob", how: `2 people granted here · ${OFF}`, onlyYou: false });
+    const alone = words([{ namespace: "col-a", rows: [grant("ada"), grant("public")] }], { publicSwitch: "off" });
+    expect(alone).toEqual({ who: "Only you", how: `Not shared with anyone · ${OFF}`, onlyYou: true });
+    // A grant on a parent opens nothing here, so it says nothing of the switch.
+    const above = words(
+      [
+        { namespace: "col-a", rows: [grant("ada")] },
+        { namespace: "col-top", rows: [grant("public")] },
+      ],
+      { publicSwitch: "off" },
+    );
     expect(above).toEqual({ who: "Only you", how: "Not shared with anyone", onlyYou: true });
   });
 
@@ -780,6 +823,114 @@ describe("the collection header", () => {
       name: "Also can see it, through a collection not listed here",
     });
     expect(hidden).toHaveTextContent("Who can see that collection wasn't read: the list of collections was cut short.");
+  });
+});
+
+describe("the header's words for a grant to the public", () => {
+  const IF_ON = "Public: readable outside the org while the org's public grants are on";
+  const OFF = "Its grant readable outside the org serves nothing while public grants are off";
+  const signIn = (roles: string[]) =>
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles } });
+  const switchReads = (enabled: boolean) =>
+    guardrails.getOrgPublicGrants.mockResolvedValue({
+      enabled,
+      reason: "",
+      updated_by: "",
+      updated_at: null,
+      collections: 1,
+      repositories: 0,
+    });
+  beforeEach(() => signIn(["org_admin"]));
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  /** The header's line as `useAudience` words it, the collection's parents in `byName`. */
+  function Audience({
+    collection,
+    byName = new Map([[collection.namespace, collection]]),
+    inheritedOnly = false,
+  }: {
+    collection: CollectionEntry;
+    byName?: Map<string, CollectionEntry>;
+    inheritedOnly?: boolean;
+  }) {
+    const { line } = useAudience({
+      org: "acme",
+      collection,
+      byName,
+      repeated: repeatedTitles([...byName.values()]),
+      inheritedOnly,
+    });
+    return <>{line}</>;
+  }
+
+  const line = () => screen.getByRole("group", { name: "Who can see it" });
+
+  it("reads the switch for an org admin of a collection granted to the public, and names it readable outside the org once on", async () => {
+    switchReads(true);
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public")] });
+    render(<Audience collection={entry("col-a")} />);
+    expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
+    expect(guardrails.getOrgPublicGrants).toHaveBeenCalledTimes(1);
+    expect(guardrails.getOrgPublicGrants.mock.calls[0][0]).toBe("acme");
+  });
+
+  it("tells an org admin who read the switch off that the grant serves nothing", async () => {
+    switchReads(false);
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public"), grant("bob")] });
+    render(<Audience collection={entry("col-a")} />);
+    expect(await screen.findByText("You and bob")).toBeInTheDocument();
+    expect(line()).toHaveTextContent(`You and bob · 2 people granted here · ${OFF}`);
+    expect(line()).not.toHaveTextContent("readable outside the org while");
+  });
+
+  it("reads no switch for a grant to the public on a parent or one awaiting approval", async () => {
+    const top = entry("col-top", { title: "Engineering" });
+    const mid = entry("col-a", { parent: "col-top" });
+    api.listGrants.mockImplementation(async ({ namespace }: { namespace: string }) => ({
+      rows: namespace === "col-top" ? [grant("public")] : [grant("ada")],
+    }));
+    render(
+      <Audience
+        collection={mid}
+        byName={
+          new Map([
+            [mid.namespace, mid],
+            [top.namespace, top],
+          ])
+        }
+      />,
+    );
+    expect(await screen.findByText("Only you")).toBeInTheDocument();
+    await settle();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
+    cleanup();
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public", { status: "pending" })] });
+    render(<Audience collection={entry("col-a")} />);
+    expect(await screen.findByText("Only you")).toBeInTheDocument();
+    await settle();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
+  });
+
+  it("reads no switch for a child's preview, which inherits no grant to the public", async () => {
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public")] });
+    render(<Audience collection={entry("col-a")} inheritedOnly />);
+    expect(await screen.findByText("Only you")).toBeInTheDocument();
+    await settle();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
+    expect(line()).not.toHaveTextContent("readable outside the org");
+  });
+
+  it("names it readable outside the org while the public grants are on to anyone but an org admin, reading no switch", async () => {
+    signIn(["admin"]);
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public")] });
+    render(<Audience collection={entry("col-a")} />);
+    expect(await screen.findByText(IF_ON)).toBeInTheDocument();
+    await settle();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
+    expect(screen.getByText(IF_ON)).toBeInTheDocument();
   });
 });
 

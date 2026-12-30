@@ -69,14 +69,15 @@ async def test_every_section_of_a_list_export_reads_each_named_namespace(
         )
     )
     assert out.scope_value == scope_value
+    # The receipts and the chunks are read first: each can refuse the export.
     tables = [
-        "loom.memory",
+        "loom.read_receipts",
         "loom.chunks",
+        "loom.memory",
         "loom.conversations",
         "loom.conversation_threads",
         "agent_events",
         "loom.audit_log",
-        "loom.read_receipts",
     ]
     assert len(ch.sent) == len(tables)
     for (sql, params), table in zip(ch.sent, tables, strict=True):

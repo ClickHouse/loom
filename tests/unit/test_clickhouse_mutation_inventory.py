@@ -1146,6 +1146,10 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # `delete_space` sends: its vectors, queued chunks, centres and codes, tables of the
         # shard's database, none of which carries a projection.
         ("server/knowledge/store/content_vectors.py", ""): 4,
+        # The queue rows a content shard's embedding drain settled, a module constant
+        # `settle` sends through `_each_row`, on `embed_queue`, a table of the shard's
+        # database, which carries no projection.
+        ("server/knowledge/store/embed_queue.py", ""): 1,
         # The bitmap rows a deleted access group's index left, a statement
         # `rebuild_bitmaps` builds for its holders, on `access_principal_groups`, a table
         # of the shard's database, which carries no projection.
@@ -1157,12 +1161,27 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # (`replace_centres`, on `vector_centres`). Outside the masking pass's hourly
         # mutations: one pair a training, one a recompute.
         ("server/knowledge/store/vector_codes.py", ""): 3,
+        # Module constants of the org lists on a content shard, on `vector_codes_org`, a
+        # table of the shard's database, which carries no projection: a re-list's or a
+        # move's rows of versions that ended, the rows a cut re-list left, a training's
+        # rows of every generation but those it keeps, an org's or a namespace's space
+        # under one model, and a move's old rows.
+        ("server/knowledge/store/org_lists.py", ""): 6,
         # The masking pass's deletes on a content shard, tables of the shard's database,
         # none of which carries a projection: its one delete on each table, from the table
         # its caller passes (`mask_sql`), and, module constants, the `placement` rows below
         # a dropped namespace's `dropped` row and its restore markers in `pass_sets`.
         ("server/erasure/store/content_passes.py", "mask_sql"): 1,
         ("server/erasure/store/content_passes.py", ""): 2,
+        # A content shard's restore: the rows of the namespaces a restored shard does not
+        # restore, and an org's rows a per-org restore copies back, from the table its
+        # caller passes (`delete_sql`): tables of the shard's database, none of which
+        # carries a projection.
+        ("server/knowledge/store/content_restores.py", "delete_sql"): 1,
+        # The finished waits the compaction pass deletes past the cell's window, a module
+        # constant `forget_done` sends, on `hold_waits`, a table of the shard's database,
+        # which carries no projection.
+        ("server/knowledge/store/shard_holds.py", ""): 1,
         # A deleted access group's rows and members, on `access_groups` and
         # `access_members`, tables of the shard's database, neither of which carries a
         # projection.
@@ -1205,6 +1224,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # from the census: tables of a content shard's database, none of which carries a
         # projection.
         ("server/erasure/app/content_masking.py", "mask_shard", "mask"): 1,
+        # The retired-version purge's one delete on each table its caller passes
+        # (`content_passes.RETIRED_TABLES`): tables of a content shard's database, none of
+        # which carries a projection.
+        ("server/erasure/store/content_passes.py", "purge", "mask_sql"): 1,
         # An index spec's state table, an attribute: `loom.memory_vector_state` or
         # `loom.chunk_vector_state`.
         (
@@ -1233,6 +1256,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # Each table of the tuple its caller passes: the alias, facet, derivation and
         # audit tables.
         ("server/erasure/store/steps_item_links.py", "delete_whole_keys", "delete_counted"): 1,
+        # A restore's deletes from the tables its caller passes, the dropped namespace's
+        # tables (`content_passes.DROPPED`), of a content shard's database, none of which
+        # carries a projection.
+        ("server/knowledge/store/content_restores.py", "delete_pairs", "delete_sql"): 1,
         # A loop over a dict's keys: the document tables of `document_purge.DOCUMENT_KEYS`,
         # the embedding tables of `reembed._TABLES`.
         ("server/knowledge/workers/retired_purge.py", "purge_document_tombstones", "purge_page"): 1,

@@ -938,8 +938,7 @@ async def _slice_rounds(
     edges_only: bool = False,
 ) -> tuple[int, bool]:
     """The slice in rounds of `code_ingest_round_files`, the budget checked before each;
-    returns (paths attempted, cut by the budget). With `edges_only`, rows a failed write
-    left out raise: no later heal re-derives the edges of a file that did not change."""
+    returns (paths attempted, cut by the budget). Rows a failed write left out raise."""
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     size = round_size()
@@ -956,8 +955,9 @@ async def _slice_rounds(
                 await reads.prefetch(sources, denylist, edges_only=edges_only)
             # A held file ends the round, its peers cancelled before the reads close.
             await gather_or_cancel(*(one(reads, p, sources[p]) for p in batch if p in sources))
-        if edges_only and reads.unwritten:
-            raise RuntimeError(f"edge pass: failed writes left rows out: {reads.unwritten}")
+        # a dropped write fails the slice before its cursor moves: the next pass indexes the
+        # slice again
+        reads.check_landed()
     return attempted, partial
 
 

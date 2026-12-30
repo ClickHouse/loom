@@ -201,6 +201,7 @@ READS: dict[str, frozenset[str]] = {
             "retired_versions",
             "source_jobs",
             "sources_without_document",
+            "stored_names",
         }
     ),
     "knowledge.store.tune": frozenset(
@@ -281,6 +282,7 @@ NOT_READS: dict[str, frozenset[str]] = {
     "knowledge.store.chunks": frozenset(
         {
             "build_chunk_rows",
+            "carry_retirements",  # a rebuild's retirement rows under its label: a write
             "column_file",  # an external table's file, no statement
             "copy_revision",
             "copy_revisions",
@@ -398,6 +400,7 @@ APPLIES = frozenset(
         "knowledge.app.vector_index_read._read_legs",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "knowledge.app.worklist.stale_sections",
         "memory.app.declassify.Reader.admits",
         "memory.app.declassify.Reader.served",
         "memory.app.entity_address_decide.dry_run_mentions",
@@ -412,6 +415,13 @@ APPLIES = frozenset(
 EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the revisions of documents `listed` and `one` served, which applied the bound
     "knowledge.app.inspect._Inspect.revisions": (
+        "inner",
+        "knowledge.app.inspect._Inspect.listed",
+        "knowledge.app.inspect._Inspect.one",
+    ),
+    # what each name holds at the addresses `listed` and `one` served, which say whose
+    # history a document's revisions are
+    "knowledge.app.inspect._Inspect.names_at": (
         "inner",
         "knowledge.app.inspect._Inspect.listed",
         "knowledge.app.inspect._Inspect.one",
@@ -590,6 +600,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # whether a live document replaces each of a search's hits, the rule of their
     # `replaced_by` mark: a flag per hit that names no replacer
     "knowledge.app.links_read.superseded": "count",
+    # an uploaded mail thread's write reads the revision its part holds at the uploader's
+    # own address, so the same text again is `unchanged` and a newer one is not overwritten
+    "knowledge.app.mail_ingest._write_own": "writer",
     # a source media job reads the stored copy's revision: a withheld store transcript or
     # a newer revision still supersedes the job, or the job would write over the copy
     "knowledge.app.media_sources._head_revision": "writer",
@@ -626,12 +639,19 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_claims.served_document": (
         "inner",
         "knowledge.app.document_reads._ordinary_get_row",
+        "knowledge.app.document_reads.served_chunks",
+        "knowledge.app.past_time._head",
     ),
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them
     "knowledge.app.source_access.ReadPlan.confirm": "mirror",
     # a write's label reads the documents it replaces, by their label columns alone
     "knowledge.app.source_claims.served_documents": "writer",
+    "knowledge.app.source_claims.served_heads": (
+        "inner",
+        "knowledge.app.past_time._kept",
+        "knowledge.app.past_time.passages_as_served",
+    ),
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
@@ -885,7 +905,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
-    # `retained_from` is a figure over the namespace and `holds_imported` a flag over it.
+    # `retained_from` is a figure over the chunks the caller may read and `holds_imported`
+    # a flag over the namespace.
     "server/knowledge/store/past_time.py": "through: knowledge.app.past_time._get_at, "
     "through: knowledge.app.past_time._get_revision, through: knowledge.app.past_time._kept, "
     "through: knowledge.app.past_time.passages_as_served, "

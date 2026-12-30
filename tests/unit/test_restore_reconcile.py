@@ -195,6 +195,21 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _org_lists(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """A ClickHouse restore under the Postgres authority drops every org's IVF lists; no
+    ClickHouse here. Its own cases are in test_org_lists.py."""
+    from server.knowledge.app import org_lists
+
+    dropped: list[bool] = []
+
+    async def after_restore() -> None:
+        dropped.append(True)
+
+    monkeypatch.setattr(org_lists, "after_restore", after_restore)
+    return dropped
+
+
+@pytest.fixture(autouse=True)
 def _no_journal_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """No governance journal to verify before the steps, unless a case says so: a case
     that turns Postgres on would otherwise read a Postgres journal it has no server for.
@@ -3447,6 +3462,7 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
         "erasures",
         "open_erasures",
         "index_reset",
+        "org_lists_reset",
     ]
 
 
@@ -3957,7 +3973,7 @@ def test_a_postgres_replay_does_not_fail_on_a_registry_row_no_sender_lands(
     monkeypatch.setattr(pg_mirrors, "landed", never_landed)
     assert asyncio.run(replay.replay(_completed(), "postgres", _now())) == "completed"
     ran = [n for n, _ in replay._replayed("user_id", "postgres")]
-    assert order == ["record", "bump", *ran, "wait:o:[7]", "complete"]
+    assert order == ["record", "bump", *ran, "bump", "wait:o:[7]", "complete"]
     assert ran.index(step) < len(ran) - 1  # a later step shows the wait did not stop them
 
 
@@ -4262,10 +4278,11 @@ def test_a_postgres_replay_runs_the_postgres_steps_then_the_name_rewrite_then_co
     completed_at = datetime(2026, 1, 2, 0, 0, 0, 700_000)
     order, rewrites, status = _postgres_replay_of(monkeypatch, completed_at=completed_at)
     assert status == "completed"
-    # Recorded open, the steps, then completed at the time ClickHouse records.
+    # Recorded open, the steps between the org's two write marks, then completed at the
+    # time ClickHouse records.
     assert order[:2] == ["record", "bump"] and order[-1] == f"complete:{completed_at.isoformat()}"
-    assert set(order[2:-3]) == replay.PG_STEPS & _names(USER_STEPS)
-    assert order[-3:-1] == ["holds", "names"]
+    assert set(order[2:-4]) == replay.PG_STEPS & _names(USER_STEPS)
+    assert order[-4:-1] == ["holds", "names", "bump"]
     saga = (_open([])["id"], "document_people.scrub")
     assert rewrites == [("o", ["u", "u@x"], datetime(2026, 1, 2, 0, 0, 1), saga, _HELD)]
 
@@ -4294,7 +4311,9 @@ def test_a_postgres_replay_of_no_user_runs_no_name_rewrite(
     assert status == "completed" and rewrites == []
     assert not {"holds", "names", "document_people.scrub"} & set(order)
     if steps is not None:
-        assert set(order[1:-1]) == replay.PG_STEPS & _names(steps)
+        # The org's write mark before the first step and after the last.
+        assert order[1] == order[-2] == "bump"
+        assert set(order[2:-2]) == replay.PG_STEPS & _names(steps)
     if scope_type == "speaker":
         # The speaker saga's runner got the Postgres steps of that saga alone.
         assert order[1:-1] and set(order[1:-1]) <= speaker_saga.SPEAKER_PG_STEPS
@@ -4871,10 +4890,12 @@ _PATH_SCOPES = {
 }
 
 
-def _run_steps_of(monkeypatch: pytest.MonkeyPatch, scope_type: str, step: Any) -> None:
+def _run_steps_of(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, step: Any, marks: list[Any] | None = None
+) -> None:
     """`replay._run_steps` over the one stand-in `step` of erasure `e1` of `scope_type`; a
     speaker erasure's goes through `speaker_saga.replay_steps`, under a claim and a run
-    that read no store."""
+    that read no store. Each write mark it moves is appended to `marks`."""
     from types import SimpleNamespace
 
     from server.core import namespace_write_marks
@@ -4893,7 +4914,8 @@ def _run_steps_of(monkeypatch: pytest.MonkeyPatch, scope_type: str, step: Any) -
         return SimpleNamespace(detail={})
 
     async def bump(*a: Any) -> None:
-        return None
+        if marks is not None:
+            marks.append(("mark", *a))
 
     monkeypatch.setattr(speaker_saga, "saga_claim", claim)
     monkeypatch.setattr(speaker_saga, "start_run", start_run)
@@ -4928,6 +4950,27 @@ def test_a_replayed_step_runs_inside_the_erasure_request_path_as_quorum_writes(
     _run_steps_of(monkeypatch, scope_type, step)
     assert seen == [(frozenset({governance_journal.ALL}), True)]
     assert entered == ["erasure.request"]
+
+
+@pytest.mark.parametrize("scope_type", sorted(_PATH_SCOPES))
+def test_a_replay_moves_the_orgs_write_mark_before_its_first_step_and_after_its_last(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Fails when the replay of a user's, a namespace's or a namespace list's erasure
+    moves the org-wide mark other than twice, before its first step and after its last,
+    or when `_run_steps` moves a mark for a session's or a speaker's."""
+    from server.core import namespace_write_marks
+
+    order: list[Any] = []
+
+    async def step(*a: Any, **k: Any) -> int:
+        order.append("step")
+        return 0
+
+    _run_steps_of(monkeypatch, scope_type, step, marks=order)
+    mark = ("mark", "org-a", namespace_write_marks.ORG_WIDE, "erasure")
+    around = scope_type in ("user_id", "namespace", "namespace_list")
+    assert order == ([mark, "step", mark] if around else ["step"])
 
 
 @pytest.mark.parametrize("scope_type", ["user_id", "speaker"])
@@ -7126,10 +7169,10 @@ def test_a_replay_skips_the_steps_the_restored_copy_shows_ran(
 
     order, _, status = _postgres_replay_of(monkeypatch, marked={"pg_memory.delete"})
     assert status == "completed"
-    # Between the open row and the name rewrite, which reads the holds first: every
-    # Postgres step but the marked one.
-    assert order[-3:-1] == ["holds", "names"]
-    assert set(order[2:-3]) == (replay.PG_STEPS & _names(USER_STEPS)) - {"pg_memory.delete"}
+    # Between the open row and the name rewrite, which reads the holds first and is
+    # followed by the org's second write mark: every Postgres step but the marked one.
+    assert order[-4:-1] == ["holds", "names", "bump"]
+    assert set(order[2:-4]) == (replay.PG_STEPS & _names(USER_STEPS)) - {"pg_memory.delete"}
 
 
 def test_a_postgres_step_is_marked_in_the_transaction_it_commits() -> None:

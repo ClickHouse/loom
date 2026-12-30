@@ -113,6 +113,21 @@ def _java_static(monkeypatch: pytest.MonkeyPatch) -> Run:
     return run
 
 
+def _rust_calls(monkeypatch: pytest.MonkeyPatch) -> Run:
+    async def boom(*_a: object) -> list[Any]:
+        raise TimeoutError("sibling read timed out")
+
+    monkeypatch.setattr(ingest_edges, "_rust_edges", boom)
+    pf = SimpleNamespace(lang="rust", includes=["src/b.rs"], path="src/a.rs")
+    names = ingest_edges._EdgeNames({"f": [("id", "f", "function")]}, {}, [], {})
+
+    def run(edges_only: bool) -> Awaitable[object]:
+        stats = FileIngestStats(path=pf.path, edges_only=edges_only)
+        return ingest_edges._language_pass_edges(None, "o", "n", pf, [], names, stats)  # type: ignore[arg-type]
+
+    return run
+
+
 def _python_reads(monkeypatch: pytest.MonkeyPatch) -> Run:
     monkeypatch.setattr(py_member_reads, "receiver_targets", lambda *_a: {("x", 1): "id"})
 
@@ -134,8 +149,15 @@ def _python_reads(monkeypatch: pytest.MonkeyPatch) -> Run:
 
 @pytest.mark.parametrize(
     "case",
-    [_header, _go_analysis, _go_declarations, _java_static, _python_reads],
-    ids=["header", "go-range-analysis", "go-range-declarations", "java-static", "python-reads"],
+    [_header, _go_analysis, _go_declarations, _java_static, _rust_calls, _python_reads],
+    ids=[
+        "header",
+        "go-range-analysis",
+        "go-range-declarations",
+        "java-static",
+        "rust-calls",
+        "python-reads",
+    ],
 )
 @pytest.mark.parametrize("edges_only", [False, True], ids=["ingest", "edges-only"])
 async def test_a_failed_read_fails_only_an_edges_only_file(

@@ -1,5 +1,5 @@
 """`loom review show|confirm|correct|reject|withdraw|accept|decline`, against a server answering
-memory.get_by_id, memory.chain and decision.review as the wire models serve them. These tests fail when `show` prints other
+memory.get_by_id and decision.review as the wire models serve them. These tests fail when `show` prints other
 lines than the decision, its origin and confirmation, why a review is closed to the
 caller in the server's words, the quote as served (its offset text, never one made from
 milliseconds), its check flags and its full hash; when `--history` prints a record
@@ -133,14 +133,19 @@ class _Server:
         self.read_refusal: dict[str, Any] | None = None  # memory.get_by_id's
         self.calls: list[dict[str, Any]] = []
         self.reviews: list[dict[str, Any]] = []
-        self.chains: list[dict[str, Any]] = []
         self.requests: list[str] = []
         self.queue: list[dict[str, Any]] = []  # decision.review_queue's answers, in turn
         self.queued: list[dict[str, Any]] = []  # its bodies
         # namespace.worklist's entries, its bodies, and a refusal of it.
         self.owners: list[dict[str, Any]] = []
+        self.not_listed: list[dict[str, str]] = []
+        self.worklist_degraded: list[str] = []
         self.worklisted: list[dict[str, Any]] = []
         self.worklist_refusal: dict[str, Any] | None = None
+        # decision.purge_orphaned's answers in turn (a dict, or (status, detail) for a
+        # refusal), and its bodies.
+        self.purge: list[Any] = []
+        self.purged: list[dict[str, Any]] = []
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
@@ -150,15 +155,11 @@ class _Server:
                 {"name": "memory.get_by_id", "required_role": "VIEWER"},
                 {"name": "decision.review", "required_role": "VIEWER"},
                 {"name": "decision.review_queue", "required_role": "VIEWER"},
+                {"name": "decision.purge_orphaned", "required_role": "ADMIN"},
             ]
             return httpx.Response(
                 200, json={"build_commit": "abc1234", "schema_version": "1", "ops": ops}
             )
-        if op == "memory.chain":
-            self.chains.append(json.loads(request.content))
-            seed = {"memory_key": "decision:redis", "outcome": "Drop the Redis session cache"}
-            answer = {"seed": seed["memory_key"], "seed_decision": seed, "nodes": [], "edges": []}
-            return httpx.Response(200, json=answer)
         if op == "decision.review_queue":
             self.queued.append(json.loads(request.content))
             return httpx.Response(200, json=self.queue.pop(0))
@@ -166,7 +167,21 @@ class _Server:
             self.worklisted.append(json.loads(request.content))
             if self.worklist_refusal is not None:
                 return httpx.Response(403, json={"detail": self.worklist_refusal})
-            return httpx.Response(200, json={"kinds": [], "entries": self.owners})
+            return httpx.Response(
+                200,
+                json={
+                    "kinds": [],
+                    "entries": self.owners,
+                    "not_listed": self.not_listed,
+                    "degraded": self.worklist_degraded,
+                },
+            )
+        if op == "decision.purge_orphaned":
+            self.purged.append(json.loads(request.content))
+            answer = self.purge.pop(0)
+            if isinstance(answer, tuple):
+                return httpx.Response(answer[0], json={"detail": answer[1]})
+            return httpx.Response(200, json=answer)
         if op == "decision.review":
             self.reviews.append(json.loads(request.content))
             if self.refusal is not None:
@@ -176,6 +191,22 @@ class _Server:
         self.calls.append(json.loads(request.content))
         if self.read_refusal is not None:
             return httpx.Response(403, json={"detail": self.read_refusal})
+        if (
+            self.calls[-1].get("include_review_text")
+            and self.answer.get("found")
+            and "correct" in self.answer.get("review_actions", ["correct"])
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    **self.answer,
+                    "review_text": {
+                        "outcome": "Drop the Redis session cache",
+                        "reasoning": "One cache is enough",
+                        "alternatives": ["Keep both"],
+                    },
+                },
+            )
         return httpx.Response(200, json=self.answer)
 
 
@@ -659,15 +690,81 @@ def test_at_a_terminal_correct_and_reject_send_the_shown_hash_after_a_yes(
     assert f"Send {argv[0]} for this text? [y/N] " in captured.err
     if argv[0] == "correct":
         assert "outcome: Drop the Redis session cache -> Keep it at 80 MB" in captured.out
-        ((chain,),) = [server.chains]
-        assert {k: chain.get(k) for k in ("direction", "depth", "max_hops")} == {
-            "direction": "why",
-            "depth": 1,
-            "max_hops": None,
-        }
+        assert server.calls[0]["include_review_text"] is True
+    else:
+        assert "include_review_text" not in server.calls[0]
+    assert len(server.calls) == 1 and "memory.chain" not in server.requests
     ((sent,),) = [server.reviews]
     assert sent["action"] == argv[0] and sent["if_match_sha256"] == SHA
     assert {k: sent[k] for k in body} == body
+
+
+def test_a_correction_without_the_current_text_stops_before_the_prompt(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.answer = _decision(access="per_item", review_actions=[])
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
+    assert _act("correct", "--reasoning", "Reconsidered") == 1
+    err = capsys.readouterr().err
+    assert "cannot read this decision for editing" in err
+    assert "Send correct" not in err and not server.reviews
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_a_correction_of_a_decision_marked_wrong_explains_how_to_reopen_it(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    explicit: bool,
+) -> None:
+    mark = MarkedWrong(
+        actor="human:cy@acme.com", at=datetime.fromisoformat("2026-03-01T12:00:00+00:00")
+    )
+    reason = "Only the person who made this mark may withdraw it."
+    server.answer = _decision(
+        confirmation=Confirmation(marked_wrong=mark),
+        review_actions=["withdraw"],
+        review_refusal_text={"correct": reason} if explicit else {},
+    )
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
+    assert _act("correct", "--owner", "Dana") == 1
+    captured = capsys.readouterr()
+    expected = (
+        reason if explicit else "This decision was marked wrong. Reopen it before correcting it."
+    )
+    assert expected in captured.err and "check your access" not in captured.err
+    assert "Send correct" not in captured.err + captured.out and not server.reviews
+
+
+def test_a_correction_shows_why_an_admitted_reader_cannot_review(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.answer = _decision(
+        access="per_item",
+        review_actions=[],
+        review_refusal_text={"correct": "This action needs a writer.\x1b[2J"},
+    )
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
+    assert _act("correct", "--owner", "Dana") == 1
+    captured = capsys.readouterr()
+    assert "This action needs a writer." in captured.err and "\x1b" not in captured.err
+    assert "check your access" not in captured.err
+    assert "Send correct" not in captured.err + captured.out and not server.reviews
+
+
+def test_a_private_correction_previews_the_exact_decision_before_sending(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.answer = _decision(access="per_item", review_actions=["correct"])
+    monkeypatch.setattr("sys.stdin", _Stdin("n\n"))
+    assert (
+        _act("correct", "--reasoning", "Measured", "--alternative", "Keep the smaller cache") == 1
+    )
+    out = capsys.readouterr().out
+    assert "reasoning: One cache is enough -> Measured" in out
+    assert "alternatives: Keep both -> Keep the smaller cache" in out
+    assert len(server.calls) == 1 and server.calls[0]["memory_id"] == MID
+    assert "memory.chain" not in server.requests and not server.reviews
 
 
 @pytest.mark.parametrize("answer", ["n\n", "\n", ""])
@@ -883,13 +980,15 @@ def test_list_marked_wrong_next_page_replays_the_first_pages_filters(
     ("argv", "said"),
     [
         ((), "No decisions wait for review."),
+        (("--window-days", "1"), "No decisions match these filters."),
         (("--origin", "meeting"), "No meeting decisions wait for review."),
         (("--origin", "chat"), "No chat decisions wait for review."),
         (("--origin", "email"), "No email decisions wait for review."),
         (("--origin", "issue"), "No issue decisions wait for review."),
         (("--origin", "document"), "No document decisions wait for review."),
         (("--kind", "proposed_revision"), "No proposed revision waits for review."),
-        (("--kind", "owner_inactive"), "No open decision's owner has left."),
+        (("--kind", "owner_unadmitted"), "No private decisions have an owner who lost access."),
+        (("--kind", "owner_inactive"), "No open decisions have an owner who left."),
         (("--marked-wrong",), "No decision is marked wrong."),
     ],
 )
@@ -899,6 +998,21 @@ def test_list_says_why_a_page_is_empty(
     server.queue.append(_page())
     assert _list_cmd(*argv) == 0
     assert capsys.readouterr().out == said + "\n"
+
+
+@pytest.mark.parametrize(
+    "argv", [(), ("--kind", "owner_unadmitted"), ("--marked-wrong",), ("--cursor", "c1")]
+)
+def test_an_empty_page_with_a_next_one_says_none_is_in_this_part(
+    server: _Server, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]
+) -> None:
+    """Fails when an empty page that names a next one says that nothing waits, under any
+    view: the rows it read can hold none to list while the next page holds some."""
+    server.queue.append(_page(next_cursor="c2"))
+    assert _list_cmd(*argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == cli_review.EMPTY_PART
+    assert lines[-1].startswith("Next page: ") and "--cursor c2" in lines[-1]
 
 
 @pytest.mark.parametrize(
@@ -938,14 +1052,28 @@ def test_list_points_to_the_older_decisions(
     )
 
 
+@pytest.mark.parametrize("reason", ["roles_unread", "rederiving_unread"])
 def test_list_says_when_the_actions_went_unread(
-    server: _Server, capsys: pytest.CaptureFixture[str]
+    server: _Server, capsys: pytest.CaptureFixture[str], reason: str
 ) -> None:
-    server.queue.append(_page(_queue_row(), degraded=["decision_trust: roles_unread"]))
+    server.queue.append(_page(_queue_row(), degraded=[f"decision_trust: {reason}"]))
     assert _list_cmd() == 0
     captured = capsys.readouterr()
     assert captured.out.splitlines()[-1] == cli_review.ACTIONS_UNREAD
-    assert "degraded: decision_trust: roles_unread" in captured.err
+    assert f"degraded: decision_trust: {reason}" in captured.err
+    assert "Run the command again." in captured.err
+
+
+def test_list_warns_of_a_missing_owner_check_without_hiding_the_decision(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(
+        _page(_queue_row(), degraded=["decision_trust: owners_unread (TimeoutError)"])
+    )
+    assert _list_cmd() == 0
+    captured = capsys.readouterr()
+    assert "Run the command again." in captured.err
+    assert captured.out.strip() and cli_review.ACTIONS_UNREAD not in captured.out
 
 
 def _owner_left(label: str, open_count: int) -> dict[str, Any]:
@@ -962,6 +1090,28 @@ def _owner_left(label: str, open_count: int) -> dict[str, Any]:
         open_count=open_count,
     )
     return json.loads(entry.model_dump_json())
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("--key", "decision:missing"), ("--source-uri", "zoom://weekly"), ("--source", "weekly")],
+)
+def test_an_empty_item_filter_does_not_print_unrelated_owners(
+    server: _Server, capsys: pytest.CaptureFixture[str], argv: tuple[str, str]
+) -> None:
+    server.owners = [_owner_left("Ana Diaz", 2)]
+    server.queue.append(_page())
+    assert _list_cmd(*argv) == 0
+    assert capsys.readouterr().out == "No decisions match these filters.\n"
+    assert server.worklisted == []
+
+
+def test_a_private_decision_names_why_the_owner_needs_to_change(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(_page(_queue_row(kinds=["owner_unadmitted"])))
+    assert _list_cmd("--kind", "owner_unadmitted") == 0
+    assert capsys.readouterr().out.splitlines()[0].endswith("owner lost access")
 
 
 def test_the_default_list_ends_with_who_left_owning_open_decisions(
@@ -982,11 +1132,251 @@ def test_the_default_list_ends_with_who_left_owning_open_decisions(
     again = parsed(command)
     assert (again.action, again.kind, again.namespace) == ("list", "owner_inactive", "eng")
     (body,) = server.worklisted
-    assert body["kinds"] == ["decision_owner_inactive"]
+    assert body["kinds"] == [
+        "decision_owner_inactive",
+        "decision_owner_unadmitted",
+        "decision_orphaned",
+    ]
     for argv in (("--kind", "unconfirmed"), ("--marked-wrong",), ("--cursor", "c1"), ("--json",)):
         server.queue.append(_page())
         assert _list_cmd(*argv) == 0
     assert len(server.worklisted) == 1
+
+
+def test_the_default_list_counts_the_decisions_whose_owner_lost_access(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the default list leaves out the collection's private decisions whose
+    owner can no longer read them, names a person for them, or names no command that lists
+    them; or when an admin is not told of the private decisions no one may review."""
+    entry = WorklistEntry(
+        kind="decision_owner_unadmitted",
+        target_kind="memory",
+        target_key="",
+        agent="-",
+        ref="",
+        revision=None,
+        state="open",
+        label="Decisions whose owner lost access",
+        waiting_since=SAID,
+        open_count=2,
+    )
+    server.owners = [entry.model_dump(mode="json")]
+    server.queue.append(_page(_queue_row(kinds=["unconfirmed"]), no_reviewer_count=3))
+    assert _list_cmd() == 0
+    lines = capsys.readouterr().out.splitlines()
+    command = "loom review list --namespace eng --kind owner_unadmitted --org acme"
+    assert lines[2:] == [
+        f"2 private decisions have an owner who can no longer read them; {command}",
+        cli_review.NO_REVIEWER_LINES[1].format(n=3),
+    ]
+    again = parsed(command)
+    assert (again.action, again.kind) == ("list", "owner_unadmitted")
+
+
+def test_a_capped_count_of_decisions_whose_owner_lost_access_is_a_floor(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an entry whose read stopped at its bound prints its count as exact, or a
+    floor of one in the plural."""
+    entry = WorklistEntry(
+        kind="decision_owner_unadmitted",
+        target_kind="memory",
+        target_key="",
+        agent="-",
+        ref="",
+        revision=None,
+        state="capped",
+        label="Decisions whose owner lost access",
+        waiting_since=SAID,
+        open_count=1000,
+    )
+    server.owners = [entry.model_dump(mode="json")]
+    server.queue.append(_page(_queue_row(kinds=["unconfirmed"])))
+    assert _list_cmd() == 0
+    command = "loom review list --namespace eng --kind owner_unadmitted --org acme"
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        f"at least 1000 private decisions have an owner who can no longer read them; {command}"
+    ]
+    server.owners = [{**server.owners[0], "open_count": 1}]
+    server.queue.append(_page(_queue_row(kinds=["unconfirmed"])))
+    assert _list_cmd() == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        f"at least 1 private decision has an owner who can no longer read it; {command}"
+    ]
+
+
+def test_a_capped_count_of_decisions_no_one_may_review_is_a_floor(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an admin's count of private decisions no one may review, read only as far
+    as its bound, prints as exact, or a floor of one in the plural."""
+    for n, line in ((1000, 1), (1, 0)):
+        row = _queue_row(kinds=["unconfirmed"])
+        server.queue.append(_page(row, no_reviewer_count=n, no_reviewer_capped=True))
+        assert _list_cmd() == 0
+        printed = capsys.readouterr().out.splitlines()[2:]
+        assert printed == [cli_review.NO_REVIEWER_CAPPED[line].format(n=n)]
+        assert printed[0].startswith(f"at least {n} private decision")
+
+
+def test_a_private_decision_without_a_reviewer_is_not_an_empty_queue(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(_page(no_reviewer_count=1))
+    assert _list_cmd() == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "1 private decision has no eligible reviewer. This count includes all dates and sources. "
+        "Check that a namespace writer, an admin or a verified participant in the "
+        "original discussion can read both the source item and the namespace."
+    ]
+    server.queue.append(_page(no_reviewer_count=1, older_total=2))
+    assert _list_cmd() == 0
+    earlier, warning = capsys.readouterr().out.splitlines()
+    assert "--all-dates" in earlier and "2 older decisions" in earlier
+    assert warning.startswith("1 private decision has no eligible reviewer.")
+    server.queue.append(_page(no_reviewer_count=1))
+    assert _list_cmd("--origin", "chat") == 0
+    filtered, scope = capsys.readouterr().out.splitlines()
+    assert filtered == "No decisions match these filters." and scope == warning
+    for option, value in (("--source", "weekly"), ("--window-days", "1")):
+        server.queue.append(_page(no_reviewer_count=1))
+        assert _list_cmd(option, value) == 0
+        assert capsys.readouterr().out.splitlines() == [filtered, warning]
+
+
+@pytest.mark.parametrize(
+    ("kind", "cause", "warn"),
+    [
+        ("decision_owner_unadmitted", "unavailable", True),
+        ("decision_orphaned", "role", False),
+        ("proposal", "unavailable", False),
+    ],
+)
+def test_an_unavailable_check_keeps_the_other_entries(
+    server: _Server, capsys: pytest.CaptureFixture[str], kind: str, cause: str, warn: bool
+) -> None:
+    server.owners = [_owner_left("Ana Diaz", 1)]
+    server.not_listed = [{"kind": kind, "cause": cause}]
+    server.queue.append(_page())
+    assert _list_cmd() == 0
+    output = capsys.readouterr()
+    assert "Ana Diaz" in output.out
+    assert "No decisions wait for review." not in output.out
+    assert ("Some ownership and access checks are unavailable." in output.err) is warn
+
+
+def test_a_reader_can_see_why_a_decision_by_key_has_no_reviewer(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reason = "No eligible reviewer can read this decision."
+    row = _queue_row(
+        review_actions=[],
+        review_refusals={"correct": "no_reviewer"},
+        review_refusal_text={"correct": reason},
+    )
+    server.queue.append(_page(row))
+    assert _list_cmd("--key", row.memory_key) == 0
+    assert reason in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "source", ["worklist", "queue", "filter", "others", "roles", "facts", "person", "count"]
+)
+def test_a_failed_access_check_does_not_mean_no_decisions_wait(
+    server: _Server, capsys: pytest.CaptureFixture[str], source: str
+) -> None:
+    missed = "decision_people: owners_unjudged (TimeoutError)"
+    args: tuple[str, ...] = ()
+    if source == "worklist":
+        server.worklist_degraded = [missed]
+    elif source == "filter":
+        args = ("--kind", "owner_unadmitted")
+    elif source == "count":
+        missed = "decision_trust: reviewer_count_unread (TimeoutError)"
+    elif source == "roles":
+        missed = "decision_trust: roles_unread (TimeoutError)"
+    elif source in ("facts", "person"):
+        missed = (
+            "decision_people: person_unread (RuntimeError)"
+            if source == "person"
+            else "decision_trust: item_facts_unread (TimeoutError)"
+        )
+        args = ("--mine",)
+    else:
+        missed = "decision_trust: reviewers_unread"
+        if source == "others":
+            args = ("--mine",)
+            server.queue.append(_page())
+    server.queue.append(_page(degraded=[] if source == "worklist" else [missed]))
+    if source in ("facts", "person"):
+        server.queue.append(_page())
+    assert _list_cmd(*args) == 0
+    result = capsys.readouterr()
+    assert not result.out.strip()
+    assert missed in result.err and "Run the command again." in result.err
+
+
+@pytest.mark.parametrize("more", [False, True])
+def test_a_decision_past_the_review_limit_is_not_an_empty_list(
+    server: _Server, capsys: pytest.CaptureFixture[str], more: bool
+) -> None:
+    rows = [_queue_row()] if more else []
+    server.queue.append(_page(*rows, degraded=["decision_trust: review_records_over_cap"]))
+    assert _list_cmd() == 0
+    result = capsys.readouterr()
+    assert "too many review records" in result.err
+    assert "Run the command again." not in result.err
+    if more:
+        assert MID in result.out
+    else:
+        assert not result.out.strip()
+
+
+def test_a_failed_person_lookup_preserves_decisions_and_actions(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(_page(_queue_row(), degraded=["decision_people: person_unread"]))
+    assert _list_cmd() == 0
+    result = capsys.readouterr()
+    assert "names or contact details" in result.err
+    assert MID in result.out and cli_review.ACTIONS_UNREAD not in result.out
+
+
+@pytest.mark.parametrize("mode", ["all", "mine", "page"])
+def test_an_incomplete_check_keeps_the_way_to_more_decisions(
+    server: _Server, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    server.not_listed = [{"kind": "decision_owner_inactive", "cause": "unavailable"}]
+    if mode == "mine":
+        server.queue.append(_page())
+        server.queue.append({**_page(), "total": 14, "participant_items": 2})
+        assert _list_cmd("--mine") == 0
+    else:
+        server.queue.append(_page(next_cursor="more") if mode == "page" else _page(older_total=2))
+        assert _list_cmd() == 0
+    result = capsys.readouterr()
+    assert "Run the command again." in result.err
+    assert "Nothing you" not in result.out and "None from" not in result.out
+    if mode == "mine":
+        assert "12 others wait" in result.out and "loom review list" in result.out
+        assert "--mine" not in result.out
+    elif mode == "all":
+        assert "2 older decisions wait" in result.out and "--all-dates" in result.out
+    else:
+        assert cli_review.EMPTY_PART in result.out and "--cursor more" in result.out
+
+
+def test_a_worklist_warning_keeps_the_other_owners_and_the_rows(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.worklist_degraded = ["decision_people: owners_unjudged"]
+    server.owners = [_owner_left("Ana Diaz", 1)]
+    server.queue.append(_page(_queue_row()))
+    assert _list_cmd() == 0
+    result = capsys.readouterr()
+    assert MID in result.out and "Ana Diaz" in result.out
+    assert "Some ownership and access checks are unavailable." in result.err
 
 
 def test_an_unread_worklist_leaves_the_list_and_says_so(
@@ -1031,3 +1421,136 @@ async def test_the_sdk_sends_the_queue_filters(server: _Server) -> None:
         "has_check_flags": False,
         "origin": "chat",
     }
+
+
+def _orphaned(open_count: int, state: str = "open") -> dict[str, Any]:
+    entry = WorklistEntry(
+        kind="decision_orphaned",
+        target_kind="memory",
+        target_key="",
+        agent="-",
+        ref="",
+        revision=None,
+        state=state,
+        label="Orphaned decisions",
+        waiting_since=SAID,
+        open_count=open_count,
+    )
+    return entry.model_dump(mode="json")
+
+
+@pytest.mark.parametrize(
+    ("entry", "head"),
+    [
+        (_orphaned(12), "12 orphaned decisions"),
+        (_orphaned(10_000, "capped"), "More than 10,000 orphaned decisions"),
+    ],
+)
+def test_the_default_list_ends_with_the_orphaned_decisions(
+    server: _Server, capsys: pytest.CaptureFixture[str], entry: dict[str, Any], head: str
+) -> None:
+    """Fails when an admin's default list leaves out the collection's orphaned decisions,
+    prints a capped count as exact, or names no command that counts them."""
+    server.owners = [entry]
+    server.queue.append(_page(_queue_row(kinds=["unconfirmed"])))
+    assert _list_cmd() == 0
+    lines = capsys.readouterr().out.splitlines()
+    command = "loom review purge-orphaned --namespace eng --org acme"
+    assert lines[-1] == f"{head} can't be served to anyone; {command}"
+    again = parsed(command)
+    assert (again.action, again.namespace) == ("purge-orphaned", "eng")
+
+
+def _purge_cmd(*argv: str) -> int:
+    return cli.main(["review", "purge-orphaned", "--namespace", "eng", "--org", "acme", *argv])
+
+
+HASH = "a" * 64
+
+
+def _counted(count: int, *, capped: bool = False, queued: int = 0) -> dict[str, Any]:
+    return {"count": count, "capped": capped, "preview_sha256": HASH, "queued": queued}
+
+
+@pytest.mark.parametrize("capped", [False, True])
+def test_purge_orphaned_counts_and_prints_the_hash(
+    server: _Server, capsys: pytest.CaptureFixture[str], capped: bool
+) -> None:
+    """Fails when the dry run deletes anything, or prints no hash and command to purge."""
+    server.purge.append(_counted(12, capped=capped))
+    assert _purge_cmd() == 0
+    out = capsys.readouterr().out.strip()
+    (body,) = server.purged
+    assert (body["namespace"], "preview_sha256" in body) == ("eng", False)
+    command = f"loom review purge-orphaned --namespace eng --sha256 {HASH} --apply --org acme"
+    to_delete = f"To delete them, run it again with {command}; this cannot be undone."
+    if capped:
+        assert out == (
+            f"More than 10,000 decisions in eng can't be served to anyone. {to_delete}"
+            " The first 10,000 are deleted; run it again for the rest."
+        )
+    else:
+        assert out == f"12 decisions in eng can't be served to anyone. {to_delete}"
+
+
+def test_purge_orphaned_with_none_left_sends_nothing_more(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.purge.append(_counted(0))
+    assert _purge_cmd() == 0
+    assert capsys.readouterr().out.strip() == "No orphaned decisions in eng."
+    assert len(server.purged) == 1
+
+
+@pytest.mark.parametrize(("queued", "left"), [(12, None), (9, "3 changed and were left")])
+def test_purge_orphaned_applies_the_hash(
+    server: _Server, capsys: pytest.CaptureFixture[str], queued: int, left: str | None
+) -> None:
+    """Fails when the purge sends another hash, or does not say what it queued and what
+    was left."""
+    server.purge.append(_counted(12, queued=queued))
+    assert _purge_cmd("--sha256", HASH, "--apply") == 0
+    (body,) = server.purged
+    assert (body["namespace"], body["preview_sha256"]) == ("eng", HASH)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"Deleting {queued} orphaned decisions in the background."
+    assert lines[1:] == ([f"{left}; run it again."] if left else [])
+
+
+def test_purge_orphaned_without_apply_prints_the_arguments(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _purge_cmd("--sha256", HASH) == 0
+    out = capsys.readouterr().out
+    assert f'"preview_sha256": "{HASH}"' in out and "--apply" in out
+    assert server.purged == []
+
+
+CHANGED = (409, {"code": "PRECONDITION_FAILED", "message": "m", "reason": "preview_changed"})
+OFF = (409, {"code": "PRECONDITION_FAILED", "message": "m", "reason": "cascade_off"})
+
+
+@pytest.mark.parametrize("answer", [CHANGED, _counted(12, queued=0)])
+def test_purge_orphaned_of_a_changed_set_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str], answer: Any
+) -> None:
+    """Fails when a stale hash, or a purge that queued nothing, reads as a success."""
+    server.purge.append(answer)
+    assert _purge_cmd("--sha256", HASH, "--apply") == 1
+    assert capsys.readouterr().err.strip() == (
+        "The number of decisions changed; run it again without --sha256 to count them."
+    )
+
+
+def test_purge_orphaned_without_a_cascade_exits_1_before_a_count(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a deployment without a cascade prints a count or a hash, or names no
+    setting to change."""
+    server.purge.append(OFF)
+    assert _purge_cmd() == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "LOOM_DECISION_CASCADE_ENABLED=true" in captured.err
+    assert HASH not in captured.err
+    assert len(server.purged) == 1

@@ -14,11 +14,12 @@ import pytest
 from fastapi import HTTPException
 
 import server.auth.self_signup as ss
-from server.auth import login, revocation
+from server.auth import login
 from server.auth.jwt import verify_token
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.oauth_store_fake import password_sessions
 
 
 class _CH:
@@ -40,7 +41,7 @@ def ch(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> _CH:
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "self_signup_org", "dev")
     monkeypatch.setattr(settings, "platform_admins", "alice@example.com,opshost")
-    monkeypatch.setattr(revocation, "_loaded", True)
+    password_sessions(monkeypatch)
     fake = _CH()
     monkeypatch.setattr(ss, "get_client", lambda: fake)
     return fake
@@ -350,9 +351,9 @@ def test_agent_signup_cannot_pick_another_org(ch: _CH) -> None:
     ("subject", "verified", "want"),
     [
         ("eve", "", ["writer"]),
-        ("opshost", "", ["platform_admin"]),  # an account that existed before it was listed
+        ("opshost", "", ["writer", "platform_admin"]),  # an account made before it was listed
         ("alice@example.com", "", ["writer"]),  # an email-shaped legacy subject
-        ("u-alice-1a2b3c4d", "alice@example.com", ["platform_admin"]),  # OIDC-verified
+        ("u-alice-1a2b3c4d", "alice@example.com", ["writer", "platform_admin"]),  # OIDC-verified
         ("u-bob-1a2b3c4d", "bob@example.com", ["writer"]),
     ],
 )

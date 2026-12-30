@@ -609,6 +609,9 @@ class MemorySearchHit:
     # name's own spellings (another name of its cluster in the namespace's identity);
     # None otherwise.
     entity_via: str | None = field(default=None, kw_only=True)
+    # When the query names something only a replaced memory mentions and this hit replaced
+    # it, that memory's key; None otherwise.
+    matched_via_superseded: str | None = field(default=None, kw_only=True)
     version: int = 0
     # The exact decimal revision, when the server sent one; "" otherwise.
     version_text: str = field(default="", kw_only=True)
@@ -624,6 +627,9 @@ class MemorySearchHit:
     # server that labels no memory hit. `loom.audience.within` says whether an audience
     # may see it.
     audience_label: str = field(default="unknown", kw_only=True)
+    # `per_item` on a decision mined from a per-item source, which only the people its
+    # item's list admits read; `namespace` then names the collection it was mined in.
+    access: str = field(default="", kw_only=True)
     use_guidance: UseGuidance | None = field(default=None, kw_only=True)
     # The merged or closed PR, issue or branch that makes the served revision out of
     # date; None when none does.
@@ -996,6 +1002,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
         entity_via=_opt_str(r.get("entity_via")),
+        matched_via_superseded=_opt_str(r.get("matched_via_superseded")),
         version=int(r.get("version") or 0),
         version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),
@@ -1003,6 +1010,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
         audience_label=str(r.get("audience_label") or "unknown"),
+        access=str(r.get("access") or ""),
         use_guidance=r.get("use_guidance"),
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),
@@ -2371,6 +2379,7 @@ class MemoryClient:
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
         with_entity_types: bool = False,
+        include_review_text: bool = False,
     ) -> MemoryGetByIdOutput | None:
         """Fetch a memory by opaque UUID — the one returned from
         `memory.set` (or surfaced by an external system that received
@@ -2381,9 +2390,12 @@ class MemoryClient:
         `known_as_of`, `as_of` and `stated_dates_only` read the version history
         of the id's key, as on `get`: with one the whole answer is returned,
         never None, with its `verdict` and `coverage`. `with_entity_types=True`
-        also returns `entity_types`, as on `get`.
+        also returns `entity_types`, as on `get`. Set `include_review_text` to read
+        the current text of a decision you may correct.
         """
         payload: dict[str, Any] = {"org": self._agent.org, "memory_id": memory_id}
+        if include_review_text:
+            payload["include_review_text"] = True
         at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         if with_entity_types:
             payload["with_entity_types"] = True

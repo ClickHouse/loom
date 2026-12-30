@@ -26,6 +26,7 @@ from server.knowledge.app import decision_mining as dm
 from server.knowledge.domain import failures, mining, rolling
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
+from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import (
     LIVE_CARDS_ACTOR,
     MIRRORED_ACCESS,
@@ -216,6 +217,8 @@ class _World:
     def __init__(self) -> None:
         self.sources: list[KnowledgeSource] = [_drive()]
         self.controls: dict[tuple[str, str], dict[str, Any]] = {}
+        # (namespace, card key, source id) -> the card's columns.
+        self.cards: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.docs: dict[tuple[str, str], dict[str, Any]] = {}
         self.said: dict[tuple[str, str, int], datetime] = {}
         self.states: dict[str, dict[str, str]] = {}
@@ -243,6 +246,8 @@ class _World:
         self.compared: list[tuple[str, tuple[str, ...]]] = []
         # (address, the rolling copy its run was held to) of each run.
         self.rolling_copies: list[tuple[str, rolling.Recorded | None]] = []
+        # (address, the source and window its run judges the copy by) of each run.
+        self.mined_for: list[tuple[str, Any]] = []
         self.scans: list[dict[str, Any]] = []
         self.pages: list[tuple[str, str]] = []
         self.cost_rows: list[dict[str, Any]] = []
@@ -509,6 +514,9 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def write_state(org: str, ns: str, name: str, **kw: Any) -> None:
         w.states[name] = {"state_value": kw["state_value"], "detail": json.dumps(kw["detail"])}
 
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): w.cards[tuple(k)] for k in keys if tuple(k) in w.cards}
+
     @contextlib.asynccontextmanager
     async def sources_lease(org: str, ns: str, **_: Any) -> AsyncIterator[None]:
         yield
@@ -529,6 +537,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
         w.compared.append((uri, tuple(kw["compare_again"])))
         w.rolling_copies.append((uri, kw["rolling_copy"]))
+        w.mined_for.append((uri, kw["mined_for"]))
         w.running += 1
         w.most = max(w.most, w.running)
         try:
@@ -600,6 +609,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (store, "revisions_at", revisions_at),
         (store, "read_states", read_states),
         (store, "write_state", write_state),
+        (dm.source_windows.catalog_store, "read_cards", read_cards),
         (controls_store, "read_controls_across", controls_across),
         (controls_store, "read_controls", controls_of),
         (leases, "cluster_lease", lease),
@@ -678,6 +688,9 @@ def test_a_source_that_does_not_mine_is_neither_scanned_nor_mined(
 
 
 def test_an_assigned_source_mines_only_with_its_controls_switch(world: _World) -> None:
+    """Fails when an assigned source mines with no switch on, or when its run is not handed
+    the source and the window its turn read (none: its terms bound nothing), so that the
+    extractor reads them again for each copy."""
     src = _assigned()
     assert src.access == NAMESPACE_ACCESS
     world.sources = [src]
@@ -687,6 +700,7 @@ def test_an_assigned_source_mines_only_with_its_controls_switch(world: _World) -
     world.controls_of(src, '{"mine_decisions": true}')
     world.run()
     assert world.uris_mined() == ["w1"]
+    assert world.mined_for == [("w1", (src, None))]
 
 
 # --- Discovery and backfill ---
@@ -2233,6 +2247,62 @@ def test_a_rolling_source_records_each_revision_before_any_copy_is_mined(
     assert recorded == [(ranges, ["u1", "u2"])]
     assert world.rolling_copies[-1] == ("u1", rolling.Recorded.of(2, NOW, window))
     assert _mined_ranges(world) == ranges
+
+
+def test_a_worker_fed_source_under_bounded_terms_mines_its_recorded_copies(
+    world: _World,
+) -> None:
+    """Fails when a source a worker feeds, whose terms in force bound its copies to 7 days,
+    hands a copy to the extractor with no recorded revision, which the extractor refuses
+    as a rolling copy, or is not mined once an admin turned mining on; or when a switch
+    its origin's default set mines it under the window."""
+    src = _assigned()
+    world.sources = [src]
+    terms = json.dumps({"storage": "bounded", "bounded_days": 7})
+    world.cards[(src.namespace, src.name, src.source_id)] = {"terms_override": terms}
+    fresh = NOW - timedelta(days=1)
+    world.write("w1", src=src, derived_at=fresh.isoformat())
+    world.controls_of(src, json.dumps({"mine_decisions": True, "default_reason": "origin_listed"}))
+    world.run()
+    assert world.mined == [] and world.table.rows == {}
+    world.controls_of(src, json.dumps({"mine_decisions": True, "default_reason": "set_by_admin"}))
+    world.run()
+    window = rolling.worker_window(Terms("bounded", 7))
+    assert window is not None
+    assert world.uris_mined() == ["w1"]
+    assert world.rolling_copies == [("w1", rolling.Recorded.of(1, fresh, window))]
+    assert world.mined_for == [("w1", (src, window))]
+    detail = json.loads(world.states[src.name]["detail"])
+    assert detail[rolling.MINED_KEY] == {"w1": [[1, 1, fresh.isoformat()]]}
+
+
+def test_a_mirrored_worker_fed_source_under_bounded_terms_mines_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a per-item source a worker feeds, whose terms in force bound its copies,
+    is mined on a switch an admin set (`mining.window_refuses`). With no bound on its
+    copies it mines."""
+    from server.memory.app import decision_gates
+
+    async def per_item_ready() -> bool:
+        return True
+
+    monkeypatch.setattr(decision_gates, "per_item_ready", per_item_ready)
+    src = dataclasses.replace(_assigned(), access=MIRRORED_ACCESS, mirror=MIRROR)
+    world.sources = [src]
+    terms = json.dumps({"storage": "bounded", "bounded_days": 7})
+    world.cards[(src.namespace, src.name, src.source_id)] = {"terms_override": terms}
+    world.write(
+        "w1",
+        src=dataclasses.replace(src, namespace=MIRROR),
+        derived_at=(NOW - timedelta(days=1)).isoformat(),
+    )
+    world.controls_of(src, json.dumps({"mine_decisions": True, "default_reason": "set_by_admin"}))
+    world.run()
+    assert world.mined == [] and world.table.rows == {}
+    del world.cards[(src.namespace, src.name, src.source_id)]
+    world.run()
+    assert world.uris_mined() == ["w1"]
 
 
 def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live(world: _World) -> None:

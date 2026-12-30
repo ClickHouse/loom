@@ -135,13 +135,12 @@ def recording_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     monkeypatch.setattr(run_reads.namespace_labels, "facts", facts)
     monkeypatch.setattr(run_reads.namespace_labels, "removal_holders", removal_holders)
     monkeypatch.setattr(run_reads.namespace_labels, "shadow_sets", shadow_sets)
-    monkeypatch.setattr(
-        run_reads.metrics, "count_run_reads_label_fallback", lambda kind: FALLBACKS.append(kind)
-    )
+    monkeypatch.setattr(run_reads.metrics, "count_run_reads_label_fallback", _count_fallback)
     FACTS.clear()
     SUMMARY.clear()
     SETS.clear()
     FALLBACKS.clear()
+    COUNTED.clear()
     yield client
     run_reads._seen.clear()
     run_reads._families.clear()
@@ -152,8 +151,14 @@ FACTS: dict[str, NamespaceLabelFacts] = {}
 SUMMARY: dict[str, set[tuple[str, int]]] = {}
 # Each shadow's label sets, `(label_set_id, entries)`.
 SETS: dict[str, tuple[tuple[int, tuple[str, ...]], ...]] = {}
-# The fallbacks a record counted, by kind.
+# The fallbacks a record counted, by kind, and by kind and op.
 FALLBACKS: list[str] = []
+COUNTED: list[tuple[str, str]] = []
+
+
+def _count_fallback(kind: str, op: str) -> None:
+    FALLBACKS.append(kind)
+    COUNTED.append((kind, op))
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, at: bool | None) -> None:
@@ -1804,6 +1809,22 @@ async def test_a_row_of_a_capped_shadow_records_every_entry_its_statement_could_
     assert _recorded(store) == [("r1", 0), ("r2", 5), ("team", 0)] and FALLBACKS == []
 
 
+async def test_each_fallback_is_counted_under_the_op_that_served_the_reply(store: _CH) -> None:
+    listed = OPERATIONS_BY_NAME["memory.list"]
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    await _record(_bot(), _noted(admitted={"team~derived": (41,)}), op=listed)
+    assert COUNTED == [("shadow", "memory.list")]
+    store.inserts.clear()
+    run_reads._seen.clear()
+    COUNTED.clear()
+    # A replayed answer keeps no label columns: each namespace it names records its target's
+    # removals, counted under the op replayed.
+    rec = await run_reads.recording(OP, _bot(), ORG, SimpleNamespace(org=ORG), "team")
+    assert rec is not None
+    await run_reads.record_replay(rec, OP, "team", None, [], ["team"], [])
+    assert COUNTED == [("target", "memory.search")]
+
+
 async def test_a_target_row_without_its_removals_records_its_summary(store: _CH) -> None:
     SUMMARY["team"] = {("e1", 0), ("k", 3)}
     await _record(_bot(), _noted(("team", None, None)))
@@ -1931,12 +1952,13 @@ async def test_a_timeline_notes_each_served_rows_label_columns(
 
 
 async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_read(
-    store: _CH,
+    store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The keys beside the run join its first level's statement: the chain read sends as
     many statements with them as without, and answers their item entries, each read time
     in naive UTC as the other rows' times are, and item markers, while their incomplete
     markers leave the run complete."""
+    monkeypatch.setattr(run_reads, "naive_utc_now_ms", lambda: datetime(2026, 1, 3))
     store.begin = [{"family": "ana@example.com", "first_read_at": datetime(2026, 1, 1)}]
     store.levels["run:r1"] = [
         {"run_key": "run:r1", "kind": "read", "namespace": "a", "incarnation": 0, "audience": ""}
@@ -1974,7 +1996,7 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
         datetime(2026, 1, 2, 3, 4, 5),
     )
     assert got.items_lost == {"wid:tok:jti-2"} and not got.incomplete
-    # Both reads bind the start of the writer identity window.
+    # Both reads bind the start of the writer identity window, each by its own clock read.
     level, marker = (p for sql, p in store.params if "DISTINCT" in sql or "GROUP BY" in sql)
     assert level["since"] == marker["since"]
     store.marked.append({"run_key": "run:r1", "kind": "incomplete"})

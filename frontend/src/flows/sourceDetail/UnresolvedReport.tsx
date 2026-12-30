@@ -171,12 +171,12 @@ function ReportBody({ place, sourceName }: { place: Place; sourceName: string })
 }
 
 /**
- * Unresolved references, in a source's Coverage section: for the place's administrator and
- * a platform administrator, the links the source's items assert whose target they cannot
- * read, by relation, scheme and container with sample addresses, and the links to schemes
- * the source declares unresolvable counted apart. The panel is folded on every view, its
- * open state not remembered, and reads the report only when opened, never with the Sources
- * list; Reload reads it again, while the check itself runs on the server's schedule.
+ * Unresolved references, in a source's Coverage section: for the place's administrator, the
+ * links the source's items assert whose target they cannot read, by relation, scheme and
+ * container with sample addresses, and the links to schemes the source declares
+ * unresolvable counted apart. The panel is folded on every view, its open state not
+ * remembered, and reads the report only when opened, never with the Sources list; Reload
+ * reads it again, while the check itself runs on the server's schedule.
  */
 export function UnresolvedReport({
   place,
@@ -187,7 +187,7 @@ export function UnresolvedReport({
   sourceName: string;
   caller: SourceCaller;
 }) {
-  if (!caller.admin && !caller.platformAdmin) return null;
+  if (!caller.admin) return null;
   return (
     <FoldedPanel label={UNRESOLVED_HEADING} level={4}>
       {() => <ReportBody place={place} sourceName={sourceName} />}

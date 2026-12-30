@@ -118,16 +118,21 @@ def bound_rows(
     rows: Sequence[tuple[Any, ...]],
 ) -> str:
     """`rows` as a table a statement reads: a SELECT of `columns`, of the ClickHouse
-    `types`, per chunk that fits one form field (`chunks`), joined by UNION ALL, chunk `n`
-    bound in `params` as `{param}{n}`. No rows bind one empty chunk."""
+    `types`, over chunks that each fit one form field (`chunks`), chunk `n` bound in
+    `params` as `{param}{n}`. No rows bind one empty chunk.
+
+    The chunks join in one `arrayConcat`, so the table is one subquery however many chunks
+    it takes: the server holds about the bytes of a statement's parameters for each of its
+    subqueries, and a branch for each chunk would make that grow with the square of the
+    list."""
     tuple_type = ", ".join(types)
     picks = ", ".join(f"tupleElement(p, {i}) AS {c}" for i, c in enumerate(columns, 1))
-    parts = []
+    bound = []
     for n, some in enumerate(list(chunks(rows)) or [[]]):
         params[f"{param}{n}"] = some
-        bound = f"{{{param}{n}:Array(Tuple({tuple_type}))}}"
-        parts.append(f"SELECT {picks} FROM (SELECT arrayJoin({bound}) AS p)")
-    return " UNION ALL ".join(parts)
+        bound.append(f"{{{param}{n}:Array(Tuple({tuple_type}))}}")
+    array = bound[0] if len(bound) == 1 else f"arrayConcat({', '.join(bound)})"
+    return f"SELECT {picks} FROM (SELECT arrayJoin({array}) AS p)"
 
 
 def fitting[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> list[T]:

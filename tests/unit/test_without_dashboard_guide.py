@@ -383,6 +383,12 @@ def sdk_faults(page: Path) -> list[str]:
     return faults
 
 
+def _unwrapped(text: str) -> str:
+    """`text` with each run of whitespace read as one space, so a sentence reads the same
+    however its page wraps it."""
+    return " ".join(text.split())
+
+
 def _worklist_sample(page: Path) -> str:
     """What the page's sample of `loom worklist` printed: the lines from its command to
     the next one, or to the end of its block."""
@@ -394,7 +400,7 @@ def kind_order_faults(page: Path) -> list[str]:
     """How the page's sentence on the order of worklist kinds differs from the kinds the
     server declares: it holds one item a kind, so a kind with no item there is a fault.
     The items are counted, not compared with the kinds' names."""
-    listed = _KIND_ORDER.search(" ".join(page.read_text(encoding="utf-8").split()))
+    listed = _KIND_ORDER.search(_unwrapped(page.read_text(encoding="utf-8")))
     if not listed:
         return ["the page has no sentence on the order of kinds"]
     items = re.split(r", (?:then )?", listed[1])
@@ -405,8 +411,12 @@ def kind_order_faults(page: Path) -> list[str]:
 
 def kind_intro_faults(page: Path) -> list[str]:
     """The kinds the page's worklist section does not name before its sentence on their
-    order, where it says what each kind lists."""
-    intro = section(page, "### The worklist").split("The order of kinds is fixed", 1)[0]
+    order, where it says what each kind lists. A section with no such sentence is a fault:
+    a kind it names anywhere would read as introduced."""
+    worklist = _unwrapped(section(page, "### The worklist"))
+    intro, found, _ = worklist.partition("The order of kinds is fixed")
+    if not found:
+        return ["the worklist section has no sentence on the order of kinds"]
     named = set(code_spans(intro))
     missing = [kind.kind for kind in KINDS if kind.kind not in named]
     return [f"the worklist section introduces no {missing}"] if missing else []
@@ -416,10 +426,10 @@ def kind_listing_faults(page: Path) -> list[str]:
     """How the page's sentence on who each kind is listed to differs from the kinds'
     `listing_role`: it names the kinds listed to a writer and those listed to an admin,
     and a kind it names for neither is listed to every viewer."""
-    found = _KIND_LISTING.search(" ".join(page.read_text(encoding="utf-8").split()))
+    found = _KIND_LISTING.search(_unwrapped(page.read_text(encoding="utf-8")))
     if not found:
         return ["the page has no sentence on who each kind is listed to"]
-    faults = []
+    faults: list[str] = []
     for role, named in (("writer", found[1]), ("admin", found[2])):
         declared = {kind.kind for kind in KINDS if kind.listing_role == role}
         if differ := sorted(declared ^ set(code_spans(named))):
@@ -650,9 +660,25 @@ def _kind_order_one_short() -> str:
 
 def _kind_intro_one_short() -> str:
     """A worklist section that names every kind but the last before its sentence on
-    their order."""
+    their order, wrapped as a page wraps it, and the last kind after it."""
     named = ", ".join(f"`{kind.kind}`" for kind in KINDS[:-1])
-    return f"\n### The worklist\n\nThe kinds are {named}. The order of kinds is fixed.\n"
+    return (
+        f"\n### The worklist\n\nThe kinds are {named}. The order of kinds is\nfixed. "
+        f"The `{KINDS[-1].kind}` kind is the last.\n"
+    )
+
+
+def _kind_intro_with_no_order_sentence() -> str:
+    """A worklist section that names every kind and has no sentence on their order."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS)
+    return f"\n### The worklist\n\nThe kinds are {named}.\n"
+
+
+def _kind_intro_of_every_kind() -> str:
+    """A worklist section that names every kind before its sentence on their order,
+    wrapped as a page wraps it."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS)
+    return f"\n### The worklist\n\nThe kinds are {named}. The order of kinds is\nfixed.\n"
 
 
 def _kind_listing_one_short() -> str:
@@ -690,6 +716,16 @@ def test_the_counts_beside_a_kinds_total_are_read_back(tmp_path: Path) -> None:
     assert not worklist_faults(page)
 
 
+def test_an_order_sentence_wrapped_across_a_line_ends_the_introduction(tmp_path: Path) -> None:
+    """Fails when the worklist section is read as its page wraps it: the sentence on the
+    order of kinds, split by a line break, is not found, and the section reads as one
+    with no such sentence."""
+    page = tmp_path / "page.md"
+    page.write_text(_kind_intro_of_every_kind(), encoding="utf-8")
+    assert "The order of kinds is\nfixed" in page.read_text(encoding="utf-8")
+    assert not kind_intro_faults(page)
+
+
 @pytest.mark.parametrize(
     ("check", "page"),
     [
@@ -720,6 +756,7 @@ def test_the_counts_beside_a_kinds_total_are_read_back(tmp_path: Path) -> None:
         (worklist_faults, _idle_kinds_miscounted),
         (kind_order_faults, _kind_order_one_short),
         (kind_intro_faults, _kind_intro_one_short),
+        (kind_intro_faults, _kind_intro_with_no_order_sentence),
         (kind_listing_faults, _kind_listing_one_short),
         (functools.partial(view_command_faults, commands=("loom suites",)), "`loom suite list`"),
     ],

@@ -257,8 +257,7 @@
           "document_source",
           "document_day",
           "term_kind",
-          "term_name",
-          "mirror_purges"
+          "term_name"
         ],
         "reads": [
           "since",
@@ -404,6 +403,10 @@
           "class": "AuditOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ],
+            "mirror_purges": [
               "body",
               "options"
             ],
@@ -1003,6 +1006,10 @@
               "options"
             ],
             "precedents": [
+              "body",
+              "options"
+            ],
+            "purge_orphaned": [
               "body",
               "options"
             ],
@@ -2631,11 +2638,23 @@
               "body",
               "options"
             ],
+            "owner_get": [
+              "body",
+              "options"
+            ],
+            "owner_set": [
+              "body",
+              "options"
+            ],
             "plan_ontology": [
               "body",
               "options"
             ],
             "platform_grants": [
+              "body",
+              "options"
+            ],
+            "public_grants": [
               "body",
               "options"
             ],
@@ -2664,6 +2683,10 @@
               "options"
             ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_public_grants": [
               "body",
               "options"
             ],
@@ -3956,6 +3979,12 @@
             "consumers": [
               "body"
             ],
+            "content_embedding_set": [
+              "body"
+            ],
+            "credentials_list": [
+              "body"
+            ],
             "discard_model_configuration": [
               "body"
             ],
@@ -3963,6 +3992,9 @@
               "body"
             ],
             "fleet_cost": [
+              "body"
+            ],
+            "model_calls_set": [
               "body"
             ],
             "model_configuration_status": [
@@ -4041,6 +4073,9 @@
               "body"
             ],
             "validate_model_configuration": [
+              "body"
+            ],
+            "vector_search_report": [
               "body"
             ],
             "workers_status": [
@@ -4347,7 +4382,10 @@
           "source_link",
           "source_modified_at",
           "source_class",
-          "transcription"
+          "transcription",
+          "mailbox",
+          "mail_source",
+          "own_mail"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -4691,7 +4729,8 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
-          "with_entity_types"
+          "with_entity_types",
+          "include_review_text"
         ],
         "history": [
           "memory_key",

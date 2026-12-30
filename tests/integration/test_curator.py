@@ -296,7 +296,9 @@ async def test_a_rejected_draft_is_not_drafted_again(
     # A second pass of the namespace, a second later than the first, on a fleet that has
     # the table of the finding counts, as the tick before it ran.
     (first,) = await org.passes(team)
-    await worker._recorded_pass(org.org, team, "assist", int(first["run_id"][4:]) + 1, True)
+    await worker._recorded_pass(
+        org.org, team, "assist", int(first["run_id"][4:]) + 1, True, offset=0
+    )
     second = (await org.passes(team))[-1]
     assert second["run_id"] != first["run_id"]
     questions = second["metadata"]["questions"]
@@ -682,7 +684,9 @@ async def test_a_rewritten_draft_reads_rewritten_and_is_not_open_or_drafted_agai
 
     # A second pass of the namespace, a second later than the first.
     (first,) = await org.passes(team)
-    await worker._recorded_pass(org.org, team, "assist", int(first["run_id"][4:]) + 1, True)
+    await worker._recorded_pass(
+        org.org, team, "assist", int(first["run_id"][4:]) + 1, True, offset=0
+    )
     second = (await org.passes(team))[-1]
     assert second["run_id"] != first["run_id"]
     assert second["metadata"]["questions"]["counts"] == {"draftable": 0, "already_drafted": 1}
@@ -2032,7 +2036,7 @@ async def _next_pass(o: _Org, namespace: str) -> None:
     pass row is named by the second it began."""
     rows = await o.passes(namespace)
     started = int(rows[-1]["run_id"][4:]) + 1 if rows else int(time.time())
-    await worker._recorded_pass(o.org, namespace, "assist", started, True)
+    await worker._recorded_pass(o.org, namespace, "assist", started, True, offset=0)
 
 
 def _correction_calls(model: _Model) -> list[str]:

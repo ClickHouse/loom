@@ -945,9 +945,10 @@ def _owed_record(args: argparse.Namespace, owed: str, on_record: str, done_upto:
     worker's cursor can stand at the end of the tree, so a full run after it indexes
     nothing and only the owed pass resolves the files the sample left out. A sample that
     declines its own pass and starts the cursor records the whole tree's pass, which a
-    full run resuming that cursor owes."""
+    full run resuming that cursor owes. No run keeps the worker's position in the pass:
+    the files it indexes can define what an already resolved one uses."""
     if args.limit and not owed:
-        return None if on_record or done_upto else "first-backfill"
+        owed = owed_reason(on_record) or ("" if done_upto else "first-backfill")
     return None if owed == on_record else owed
 
 

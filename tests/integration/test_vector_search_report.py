@@ -1,5 +1,6 @@
 """`knowledge.vector_search_report` over HTTP: who reads the threshold watch's list, and
-that a caller outside an org learns nothing of its scopes. Its refusal over MCP is
+that a caller outside an org learns nothing of its scopes; and every org's list, a platform
+admin's read on `/v1/admin/vector_search.report`. Its refusal over MCP is
 tests/unit/test_hidden_op_says_why.py's.
 
 The watch's rows are written straight to the memory state table (ClickHouse's under
@@ -14,12 +15,14 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import pytest
 
 from tests.integration._payloads import _post
 from tests.integration._resources import auth_on_sync, unique_org
 
 OP = "knowledge.vector_search_report"
+ROUTE = "/v1/admin/vector_search.report"
 _COLUMNS = ["org", "namespace", "slot", "value", "detail", "actor", "written_at"]
 
 
@@ -133,15 +136,46 @@ def test_knowledge_vector_search_report_out_of_reach_answers_as_missing(
     assert [e["namespace"] for e in seen.json()["entries"]] == [ns], seen.text[:300]
 
 
-def test_every_org_needs_a_platform_admin_and_a_namespace_admin_is_refused(
-    base: str, mint_test_token: Any
-) -> None:
+def test_the_op_refuses_every_org_and_a_namespace_admin(base: str, mint_test_token: Any) -> None:
     org = unique_org("vreport-roles")
     every = _post(base, _org_admin(mint_test_token, org), OP, {"org": None})
     assert every.status_code == 403, every.text[:300]
+    assert ROUTE in every.text, every.text[:300]
     admin = mint_test_token(org=org, namespaces=["support"], roles=["admin"], subject="ns-admin")
     refused = _post(base, str(admin), OP, {"org": org})
     assert refused.status_code == 403, refused.text[:300]
+
+
+def test_a_platform_admin_reads_every_orgs_report_on_its_route(
+    base: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A bare platform-admin token of another org reads every org's report on the platform
+    route, its scope in an org where it holds no role among them; the op refuses it that
+    org's, and the route refuses an org admin."""
+    org, ns = unique_org("vreport-every"), f"support-{uuid.uuid4().hex[:6]}"
+    _reported(ch_client, org, ns)
+    operator = str(
+        mint_test_token(org=unique_org("vreport-ops"), roles=["platform_admin"], subject="ops")
+    )
+    found: list[tuple[str, str]] = []
+    body: dict[str, Any] = {"org": None, "page_size": 200}
+    with httpx.Client(base_url=base, timeout=30.0) as c:
+        for _ in range(50):  # the deployment's every report, a page at a time
+            r = c.post(ROUTE, json=body, headers={"Authorization": f"Bearer {operator}"})
+            assert r.status_code == 200, r.text[:300]
+            found += [(e["org"], e["namespace"]) for e in r.json()["entries"]]
+            if not r.json()["next_cursor"]:
+                break
+            body["cursor"] = r.json()["next_cursor"]
+        refused = c.post(
+            ROUTE,
+            json={"org": None},
+            headers={"Authorization": f"Bearer {_org_admin(mint_test_token, org)}"},
+        )
+    assert (org, ns) in found
+    assert refused.status_code == 403, refused.text[:300]
+    one = _post(base, operator, OP, {"org": org})
+    assert one.status_code == 403 and ns not in one.text, one.text[:300]
 
 
 def test_a_cursor_of_another_caller_is_refused(

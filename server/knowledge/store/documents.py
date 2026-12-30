@@ -775,14 +775,21 @@ _HEAD_REACH = ("namespace", "revision", "label_set_id", "input_namespaces", "rea
 
 
 async def head_reach(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    deleted: bool = False,
+    own_write: bool = True,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
-    `_HEAD_REACH` only, no text (`head_columns`). A write's label reads the documents it
-    cites, so each statement is a decision statement."""
+    """Each source's newest row as `get_many_by_uris` finds it, a deleted one only with
+    `deleted`, `_HEAD_REACH` only, no text (`head_columns`), read as an own write unless
+    `own_write` is False, for a read that holds its own consistency. A write's label reads
+    the documents it cites, so each statement is a decision statement."""
     with query_step_tag("label_heads"), decision_reads():
         return await head_columns(
-            org, namespace, source_uris, _HEAD_REACH, deleted=False, own_write=True, ch=ch
+            org, namespace, source_uris, _HEAD_REACH, deleted=deleted, own_write=own_write, ch=ch
         )
 
 
@@ -1177,7 +1184,7 @@ async def page_documents(
     if not wanted:
         return []
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    names = await label_scope.where_stored(params, org=org, stored=[ns for ns, _ in wanted])
     # No LIMIT: the addresses bound the answer at one live row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
     rows = await query_all_sliced(
@@ -1227,7 +1234,7 @@ async def set_members(
     if not wanted:
         return []
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    names = await label_scope.where_stored(params, org=org, stored=[ns for ns, _ in wanted])
     # No LIMIT: the addresses bound the answer at one live row each.
     return await query_all_sliced(
         ch or _default_client(),
@@ -2666,10 +2673,12 @@ async def admitted_at(
 ) -> set[tuple[str, str]]:
     """The `(namespace, source_uri)` addresses among `addresses` whose newest document,
     live or deleted, the request's label condition admits: keyed reads of the key columns
-    alone (`_rows_at`). No address, no read."""
-    rows = await _rows_at(
-        ch or _default_client(), "namespace, source_uri", org, addresses, live=False
-    )
+    alone (`_rows_at`). A decision statement, since callers decide access from it. No
+    address, no read."""
+    with decision_reads():
+        rows = await _rows_at(
+            ch or _default_client(), "namespace, source_uri", org, addresses, live=False
+        )
     return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
 
@@ -2683,7 +2692,7 @@ async def _rows_at(
         return []
     current = " AND superseded_at IS NULL" if live else ""
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    names = await label_scope.where_stored(params, org=org, stored=[ns for ns, _ in wanted])
     # No LIMIT: the addresses bound the answer at one row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
     return await query_all_sliced(
@@ -2719,7 +2728,7 @@ async def _live_chunk_counts(
         return {}
     nss = sorted({namespace for namespace, _ in keys})
     params: dict[str, Any] = {"org": org, "keys": keys, "nss": nss, "n": len(keys)}
-    names = await label_scope.where(params, org=org, targets=nss)
+    names = await label_scope.where_stored(params, org=org, stored=nss)
     rows = await ch.query_all(
         f"""
         SELECT namespace, source_uri, count() AS chunk_count

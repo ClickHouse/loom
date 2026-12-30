@@ -662,9 +662,11 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   with `--no-edges-second-pass`: its pass resolved the sample's files only, or none, so
   the next full run runs the whole pass. A sample that declines its pass and starts the
   cursor records the pass owed, so a full run that resumes a cursor the sample was
-  stopped before clearing still runs it. A file
+  stopped before clearing still runs it. A run that finds the pass part done, as the
+  ingest worker leaves it, records it from its start. A file
   whose parse ran and failed in the pass, including one that ran past its limit, is
-  skipped and keeps its edges, as the index phase kept it. Any other file that fails in
+  skipped and keeps its edges, as the index phase kept it, and so is a C++ source with
+  a header whose parse ran past its limit. Any other file that fails in
   the pass, or in that second resolution, is named on stderr and counted in `errors`,
   once for each of the index phase, the pass and the rounds of the second resolution it
   fails in: a parse that could not run, an extraction that failed, a read that timed

@@ -53,7 +53,7 @@ from server.memory.store import decision_sources as lineage_store
 from server.observability import degradations
 from server.operations.base import Role
 
-# The gate the `world` fixture replaces: one case runs it over a faked reach.
+# The gate the `world` fixture replaces: the cases that fake `row_reach` run it.
 _READABLE_AMONG = authz.readable_among
 
 ORG = "acme"
@@ -318,7 +318,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(labels, "repoint_left", repoint_left)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(authz, "readable_among", readable_among)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: True)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: True)
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr(sources, "handle_knowledge_source_remove", remove)
     monkeypatch.setattr(sources, "handle_knowledge_source_update", update)
@@ -464,13 +464,18 @@ def test_an_offer_opens_only_a_source_every_reader_of_its_namespace_reads(world:
     item's list admits, and their count is a figure a namespace's admin is not shown."""
     drive = _src(TEAM, "drive", kind="gdrive", tenant_key="gdrive:d1", access="observed")
     # A person's connected source is stored mirrored: its copies live in the mirror too.
+    # Its row is the one its add writes: the account's connection and no tenant key, which
+    # its sync state holds.
     mine = _src(
         TEAM,
         "mine",
-        tenant_key="notion:ws3",
+        tenant_key="",
         access="mirrored",
         credential_mode="connected",
         owner_subject="ann",
+        connection_id="conn-ann",
+        mine_decisions=False,
+        created_by="ann",
     )
     world.rows[(TEAM, "drive")], world.rows[(TEAM, "mine")] = drive, mine
     world.held[f"source-id:{drive.source_id}@{MIRROR}"] = {"d1", "d2"}
@@ -534,6 +539,33 @@ def test_an_offer_asks_viewer_on_each_namespace_and_notes_one_it_could_not_verif
     assert degradations.on_response(out.model_dump())["degraded"] == [
         "identity: source_opens_unverified"
     ]
+
+
+def test_an_offer_names_no_collection_its_caller_is_refused_and_notes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer to a dry run whose survivor has a collection under it that its
+    caller is refused viewer on names that collection, lists or counts a source of it, or
+    notes the refusal in `degraded`: `authz.readable_among` leaves a refused namespace out
+    and notes only one whose grant could not be verified."""
+    world.under.append(OPS)
+    world.rows[(OPS, "notes")] = _src(OPS, "notes", tenant_key="notion:ws2")
+    world.held[f"source:notes@{OPS}"] = {"n1"}
+    world.rows[(TEAM, "notes")] = _src(TEAM, "notes", tenant_key="notion:ws3")
+    world.held[f"source:notes@{TEAM}"] = {"n1", "n2"}
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return ns != OPS  # a verified refusal, never None
+
+    monkeypatch.setattr(authz, "readable_among", _READABLE_AMONG)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    degradations.begin()
+    out = _call()
+    [offer] = out.offers
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "notes", 2)]
+    assert OPS not in out.model_dump_json()
+    assert ("held_items", f"source:notes@{OPS}") not in world.reads
+    assert "degraded" not in degradations.on_response(out.model_dump())
 
 
 def test_a_per_item_copy_names_only_the_items_its_list_admits(world: World) -> None:

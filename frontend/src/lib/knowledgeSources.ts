@@ -466,6 +466,13 @@ export interface AccessRule {
   /** Of a source whose acknowledgement is not `ok`: the deadline it is withheld from; null
    *  while it has none yet. */
   acknowledgement_due_at?: string | null;
+  /** Of a source with an acknowledgement state: whether it needs one as it stands (its kind,
+   *  a declaration of `per_item`, a mapped spec, the mail or ignored access columns its card
+   *  names); false only for a worker source that needs it for none of these: one that lacks
+   *  nothing but its declaration, or holds only an acknowledgement or a stamp nothing needs
+   *  now, which a person's declaration of `none` ends. Null or absent from an older server,
+   *  or when the card of a worker source could not be read. */
+  acknowledgement_needed?: boolean | null;
   /** Of a collection-wide worker source: its declaration of its upstream's rights, and
    *  when it was made; null while it has none. */
   upstream_rights?: "per_item" | "none" | null;
@@ -959,6 +966,9 @@ export interface KnowledgeSource {
    *  verdict, decided on the worker's last report. Absent to anyone else and for any other
    *  source. */
   mailboxes?: MailboxVerdict[];
+  /** Of a mail source, to a namespace admin alone: the line its card shows for its terms,
+   *  in the server's words, printed unchanged. */
+  mail_terms_line?: string | null;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -1000,8 +1010,8 @@ export interface KnowledgeSource {
    *  absent otherwise. */
   exclude_authors?: string[] | null;
   /** Who may publish rows drawn from the source's items; `off` for a mirrored source whose
-   *  controls could not be read or store a value this build does not write, which
-   *  `degraded` names (`disclosure_unread`); absent from an older server. */
+   *  controls could not be read or store a disclosure value this build does not write,
+   *  which `degraded` names (`disclosure_unread`); absent from an older server. */
   disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;
@@ -1710,7 +1720,7 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  older server. */
   time_precision_counts?: Record<string, number>;
   /** How its documents were retired and removed over the days it names, answered to an
-   *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
+   *  admin of the namespace (never for a mirrored source); absent for
    *  anyone else and from an older server. */
   retirements?: SourceRetirements | null;
   /** Its `reads_as` mapping: each bot identity label with the principals (`user:<email>`,
@@ -2172,10 +2182,23 @@ export interface KnowledgeSourceTranscription {
   backfill_days_at_quota: number | null;
   cost_usd_per_window: number | null;
   backfill_cost_usd: number | null;
+  /** On route `remote`, a local transcriber takes some of the hours, which cost nothing:
+   *  the costs price only the remote one's. Absent from an older server. */
+  partly_local?: boolean;
   route: "local" | "remote" | "none" | "unpriced" | "unread";
   /** A recording source that keeps the store's own meeting transcripts: a counted meeting
    *  that has one is not transcribed. Absent from an older server. */
   meeting_transcripts?: boolean;
+  /** Each media kind no file of which is transcribed, and why. Absent from an older
+   *  server. */
+  untranscribed?: KnowledgeSourceUntranscribed[];
+}
+
+/** A media kind a source includes no file of which is transcribed: no transcriber takes it
+ *  (`no_route`), or a remote one with no price does (`unpriced`). */
+export interface KnowledgeSourceUntranscribed {
+  kind: "audio" | "video";
+  reason: "no_route" | "unpriced";
 }
 
 export interface KnowledgeSourceAddResult {
@@ -2227,9 +2250,11 @@ export interface PathOffer {
 }
 
 /** What a source exposes to every reader of its collection: its roots, the largest first,
- *  and the counts. */
+ *  and the counts. A mail source's roots are its mailboxes (`kind` mailbox), each with
+ *  the people its worker last listed as reading it (`members`, null before a complete
+ *  listing) and its threads as `items`. */
 export interface SourceExposure {
-  roots: { id: string; title: string; kind: string; items?: number | null }[];
+  roots: { id: string; title: string; kind: string; items?: number | null; members?: number | null }[];
   more_roots: number;
   other: number;
   counted: number;
@@ -2445,17 +2470,31 @@ export function readerPolicyShort(rule: AccessRule | null | undefined): string {
   return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""].filter(Boolean).join(" · ");
 }
 
-/** The source card's Renew confirm: what the source exposes and who reads it now. */
-export function renewMessage(readers: number, exposure: SourceExposure | null): string {
+/** Whether `exposure` is a mail source's: its roots are mailboxes. */
+export function namesMailboxes(exposure: SourceExposure | null): boolean {
+  return exposure?.roots.some((r) => r.kind === "mailbox") ?? false;
+}
+
+/** A root as the Renew confirm names it: its title, and a mailbox's members when its worker
+ *  listed them in full. */
+function renewRoot(r: SourceExposure["roots"][number]): string {
+  const name = r.title || r.id;
+  if (r.kind !== "mailbox" || typeof r.members !== "number") return name;
+  return `${name} (${fmtInt(r.members)} ${r.members === 1 ? "member" : "members"})`;
+}
+
+/** The source card's Renew confirm, and another confirm of an acknowledgement whose `act`
+ *  stores it: what the source exposes (a mail source's mailboxes, with their members) and
+ *  who reads it now. */
+export function renewMessage(readers: number, exposure: SourceExposure | null, act = "Renewing"): string {
   const roots = (exposure?.roots.length ?? 0) + (exposure?.more_roots ?? 0);
-  const named = exposure?.roots
-    .slice(0, 5)
-    .map((r) => r.title || r.id)
-    .join("; ");
+  const named = exposure?.roots.slice(0, 5).map(renewRoot).join("; ");
+  const [one, many] = namesMailboxes(exposure) ? ["mailbox", "mailboxes"] : ["root", "roots"];
+  const noun = roots === 1 ? one : many;
   return [
     `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,
-    roots ? `It exposes ${fmtInt(roots)} ${roots === 1 ? "root" : "roots"}${named ? `: ${named}` : ""}.` : "",
-    "Renewing records you as acknowledging it at this count.",
+    roots ? `It exposes ${fmtInt(roots)} ${noun}${named ? `: ${named}` : ""}.` : "",
+    `${act} records you as acknowledging it at this count.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -4273,13 +4312,13 @@ export function parseFileTypes(text: string): ParsedFileTypes {
 /** The kinds of `include` that take every file of their media type, each transcribed. */
 const MEDIA_KINDS = ["audio", "video"] as const;
 
-/** What the File types field says once it names audio or video: any one of a kind's
- *  extensions takes every file of the kind, and each file is transcribed; "" when it
- *  names neither. */
+/** What the File types field says once it names audio or video: every file of the kind
+ *  is pulled and transcribed where the deployment can, and Check warns where it cannot.
+ *  "" when the field names neither kind. */
 export function mediaKindsNotice(include: readonly string[]): string {
   const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
   if (!kinds.length) return "";
-  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.`;
+  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.`;
 }
 
 /** The File types field's refusal when it names no type. */
@@ -4311,6 +4350,27 @@ export function addFileType(text: string, value: string): string {
   if (!type || parseFileTypes(text).include.includes(value)) return text;
   const typed = text.trim().replace(/[,;]$/, "").trimEnd();
   return typed ? `${typed}, ${type.pattern}` : type.pattern;
+}
+
+/** Every type a Drive source's `include` takes, in the server's order. */
+export const ALL_FILE_TYPES: readonly string[] = FILE_TYPES.map((t) => t.value);
+
+/** The All file types checkbox as the File types field stands: checked when the field
+ *  names every type, mixed when it names some. */
+export function allFileTypesChecked(text: string): boolean | "indeterminate" {
+  const named = parseFileTypes(text).include.length;
+  if (named === ALL_FILE_TYPES.length) return true;
+  return named > 0 ? "indeterminate" : false;
+}
+
+/** The File types field once All file types is pressed. Ticked, it holds every type's
+ *  pattern by name, audio and video included, never one that stands for all, so a type a
+ *  later server reads is pulled only once an admin names it. Unticked, it holds `before`,
+ *  the field as it stood at the tick, when that passes the field's checks, and the default
+ *  types otherwise, so it never ends empty. */
+export function pressAllFileTypes(text: string, before: string): string {
+  if (allFileTypesChecked(text) !== true) return fileTypePatterns(ALL_FILE_TYPES);
+  return fileTypesProblem(before) ? DEFAULT_FILE_TYPES : before;
 }
 
 /** What a tracker source reads: its projects' documents, or teams or the whole workspace. */
@@ -4510,8 +4570,8 @@ export function linearTeams(f: SourceForm): boolean {
 
 /** Why the new shared source the form adds is never mined, shown in place of its mining
  *  control, whose choice the add then leaves out: a rolling source whose copies each have
- *  their own readers (`addedPerItem`), whose decisions would outlive its copies in the
- *  namespace's mirror; "" when it may be mined, any other rolling one by its own switch. */
+ *  their own readers (`addedPerItem`), which the server never mines under a window (its
+ *  `mining.refusal`); "" when it may be mined, any other rolling one by its own switch. */
 export function addedNotMined(f: SourceForm): string {
   return isRolling({ kind: f.kind }) && addedPerItem(f) ? ROLLING_NOT_MINED : "";
 }
@@ -6197,17 +6257,31 @@ const _costFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maxi
 const _countFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const projectedHours = (h: number) => `${_hoursFmt.format(h)} h`;
 const projectedDays = (n: number) => `${_countFmt.format(n)} ${n === 1 ? "day" : "days"}`;
-const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_costFmt.format(usd)}`);
+// The CLI's `_REMOTE_SHARE`: what a cost clause adds when a local transcriber takes some of
+// the hours, which cost nothing.
+const REMOTE_SHARE = " for the hours the remote transcriber takes";
+// The CLI's `_cost`: of a projection some of whose hours a local transcriber takes, the
+// clause says it prices only the rest.
+const projectedCost = (usd: number | null, t: KnowledgeSourceTranscription) =>
+  usd == null ? "" : `, about $${_costFmt.format(usd)}${t.partly_local ? REMOTE_SHARE : ""}`;
 
 /** What a transcription projection says, the CLI's sentences (`_projection_lines`): the
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
- *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
- *  in place of them one warning when no transcriber, or no price, would take the media.
- *  "At least" in place of "about" for a floor (`cut`), "about" for an estimate
- *  (`estimated`), else "at most" for a recording source that keeps the store's own meeting
- *  transcripts, with a line saying why. With none, the one line saying it could not be
- *  read (`unread`), else []. */
+ *  (recording) hours, days and cost (of the hours the remote transcriber takes, said so
+ *  when a local one takes the rest: `partly_local`), a warning in that line at a daily
+ *  quota of 0, which transcribes nothing, and a warning when the quota does not cover a
+ *  window. In place of them one warning when no transcriber takes the media (`none`), or
+ *  not every process transcribes it yet (`none` with `untranscribed` empty), or when a
+ *  remote one with no price takes some of it and the answer, a previous build's, has no
+ *  `untranscribed`; before them one for each reason a kind no file of which is transcribed
+ *  is named for (`untranscribed`), and one when a remote transcriber with no price takes
+ *  some files though no kind is named for it, these alone when no file was counted
+ *  (`files_counted`). With no file counted at a daily quota of 0, a warning that nothing
+ *  is transcribed stands in place of the hours, after those. "At least" in place of
+ *  "about" for a floor (`cut`), "about" for an estimate (`estimated`), else "at most" for
+ *  a recording source that keeps the store's own meeting transcripts, with a line saying
+ *  why. With none, the one line saying it could not be read (`unread`), else []. */
 export function transcriptionLines(
   t: KnowledgeSourceTranscription | null | undefined,
   unread = false,
@@ -6222,6 +6296,8 @@ export function transcriptionLines(
   if (!t) return [];
   const recording = t.backfill_days != null;
   if (t.route === "none") {
+    // Every kind is named when no route takes it.
+    if (t.untranscribed?.length === 0) return [ROLLOUT];
     const item = recording ? "meeting without a transcript" : "audio or video file";
     return [
       {
@@ -6233,25 +6309,32 @@ export function transcriptionLines(
       },
     ];
   }
-  if (t.route === "unpriced")
-    return [
-      {
-        text:
-          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
-          "each job ends stt_unpriced. A platform admin sets the price.",
-        warning: true,
-      },
-    ];
+  // A previous build's hours count the files it never transcribes.
+  if (t.route === "unpriced" && t.untranscribed === undefined) return [UNPRICED];
+  const warnings = untranscribedLines(t);
+  const noQuota = t.backfill_days_at_quota == null;
+  // A connected source's answer counts no file: a warning stands in place of the hours.
+  if (!t.files_counted && (warnings.length || noQuota))
+    return noQuota
+      ? [
+          ...warnings,
+          {
+            text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+            warning: true,
+          },
+        ]
+      : warnings;
   const about = t.cut ? "at least" : t.meeting_transcripts && !t.estimated ? "at most" : "about";
   const window = projectedDays(t.window_days ?? 0);
   const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
   const lines: TranscriptionLine[] = [
+    ...warnings,
     {
       text:
         t.audio_hours_per_window == null
           ? `Each audio or video file is transcribed once, as it is new or changed; ${quota}`
           : `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ` +
-            `${window}${projectedCost(t.cost_usd_per_window)}; ${quota}`,
+            `${window}${projectedCost(t.cost_usd_per_window, t)}; ${quota}`,
       warning: false,
     },
   ];
@@ -6260,13 +6343,13 @@ export function transcriptionLines(
     t.backfill_days != null
       ? `First backfill: ${hours} over the last ${projectedDays(t.backfill_days)}`
       : `First sync: ${hours}`;
-  const cost = projectedCost(t.backfill_cost_usd);
+  const cost = projectedCost(t.backfill_cost_usd, t);
   lines.push({
     text:
       t.backfill_days_at_quota == null
         ? `${first}${cost}, and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised.`
         : `${first}, about ${projectedDays(t.backfill_days_at_quota)} at the daily quota${cost}.`,
-    warning: false,
+    warning: t.backfill_days_at_quota == null,
   });
   if (t.meeting_transcripts)
     lines.push({
@@ -6286,6 +6369,52 @@ export function transcriptionLines(
     });
   if (t.route === "unread")
     lines.push({ text: "The transcriber could not be read just now, so its cost is not known.", warning: false });
+  return lines;
+}
+
+// The CLI's `_UNPRICED`: the files a remote route with no price takes are not transcribed.
+const UNPRICED: TranscriptionLine = {
+  text:
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it are " +
+    "not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
+  warning: true,
+};
+
+// The CLI's `_ROLLOUT`: on route `none` before every process transcribes a source's media,
+// when the answer names no kind: it reads no route then, so a kind no route takes is named
+// only once every process does.
+const ROLLOUT: TranscriptionLine = {
+  text:
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, so nothing is " +
+    "transcribed for now; a later dry run or check names any kind no transcriber takes.",
+  warning: true,
+};
+
+// Each kind no file of which is transcribed, by why (`untranscribed`), as the CLI words it.
+const UNTRANSCRIBED: Record<KnowledgeSourceUntranscribed["reason"], (kinds: string) => string> = {
+  no_route: (kinds) =>
+    `${kinds} files are not transcribed: no transcriber on this deployment takes them, so each is counted ` +
+    "no_extractor. An operator adds a route for them (document_extractors_json).",
+  unpriced: (kinds) =>
+    `${kinds} files are not transcribed: the remote transcriber that takes them has no price ` +
+    "(knowledge_stt_price_per_minute_usd), so each of their jobs ends stt_unpriced. A platform admin sets the price.",
+};
+
+/** The warnings of a projection whose route is not `none` for the media it does not
+ *  transcribe (the CLI's `_untranscribed_lines`): one for each reason `untranscribed`
+ *  names kinds for, then `UNPRICED` when the route is `unpriced` and no kind is named
+ *  `unpriced`. */
+function untranscribedLines(t: KnowledgeSourceTranscription): TranscriptionLine[] {
+  const named = t.untranscribed ?? [];
+  const lines: TranscriptionLine[] = [];
+  for (const reason of ["no_route", "unpriced"] as const) {
+    const kinds = named
+      .filter((u) => u.reason === reason)
+      .map((u) => u.kind)
+      .sort();
+    if (kinds.length) lines.push({ text: UNTRANSCRIBED[reason](sentenceCase(kinds.join(" and "))), warning: true });
+  }
+  if (t.route === "unpriced" && !named.some((u) => u.reason === "unpriced")) lines.push(UNPRICED);
   return lines;
 }
 
@@ -6792,7 +6921,8 @@ export interface SourceCaller {
   admin: boolean;
   /** Holds the writer role on the place. */
   writer: boolean;
-  platformAdmin: boolean;
+  /** An org admin of the place's org, who manages an assigned source as its registrant does. */
+  orgAdmin: boolean;
   /** The place takes no new source: only a removal is served there. */
   closed: boolean;
 }
@@ -6825,9 +6955,9 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
 }
 
 /** Why a caller cannot accept the loss of the copies a held retirement keeps: the server
- *  takes it only from the subject that assigned the source and from a platform admin. */
+ *  takes it only from the subject that assigned the source and from an org admin. */
 export function acceptAbsentOnly(managedBy: string): string {
-  return `Only ${managedBy}, who assigned this source, or a platform administrator can accept the loss.`;
+  return `Only ${managedBy}, who assigned this source, or an org admin can accept the loss.`;
 }
 
 /** The items a worker source's row offers this caller, in menu order; none for any other
@@ -6840,12 +6970,12 @@ export function acceptAbsentOnly(managedBy: string): string {
  *    id: the server answers it only where it replaces selections, and answers an
  *    administrator's replacement `denied`.
  *  - A source assigned to a worker subject: to the subject that assigned it, Edit
- *    assignment first with the admin role (the server refuses everyone else, a platform
+ *    assignment first with the admin role (the server refuses everyone else, an org
  *    admin included), then Pause with the writer role and Resume with the admin role, as
- *    the server asks of each; Sync now to any writer; Retire to that subject or a platform
+ *    the server asks of each; Sync now to any writer; Retire to that subject or an org
  *    admin. While it holds a retirement (`sync.absent_held` above 0), Accept the loss
- *    after Sync now, to every caller, a reader included: usable by that subject and a
- *    platform admin, unless the source is paused or its access withdrawn, and listed with
+ *    after Sync now, to every caller, a reader included: usable by that subject and an
+ *    org admin, unless the source is paused or its access withdrawn, and listed with
  *    who can accept for anyone else. A server that sends no count offers none.
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
@@ -6867,9 +6997,7 @@ export function sourceActions(
   if (!kind) return [];
   const registrant = kind === "assigned" && !!caller.subject && s.managed_by === caller.subject;
   const retires =
-    kind === "assigned"
-      ? registrant || caller.platformAdmin
-      : caller.admin || (s.owned_by_caller === true && caller.writer);
+    kind === "assigned" ? registrant || caller.orgAdmin : caller.admin || (s.owned_by_caller === true && caller.writer);
   const team =
     kind === "registered" && s.worker?.mode === "live" && s.access_rule?.reader_policy === "current_team_access";
   const member = team && s.owned_by_caller !== true;
@@ -6888,7 +7016,7 @@ export function sourceActions(
   const reason = syncRefusal(s, kind);
   const held = kind === "assigned" && (s.sync.absent_held ?? 0) > 0;
   // The acceptance asks no role of the browser: the server admits who may retire the source.
-  const acceptReason = registrant || caller.platformAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
+  const acceptReason = registrant || caller.orgAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
   return [
     ...(registrant && caller.admin ? [{ action: "edit-assignment" } as const] : []),
     ...(edits ? [{ action: "edit-selection" } as const] : []),
@@ -7080,7 +7208,7 @@ export function hasExclusionList(
 
 /** Why this caller cannot change a source's exclusion list; null when they can. The
  *  server takes a change of an assigned source's list only from the subject that assigned
- *  it and from a platform admin, and of any other list from an administrator of the
+ *  it and from an org admin, and of any other list from an administrator of the
  *  place. It decides only what to offer: the server authorizes the call. */
 export function exclusionRefusal(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">,
@@ -7088,8 +7216,8 @@ export function exclusionRefusal(
   noun: PlaceNoun,
 ): string | null {
   if (isAssignedSource(s)) {
-    if ((!!caller.subject && s.managed_by === caller.subject) || caller.platformAdmin) return null;
-    return `Only ${s.managed_by}, who assigned this source, or a platform administrator can change what it excludes.`;
+    if ((!!caller.subject && s.managed_by === caller.subject) || caller.orgAdmin) return null;
+    return `Only ${s.managed_by}, who assigned this source, or an org admin can change what it excludes.`;
   }
   return caller.admin ? null : `Only an administrator of this ${noun} can change what its sources exclude.`;
 }
@@ -7176,6 +7304,7 @@ export const ASSIGNED_ROWS = {
   derived: "Derived",
   ownerWebhook: "Erasure notice",
   mailboxes: "Mailboxes",
+  terms: "Terms",
 } as const;
 /** What the Derived row says of a source whose card says its documents are derived. */
 export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";
@@ -7437,7 +7566,7 @@ export const EXCLUSION_REFUSALS = {
   notACopy: (source: string) => `This document is no longer a copy of ${source}.`,
   listFull: "The exclusion list is full. Let a document back in first.",
   registrant: (source: string) =>
-    `Only the subject that assigned ${source}, or a platform administrator, can change what it excludes.`,
+    `Only the subject that assigned ${source}, or an org admin, can change what it excludes.`,
 } as const;
 
 /** What Add a source holds for a source assigned to a worker subject, as typed: numbers
@@ -7486,6 +7615,16 @@ export const PUSH_ASSIGNMENT = {
 
 /** The readers whose sources name an owner webhook and may say they are derived. */
 export const OWNER_READERS: readonly string[] = ["table", PUSH_READER];
+
+/** The readers that read an upstream through an approved mapped spec. */
+const MAPPED_READERS: readonly string[] = ["mcp_mapped", "http_mapped"];
+
+/** Whether a worker source running `reader` declares its upstream's rights: any but one
+ *  running a mapped spec, which takes no declaration and, read by everyone in the
+ *  namespace, always needs the acknowledgement. */
+export function declaresRights(reader: string): boolean {
+  return !MAPPED_READERS.includes(reader.trim());
+}
 
 /** Seconds in words, as a whole number of hours, else of minutes. */
 export function durationWords(seconds: number): string {
@@ -7626,6 +7765,14 @@ export const ASSIGN_WORDS = {
       .filter(Boolean)
       .join("; ")}.`,
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
+  affected: (total: number) =>
+    total === 1
+      ? "1 kept decision has a version that moves or is stated again. Versions only this source's documents support move to a decision only each document's readers see; those another source supports stay, stated again from its words where a document gave them."
+      : `${total.toLocaleString("en-US")} kept decisions have a version that moves or is stated again. Versions only this source's documents support move to decisions only each document's readers see; those another source supports stay, stated again from its words where a document gave them.`,
+  affectedVersions: (moving: number, staying: number, rederived: number) =>
+    `${moving === 1 ? "1 version moves" : `${moving.toLocaleString("en-US")} versions move`}, ${staying === 1 ? "1 stays" : `${staying.toLocaleString("en-US")} stay`}${rederived ? ` (${rederived.toLocaleString("en-US")} stated again)` : ""}.`,
+  affectedMore: (more: number) =>
+    `…and ${more.toLocaleString("en-US")} more kept ${more === 1 ? "decision" : "decisions"} whose versions move or are stated again.`,
 } as const;
 
 /** One value a source's documents hold aside (`knowledge.source.held`). */

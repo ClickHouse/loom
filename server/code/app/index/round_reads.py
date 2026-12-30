@@ -187,6 +187,9 @@ class RoundReads:
         # table queued behind it. The flush raises in whichever file's read or write
         # started it, so only this count says how much the round lost.
         self.unwritten: dict[str, int] = {}
+        # The error of the first flush that dropped rows, which `check_landed` raises again:
+        # the step that started the flush may have swallowed it.
+        self._dropped: Exception | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
         # lock rather than read around it.
@@ -263,9 +266,10 @@ class RoundReads:
         await self.flush()
 
     async def flush(self) -> None:
-        """Write the buffered rows, one INSERT per table in first-write order;
-        returns once every earlier flush is durable too. An INSERT that raises ends the
-        flush: its rows and the tables behind it are dropped and counted in `unwritten`."""
+        """Write the buffered rows, one INSERT per table in first-write order; returns once
+        every earlier flush is durable too. An INSERT that raises ends the flush: its rows
+        and the tables behind it are dropped and counted in `unwritten`, and the error is
+        kept for `check_landed`."""
         async with self._flush_lock:
             pending, self._pending = self._pending, {}
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
@@ -276,6 +280,9 @@ class RoundReads:
                 for table, rows in pending.items():
                     await self._repo.insert_rows(table, rows)
                     written += 1
+            except Exception as e:
+                self._dropped = self._dropped or e
+                raise
             finally:
                 self._inflight_paths = set()
                 self._inflight_keys = _BufferedKeys()
@@ -283,6 +290,13 @@ class RoundReads:
                     self.unwritten[table] = self.unwritten.get(table, 0) + len(rows)
             if pending:
                 self.flushes += 1
+
+    def check_landed(self) -> None:
+        """Raise the error of a flush that dropped rows of the round. An owner calls it once
+        the round's last flush is done: a step that swallows its own failures also swallows
+        a flush it started, which can hold rows of any file of the round."""
+        if self._dropped is not None:
+            raise self._dropped
 
     # -- what the round's model prefetch read ------------------------------------------
 

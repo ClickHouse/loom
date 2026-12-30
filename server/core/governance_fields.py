@@ -183,6 +183,8 @@ _SOURCE_ACK_SINCE: Final = 514
 # schemas/migrations/517_audience_admission_gate.sql, from which a source's audience
 # admission is stored.
 _SOURCE_ADMISSION_SINCE: Final = 517
+# schemas/migrations/527_org_public_grants.sql, which creates the org's public-grant switch.
+_PUBLIC_GRANTS_SINCE: Final = 527
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -576,7 +578,7 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default=2,
         since=_INHERITANCE_SINCE,
     ),
-    # Whether every member of the org reads the index (1): a platform admin's to set.
+    # Whether every member of the org reads the index (1): an org admin's to set.
     ("loom.code_repos", "org_readable"): FieldRule(
         "per_value",
         "namespace",
@@ -599,6 +601,14 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.org_admins", "revoked_at"): FieldRule("presence", "org", "org.admin.add"),
     ("loom.org_retention", "retention_days"): FieldRule(
         "limit", "org", "org.set_retention", unlimited=_UNSET, default=0
+    ),
+    # On, the org's grants to public open what they name to anyone a reply goes to.
+    ("loom.org_public_grants", "enabled"): FieldRule(
+        "flag_off_restrictive",
+        "org",
+        "org.set_public_grants",
+        default=False,
+        since=_PUBLIC_GRANTS_SINCE,
     ),
     # -- invitations
     ("loom.namespace_invites", ""): FieldRule(
@@ -829,6 +839,11 @@ OVERRIDE_LIMITS: Final[Mapping[str, tuple[tuple[str, ...], FieldRule]]] = {
     "tenant.inflight": (
         ("per_process",),
         FieldRule("limit", "org", "/v1/admin/tenant_inflight.set", unlimited=_UNSET),
+    ),
+    # An org's content embedding controls: its daily token budget is the limit.
+    "content.embedding": (
+        ("daily_tokens",),
+        FieldRule("limit", "org", "/v1/admin/content_embedding.set", unlimited=_UNSET),
     ),
 }
 # Quota units whose 0 is no room rather than no limit (`org_quota.default_limit`): an org
@@ -1104,6 +1119,9 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.org_admins", _KEY, "org", "subject"),
     **_ordinary("loom.org_admins", _BOOK, "granted_at", "version"),
     **_ordinary("loom.org_retention", _KEY, "org"),
+    **_ordinary("loom.org_public_grants", _KEY, "org"),
+    **_ordinary("loom.org_public_grants", _LABEL, "reason"),
+    **_ordinary("loom.org_public_grants", _BOOK, "updated_by", "updated_at", "version"),
     **_ordinary(
         "loom.org_retention",
         _BOOK,
@@ -1254,6 +1272,7 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.code_repo_groups": TableKey((("org", "String"), ("repo_group", "String"))),
     "loom.org_admins": TableKey((("org", "String"), ("subject", "String")), in_postgres=True),
     "loom.org_retention": TableKey((("org", "String"),), in_postgres=True),
+    "loom.org_public_grants": TableKey((("org", "String"),)),
     "loom.namespace_invites": TableKey(
         (("org", "String"), ("namespace", "String"), ("invite_id", "String")),
         in_postgres=True,
@@ -1366,12 +1385,12 @@ REDO: Final[Mapping[str, Redo]] = {
     ),
     "knowledge_source_rules": Redo(
         "exclusion rule removed",
-        "Document sources",
+        "Documents",
         "a namespace admin removes the rule again (`knowledge.source.set_rules`)",
     ),
     "knowledge_sources": Redo(
         "source opened, declared, resumed, kept or designated the org's identity source",
-        "Document sources",
+        "Documents",
         "a namespace admin sets the source's access or declared rights again, or resumes it "
         "(`knowledge.source.update`, `knowledge.source.worker_assign`); a source the restore "
         "removed again is added again (`knowledge.source.add`); an org admin designates the "
@@ -1379,7 +1398,7 @@ REDO: Final[Mapping[str, Redo]] = {
     ),
     "knowledge_group_members": Redo(
         "source group member added",
-        "Document sources",
+        "Documents",
         "the source's next sync lists the members again; a namespace admin can sync now "
         "(`knowledge.source.sync_now`)",
     ),
@@ -1406,7 +1425,7 @@ REDO: Final[Mapping[str, Redo]] = {
         "repository opened",
         "Repositories → Access",
         "a repository admin sets its access again (`code.repo.set_access`), or adds it again "
-        "(`code.repo.add`); a platform admin makes it org-readable again (`code.repo.update`)",
+        "(`code.repo.add`); an org admin makes it org-readable again (`code.repo.update`)",
     ),
     "code_repo_audience": Redo(
         "repository audience widened",
@@ -1427,6 +1446,11 @@ REDO: Final[Mapping[str, Redo]] = {
         "org retention lengthened",
         NO_CONTROL,
         "an org admin sets it again (`org.set_retention`)",
+    ),
+    "org_public_grants": Redo(
+        "org public grants turned on",
+        "Guardrails",
+        "an org admin turns them on again (`org.set_public_grants`)",
     ),
     "machine_identities": Redo(
         "bot widened",
@@ -1470,6 +1494,11 @@ REDO: Final[Mapping[str, Redo]] = {
         "org in-flight limit raised",
         NO_CONTROL,
         "a platform admin raises it again (`/v1/admin/tenant_inflight.set`)",
+    ),
+    "content.embedding": Redo(
+        "org embedding budget raised",
+        NO_CONTROL,
+        "a platform admin raises it again (`/v1/admin/content_embedding.set`)",
     ),
     "setting": Redo(
         "deployment setting widened",

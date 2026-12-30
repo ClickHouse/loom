@@ -2,21 +2,22 @@
 
 Under an audience, every org audience reads the org-readable repositories; a repository
 besides is read under a group its grants name and under each of its members' audiences,
-and under every audience once they name `public`: what anyone may read, a group, the
-whole org and each person may read too. The grants are stored per repository namespace
-(`loom.code_repo_audience`), set on the trunk or on a branch that keeps its own readers;
-a branch that takes its trunk's readers reads the trunk's. Each process keeps an org's
-rows as a grant-cache value of its own, dropped on every change in the org within the
-watermark poll. What a repository is served to is the stored list, narrowed at once by
-this process's operator entry where it sets the key, and never `public` on a restricted
+and under every audience once they name `public` while the org's public grants are on
+(`server.core.public_grants`): what anyone may read, a group, the whole org and each
+person may read too. The grants are stored per repository namespace
+(`loom.code_repo_audience`), set on the trunk or on a branch that keeps its own readers; a
+branch that takes its trunk's readers reads the trunk's. Each process keeps an org's rows
+as a grant-cache value of its own, dropped on every change in the org within the watermark
+poll. What a repository is served to is the stored list, narrowed at once by this
+process's operator entry where it sets the key, and never `public` on a restricted
 repository.
 
 The maintainers change the list through `code.repo.set_access` (`validate_change`,
 `preview_hash`, `counts` and `withheld`, `apply`): removals are always theirs; on a
 restricted repository only an org admin who holds a direct admin grant on it adds a group;
-adding `public` is an org admin's, confirmed by the hash of a dry run. Every change is
-audited and journalled. An operator entry that sets the key owns the value
-(server/code/app/index/audience_config.py). The user guide:
+adding `public` is an org admin's while the org's public grants are on, confirmed by the
+hash of a dry run. Every change is audited and journalled. An operator entry that sets
+the key owns the value (server/code/app/index/audience_config.py). The user guide:
 docs/features/code-index/repositories.md#audience-grants.
 """
 
@@ -42,7 +43,7 @@ from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import CodeRepo
 from server.code.store.index import code_repo_audience as store
-from server.core import grant_cache
+from server.core import grant_cache, public_grants
 from server.core.background import bounded_gather
 from server.core.errors import (
     AuthInsufficientError,
@@ -106,9 +107,16 @@ async def served_grants(org: str, namespace: str) -> tuple[tuple[str, ...], Audi
 async def granted_namespaces(org: str, grants: Collection[str]) -> frozenset[str]:
     """The repository namespaces of `org` whose own audience grants name one of `grants`
     (`group:<id>`, `public`): trunks and branches that keep their own readers, never a
-    branch that reads its trunk's. The caller adds each one's inheriting branches."""
+    branch that reads its trunk's. The caller adds each one's inheriting branches.
+    `public` counts only while the org's public grants are on (`public_grants.serves`):
+    a stored grant to it opens nothing while they are off. The switch is read only when a
+    stored row names `public`, so an org whose repositories grant none never waits on it.
+    The org's stored rows are read once, for that test and for the match."""
     wanted = frozenset(grants)
     rows = await stored_rows(org)
+    names_public = any(PUBLIC in row.grants for row in rows.values())
+    if PUBLIC in wanted and names_public and not await public_grants.serves(org):
+        wanted -= {PUBLIC}
     entries = repos.entry_index().entries
     found: set[str] = set()
     for namespace, row in rows.items():
@@ -167,7 +175,8 @@ async def validate_change(
     them (409), `public` on a restricted repository (422), an addition on a restricted
     repository by anyone but an org admin who holds a direct admin grant there
     (`holds_own_admin` of their subject, read only for such an addition by an org admin),
-    or `public` by anyone but an org admin (403). Removals need nothing past the gate.
+    `public` by anyone but an org admin (403), or `public` while the org's public grants
+    are off (403 `public_grants_off`). Removals need nothing past the gate.
     Run under the namespace's account claim: the stored row read here is the one the
     write replaces."""
     new = parse(sent)
@@ -192,16 +201,17 @@ async def validate_change(
         )
     held = await store.read_one(cfg.org, cfg.namespace)
     change = Change(held, store.stored(held).grants if held else (), new)
-    if auth is None or not change.added:
-        return change
-    admin = authz.org_wide_admin(auth, cfg.org)
-    if restricted and not (admin and await holds_own_admin(subject_in(auth, cfg.org))):
-        raise AuthInsufficientError(
-            f"{quoted_name(cfg.namespace)} is restricted: only an org admin who holds a "
-            "direct admin grant on it names a group"
-        )
-    if change.widens_to_public and not admin:
-        raise AuthInsufficientError("serving a repository to public needs an org admin")
+    if auth is not None and change.added:
+        admin = authz.org_reach(auth, cfg.org)
+        if restricted and not (admin and await holds_own_admin(subject_in(auth, cfg.org))):
+            raise AuthInsufficientError(
+                f"{quoted_name(cfg.namespace)} is restricted: only an org admin who holds a "
+                "direct admin grant on it names a group"
+            )
+        if change.widens_to_public and not admin:
+            raise AuthInsufficientError("serving a repository to public needs an org admin")
+    if change.widens_to_public:
+        await public_grants.require_on(cfg.org)
     return change
 
 

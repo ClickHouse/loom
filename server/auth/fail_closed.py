@@ -14,9 +14,11 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.core import request_work
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, close_unstarted
 
-_unreadable: ContextVar[bool] = ContextVar("authz_unreadable", default=False)
+# `note_unreadable` and its flag live in `request_work`, so a read below the auth layer notes a
+# failure too (`public_grants.serves`); the flag is read there at each call, never by a second name.
+from server.core.request_work import note_unreadable as note_unreadable
 
 
 class _Heard:
@@ -77,17 +79,11 @@ async def noting_unverified[T](read: Awaitable[T], *, apart: bool = False) -> tu
 def reset() -> None:
     """Forget any failed read noted so far: at a request's start (a batch's
     earlier entry may have left one set) and before one access decision."""
-    _unreadable.set(False)
-
-
-def note_unreadable() -> None:
-    """A read the current check needs failed, and it carries on as if the
-    read found nothing."""
-    _unreadable.set(True)
+    request_work.unreadable_read.set(False)
 
 
 def unreadable() -> bool:
-    return _unreadable.get()
+    return request_work.unreadable_read.get()
 
 
 async def noting_failures[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
@@ -108,12 +104,17 @@ async def noting_failures[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
 async def gather_noted[T](limit: int, aws: Iterable[Awaitable[T]]) -> list[T]:
     """The results of `aws` in order, at most `limit` awaited at once (`bounded_gather`).
     Each runs in a task of its own, which keeps a failed read it notes to itself, so one
-    noted by any of them is noted here too."""
+    noted by any of them is noted here too. A coroutine of `aws` that never started, as
+    after another's failure, is closed, so it does not warn that it was never awaited."""
 
     async def run(aw: Awaitable[T]) -> tuple[T, bool]:
         return await aw, unreadable()
 
-    done = await bounded_gather(limit, map(run, aws))
+    pending = list(aws)
+    try:
+        done = await bounded_gather(limit, map(run, pending))
+    finally:
+        close_unstarted(pending)
     if any(noted for _, noted in done):
         note_unreadable()
     return [result for result, _ in done]
@@ -126,16 +127,16 @@ def marks_unverified[**P, R](check: Callable[P, Awaitable[R]]) -> Callable[P, Aw
 
     @functools.wraps(check)
     async def checked(*args: P.args, **kwargs: P.kwargs) -> R:
-        token = _unreadable.set(False)
+        token = request_work.unreadable_read.set(False)
         try:
             return await check(*args, **kwargs)
         except PermissionError as e:
-            if _unreadable.get():
+            if request_work.unreadable_read.get():
                 setattr(e, "unverified", True)  # noqa: B010 — PermissionError declares no field
             raise
         finally:
-            if not _unreadable.get():
-                _unreadable.reset(token)
+            if not request_work.unreadable_read.get():
+                request_work.unreadable_read.reset(token)
 
     return checked
 

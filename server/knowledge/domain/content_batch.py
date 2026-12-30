@@ -3,15 +3,16 @@ Pure: no I/O.
 
 A batch is a list of entries, each a change to one document of the writer's bucket: a new
 content version, a head change that keeps its content (a narrowing, `hidden_visible`, a
-label), a deletion, a restore, a take-back or an erasure. Each entry names the head it was
-built on (`over`) and the versions it carries columns from (`built_from`), and the batch
-checks both against the heads it reads before it writes anything (`check`), as main's
-commit checks its writer's read. It also inserts the vectors the embedder returned for the
-bucket's documents (`Embedded`), each only while its version's head is `live` (`landing`).
-Its rows are inserted in a fixed order (`INSERT_ORDER`): the batch log first, every row a
-version needs, then the heads, its commit point, then the sync entries. A head row's
-`head_version` is the writer's epoch above its batch number within the epoch
-(`head_version`), so every holder's rows sort above the one before it.
+label), a deletion, a restore, a take-back, an erasure, or rows of the per-document tables
+for a stored version alone (a carry). Each entry names the head it was built on (`over`) and
+the versions it carries columns from (`built_from`), and the batch checks both against the
+heads it reads before it writes anything (`check`), as main's commit checks its writer's
+read. It also inserts the vectors the embedder returned for the bucket's documents
+(`Embedded`), each only while its version's head is `live` (`landing`). Its rows are
+inserted in a fixed order (`INSERT_ORDER`): the batch log first, every row a version needs,
+then the heads, its commit point, then the sync entries. A head row's `head_version` is the
+writer's epoch above its batch number within the epoch (`head_version`), so every holder's
+rows sort above the one before it.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from types import MappingProxyType
 from typing import Any, Final
 from uuid import UUID
 
-from server.core.vectors.prefix import parse_prefix_label
+from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM
@@ -45,11 +46,12 @@ LAST_EPOCH: Final = (1 << 32) - 1
 
 # The tables a batch inserts before its heads, in the order it sends them; they go out
 # concurrently, and every one is acknowledged before the head insert starts. The batch log
-# leaves `vector_codes` out, which a restore's replay codes again.
+# leaves the code rows out, which a restore's replay codes again.
 BEFORE_HEADS: Final = (
     "segments",
     "vectors",
     "vector_codes",
+    "vector_codes_org",
     "chunk_terms",
     "postings",
     "term_df",
@@ -61,10 +63,11 @@ BEFORE_HEADS: Final = (
     "held_keys",
     "hold_waits",
     "document_blobs",
+    "metering",
 )
 INSERT_ORDER: Final = (*BEFORE_HEADS, "heads", "sync_entries")
 # Rows the batch log never carries: recomputed by a restore's replay.
-NOT_LOGGED: Final = frozenset({"vector_codes"})
+NOT_LOGGED: Final = frozenset({"vector_codes", "vector_codes_org"})
 # The key of a logged `term_df` row that names its delta's deduplication token, which a
 # replay inserts the delta under.
 TERM_DF_TOKEN: Final = "dedup_token"
@@ -108,6 +111,7 @@ class Op(StrEnum):
     TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence
     SCRUB = "scrub"  # an erasure step's head row naming no erased person, its state kept
+    CARRY = "carry"  # rows of the `CARRIED` tables for a stored version, and no head row
 
 
 # The head states an op writes for the version it acts on.
@@ -120,6 +124,7 @@ STATE_OF: Final = MappingProxyType(
         Op.TAKE_BACK: TAKEN_BACK,
         Op.ERASE: "erased",
         Op.SCRUB: "",
+        Op.CARRY: "",  # writes no head row
     }
 )
 # The ops an erasure step sends, which the writer runs ahead of its queued batches.
@@ -243,9 +248,9 @@ ERASED_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
     }
 )
 
-# The per-document tables whose rows an entry carries from the parts of a write that make
-# them (a dataset's rows, a hold's kept key and wait, an upload's sealed original), each
-# with the version columns the writer fills in for the version it writes.
+# The per-document tables whose rows an entry carries, a write's or a carry's (a dataset's
+# rows, a hold's kept key and wait, an upload's sealed original), each with the version
+# columns the writer fills in for the version it writes or carries them for.
 CARRIED: Final = MappingProxyType(
     {
         "dataset_rows": ("doc_key", "content_version"),
@@ -280,7 +285,11 @@ class Entry:
     carries its version's segments and contexts to index them again. `built_from` names the
     (doc_key, content_version) pairs it carries columns from, `rows` the rows of the
     `CARRIED` tables it writes. `erasure`: an erasure step's entry (`ERASURE_OPS`), which
-    the writer runs ahead of its queued batches; a `SCRUB` sets person columns alone."""
+    the writer runs ahead of its queued batches; a `SCRUB` sets person columns alone. A
+    `CARRY` writes its rows for `content_version` and nothing else, so they reach the batch
+    log, which a restore replays. `changed_at`: when the upstream last changed a write's
+    document, which its org's embedding cap reads (`embed_controls`); None for a direct
+    write, changed when it is written."""
 
     source_uri: str
     op: Op
@@ -300,6 +309,7 @@ class Entry:
     sync: tuple[Mapping[str, Any], ...] = ()
     rows: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
     erasure: bool = False
+    changed_at: datetime | None = None
 
     def __post_init__(self) -> None:
         unknown = set(self.head) - HEAD_COLUMNS
@@ -322,6 +332,10 @@ class Entry:
             raise ValueError("an erasure step's entries erase or scrub, and only they")
         if self.op is Op.SCRUB and (not self.head or set(self.head) - set(PERSON_COLUMNS)):
             raise ValueError("a scrub sets person columns, and only them")
+        if self.op is Op.CARRY and (not self.rows or self.head or self.sealed or self.sync):
+            raise ValueError("a carry writes rows of the carried tables, and only them")
+        if self.changed_at is not None and self.changed_at.tzinfo is None:
+            raise ValueError("an entry's changed_at names its time zone")
 
     @property
     def doc_key(self) -> bytes:
@@ -366,6 +380,12 @@ class Refusal(StrEnum):
     HELD = "legal_hold"  # LEGAL_HOLD: it would delete a held document or drop its tag
     HOLDS_UNREADABLE = "holds_unreadable"  # HOLDS_UNREADABLE: every document is held
     ABSENT = "absent"  # it acts on a version the shard holds no head of
+    # QUOTA_EXCEEDED: it would take its org past a limit of its content namespaces, by
+    # unit: its documents, its bytes stored, or the bytes it may write in an hour, which
+    # frees itself as the hour ends.
+    QUOTA_DOCUMENTS = "quota_exceeded:documents"
+    QUOTA_STORED_BYTES = "quota_exceeded:stored_bytes"
+    QUOTA_WRITTEN_BYTES = "quota_exceeded:written_bytes_per_hour"
 
 
 @dataclass(frozen=True)
@@ -374,8 +394,9 @@ class Embedded:
     row holds: its int8 values and scale, the digest of its embedding input and its chunk's
     `hidden` flag and passage. The bucket's writer inserts it in its next batch while the
     version's head is `live`. ValueError for values that are not int8 or not as many as the
-    dimensions of the model's `prefix:<dims>:` label, or a scale that is negative or not
-    finite: a bad vector fails where it is made, never the batch that would insert it."""
+    dimensions of the model's `prefix:<dims>:` label, or of an endpoint's model (any other
+    label, `CONTENT_DIMS`), or a scale that is negative or not finite: a bad vector fails
+    where it is made, never the batch that would insert it."""
 
     doc_key: bytes
     content_version: int
@@ -389,7 +410,8 @@ class Embedded:
 
     def __post_init__(self) -> None:
         parsed = parse_prefix_label(self.model)
-        if parsed is None or parsed[0] != len(self.values):
+        dims = CONTENT_DIMS if parsed is None else parsed[0]
+        if dims != len(self.values):
             raise ValueError(f"{len(self.values)} values are not a vector of {self.model!r}")
         if min(self.values) < -128 or max(self.values) > 127:
             raise ValueError("a vector of record holds int8 values")
@@ -476,12 +498,17 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
     Any other op treats a withdrawn or taken-back version as one with none, and a head
     change acts only on the head it read: a row it wrote for another version would sort
     above the head and replace it. Of two entries of one document in a batch, both built on
-    its head, the second is refused as moved: the first commits."""
+    its head, the second is refused as moved: the first commits. A carry changes no head:
+    it is refused only for a version with no head row, whatever its newest head's state."""
     docs = by_document(heads)
     out: list[Refusal | None] = []
     taken: set[bytes] = set()
     for e in entries:
         own = docs.get(e.doc_key, [])
+        if e.op is Op.CARRY:
+            known = any(h.content_version == e.content_version for h in own)
+            out.append(None if known else Refusal.ABSENT)
+            continue
         # A withdrawn version was never acknowledged, and a taken-back one has no head:
         # only an erasure step acts on either.
         versions = {
@@ -518,8 +545,8 @@ def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Re
     tags it names, none when it names none; a head change keeps the stored tags unless it
     names others. `holds` None: they could not be read, or more were active than a build
     takes, so every document is held. An erasure step and a take-back are not a caller's
-    deletion: they are never refused here."""
-    if entry.op in (*ERASURE_OPS, Op.TAKE_BACK, Op.RESTORE):
+    deletion, and a carry writes no head: they are never refused here."""
+    if entry.op in (*ERASURE_OPS, Op.TAKE_BACK, Op.RESTORE, Op.CARRY):
         return None
     head = current(heads)
     if head is None:
@@ -647,6 +674,14 @@ def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
+    """`rows` in groups that share their columns, in order: one insert's rows do."""
+    groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+    for r in rows:
+        groups.setdefault(tuple(sorted(r)), []).append(r)
+    return list(groups.values())
+
+
 def version_of(head: Mapping[str, Any]) -> tuple[bytes, int]:
     """The (doc_key, content_version) a head row names."""
     return bytes(head["doc_key"]), int(head["content_version"])
@@ -717,6 +752,7 @@ def entry_to_wire(e: Entry) -> Any:
             "sync": [dict(r) for r in e.sync],
             "rows": {t: [dict(r) for r in found] for t, found in e.rows.items()},
             "erasure": e.erasure,
+            "changed_at": e.changed_at,
         }
     )
 
@@ -785,4 +821,5 @@ def entry_from_wire(value: Any) -> Entry:
         sync=tuple(d["sync"]),
         rows={str(t): tuple(found) for t, found in d["rows"].items()},
         erasure=bool(d["erasure"]),
+        changed_at=d["changed_at"],
     )

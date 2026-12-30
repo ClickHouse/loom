@@ -2,7 +2,7 @@
 (docs/architecture/content-shards.md#the-compaction-pass). Postgres mode only, as the
 masking pass (`content_masking`): ClickHouse-only and Loom Lite never import this module.
 
-A pass runs once an `erasure_compaction_interval_hours`. Each run of a shard, on its writer
+A pass runs once a `content_compaction_interval_hours`. Each run of a shard, on its writer
 service, over the namespaces the masking pass works on:
 
 1. Each slice with a version erased since its `compaction` watermark, up to the earliest
@@ -25,12 +25,23 @@ service, over the namespaces the masking pass works on:
    holds its index is rebuilt (`vector_codes.rebuild_bitmaps`) before they are released.
    The groups no head row references now are recorded for a later run; the records the run
    read leave with their partitions.
-4. Every table with masked parts, but the sealed ones, whose masked rows merges remove,
-   takes `APPLY DELETED MASK`; a table with patch parts (`heads`, `vectors`,
-   `chunk_terms`) takes `DELETE WHERE _row_exists = 0` over the parts they may mask,
-   `content_compaction_part_batch` parts a statement, each applied before the next. It
-   rewrites what the steps before it deleted.
-5. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
+4. The rows of each org list whose members were all erased, which no search probes, move
+   to their nearest remaining lists (`org_lists.move_emptied`).
+5. Each user erasure's `hold_waits` rows whose done row is older than `DONE_KEPT_DAYS`
+   leave, every row of the wait written before then, by key
+   (`content_holds.forget_done_waits`): a wait the release leg finished keeps its erased
+   user's id no longer than the cell's waits do.
+6. Once the shard's compaction bound (`compaction_bound`, from its orgs' metered stored
+   bytes) is due since its last rewrite, every table with masked parts, but the sealed
+   ones, whose masked rows merges remove, takes `APPLY DELETED MASK`; a table with patch
+   parts (`heads`, `vectors`, `chunk_terms`) takes `DELETE WHERE _row_exists = 0` over the
+   parts they may mask, `content_compaction_part_batch` parts a statement, each applied
+   before the next. It rewrites what the steps before it deleted, supersessions' masks
+   and the retired-version purge's deletes with erasures'.
+7. Once `content_space_pass_days` passed since the last, the space pass: each `segments`
+   partition whose masked share passed `content_space_pass_masked_share` takes
+   `APPLY DELETED MASK` (docs/architecture/content-shards.md#the-space-pass).
+8. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
 
 A run cut short leaves its watermarks: the next one repeats what it had not finished.
 """
@@ -47,16 +58,26 @@ from typing import Any
 from server.core import ch, content_directory
 from server.core.content_directory import Entry
 from server.erasure.app.content_masking import EPOCH, NO_NONCE, placements, starts_from, within
+from server.erasure.app.hold_waits import DONE_KEPT_DAYS
+from server.erasure.domain import compaction_bound
 from server.erasure.store import content_passes as store
 from server.erasure.store.content_passes import (
     COMPACTION,
     EVIDENCE,
     HEAD,
     MASKING,
+    REWRITE,
+    SPACE,
     TRAINING,
     Span,
 )
-from server.knowledge.app import group_deletion, vector_codes_merge, vector_training
+from server.knowledge.app import (
+    content_holds,
+    group_deletion,
+    org_lists,
+    vector_codes_merge,
+    vector_training,
+)
 from server.settings import settings
 from server.workers import pass_context
 
@@ -76,12 +97,19 @@ class Result:
     training: int = 0
     # Head rows deleted: erased heads past their evidence window and the rows below them.
     heads: int = 0
-    # Access groups deleted with their members.
+    # Access groups deleted with their members, and finished hold waits deleted.
     groups: int = 0
+    waits: int = 0
+    # Org list rows moved out of emptied lists.
+    moved: int = 0
     # Tables rewritten, the statements that rewrote them and the code partitions merged.
     tables: int = 0
     statements: int = 0
     merged: int = 0
+    # Shards whose rewrite waited for their compaction bound, and `segments` partitions
+    # the space pass rewrote.
+    waiting: int = 0
+    partitions: int = 0
     # The shards whose run failed, which the worker runs again at its next look.
     failed: list[int] = field(default_factory=list)
 
@@ -90,15 +118,15 @@ class Result:
 
 
 async def run(only: Collection[int] | None = None) -> Result:
-    """One pass over every registered content shard, or over those of `only`."""
+    """One pass over every content shard no restore replaced, or over those of `only`."""
     result = Result()
-    shards = set((await content_directory.registry()).shards)
-    if only is not None:
-        shards &= set(only)
+    serving = set(await content_directory.serving_shards())
+    bounds = await _bounds(serving)
+    shards = serving if only is None else serving & set(only)
     for shard_id in sorted(shards):
         pass_context.check_stop()
         try:
-            await compact_shard(shard_id, result)
+            await compact_shard(shard_id, result, bounds[shard_id])
             result.shards += 1
         except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
             log.warning("content compaction: shard %d left for the next look: %s", shard_id, e)
@@ -107,22 +135,81 @@ async def run(only: Collection[int] | None = None) -> Result:
     return result
 
 
-async def compact_shard(shard_id: int, result: Result) -> None:
-    """One run of shard `shard_id` (steps 1 to 5)."""
+async def compact_shard(shard_id: int, result: Result, bound_hours: int) -> None:
+    """One run of shard `shard_id` (steps 1 to 8), whose compaction bound is `bound_hours`."""
     ch.set_query_tag("content_compaction")
     c = await content_directory.writer_client(shard_id)
+    now = await store.now(c)
     found = await placements(c)
-    entries = found.unheld()
+    entries = found.active
     if entries:
         result.namespaces += len(entries)
         marks = await store.marks(c, [MASKING, TRAINING, COMPACTION, EVIDENCE])
-        now = await store.now(c)
         compacted = await _centres(c, shard_id, entries, marks, result)
         before = now - timedelta(hours=settings.pg_erasure_evidence_hours)
         await _erased_heads(c, entries, marks, compacted, before, result)
         await _groups(c, shard_id, entries, now, result)
-    await _rewrite(c, result)
+        with within():
+            result.moved += await org_lists.move_emptied(
+                c, shard_id, {e.org_id: e.org for e in entries}
+            )
+    waits_before = now - timedelta(days=DONE_KEPT_DAYS)
+    result.waits += await content_holds.forget_done_waits(c, waits_before)
+    last = await store.marks(c, [REWRITE, SPACE])
+    interval = settings.content_compaction_interval_hours
+    if compaction_bound.due(_last(last, REWRITE), now, bound_hours, interval):
+        await _rewrite(c, result)
+        await store.write_marks(c, [store.shard_mark_row(REWRITE, now)])
+    else:
+        result.waiting += 1
+    if now - _last(last, SPACE) >= timedelta(days=settings.content_space_pass_days):
+        await _space(c, result)
+        await store.write_marks(c, [store.shard_mark_row(SPACE, now)])
     result.merged += await vector_codes_merge.forced_merge(shard_id, found.active)
+
+
+async def _bounds(shards: Collection[int]) -> dict[int, int]:
+    """Each of `shards`' compaction bound in hours, from the stored bytes each org placed on
+    it meters over all of them. A shard whose metering read fails takes
+    `content_compaction_interval_hours`, the shortest, and its bytes count for no org."""
+    interval = settings.content_compaction_interval_hours
+    placed: dict[int, dict[int, int]] = {}
+    for shard_id in sorted(shards):
+        pass_context.check_stop()
+        try:
+            c = await content_directory.writer_client(shard_id)
+            placed[shard_id] = await store.org_stored(c)
+        except Exception as e:  # noqa: BLE001 — a shard read must not stop every bound
+            log.warning("content compaction: shard %d's stored bytes unread: %s", shard_id, e)
+    stored: dict[int, int] = {}
+    for orgs in placed.values():
+        for org_id, n in orgs.items():
+            stored[org_id] = stored.get(org_id, 0) + n
+    pb_bytes, pb_a_day = settings.content_source_pb_bytes, settings.content_compaction_pb_a_day
+    return {
+        s: compaction_bound.shard_hours(interval, placed[s].keys(), stored, pb_bytes, pb_a_day)
+        if s in placed
+        else interval
+        for s in shards
+    }
+
+
+def _last(marks: dict[tuple[int, int, str], store.Mark], pass_: str) -> datetime:
+    """When the shard's `pass_` last ran (`EPOCH` before its first run)."""
+    own = marks.get((0, 0, pass_))
+    return EPOCH if own is None else own.watermark
+
+
+async def _space(c: ch.ContentShardClient, result: Result) -> None:
+    """Step 7: each `segments` partition past the masked share rewritten without its masked
+    rows."""
+    share = settings.content_space_pass_masked_share
+    for found in await store.space_shares(c):
+        if found.total and found.masked / found.total > share:
+            pass_context.check_stop()
+            with within():
+                await store.apply_partition_mask(c, found.partition_id)
+            result.partitions += 1
 
 
 def _since(marks: dict[tuple[int, int, str], store.Mark], entry: Entry, pass_: str) -> datetime:
@@ -221,7 +308,7 @@ async def _groups(
 
 
 async def _rewrite(c: ch.ContentShardClient, result: Result) -> None:
-    """Step 4: each table's masked rows out of its parts."""
+    """Step 6: each table's masked rows out of its parts."""
     for found in await store.masked_tables(c):
         if found.table not in store.DROPPED or found.table in store.SEALED:
             continue

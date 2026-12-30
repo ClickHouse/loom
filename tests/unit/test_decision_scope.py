@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,7 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import per_item_scope, request_work
 from server.core.errors import OverloadedError
+from server.core.label_scope import ItemRef
 from server.core.per_item_scope import Items, Rows
 from server.knowledge.app import source_access
 from server.knowledge.app.document_state import HeadFacts
@@ -515,6 +517,287 @@ def test_the_ranking_is_not_widened_past_its_end_or_the_bound(
     calls.clear()
     asyncio.run(decision_mirror.first_admitted(_admission(), _ranked(KEYS, calls), 2))
     assert calls == [2, 5]
+
+
+@pytest.fixture
+def check_plan(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """The collection's per-item read plan as `admit` checks under it, for a request that
+    serves per-item content: whether it binds sources, the copies the caller's list admits,
+    whether its registry or evidence read failed (`unread`) or its check of the copies did
+    (`failed`), whether the request can be marked, and what the check saw and marked, and
+    whether each plan was prepared as private work. `own_read`: the request is the caller's
+    own read under no audience (`source_access.serves_copies`)."""
+    from server.core.diagnostics import codes_only
+
+    world: dict[str, Any] = {
+        "sources": True,
+        "open": {ITEM},
+        "unread": False,
+        "failed": False,
+        "bound": True,
+        "asked": [],
+        "checks_rows": [],
+        "marks": 0,
+        "private": [],
+        "own_read": True,
+    }
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
+        world["checks_rows"].append(per_item_scope.current().checks_rows)
+        world["private"].append(codes_only())
+        bound = {("s1", "docs"): COLLECTION} if world["sources"] else {}
+        return SimpleNamespace(sources=bound, failed=False, unread=world["unread"])
+
+    async def admitted_copies(p: Any, namespace: str, copies: list[tuple[str, str]]) -> list[Any]:
+        world["asked"].append((namespace, copies))
+        p.failed = world["failed"]
+        return [
+            SimpleNamespace(document={"namespace": m, "source_uri": uri})
+            for m, uri in copies
+            if uri in world["open"]
+        ]
+
+    def mark_mirrored() -> bool:
+        world["marks"] += 1
+        return bool(world["bound"])
+
+    monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    monkeypatch.setattr(decision_mirror.request_work, "mark_mirrored", mark_mirrored)
+    monkeypatch.setattr(
+        decision_mirror.source_access, "serves_copies", lambda names: world["own_read"]
+    )
+    per_item_scope.bind(SERVES)
+    yield world
+    per_item_scope.bind(per_item_scope.UNBOUND)
+
+
+# A request that serves every per-item item and row its check admits.
+SERVES = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED)
+
+
+def _admit(records: dict[str, dict[str, Any]]) -> set[str]:
+    return asyncio.run(decision_mirror.admit("acme", COLLECTION, MIRROR, records))
+
+
+RECORDS = {
+    "decision:aaaaaaaaaaaaaaaa~1111111111111111": {"scope": "C0456", "origin_item": ITEM},
+    "decision:bbbbbbbbbbbbbbbb~1111111111111111": {"scope": "C0456", "origin_item": OTHER},
+    "decision:cccccccccccccccc~1111111111111111": {"scope": "C0456", "origin_item": ""},
+}
+REFUSED = {"decision:bbbbbbbbbbbbbbbb~1111111111111111": {"scope": "C0456", "origin_item": OTHER}}
+
+
+def test_a_per_item_check_admits_a_decision_only_through_its_item_s_list(
+    check_plan: dict[str, Any],
+) -> None:
+    """Fails when a decision is served though its governing item's list refuses the
+    caller, or an orphaned one is served to anyone."""
+    assert _admit(RECORDS) == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
+    assert check_plan["asked"] == [(COLLECTION, sorted([(MIRROR, ITEM), (MIRROR, OTHER)]))]
+
+
+def test_the_request_is_marked_only_once_a_decision_is_admitted(check_plan: dict[str, Any]) -> None:
+    """Fails when the check marks the request as one that read a mirror for a refused
+    decision, which would tell it apart from a key nobody holds (the MCP answer's
+    `mirrored` flag, the store parts of `Server-Timing`), or does not mark it for an
+    admitted one."""
+    assert _admit(REFUSED) == set()
+    assert (check_plan["marks"], check_plan["checks_rows"]) == (0, [True])
+    assert _admit(RECORDS) == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
+    assert check_plan["marks"] == 1
+
+
+def test_each_decision_a_check_serves_is_noted_as_a_read_of_its_item(
+    check_plan: dict[str, Any],
+) -> None:
+    """Fails when a decision a check admits for a read that serves it leaves the run's
+    record without its governing item, so what the reader writes from it reaches readers
+    that item's list does not admit, or when a refused decision is noted."""
+    with request_work.collect_served() as served:
+        assert _admit(REFUSED) == set()
+        assert served.items == set()
+        assert _admit(RECORDS) == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
+    assert served.items == {ItemRef(MIRROR, ITEM)}
+
+
+def test_a_request_that_cannot_be_marked_is_admitted_none(check_plan: dict[str, Any]) -> None:
+    """Fails when a decision is served where no answer can carry the mark: an unbound
+    direct helper serves no mirror."""
+    check_plan["bound"] = False
+    assert _admit(RECORDS) == set()
+
+
+@pytest.mark.parametrize("why", ["no_source", "unread", "failed", "serves_none", "audience"])
+def test_a_per_item_check_under_a_plan_that_serves_no_copy_or_fails_admits_none(
+    check_plan: dict[str, Any], why: str
+) -> None:
+    """Fails when a plan that binds no source, a request of no per-item scope, a read
+    other than the caller's own under no audience (a bot's under a group audience, served
+    copies through its bindings) or a failed read admits a decision."""
+    check_plan["sources"] = why != "no_source"
+    check_plan["unread"] = why == "unread"
+    check_plan["failed"] = why == "failed"
+    check_plan["own_read"] = why != "audience"
+    if why == "serves_none":
+        per_item_scope.bind(per_item_scope.UNBOUND)
+    assert _admit(RECORDS) == set()
+    assert check_plan["marks"] == 0
+    assert check_plan["checks_rows"] == ([] if why in {"serves_none", "audience"} else [True])
+
+
+def test_no_plan_is_read_for_no_per_item_record(check_plan: dict[str, Any]) -> None:
+    assert _admit({"decision:dddddddddddddddd": {"origin_item": ITEM}}) == set()
+    assert check_plan["asked"] == []
+
+
+@pytest.mark.parametrize("why", ["binds", "no_source", "serves_none", "audience"])
+def test_a_leg_reads_the_mirror_only_under_a_plan_that_binds_a_source(
+    check_plan: dict[str, Any], monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Fails when a listing's leg reads the mirror for a caller whose plan binds no source,
+    a request of no per-item scope or one under an audience, which is admitted to none, so
+    a full read would cut its page by rows it never sees; or when a leg reads past its
+    bound, or checks a row of no decision or one past the leg."""
+    check_plan["sources"] = why != "no_source"
+    check_plan["own_read"] = why != "audience"
+    if why == "serves_none":
+        per_item_scope.bind(per_item_scope.UNBOUND)
+
+    async def active_decision_records(
+        org: str, namespace: str, keys: list[str], **_: Any
+    ) -> list[Any]:
+        assert namespace == MIRROR
+        return [SimpleNamespace(memory_key=k, record_json=json.dumps(RECORDS[k])) for k in keys]
+
+    reads: list[int] = []
+    # Three decisions, a row of no decision, then one past the leg of a listing of 2.
+    rows = [*RECORDS, "", "decision:dddddddddddddddd~1111111111111111"]
+
+    async def read(n: int) -> list[str]:
+        reads.append(n)
+        return rows[:n]
+
+    monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
+    leg = asyncio.run(decision_mirror.read_leg("acme", COLLECTION, MIRROR, 2, read, str))
+    if why != "binds":
+        assert (leg, reads, check_plan["asked"]) == (decision_mirror.Leg(), [], [])
+        return
+    assert (reads, list(leg.rows), leg.full) == ([5], rows[:4], True)
+    assert leg.admitted == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
+    assert check_plan["asked"] == [(COLLECTION, sorted([(MIRROR, ITEM), (MIRROR, OTHER)]))]
+
+
+def test_every_read_a_per_item_check_makes_is_private_work(
+    check_plan: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the plan, a leg's rows or the records a per-item check reads, by key or
+    in a leg, is counted in the request's statements and bytes (`Server-Timing`) rather
+    than run as private work: a caller refused every decision could tell from them whether
+    decisions match its read, and an unknown key from a refused one."""
+    from server.core.diagnostics import codes_only
+
+    private: list[bool] = []
+
+    async def active_decision_records(
+        org: str, namespace: str, keys: list[str], **_: Any
+    ) -> list[Any]:
+        private.append(codes_only())
+        return [SimpleNamespace(memory_key=k, record_json=json.dumps(REFUSED[k])) for k in keys]
+
+    async def read(n: int) -> list[str]:
+        private.append(codes_only())
+        return list(REFUSED)[:n]
+
+    monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
+    keys = list(REFUSED)
+    assert asyncio.run(decision_mirror.admitted_keys("acme", COLLECTION, MIRROR, keys)) == set()
+    leg = asyncio.run(decision_mirror.read_leg("acme", COLLECTION, MIRROR, 2, read, str))
+    assert leg.admitted == frozenset() and check_plan["marks"] == 0
+    assert private == [True, True, True] and check_plan["private"] == [True, True]
+    assert not codes_only()
+
+
+@pytest.mark.parametrize("where", ["unread", "failed"])
+def test_a_leg_under_a_plan_whose_read_failed_fails(
+    check_plan: dict[str, Any], monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Fails when a listing's leg answers a plan whose read failed, before its check
+    (`unread`, with no row read) or during it (`failed`), as one that admits nothing: a
+    list that folds would serve its page without the decisions, and one that counts would
+    state an exact count it never took."""
+    from server.core.errors import BackendUnavailableError
+
+    check_plan[where] = True
+
+    async def active_decision_records(
+        org: str, namespace: str, keys: list[str], **_: Any
+    ) -> list[Any]:
+        return [SimpleNamespace(memory_key=k, record_json=json.dumps(RECORDS[k])) for k in keys]
+
+    reads: list[int] = []
+
+    async def read(n: int) -> list[str]:
+        reads.append(n)
+        return list(RECORDS)[:n]
+
+    monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
+    for counting in (False, True):
+        with pytest.raises(BackendUnavailableError):
+            asyncio.run(
+                decision_mirror.read_leg(
+                    "acme", COLLECTION, MIRROR, 2, read, str, counting=counting
+                )
+            )
+    assert reads == ([] if where == "unread" else [5, 5])
+    assert check_plan["marks"] == 0
+
+
+def test_a_principal_s_request_checks_each_item_once_and_a_failed_check_again(
+    check_plan: dict[str, Any],
+) -> None:
+    """Fails when a later read of the same items by one principal of a request checks their
+    lists again, when a failed check is kept, or when another principal bound in the
+    request is answered from the first one's checks."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    first, both = dict(list(RECORDS.items())[:1]), dict(list(RECORDS.items())[:2])
+
+    async def admits(subject: str, records: dict[str, dict[str, Any]]) -> set[str]:
+        auth = AuthInfo(
+            subject=subject,
+            org="acme",
+            namespaces=(COLLECTION,),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+        set_current_auth(auth)
+        return await decision_mirror.admit("acme", COLLECTION, MIRROR, records)
+
+    async def run() -> list[set[str]]:
+        check_plan["failed"] = True
+        out = [await decision_mirror.admit("acme", COLLECTION, MIRROR, first)]
+        check_plan["failed"] = False
+        out.append(await decision_mirror.admit("acme", COLLECTION, MIRROR, first))
+        out.append(await decision_mirror.admit("acme", COLLECTION, MIRROR, both))
+        out.append(await decision_mirror.admit("acme", COLLECTION, MIRROR, both))
+        out.append(await admits("bo@example.com", first))
+        return out
+
+    async def as_ana() -> list[set[str]]:
+        await admits("ana@example.com", {})
+        return await run()
+
+    admitted = {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
+    assert asyncio.run(as_ana()) == [set(), admitted, admitted, admitted, admitted]
+    assert [copies for _, copies in check_plan["asked"]] == [
+        [(MIRROR, ITEM)],
+        [(MIRROR, ITEM)],
+        [(MIRROR, OTHER)],
+        [(MIRROR, ITEM)],
+    ]
 
 
 # ---- the item that governs once its own left ----------------------------------------------

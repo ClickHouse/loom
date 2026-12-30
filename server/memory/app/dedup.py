@@ -49,7 +49,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
-from server.memory.app.read_receipts import note_selected
+from server.memory.app.read_receipts import note_selected, note_served_rows
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
@@ -432,29 +432,34 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
     A key alone does not name a row: several identities can hold the same
     key, so the pair is the duplicate id plus the canonical id it points at.
     `confirm_canonical_key` must equal the canonical row's key.
+
+    The rows are those `memory.dedup_list` lists: of the namespace or its derived shadow,
+    which holds a labelled row, under the request's label condition less the versions an
+    open publication request lets in. Each is read and written under the name it is
+    stored in, and its head is judged by that condition again at each write: a row the
+    caller may not read answers as a missing one, and adds no statement to the call.
     """
     from fastapi import HTTPException
 
     import server.memory.store as memory_repo
     from server.memory.domain import lock as _lock
 
-    async def _live_row(memory_id: str) -> MemoryRow | None:
-        try:
-            # The dashed form: ClickHouse refuses the braced and urn: forms Python reads.
-            memory_id = str(uuid.UUID(memory_id))
-        except ValueError:
-            return None  # not a UUID: no such row
-        return await memory_repo.get_by_id(
-            memory_id,
-            org=input.org,
-            namespace=input.namespace,
-            fresh=True,
-            strong=True,
-            scope=WHOLE_NAMESPACE,
-        )
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
 
-    dup_row = await _live_row(input.duplicate_id)
-    canon_row = await _live_row(input.canonical_id)
+    def _hidden(head: MemoryRow) -> bool:
+        return not label_scope.admits(head, label, table="loom.memory")
+
+    ids: dict[str, str] = {}  # each id given -> its dashed form
+    for given in (input.duplicate_id, input.canonical_id):
+        # The dashed form: ClickHouse refuses the braced and urn: forms Python reads.
+        with suppress(ValueError):  # not a UUID: no such row
+            ids[given] = str(uuid.UUID(given))
+    wanted = sorted(set(ids.values()))
+    served = await memory_repo.served_heads_by_ids(
+        input.org, input.namespace, wanted, label, strong=True
+    )
+    dup_row = served.get(ids.get(input.duplicate_id, ""))
+    canon_row = served.get(ids.get(input.canonical_id, ""))
     if (
         dup_row is None
         or canon_row is None
@@ -481,17 +486,18 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
     async def _tombstone(
         row: MemoryRow, *, still: Callable[[MemoryRow], bool] | None = None
     ) -> bool:
-        """Tombstone `row`'s head, read current, unless `still(head)` no longer holds.
-        A locked side of the pair, locked since the pair was read included, is refused."""
+        """Tombstone `row`'s head, read current where it is stored, unless the caller may
+        no longer read it or `still(head)` no longer holds. A locked side of the pair,
+        locked since the pair was read included, is refused."""
 
         def _leave(head: MemoryRow) -> bool:
-            if still is not None and not still(head):
+            if _hidden(head) or (still is not None and not still(head)):
                 return True  # no longer the row the decision names, whatever its lock
             _lock.assert_unlocked(head, "delete", op="memory.dedup_resolve")
             return False
 
         tombstoned = await memory_repo.tombstone_by_id(
-            input.org, row.memory_id, namespace=input.namespace, skip=_leave
+            input.org, row.memory_id, namespace=row.namespace, skip=_leave
         )
         await webhooks.announce([("memory.tombstoned", change) for change in tombstoned])
         return bool(tombstoned)
@@ -506,8 +512,9 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
         if not await memory_repo.clear_duplicate_tag(
             input.org,
             dup_row.memory_id,
-            namespace=input.namespace,
+            namespace=dup_row.namespace,
             duplicate_of=canon_row.memory_id,
+            skip=_hidden,
         ):
             raise _pair_not_found()  # resolved, deleted or flagged anew since it was read
 
@@ -583,7 +590,7 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         return [held for g in by_display.values() if (held := [n for n in g if n in kept])]
 
     with traced("ch.query.memory.related", memory_key=input.memory_key):
-        source_entities, rows, stored_class = await memory_repo.find_related_by_entities(
+        source_entities, rows, source = await memory_repo.find_related_by_entities(
             identity,
             input.memory_key,
             top_k=input.top_k,
@@ -593,17 +600,27 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         )
 
     if not source_entities:
-        # Distinguish "row missing" from "row exists but no entities".
-        src = await memory_repo.get_by_key(identity, input.memory_key, fresh=True, scope=scope)
-        reason = "source_not_found" if src is None else "source_has_no_entities"
-        return MemoryRelatedOutput(results=[], source_entities=[], reason=reason)
+        # Distinguish "row missing" from "row exists but no entities"; an expired source
+        # is missing, as the source read has it.
+        src = await memory_repo.get_by_key(
+            identity, input.memory_key, fresh=True, scope=scope, include_expired=False
+        )
+        if src is None:
+            return MemoryRelatedOutput(results=[], source_entities=[], reason="source_not_found")
+        # The reason says the row exists: the run's record takes it with its label.
+        note_served_rows([src])
+        return MemoryRelatedOutput(results=[], source_entities=[], reason="source_has_no_entities")
 
-    # A related row's receipt takes the version read here, with no hash: the statement
-    # selects none.
+    # The answer serves the source's entities and each match's excerpt: each row goes to
+    # the run's record under the namespace it is stored in, a derived shadow's with its
+    # label set. A related row's receipt takes the version read here, with no hash: the
+    # statement selects none.
+    note_served_rows([source])
     note_selected(input.namespace, rows)
-    source_class = copied_of(stored_class)
-    hits = [
-        _MemoryRelatedHit(
+    source_class = copied_of(str(source.get("source_class") or ""))
+    hits: list[_MemoryRelatedHit] = []
+    for r in rows:
+        hit = _MemoryRelatedHit(
             memory_key=r["memory_key"],
             memory_type=r["memory_type"],
             content_excerpt=r["content_excerpt"],
@@ -611,12 +628,11 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
             shared_entities=list(r["shared_entities"]),
             source_class=copied_of(str(r.get("source_class") or "")),
         )
-        for r in rows
-    ]
-    await apply_head_trust(
-        input.org,
-        [(h, {**r, "namespace": input.namespace}) for h, r in zip(hits, rows, strict=True)],
-    )
+        hit._row_namespace = str(r["namespace"])
+        hits.append(hit)
+    # A decision's head is read under the request's label condition (`guidance_heads`): a
+    # version written since under a set the request lacks lends it no trust field.
+    await apply_head_trust(input.org, list(zip(hits, rows, strict=True)))
     matched = {n for h in hits for n in h.shared_entities}
     block = resolved[0].block(scope=scope, matched=matched) if resolved else []
     return MemoryRelatedOutput(

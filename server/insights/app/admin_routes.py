@@ -55,6 +55,8 @@ from server.insights.app.admin_models import (
     ConsumersOutput,
     ConsumersWindow,
     ConsumerTaggingRow,
+    ContentEmbeddingSetInput,
+    ContentEmbeddingSetOutput,
     EventsTailInput,
     EventsTailOutput,
     FleetCostInput,
@@ -92,7 +94,8 @@ from server.insights.app.admin_models import (
     WorkersStatusOutput,
 )
 from server.insights.store import admin as admin_repo
-from server.observability import audit
+from server.knowledge.api.models_vector_search import VectorSearchReportInput
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -117,13 +120,19 @@ async def require_admin(request: Request) -> AuthInfo | None:
 
 
 async def require_org_admin(request: Request) -> AuthInfo | None:
-    """Bearer + ORG_ADMIN gate for the endpoints that act inside the one org
-    their body names; each handler pins that org to the caller's own (a
-    platform admin passes for any org)."""
+    """Bearer + ORG_ADMIN gate for the endpoints that act inside the one org their body
+    names; each handler pins that org to the caller's own. platform_admin passes none of
+    them (`AuthorizationClaims.has_role`)."""
     return await _verified_admin(request, Role.ORG_ADMIN)
 
 
-async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
+async def require_org_or_platform_admin(request: Request) -> AuthInfo | None:
+    """`require_org_admin`, which also admits a platform admin: the routes that list a
+    registry the operator runs (bots.list), each org's rows to its own org admin."""
+    return await _verified_admin(request, Role.ORG_ADMIN, Role.PLATFORM_ADMIN)
+
+
+async def _verified_admin(request: Request, needed: Role, *also: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes. The gate
     judges the identity the op transports run the call as
@@ -153,15 +162,17 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
                 " serves no call sent with X-Loom-On-Behalf-Of",
             },
         )
-    if info.has_ns_roles() or not info.has_role(needed):
+    roles = (needed, *also)
+    if info.has_ns_roles() or not any(info.has_role(r) for r in roles):
+        names = " or ".join(r.name for r in roles)
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": unwielded_note(
                     await _platform_setting_refusal(request, needed)
-                    or f"this admin endpoint requires the {needed.name} role",
-                    authz.wielding_admits(info),
+                    or f"this admin endpoint requires the {names} role",
+                    Role.PLATFORM_ADMIN in roles and authz.holds_unwielded(info),
                     info,
                 ),
             },
@@ -451,7 +462,7 @@ async def admin_audit_summary(
     counts cannot be read."""
     _refuse_unserved(input.namespace)
     if input.org:
-        await admit_org(auth, input.org, "read the audit of")
+        await admit_org(auth, input.org, "read the audit of", platform=True)
     rows = await admin_repo.audit_summary(
         input.since_seconds,
         org=input.org,
@@ -870,7 +881,7 @@ async def admin_ratelimit_set(
         )
     if org:
         # A cell sets limits only for an org it holds, after the gate's subject check.
-        await admit_org(info, org, "set a rate limit for")
+        await admit_org(info, org, "set a rate limit for", platform=True)
     elif not await every_org_admits(info):
         # The message is one for every name: it tells nothing of which org holds it.
         raise AuthInsufficientError(
@@ -975,7 +986,7 @@ async def _set_bot_quota(input: RatelimitSetInput, info: Any, org: str) -> Ratel
                 "message": "`subject` takes `org` and the quota fields only",
             },
         )
-    await admit_org(info, org, "set a bot quota for")
+    await admit_org(info, org, "set a bot quota for", platform=True)
     name = str(input.subject).removeprefix("sa:")
     bot = await machines.get(name, active_only=False)
     if bot is None or bot["org"] != org:
@@ -1028,7 +1039,7 @@ async def admin_tenant_quota_set(
     from server.core.errors import PreconditionFailedError
 
     set_query_tag("admin.tenant_quota_set")
-    await admit_org(info, input.org, "set a quota for")
+    await admit_org(info, input.org, "set a quota for", platform=True)
     # A clear is taken in both modes: it removes a row an earlier build stored, which a
     # later move to the Postgres authority would otherwise adopt.
     if input.limit is not None and input.unit in org_quota.COUNTED_UNITS and not pg.enabled():
@@ -1127,7 +1138,7 @@ async def admin_tenant_inflight_set(
     from server.core import tenant_slots
 
     set_query_tag("admin.tenant_inflight_set")
-    await admit_org(info, input.org, "set an in-flight cap for")
+    await admit_org(info, input.org, "set an in-flight cap for", platform=True)
     # The stored row, not this process's view: another process may have changed it.
     stored = (await ro.load()).get(ro.TENANT_INFLIGHT, {}).get((input.org,))
     previous = stored.get("per_process") if isinstance(stored, dict) else None
@@ -1150,6 +1161,42 @@ async def admin_tenant_inflight_set(
         previous=previous,
         applied=tenant_slots.inflight_cap(input.org),
     )
+
+
+@admin_router.post("/v1/admin/content_embedding.set")
+async def admin_content_embedding_set(
+    input: ContentEmbeddingSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> ContentEmbeddingSetOutput:
+    """Set or clear an org's content embedding controls on every server process.
+
+    Body shapes:
+      {org, weight?, daily_tokens?, window_days?, sources?}  — install: the org's share of
+                             each shard's embedding drain, its daily token budget, and its
+                             embedding cap (documents changed within `window_days`, of
+                             `sources`); a control left out takes its default
+      {org, clear: true}   — remove: every control takes its default again
+
+    The controls bind content namespaces under the Postgres authority only.
+    """
+    from server.core import embed_controls
+    from server.core import runtime_overrides as ro
+
+    set_query_tag("admin.content_embedding_set")
+    await admit_org(info, input.org, "set embedding controls for", platform=True)
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.CONTENT_EMBEDDING, {}).get((input.org,))
+    previous = stored if isinstance(stored, dict) else {}
+    default = embed_controls.DEFAULT.as_value()
+    controls = input.controls()
+    if input.clear or controls == embed_controls.DEFAULT:
+        await ro.clear(ro.CONTENT_EMBEDDING, (input.org,), default=default)
+        embed_controls.clear_controls(input.org)
+        value: dict[str, Any] = {}
+    else:
+        value = controls.as_value()
+        await ro.put(ro.CONTENT_EMBEDDING, (input.org,), value, default=default)
+        embed_controls.set_controls(input.org, controls)
+    return ContentEmbeddingSetOutput(ok=True, org=input.org, controls=value, previous=previous)
 
 
 @admin_router.post("/v1/admin/settings.list")
@@ -1297,6 +1344,33 @@ async def admin_fleet_cost(
             "top_n": top_n,
         }
     )
+
+
+@admin_router.post("/v1/admin/vector_search.report")
+async def admin_vector_search_report(
+    input: VectorSearchReportInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> dict[str, Any]:
+    """`knowledge.vector_search_report` of every org, or of the one `org` names, for a
+    platform admin: the orgs that refuse the subject the token acts for are left out, and
+    each restricted namespace the caller cannot read, as `fleet.cost` leaves them out. An
+    org admin reads its own org's with the op. Answered as a plain object, the op's fields
+    with its `degraded` notes, which the op's transport would add."""
+    from server.knowledge.app import vector_search_report as report
+
+    set_query_tag("admin.vector_search_report")  # this route is not under the transports
+    org = input.org or None
+    if org is not None:
+        await admit_org(info, org, "read the vector search report of", platform=True)
+    with degradations.scoped():
+        summary = await report.watch_summary()
+        listed = await report.rows(org, input.vector_class)
+        if info is not None:
+            readable = set(await admitted_orgs(info, (e.org for e in listed)))
+            hidden = set(await hidden_namespaces(info, readable))
+            listed = [e for e in listed if e.org in readable and (e.org, e.namespace) not in hidden]
+        answer = report.paged(input, listed, summary, info).model_dump(mode="json")
+        noted = degradations.current()
+    return answer | ({"degraded": noted} if noted else {})
 
 
 # ============================================================
@@ -1467,14 +1541,14 @@ async def admin_token_mint(
     # Redundant with the router-level dependency; kept so the gate holds even
     # if this handler is ever mounted on another router.
     info = await require_org_admin(request)
-    await admit_org(info, input.org, "mint a token for")
+    await admit_org(info, input.org, "mint a token for", platform=False)
     body = await request.json()
     if info is not None:
         creator = info.subject
     else:
         # Auth off: a valid bearer names the owner, in its own org; else the single user.
         bearer = await tokens.dev_bearer(request)
-        await admit_org(bearer, input.org, "mint a token for")
+        await admit_org(bearer, input.org, "mint a token for", platform=False)
         creator = bearer.subject if bearer is not None else auth_off_subject()
     if input.name is None and "subject" in body:
         raise HTTPException(
@@ -1600,21 +1674,22 @@ def refuse_browser_reach(request: Request, what: str) -> None:
         raise HTTPException(403, f"Cross-origin {what} is not allowed")
 
 
-async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
-    """An admin acts inside its own org, a platform admin in any, and on a cell only in
-    an org the cell holds (`server.auth.tenancy`): every route whose body names the
-    org it acts in admits it here before anything else. As at the op gate, the subject
-    the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
-    the gate refuses there learns nothing of where the org is placed, nor records it. The
-    403 names the org the body named. An org a route finds from a row instead, by a name
-    its body gave, is decided by `admits_found_row`. An org name past the bound a call
-    may send is a 422 for every caller, before any check reads the name."""
+async def admit_org(info: AuthInfo | None, org: str, action: str, *, platform: bool) -> None:
+    """An admin acts inside its own org, a platform admin in any on a platform route
+    (`platform`) alone, and on a cell only in an org the cell holds (`server.auth.tenancy`):
+    every route whose body names the org it acts in admits it here before anything else. As
+    at the op gate, the subject the token acts for is checked in that org first
+    (`tenancy.acted_for_and_held`), so one the gate refuses there learns nothing of where
+    the org is placed, nor records it. The 403 names the org the body named. An org a route
+    finds from a row instead, by a name its body gave, is decided by `admits_found_row`. An
+    org name past the bound a call may send is a 422 for every caller, before any check
+    reads the name."""
     from server.auth import tenancy
     from server.core.naming import named
 
     if reason := sent_name_refusal("org", org):
         raise ValidationError(f"`org`: {reason}", field="org")
-    refuse_foreign_org(info, org, action)
+    refuse_foreign_org(info, org, action, platform=platform)
     refused = await _refused_in(info, org)
     if refused is not None:
         where = "the token's own org" if named(org) is None else f"org {quoted_name(org)}"
@@ -1725,10 +1800,9 @@ async def hidden_namespaces(
     """The `(org, namespace)` pairs a platform-admin diagnostic leaves out of `orgs`: each
     restricted namespace, by its directory row or its repository configuration, that the
     restricted gate refuses `info` at viewer (`authz.restricted_verdict`), one whose grant
-    could not be read included. A repository whose org the cell check refuses a platform
-    read in is hidden too. Empty with auth off and for no org. The restricted rows of the
-    orgs are read together, before any check: a set that cannot be read raises a 503 with
-    no check started, so the read never answers for part of its orgs. The gate is then
+    could not be read included. Empty with auth off and for no org. The restricted rows of
+    the orgs are read together, before any check: a set that cannot be read raises a 503
+    with no check started, so the read never answers for part of its orgs. The gate is then
     asked of the names of `_ORG_CHECKS_AT_ONCE` orgs at a time."""
     from server.auth.directory import ClassificationUnavailable, directory
     from server.code.domain.index.repos import derived_once
@@ -1749,13 +1823,7 @@ async def hidden_namespaces(
             names = directory().restricted_code_namespaces(org) | restricted[org]
             hidden = []
             for name in sorted(names):
-                try:
-                    admitted = await authz.restricted_verdict(info, Role.VIEWER, org, name)
-                except LoomServerError as e:
-                    if e.status_code >= 500:
-                        raise
-                    admitted = False  # the cell refuses the org of a platform repository read
-                if not admitted:
+                if not await authz.restricted_verdict(info, Role.VIEWER, org, name):
                     hidden.append((org, name))
             return hidden
 
@@ -1779,23 +1847,26 @@ async def _orgs_to_read(
     admits it; with none named, those of the orgs `spanned` reads that `admitted_orgs`
     passes. None (every org) with auth off, where there is no subject to check."""
     if org:
-        await admit_org(info, org, action)
+        await admit_org(info, org, action, platform=True)
         return [org]
     if info is None:
         return None
     return await admitted_orgs(info, await spanned())
 
 
-def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
-    """An admin token acts inside its own org; only a platform admin crosses orgs."""
-    if info is not None and org != info.org and not info.has_role(Role.PLATFORM_ADMIN):
+def refuse_foreign_org(info: AuthInfo | None, org: str, action: str, *, platform: bool) -> None:
+    """An admin token acts inside its own org; only a platform admin crosses orgs, on a
+    platform route (`platform`): an org admin's route reaches the org's tenants, which the
+    role does not."""
+    crosses = platform and info is not None and info.has_role(Role.PLATFORM_ADMIN)
+    if info is not None and org != info.org and not crosses:
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": unwielded_note(
                     f"cannot {action} org {quoted_name(org)} from org {quoted_name(info.org)}",
-                    authz.wielding_admits(info),
+                    platform and authz.holds_unwielded(info),
                     info,
                 ),
             },
@@ -1857,7 +1928,7 @@ async def admin_request_alerts(
         )
     set_current_auth(info)
     set_query_tag("admin.requests.alerts")
-    await admit_org(info, info.org, "read request alerts for")
+    await admit_org(info, info.org, "read request alerts for", platform=False)
     scope = await resolve_org_scope(info.org)
     if not scope.accessible:
         raise HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT"})
@@ -1884,8 +1955,8 @@ async def admin_namespace_adopt(
     # also needs the verified subject as the audit actor.
     info = await require_org_admin(request)
     refuse_unsendable_namespace(input.namespace)
-    await admit_org(info, input.org, "adopt a namespace in")
-    if info is not None and not authz.org_wide_admin(info, input.org):
+    await admit_org(info, input.org, "adopt a namespace in", platform=False)
+    if info is not None and not authz.org_reach(info, input.org):
         # Adoption makes a namespace's admin: an org admin's own token only, never a
         # delegated or impersonated one or a third-party client's session.
         raise HTTPException(
@@ -1893,7 +1964,7 @@ async def admin_namespace_adopt(
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": f"adopting a namespace of org {quoted_name(input.org)} needs an org "
-                "admin of it signed in itself, or a platform admin",
+                "admin of it signed in itself",
             },
         )
     actor = _admin_actor(info, input.org)

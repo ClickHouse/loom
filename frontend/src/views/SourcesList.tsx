@@ -118,7 +118,7 @@ import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
 import { SET_THE_TIER, tierLine } from "../lib/environmentTiers";
-import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../lib/role";
+import { administersOrg, hasOrgAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { NameBadge } from "../components/AgentBadge";
 import { ColumnValue } from "../components/ColumnValue";
@@ -710,6 +710,9 @@ interface SourcesListProps {
   /** A change of a source's exclusion list landed: a page that lists the place's
    *  documents reads them again. */
   onExclusionsChanged?: () => void;
+  /** Opens the page's upload, for mail exported as files: a mail source's add form then
+   *  offers it, closing in its place. Without it (a repository's card) it does not. */
+  onUploadMail?: () => void;
 }
 
 export function SourcesList(props: SourcesListProps) {
@@ -749,6 +752,7 @@ function ScopedSourcesList({
   destinations,
   onShowDocuments,
   onExclusionsChanged,
+  onUploadMail,
   returned,
 }: SourcesListProps & { returned: string }) {
   const whoami = useStore((s) => s.whoami);
@@ -774,6 +778,13 @@ function ScopedSourcesList({
   // never opens on items the server may no longer hold.
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
+  // A mail source's Upload: the add closes and the page's upload opens in its place.
+  const uploadMail =
+    onUploadMail &&
+    (() => {
+      setAdding(false);
+      onUploadMail();
+    });
   // The form of a second add the first routed a tracker's customer requests to.
   const [routing, setRouting] = useState<SourceForm | null>(null);
   // `change` is the pending change a `stop-deletion` stops; `rules` opens `privacy` at the
@@ -884,7 +895,7 @@ function ScopedSourcesList({
     subject,
     admin: manageable,
     writer: manageable || connectedManageable,
-    platformAdmin: hasPlatformAdminClaim(whoami),
+    orgAdmin: administersOrg(whoami) && whoami?.org === org,
     closed,
   };
   // Whether a namespace admin may place a legal hold here: read as a menu first opens.
@@ -1374,6 +1385,7 @@ function ScopedSourcesList({
             onAdded={(name, to, shared, complete, mining) => addedTo(destinations, name, to, shared, complete, mining)}
             onAssigned={assigned}
             onRouteCustomerRequests={setRouting}
+            onUploadMail={uploadMail}
           />
         </Suspense>
       )}
@@ -1413,6 +1425,7 @@ function ScopedSourcesList({
             }}
             onAdded={(name, _to, shared, complete, mining) => added(name, shared, complete, mining)}
             onAssigned={assigned}
+            onUploadMail={uploadMail}
           />
         </Suspense>
       )}

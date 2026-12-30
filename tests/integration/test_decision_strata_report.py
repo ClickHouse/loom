@@ -5,9 +5,11 @@ writing; forty sampled chat decisions, ten of them marked wrong, put chat below 
 and in the gauge's count until the task closes, and change no source; the miner's
 located quotes pair with gold spans a labeller marked in their turns, one turn holding
 two cues of one speaker, for a recall of four of five; a mined decision quoting a linked
-set's meeting and chat thread is the one pair its lineage joins; a per-item document
-counts the decision mined in its mirror and is named to no admin off its list. A
-namespace with no task answers `none` and writes nothing.
+set's meeting and chat thread is the one pair its lineage joins; a per-item document and
+the per-item decision mined from it, which its mirror holds, count only in the answer to
+the report of an admin the document's list names, never in the stored report `get`
+reads, and neither is named to any admin. A namespace with no task answers `none` and
+writes nothing.
 
 Documents, decisions, the items a link or a mirror adds to a task and the gauge's statement
 run in-process; the ops go to the server. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -54,9 +56,12 @@ LAUNCH = "We move the launch to May."
 NO_PEOPLE = json.dumps({"maker": False, "owner": False, "due": False})
 
 
-def _admin(mint: Callable[..., str], org: str, namespace: str) -> tuple[str, str]:
-    """A person's admin token for the namespace, and the subject it names."""
-    subject = f"owner-{uuid.uuid4().hex[:6]}@example.com"
+def _admin(
+    mint: Callable[..., str], org: str, namespace: str, subject: str = ""
+) -> tuple[str, str]:
+    """A person's admin token for the namespace, for `subject` or a fresh one, and the
+    subject it names."""
+    subject = subject or f"owner-{uuid.uuid4().hex[:6]}@example.com"
     token = mint(
         org=org,
         namespaces=[namespace],
@@ -201,13 +206,23 @@ async def _quoted(org: str, namespace: str, uri: str, words: str) -> tuple[int, 
     return revision, quote
 
 
-async def _mined(org: str, namespace: str, scenario: str, *quoted: tuple[str, str, str]) -> str:
+async def _mined(
+    org: str, namespace: str, scenario: str, *quoted: tuple[str, str, str], collection: str = ""
+) -> str:
     """A decision the extractor holds in `namespace` with an edge on each `(document
     namespace, address, words)` of `quoted` at the document's live revision, quoting the
-    words as the miner located them; its key."""
+    words as the miner located them; its key. With `collection`, `namespace` is its mirror
+    and the decision is a per-item one governing from the first document quoted, as the
+    extractor writes one it mined there."""
     doc_namespace, uri, words = quoted[0]
     key = await lineage.record_as_extractor(
-        org, namespace, f"knowledge:{doc_namespace}/{uri}#Decisions", scenario, words
+        org,
+        namespace,
+        f"knowledge:{doc_namespace}/{uri}#Decisions",
+        scenario,
+        words,
+        collection=collection,
+        item=uri if collection else "",
     )
     for doc_namespace, uri, words in quoted:
         revision, quote = await _quoted(org, doc_namespace, uri, words)
@@ -465,22 +480,25 @@ async def test_lineage_counts_the_one_pair_of_a_linked_set_a_mined_decision_join
     }
 
 
-async def test_a_per_item_document_counts_and_is_named_to_no_admin_off_its_list(
+async def test_a_per_item_document_counts_only_in_the_report_answer_of_an_admin_its_list_names(
     org: str, client: httpx.AsyncClient, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
-    """Fails when a per-item document's settled gold and the decision mined in its mirror,
-    where the extractor stores a document's decisions, count in no figure, or when the
-    report to an admin its access list does not name shows its address, its mirror or its
-    item."""
+    """Fails when the report of an admin a per-item document's list does not name, or a
+    `get` by any admin, counts the document's settled gold or the per-item decision mined
+    from it, which its mirror holds; when the stored report counts either, whichever admin
+    reported; when the report of an admin the list names leaves either out of its answer
+    or does not say it added them; or when a report shows the copy's address, its mirror
+    or its item."""
     from server.knowledge.domain.access_list import AccessList
     from tests.integration import _mirrored_copy
     from tests.integration._resources import seed_namespaces
 
     ns, _ = await _namespace(org, meetings=1, threads=0)
-    admin, _ = _admin(mint_test_token, org, ns)
+    admin, subject = _admin(mint_test_token, org, ns)
     rule = {**RULE, "origins": ["meeting", "document"], "documents_per_origin": 1}
     drawn = await _ok(client, admin, org, ns, action="draw", rule=rule)
-    listed = [f"labeller-{uuid.uuid4().hex[:6]}@example.com" for _ in range(2)]
+    # Two labellers and an admin the copy's list names.
+    listed = [f"labeller-{uuid.uuid4().hex[:6]}@example.com" for _ in range(3)]
     # The verified addresses an access list's addresses are matched on.
     seed_namespaces(
         ch_client,
@@ -495,6 +513,7 @@ async def test_a_per_item_document_counts_and_is_named_to_no_admin_off_its_list(
             for who in listed
         ],
     )
+    named, named_subject = _admin(mint_test_token, org, ns, listed[2])
     copy = await _mirrored_copy.install(
         org, ns, "Ana: we ship the export on Friday.", AccessList(emails=tuple(listed))
     )
@@ -511,7 +530,7 @@ async def test_a_per_item_document_counts_and_is_named_to_no_admin_off_its_list(
     words = "we ship the export on Friday."
     start = copy.content.index(words)
     decisions = [{"ref": "ship", "support": [{"start": start, "end": start + len(words)}]}]
-    for who in listed:
+    for who in listed[:2]:
         token = _writer(mint_test_token, org, ns, who)
         claimed = await _label(client, token, org, ns, action="claim")
         assert per_item in {i["item_id"] for i in claimed["items"]}, claimed
@@ -525,13 +544,49 @@ async def test_a_per_item_document_counts_and_is_named_to_no_admin_off_its_list(
             decisions=decisions,
             revisions=_read_at(claimed, per_item),
         )
-    await _mined(org, copy.mirror, "export ship date in the copy", (copy.mirror, copy.uri, words))
+    await _mined(
+        org,
+        copy.mirror,
+        "export ship date in the copy",
+        (copy.mirror, copy.uri, words),
+        collection=ns,
+    )
 
-    r = await _call(client, admin, org, ns, action="report")
-    assert r.status_code == 200, r.text[:600]
-    assert _counts(r.json()["figures"]["document"]["decision_recall"]) == (1, 1), r.text[:600]
-    for named in (copy.public_uri, copy.mirror, per_item):
-        assert named not in r.text
+    def unnamed(r: httpx.Response) -> dict[str, Any]:
+        assert r.status_code == 200, r.text[:600]
+        for name in (copy.public_uri, copy.mirror, per_item):
+            assert name not in r.text, name
+        out: dict[str, Any] = r.json()
+        return out
+
+    async def stored_counts() -> tuple[tuple[int, int], dict[str, Any]]:
+        _, stored = await _task_and_report(org, ns)
+        body = json.loads(stored["body"])
+        return _counts(body["figures"]["document"]["decision_recall"]), body["by_source"]
+
+    # An admin the list does not name: its report counts neither, and is the stored one.
+    refused = unnamed(await _call(client, admin, org, ns, action="report"))
+    assert _counts(refused["figures"]["document"]["decision_recall"]) == (0, 0), refused
+    assert refused["caller_counted"] == 0
+    task, stored = await _task_and_report(org, ns)
+    _check_stored(stored, task, refused, subject)
+    assert "mirrored" not in json.loads(stored["body"])["by_source"]
+    got = await _ok(client, admin, org, ns, action="get")
+    assert _counts(got["figures"]["document"]["decision_recall"]) == (0, 0)
+
+    # An admin the list names: its answer adds the document's gold and the decision that
+    # pairs with it, the two it names in `caller_counted`; the stored report adds neither.
+    added = unnamed(await _call(client, named, org, ns, action="report"))
+    assert _counts(added["figures"]["document"]["decision_recall"]) == (1, 1), added
+    assert _counts(added["by_source"]["mirrored"]["decision_recall"]) == (1, 1)
+    assert added["caller_counted"] == 2
+    assert await stored_counts() == ((0, 0), {})
+    _, stored = await _task_and_report(org, ns)
+    assert stored["actor"] == f"human:{named_subject}"
+    for token in (admin, named):
+        later = await _ok(client, token, org, ns, action="get")
+        assert _counts(later["figures"]["document"]["decision_recall"]) == (0, 0)
+        assert (later["caller_counted"], later["by_source"]) == (0, {})
 
 
 async def test_a_namespace_with_no_task_reports_none_and_a_writer_is_refused(

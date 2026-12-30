@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -34,15 +34,20 @@ from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError, ValidationError
 from server.core.governance_fields import Effect
 from server.erasure.app import speaker_entries
+from server.knowledge.api.models_contract import TermsInput
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerMailbox,
     KnowledgeSourceWorkerMailboxEvidence,
+    KnowledgeSourceWorkerMailboxMembers,
 )
 from server.knowledge.api.models_sources import (
     KnowledgeSourceMailbox,
     KnowledgeSourceMailboxEvidence,
 )
+from server.knowledge.app import mail_access
 from server.knowledge.domain import mail_guard as rules
+from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.email_thread import SenderRules
 from server.knowledge.domain.mail_guard import (
     UNREADABLE,
     Facts,
@@ -51,7 +56,8 @@ from server.knowledge.domain.mail_guard import (
     Verdict,
 )
 from server.knowledge.domain.org_identity import address_hash
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.source_contract import Terms
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import person_addresses
 from server.memory.app.provenance import writer_actor
@@ -69,16 +75,38 @@ REFUSED_PREFIX: Final = "mailbox_refused:"
 FACTS_RETRY_S: Final = 5  # not a setting: a hint, after a person store could not be read
 ROLLOUT_RETRY_S: Final = 30  # not a setting: a hint while a later build's mail fields are unread
 # The mail fields of `knowledge.source.update`'s card, and with `shape` those of
-# `knowledge.source.worker_assign` and its preview.
-MAIL_CARD_FIELDS: Final = ("mailboxes", "mailbox_attestations", "mailbox_credential_ack")
+# `knowledge.source.worker_assign` and its preview. The sender fields are taken once every
+# live process runs `MAIL_TERMS_MIGRATION`.
+MAIL_CARD_FIELDS: Final = (
+    "mailboxes",
+    "mailbox_attestations",
+    "mailbox_credential_ack",
+    *rules.SENDER_FIELDS,
+)
 FIELDS: Final = ("shape", *MAIL_CARD_FIELDS)
 
 
-async def require_fleet() -> None:
-    """503 `rollout_incomplete` until every live process reads mail sources. Every caller
-    asks before it writes anything, so the refusal is resendable on an op that is not
-    idempotent too (`retryable`)."""
-    if not await machines.fleet_at(ch.get_client(), rules.MAIL_SOURCES_MIGRATION):
+async def require_fleet(sent: Mapping[str, Any] | None = None) -> None:
+    """503 `rollout_incomplete` until every live process reads mail sources, and while
+    `sent`, the mail fields of a call, holds a sender field, until every live process
+    reads those too. Every caller asks before it writes anything, so the refusal is
+    resendable on an op that is not idempotent too (`retryable`)."""
+    await _require_at(rules.MAIL_SOURCES_MIGRATION)
+    if sent and any(f in sent for f in rules.SENDER_FIELDS):
+        await _require_at(rules.MAIL_TERMS_MIGRATION)
+
+
+async def require_terms_fleet(terms: TermsInput | None) -> None:
+    """503 `rollout_incomplete` for terms that state `outside_bodies` until every live
+    process reads it: an older build would drop the field and store bodies its terms
+    leave out."""
+    if terms is not None and terms.outside_bodies is not None:
+        await _require_at(rules.MAIL_TERMS_MIGRATION)
+
+
+async def _require_at(migration: int) -> None:
+    """503 `rollout_incomplete`, `retryable`, until every live process runs `migration`."""
+    if not await machines.fleet_at(ch.get_client(), migration):
         raise machines.rollout_refusal(stored_nothing=True)
 
 
@@ -271,6 +299,7 @@ def _config_from_sent(
         credential_ack=sent.get("mailbox_credential_ack"),
         at=at.isoformat(),
         most=_most(),
+        senders=rules.SenderFields(**{f: sent[f] for f in rules.SENDER_FIELDS if f in sent}),
     )
 
 
@@ -401,6 +430,12 @@ async def _card_mail(src: KnowledgeSource) -> str:
     return raw.get((src.name, src.source_id), "")
 
 
+async def config_of(src: KnowledgeSource) -> MailConfig | None:
+    """`src`'s mail fields as its card stores them, None for a source that is no mail
+    source; a card a later build wrote answers 503 `rollout_incomplete` (`stored_config`)."""
+    return stored_config(await _card_mail(src))
+
+
 async def claim_mailboxes(
     src: KnowledgeSource, detail: Mapping[str, Any]
 ) -> list[KnowledgeSourceWorkerMailbox] | None:
@@ -430,14 +465,70 @@ class ThreadGate:
     """The guard of one call's email thread puts of `src`, deciding each thread's mailbox as
     a claim does: on the card's mail fields, read once, the evidence `detail` (the turn's
     sync state) holds and the person stores' facts about it, read fresh once a mailbox,
-    so a put racing a claim that withholds a mailbox is refused too."""
+    so a put racing a claim that withholds a mailbox is refused too. `terms` answers the
+    terms in force, which the turn reads once (`source_worker_turns.turn_terms`).
+    `members`: the turn's claim listed `mail_access.MEMBERS_FEATURE`
+    (`mail_access.members_declared`)."""
 
-    def __init__(self, src: KnowledgeSource, detail: Mapping[str, Any]) -> None:
+    def __init__(
+        self,
+        src: KnowledgeSource,
+        detail: Mapping[str, Any],
+        terms: Callable[[], Awaitable[Terms]],
+        *,
+        members: bool,
+    ) -> None:
         self._src = src
         self._entries = stored_entries(detail)
+        self._terms = terms
+        self._members = members
         self._card_read = False
         self._config: MailConfig | None = None  # None too for a source with no mail fields
         self._rules: dict[str, str] = {}
+        self._senders: SenderRules | None = None
+
+    async def _mail(self) -> MailConfig | None:
+        """The card's mail fields, read once; a card a later build wrote answers 503
+        `rollout_incomplete` (`stored_config`)."""
+        if not self._card_read:
+            self._config, self._card_read = stored_config(await _card_mail(self._src)), True
+        return self._config
+
+    async def access_status(self, mailbox: str, access: AccessList | None) -> str:
+        """'' when a thread of `mailbox` carrying `access` may be written, else its put
+        status: `access_missing` with no list, else `mail_access.check_access`'s. A source
+        every reader of its namespace reads holds its puts to no list. A mirrored source's
+        put of a turn whose claim listed `mail_access.MEMBERS_FEATURE` is held to its
+        mailbox's report once every live process runs `MAIL_TERMS_MIGRATION`: before that
+        no worker reports a mailbox's members, and the put is held to its list as any
+        upload is. So is a put of a turn whose claim did not list the word, at any time:
+        its worker reports no member and knows none of the check's statuses. While the
+        live processes cannot be read, 503 (`mail_access.fleet_unread`): the check is
+        never skipped on a read that failed."""
+        if self._src.access != MIRRORED_ACCESS or not self._members:
+            return ""
+        gate = await mail_access.mail_terms_state()
+        if gate is None:
+            raise mail_access.fleet_unread()
+        if not gate:
+            return ""
+        if access is None:
+            # Answered as its list was read (`source_worker_turns.put_home`, `upload_home`).
+            return "access_missing"
+        return mail_access.check_access(self._entries, mailbox, access)
+
+    async def senders(self) -> SenderRules:
+        """What a thread keeps of each message by its sender, from the card's mail fields
+        and the terms in force, read once for the call (`mail_access.sender_rules`). Asked
+        only once `rule` admitted the thread's mailbox (`worker_mail.thread_of`), which a
+        source with no mail fields never is."""
+        if self._senders is None:
+            config = await self._mail()
+            if config is None:
+                raise RuntimeError("sender rules of a source with no mail fields")
+            terms = await self._terms()
+            self._senders = await mail_access.sender_rules(self._src.org, config, terms)
+        return self._senders
 
     async def rule(self, mailbox: str) -> str:
         """'' when the guard admits `mailbox` (lower-cased), else the rule a put of a thread
@@ -446,9 +537,7 @@ class ThreadGate:
         card a later build wrote answers 503 `rollout_incomplete` (`stored_config`)."""
         if (known := self._rules.get(mailbox)) is not None:
             return known
-        if not self._card_read:
-            self._config, self._card_read = stored_config(await _card_mail(self._src)), True
-        config = self._config
+        config = await self._mail()
         if config is None or mailbox not in config.mailboxes:
             rule = rules.MAILBOX_UNNAMED
         else:
@@ -467,41 +556,71 @@ def _withheld(verdict: Verdict) -> str:
     return f"{REFUSED_PREFIX}{verdict.rule}"
 
 
+# The keys of a mailbox's entry that the last member report wrote: the list's hash, its
+# size, whether it was complete and when it came. Never an address: each thread's list
+# lives in its copy's `access_json`, which the person erasure reaches.
+MEMBER_KEYS: Final[tuple[str, ...]] = ("members_sha256", "members_n", "complete", "reported_at")
+
+
+def _members_of(report: KnowledgeSourceWorkerMailboxMembers | None, now: str) -> dict[str, Any]:
+    """A mailbox's member keys from a last commit's member report, in place of those an
+    earlier report stored: a mailbox the report leaves out, or lists incompletely, keeps
+    no hash, so no earlier report stands for it."""
+    if report is None:
+        return {"members_sha256": "", "members_n": 0, "complete": False, "reported_at": now}
+    complete = report.complete and bool(report.members_sha256)
+    return {
+        "members_sha256": report.members_sha256 if complete else "",
+        "members_n": report.members_n,
+        "complete": complete,
+        "reported_at": now,
+    }
+
+
 async def reported(
     src: KnowledgeSource,
     detail: Mapping[str, Any],
-    evidence: Sequence[KnowledgeSourceWorkerMailboxEvidence],
+    evidence: Sequence[KnowledgeSourceWorkerMailboxEvidence] | None,
+    members: Sequence[KnowledgeSourceWorkerMailboxMembers] | None,
 ) -> dict[str, dict[str, Any]] | None:
-    """The sync state's mailbox entries once a turn's last commit reported `evidence`:
-    each mailbox the report names with its evidence (a failed read keeps the stored one),
-    one it leaves out as unmapped, each decided on fresh facts. None for a source that is
-    no mail source, whose state keeps no entry. A card a later build wrote answers 503
-    `rollout_incomplete` (`stored_config`), as the calls that write mail fields do."""
+    """The sync state's mailbox entries once a turn's last commit reported `evidence` and
+    `members`: each mailbox the evidence names with it (a failed read keeps the stored
+    one), one it leaves out as unmapped, and each with its member report's hash, size and
+    completeness (`MEMBER_KEYS`), each decided on fresh facts. A None report keeps what
+    the entries hold of it. None for a source that is no mail source, whose state keeps no
+    entry. A card a later build wrote answers 503 `rollout_incomplete` (`stored_config`),
+    as the calls that write mail fields do."""
     config = stored_config(await _card_mail(src))
     if config is None:
         return None
     before = stored_entries(detail)
     now = utc_now().isoformat()
-    sent = {e.address.strip().lower(): e for e in evidence}
+    sent = {e.address.strip().lower(): e for e in evidence or ()}
+    listed = {m.address.strip().lower(): m for m in members or ()}
     entries: dict[str, dict[str, Any]] = {}
     for address in config.mailboxes:
         old = before.get(address, {})
+        kept_members = {k: old[k] for k in MEMBER_KEYS if k in old}
         report = sent.get(address)
-        if report is None:
+        if evidence is None:
+            entries[address] = dict(old)
+        elif report is None:
             entries[address] = {**old, "mapped": False}
-            continue
-        if report.failed:
+        elif report.failed:
             entries[address] = {**old, "mapped": True}
-            continue
-        found = MailboxEvidence.of({**report.model_dump(), "reported_at": now})
-        kept = _evidence(old)
-        if kept is not None and kept.sha256() == found.sha256():
-            found = kept  # the same evidence keeps when it was first reported
-        entries[address] = {
-            "evidence": found.as_json(),
-            "evidence_sha256": found.sha256(),
-            "mapped": True,
-        }
+        else:
+            found = MailboxEvidence.of({**report.model_dump(), "reported_at": now})
+            kept = _evidence(old)
+            if kept is not None and kept.sha256() == found.sha256():
+                found = kept  # the same evidence keeps when it was first reported
+            entries[address] = {
+                "evidence": found.as_json(),
+                "evidence_sha256": found.sha256(),
+                "mapped": True,
+                **kept_members,
+            }
+        if members is not None:
+            entries[address] |= _members_of(listed.get(address), now)
     facts = await facts_for(src.org, config.mailboxes)
     verdicts = decide_all(config, entries, facts)
     for address, verdict in verdicts.items():

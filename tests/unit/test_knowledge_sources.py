@@ -50,7 +50,6 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRotateInput,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
-    SourceRetirements,
 )
 from server.knowledge.app import source_covering, source_gates, source_probes
 from server.knowledge.app import sources as app
@@ -728,6 +727,30 @@ def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
         assert out.sources[0].sync.revocation is not None
 
 
+# Fails when a list reads the namespace's sources or their sync states from a replica
+# behind the caller's own change of one: the dashboard reads a list right after each change
+# of a source's items or channels, and draws what the list answers.
+def test_a_list_reads_the_sources_and_their_sync_states_sequentially(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    reads: list[tuple[str, bool]] = []
+    list_sources, read_states = fake.list_sources, fake.read_states
+
+    async def listed(org: str, ns: str) -> list[KnowledgeSource]:
+        reads.append(("sources", sequential_reads_active()))
+        return await list_sources(org, ns)
+
+    async def states(org: str, ns: str, names: dict[str, str], **kw: Any) -> dict[str, Any]:
+        reads.append(("states", sequential_reads_active()))
+        return await read_states(org, ns, names, **kw)
+
+    monkeypatch.setattr(fake, "list_sources", listed)
+    monkeypatch.setattr(fake, "read_states", states)
+    asyncio.run(app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS)))
+    assert reads[:2] == [("sources", True), ("states", True)]
+
+
 def test_list_and_inspect_return_config_and_sync_never_the_credential(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -893,13 +916,12 @@ def test_list_and_inspect_show_what_the_last_listing_did_not_read_to_admins_alon
     assert listed.sources[0].unread is None and seen.unread is None
 
 
-def test_a_mirrored_sources_unread_record_goes_to_platform_admins_alone(
+def test_a_mirrored_sources_unread_record_goes_to_no_caller(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, no_grant_reads: None
 ) -> None:
-    """Fails when an admin below platform admin is answered anything computed from a
-    mirrored source's record (an address, a count or a keep-out line) or its request reads
-    the mirror, when a platform admin is not shown the record from the mirror row, or when
-    another org's admin is shown the source at all."""
+    """Fails when an admin, one who is also a platform admin included, is answered anything
+    computed from a mirrored source's record (an address, a count or a keep-out line) or
+    its request reads the mirror, or when another org's admin is shown the source at all."""
     from server.knowledge.api.models_source_unread import KnowledgeSourceUnread
     from server.knowledge.app import mirrors, source_passes, source_unread
     from server.knowledge.domain.source_unread import Part, PersonLine, Summary
@@ -958,15 +980,9 @@ def test_a_mirrored_sources_unread_record_goes_to_platform_admins_alone(
     private_only = KnowledgeSourceUnread(listing_id="", at="", private_only=True)
     assert seeded[0].sources[0].unread == seeded[1].unread == private_only
     assert [a.model_dump_json() for a in seeded] == [a.model_dump_json() for a in unseeded]
+    # A platform admin is answered the same, and its request reads no mirror either.
+    assert [a.model_dump_json() for a in answers(True)] == [a.model_dump_json() for a in seeded]
     assert mirror_reads == []
-    # A platform admin reads the mirror once a request, and is shown the private part.
-    whole = answers(True)
-    listed, seen = whole[0].sources[0].unread, whole[1].unread
-    assert listed is not None and seen is not None and not listed.private_only
-    assert listed.counts == seen.counts == {"excluded": 2}
-    assert [(i.rule_id, i.entry_id, i.address) for i in listed.items] == [("person", "entry-1", "")]
-    assert [i.address for i in seen.items] == ["", "https://docs.example.com/private"]
-    assert mirror_reads == ["mirror-1", "mirror-1", "mirror-1"]
     # Another org's admin is shown no source, so no record.
     with acting_as(_auth(Role.ADMIN, org="other-org")):
         other = asyncio.run(
@@ -1028,6 +1044,8 @@ def test_every_source_answer_states_its_access_rule(
             # deadline before every process keeps acknowledgements
             "acknowledgement": "ack_due",
             "acknowledgement_due_at": None,
+            # its kind's upstream can restrict items, so it needs one as it stands
+            "acknowledgement_needed": True,
             "public_grant": False,  # read only for an acknowledged source
             # only a source assigned to a worker declares its upstream's rights
             "upstream_rights": None,
@@ -1621,59 +1639,33 @@ def test_inspect_shows_an_admin_how_the_source_s_documents_were_retired(
 
 
 @pytest.mark.parametrize("platform_admin", [False, True])
-def test_a_mirrored_source_s_retirements_are_a_platform_admin_s_alone(
+def test_a_mirrored_source_s_retirements_are_shown_to_nobody(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, platform_admin: bool
 ) -> None:
-    """Fails when an admin of the namespace who is no platform admin is shown how a
-    mirrored source's copies were retired, or when they are read outside its mirror,
-    which the registry row does not name."""
-    from server.knowledge.app import mirrors
-
+    """Fails when an admin of the namespace, or a platform admin, is shown how a mirrored
+    source's copies were retired: the counts tell of copies the caller may not read."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
-
-    async def live_mirror(org: str, ns: str) -> str:
-        assert (org, ns) == (ORG, NS)
-        return "mirror-of-the-namespace"
-
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     reads, admin_of = _retirement_reads(monkeypatch)
     admin_of[NS] = True  # an admin of the namespace either way
     monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: platform_admin)
-    src = fake.rows[key]
     output = SimpleNamespace(retirements=None)
     viewer = app._WorkerViewer(app._Caller())
-    asyncio.run(app._fill_retirements(src, output, viewer))  # type: ignore[arg-type]
-    if not platform_admin:
-        assert output.retirements is None and reads == []
-        return
-    assert output.retirements is not None
-    assert {r[2] for r in reads} == {"mirror-of-the-namespace"}
+    asyncio.run(app._fill_retirements(fake.rows[key], output, viewer))  # type: ignore[arg-type]
+    assert output.retirements is None and reads == []
 
 
-@pytest.mark.parametrize("mirrored", [True, False])
 def test_a_read_narrowed_to_an_audience_answers_no_retirements(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch, mirrored: bool
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a read narrowed to an audience answers how a source's documents were
-    retired, or reads it, for a caller who administers the source's namespace and is a
-    platform admin, whether the source's copies are in a mirror or not, or when that
-    caller's read for itself alone answers none."""
-    from server.knowledge.app import mirrors
-
+    retired, or reads it, for a caller who administers the source's namespace, or when
+    that caller's read for itself alone answers none."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
-    if mirrored:
-        fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
-
-    async def live_mirror(org: str, ns: str) -> str:
-        return "mirror-of-the-namespace"
-
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     reads, admin_of = _retirement_reads(monkeypatch)
     admin_of[NS] = True
-    monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
     output = SimpleNamespace(retirements=None)
 
     def fill() -> None:
@@ -1685,35 +1677,6 @@ def test_a_read_narrowed_to_an_audience_answers_no_retirements(
     assert output.retirements is None and reads == []
     fill()
     assert output.retirements is not None and len(reads) == 2
-
-
-def test_a_mirrored_source_with_no_mirror_yet_has_retired_nothing(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a mirrored source whose namespace has no mirror yet, so nothing synced
-    or retired, is read anyway or noted as a failed read."""
-    from server.knowledge.app import mirrors
-
-    asyncio.run(app.handle_knowledge_source_add(_add()))
-    key = (ORG, NS, "design-decks")
-    fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
-
-    async def live_mirror(org: str, ns: str) -> str:
-        return ""
-
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
-    reads, _ = _retirement_reads(monkeypatch)
-    monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
-    output = SimpleNamespace(retirements=None)
-
-    async def fill() -> list[str]:
-        degradations.begin()
-        viewer = app._WorkerViewer(app._Caller())
-        await app._fill_retirements(fake.rows[key], output, viewer)  # type: ignore[arg-type]
-        return degradations.current()
-
-    assert asyncio.run(fill()) == [] and reads == []
-    assert output.retirements == SourceRetirements(days=app.RETIREMENT_WINDOW_DAYS)
 
 
 def test_inspect_counts_a_meeting_source_s_documents_by_their_turn_maps(fake: _Store) -> None:
@@ -6648,12 +6611,12 @@ def test_inspect_reads_the_sources_state_sequentially(
 
 
 @pytest.mark.parametrize("narrowed", [True, False])
-def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progress(
+def test_a_platform_admins_read_shows_no_mirrored_progress(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, narrowed: bool
 ) -> None:
-    """Fails when a platform admin's list or inspect narrowed to an audience shows a
-    mirrored source's listing read off its mirror, or reads the mirror at all, or when
-    the same admin's read for itself does not show it."""
+    """Fails when a platform admin's list or inspect, for itself or narrowed to an
+    audience, shows a mirrored source's listing read off its mirror, or reads the mirror
+    at all."""
     from server.knowledge.app import mirrors, source_passes
     from server.knowledge.domain import source_passes as passes
 
@@ -6685,14 +6648,10 @@ def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progr
         entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
         seen = asyncio.run(app.handle_knowledge_source_inspect(inspected))
     for progress in (entry.progress, seen.progress):
-        assert progress is not None
-        if not narrowed:
-            assert (progress.scope, progress.documents_done) == ("all", 40)
-            continue
-        assert progress.scope == "admitted"
+        assert progress is not None and progress.scope == "admitted"
         figures = progress.model_dump(exclude={"engine", "scope"})
         assert set(figures.values()) <= {None, ""}, figures
-    assert read == ([] if narrowed else ["mirror-of-the-namespace"] * 2)
+    assert read == []
 
 
 def test_upstream_rights_on_a_native_source_are_refused_by_the_dry_run_too(
