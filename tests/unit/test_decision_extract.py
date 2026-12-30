@@ -2860,14 +2860,15 @@ async def test_a_decision_at_its_disambiguated_key_is_reconciled_there(monkeypat
 
 def _revised_by(monkeypatch: pytest.MonkeyPatch, revised_keys: Any) -> list[Any]:
     """`revised_keys` in place of the store's read, in a collection with a mirror, whose
-    decisions may take a disambiguated key: the scopes `other_stores` was asked for."""
+    decisions may take a disambiguated key: the scopes `may_be_disambiguated` was asked
+    for."""
     asked: list[Any] = []
 
-    async def other_stores(org: str, at: Any) -> list[str]:
+    async def may_be_disambiguated(org: str, at: Any) -> bool:
         asked.append(at)
-        return [_MIRROR]
+        return True
 
-    monkeypatch.setattr(de, "other_stores", other_stores)
+    monkeypatch.setattr(de, "may_be_disambiguated", may_be_disambiguated)
     monkeypatch.setattr(de, "revised_keys", revised_keys)
     return asked
 
@@ -2912,14 +2913,14 @@ async def test_a_run_in_a_collection_with_no_other_store_reads_no_key(monkeypatc
     _chunks(monkeypatch, (BODY, ("Spilling", "One")), (BODY, ("Spilling", "Two")))
     asked: list[Any] = []
 
-    async def other_stores(org: str, at: Any) -> list[str]:
+    async def may_be_disambiguated(org: str, at: Any) -> bool:
         asked.append(at)
-        return []
+        return False
 
     async def revised_keys(org: str, keys: Any, at: Any) -> set[str]:
         raise AssertionError("no key is read")
 
-    monkeypatch.setattr(de, "other_stores", other_stores)
+    monkeypatch.setattr(de, "may_be_disambiguated", may_be_disambiguated)
     monkeypatch.setattr(de, "revised_keys", revised_keys)
     report = await _run(window_chars=len(BODY) + 1)
     assert report.windows == 2 and asked == [scope_of("ns")]

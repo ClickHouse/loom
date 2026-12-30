@@ -89,7 +89,9 @@ from server.memory.store.entities import (
     read_unentitied_rows,
 )
 from server.memory.store.history import (
+    LabelTerms,
     copy_traces,
+    earliest_readable_version,
     earliest_version_in_namespace,
     fetch_version_rows,
     find_history_target,
@@ -97,6 +99,7 @@ from server.memory.store.history import (
     list_history,
     revision_by_client_op,
     rollback_change_rows,
+    rollback_incoming_labels,
     status_before,
 )
 from server.memory.store.inserts import (
@@ -335,6 +338,7 @@ __all__ = [
     "derived_sources",
     "divergent_namespaces",
     "downgrade_consolidated_dependents",
+    "earliest_readable_version",
     "earliest_version_in_namespace",
     "embedding_mirror_for_keys",
     "embedding_stub_row",
@@ -384,6 +388,7 @@ __all__ = [
     "heads_by_ids_for_write",
     "served_heads_by_ids",
     "label_heads_by_keys",
+    "LabelTerms",
     "label_rows_by_keys",
     "heal_divergent_entities",
     "held_entity_spellings",
@@ -480,6 +485,7 @@ __all__ = [
     "reject_embedding_rows",
     "restamp_embedding_rows",
     "rollback_change_rows",
+    "rollback_incoming_labels",
     "serialize_value",
     "SESSION_SUMMARY_PERSISTED_COLS",
     "session_writers",

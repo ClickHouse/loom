@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import ch, content_directory, pg, pg_cursors
+from server.core import ch, content_directory, pg, pg_cursors, shard_replaced_tables
 from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
 from server.core.naming import is_mirror_name, new_mirror_name
@@ -675,3 +675,31 @@ async def test_a_slice_above_the_exhaustive_threshold_is_trained_before_it_is_co
         "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
     )
     assert [int(r["generation"]) for r in lists] == [1]
+
+
+async def test_the_copy_reads_main_past_the_guard_and_a_stale_reader_raises(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the guard on the tables content shards replace registered: the copy still reads
+    main's document tables, while a reader of `loom.chunks` outside it raises instead of
+    answering empty, and a content shard's own `chunk_terms` reads as before."""
+    org = unique_org("cutover-guard")
+    await _populate(org)
+    monkeypatch.setattr(
+        ch, "_STATEMENT_GUARDS", [*ch._STATEMENT_GUARDS, shard_replaced_tables.guard]
+    )
+    assert await content_cutover.cutover_namespace(org, NS)
+    cell = ch.get_client()
+    with pytest.raises(shard_replaced_tables.ContentTableInPostgresMode):
+        await cell.query_all(
+            "SELECT count() AS n FROM loom.chunks WHERE org = {org:String}", {"org": org}
+        )
+    with pytest.raises(shard_replaced_tables.ContentTableInPostgresMode):
+        await cell.insert("loom.documents", [{"org": org, "namespace": NS, "source_uri": "x"}])
+    entry = await _entry(org)
+    [row] = await _shard_rows(
+        entry,
+        "SELECT count() AS n FROM chunk_terms WHERE org_id = {org_id:UInt64} "
+        "AND ns_id = {ns_id:UInt64}",
+    )
+    assert int(row["n"]) > 0

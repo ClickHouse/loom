@@ -2,6 +2,51 @@ import { expect, test } from "@playwright/test";
 import { violations } from "./axe";
 import { installApi, memoryDetail, NAMESPACE, posted, SMALL_SEED } from "./fixtures";
 
+for (const [task, path] of [
+  ["duplicates", "/admin/review_queue?namespace=" + NAMESPACE + "&tab=duplicates"],
+  ["skills", "/skills?namespace=" + NAMESPACE],
+] as const) {
+  test(`a failed membership check can recover on the same ${task} page`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await installApi(page, { viewer: true });
+    let available = false;
+    let retries = 0;
+    let copies = 0;
+    await page.route("**/v1/namespace.list_mine", async (route) => {
+      if (!available) return route.fulfill({ status: 503, json: { code: "UNAVAILABLE" } });
+      retries++;
+      return route.fallback();
+    });
+    await page.route("**/v1/memory.dedup_list", (route) => {
+      copies++;
+      return route.fulfill({ json: { clusters: [] } });
+    });
+    await page.route("**/v1/knowledge.dedup_list", (route) => route.fulfill({ json: { doc_clusters: [] } }));
+    await page.route("**/v1/memory.agents_list", (route) => route.fulfill({ json: { agents: [] } }));
+    await page.goto(path);
+    const retry = page.getByRole("button", { name: "Retry access check" });
+    await expect(retry).toBeVisible();
+    await expect(retry).toBeInViewport();
+    expect(copies).toBe(0);
+    const before = page.url();
+    available = true;
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(retry).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+    expect(retries).toBe(1);
+    expect(page.url()).toBe(before);
+    if (task === "duplicates") {
+      await expect(page.getByRole("tab", { name: /Duplicates/, selected: true })).toBeVisible();
+      await expect.poll(() => copies).toBeGreaterThan(0);
+      await page.getByRole("button", { name: "Browse", exact: true }).click();
+      await expect(page.getByRole("tab", { name: "Curator" })).toBeVisible();
+    } else {
+      await expect(page.getByRole("button", { name: "New skill", exact: true })).toBeEnabled();
+    }
+  });
+}
+
 for (const timing of ["immediate", "delayed"]) {
   test(`retirement links distinguish sessions and keep focus after deletion (${timing} refresh)`, async ({ page }) => {
     await installApi(page);

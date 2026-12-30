@@ -133,6 +133,7 @@ from server.memory.api.models_labels import (
 )
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
+from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.labels import (
     SUPERSEDED_TRACE,
     Evidence,
@@ -150,6 +151,7 @@ from server.memory.domain.labels import (
     is_person_entry,
 )
 from server.memory.domain.memory_import import ALONE_OVER_LIMIT
+from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.run_reads import (
     READS_MAX,
     WRITER_KEY_PREFIX,
@@ -1971,6 +1973,42 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
         limit=limit,
         cause=out.cause,
     )
+
+
+# Why a kind's or a decision's row is never stored apart, the first sentence of each
+# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`).
+KIND_ROW_STORED: Final = (
+    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
+    "namespace, beside the typed record written with it, which a redaction pairs with the "
+    "namespace's versions of the key."
+)
+# A revision or a restore of a kind's or a decision's row stored in a derived shadow
+# (`refuse_kind_row_in_shadow`); a write that would store one there is refused in
+# `write._set_fetch_existing`.
+KIND_ROW_SHADOW_TEXT: Final = (
+    KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
+    "version {op} wrote from it would be stored apart too. Nothing was written. Write the "
+    "content again from a call that reads none of the label and is served no labelled "
+    "version of the key, or save it with memory.set under another type."
+)
+
+
+def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
+    """A row whose typed record its kind's or decision's ops write beside it: of a kind's
+    type (`KIND_TYPES`), or tagged a decision."""
+    return memory_type in KIND_TYPES or is_decision(memory_type, tags)
+
+
+def refuse_kind_row_in_shadow(
+    op: str, namespace: str, memory_type: str, tags: Collection[str]
+) -> None:
+    """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
+    a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
+    stored there, or memory.move or a copy (memory.copy_to, memory.cross_promote, a copy
+    rule's run), which set no `MemorySetInput._kind_row`. The refusal names none of its
+    label, which the caller may not read."""
+    if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
+        raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
 
 
 def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:
