@@ -30,8 +30,9 @@ document's parse record, or carries that record's section keys, and a `marks.con
 move before that reconcile that keys the text or carries code state from that record; an
 end that leaves that record at another instant than its delete's, so a restore finds none
 of the anchor rows, edges and marks that delete left; a write whose row is known not to
-have landed, or whose end failed once that record landed, that leaves it as one no parse
-carries on from, and a parse past the revive window or after a failed revive, or the
+have landed that leaves it as one no parse carries on from, an end cut before it stores
+that record that leaves it a tombstone, so the reconcile no longer runs the effects of a
+delete that did not land, and a parse past the revive window or after a failed revive, or the
 owner's next write after a row that may have landed, that carries its section keys; one
 that places a hidden document's held row again, retires the write's own held row with the
 hidden document's, or retires held rows when its own row did not land; one over a live
@@ -85,6 +86,7 @@ from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import (
+    document_anchors,
     document_drafts,
     document_links,
     document_marks,
@@ -126,6 +128,16 @@ Sent = list[tuple[str, bool]]  # (what each statement was, whether it ran as pri
 def _size(answer: Any) -> int:
     """The bytes a statement's answer reads, as its summary would count them."""
     return len(json.dumps(answer, default=str))
+
+
+def _names_decisions(r: dict[str, Any]) -> bool:
+    """Whether a record names the decisions property, as `document_parses.currency` reads it."""
+    warned = json.loads(r.get("link_warnings") or "[]")
+    return (
+        "decisions" in r.get("properties", {})
+        or any(s.startswith("decisions:") for s in r.get("properties_skipped", ()))
+        or any(w.get("key") == "decisions" for w in warned)
+    )
 
 
 class _Seam(RecordingCH):
@@ -211,14 +223,13 @@ class _Seam(RecordingCH):
         return list(found.values())
 
     def _parses(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """`document_parses.records`, its named tuples as the driver reads them (dicts)."""
-        uris = set(params.get("uris", ()))
+        """`document_parses.records` of `ns`'s `uris`, or the `currency` of the records of
+        `keys`, its named tuples as the driver reads them (dicts)."""
+        keys = {tuple(k) for k in params.get("keys", ())}
+        named = {(params.get("ns"), u) for u in params.get("uris", ())} | keys
         rows = self.newest(
             "document_parses",
-            lambda r: (
-                (r["org"], r["namespace"]) == (params["org"], params.get("ns"))
-                and r["source_uri"] in uris
-            ),
+            lambda r: r["org"] == params["org"] and (r["namespace"], r["source_uri"]) in named,
         )
         return [
             r
@@ -227,6 +238,7 @@ class _Seam(RecordingCH):
                 "fm_links": [{"kind": k, "address": a} for k, a in r["fm_links"]],
                 "md_links": [dict(zip(_LINKS, x, strict=True)) for x in r["md_links"]],
             }
+            | ({"names_decisions": _names_decisions(r)} if keys else {})
             for r in rows
         ]
 
@@ -786,7 +798,7 @@ async def test_a_write_over_a_live_head_an_erasure_refuses_the_removal_of_stores
     writes nothing."""
     docs, seam = _world(monkeypatch, postgres=True)
     await _their_parse(docs, seam, removed=True)
-    before = docs.documents[HIDDEN[1]]
+    before, chunks = docs.documents[HIDDEN[1]], len(docs.chunks)
     stored = {table: len(rows) for table, rows in seam.tables.items() if rows}
     committed = documents_repo.insert_one
 
@@ -802,6 +814,7 @@ async def test_a_write_over_a_live_head_an_erasure_refuses_the_removal_of_stores
     assert "row written" not in docs.log[written:]
     assert docs.documents[HIDDEN[1]] == before
     assert {table: len(rows) for table, rows in seam.tables.items() if rows} == stored
+    assert len(docs.chunks) == chunks
 
 
 def _rows_pending(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
@@ -1065,21 +1078,30 @@ async def _stored_nothing(monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, sent:
     monkeypatch.setattr(writes.documents_repo, "insert_one", stored)
 
 
-async def _end_cut(monkeypatch: pytest.MonkeyPatch, seam: _Seam) -> None:
-    """The labelled write at the address, the end of the hidden document cut off once
-    its parse record insert landed, as when the events insert beside it fails: the end
-    refuses the write, which stores nothing."""
-    inserted = document_parses.insert
+async def _end_cut(monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, marker: bool) -> None:
+    """The labelled write at the address, the end of the hidden document cut off: at its
+    anchors insert, before the record it stores as one no parse carries on from, or once
+    that record's insert landed and was answered by a failure. Only that one insert
+    fails, so what the end takes back lands. The end refuses the write, which stores
+    nothing."""
+    module, name = (document_parses, "insert") if marker else (document_anchors, "insert")
+    inserted = getattr(module, name)
+    left = [1]  # the inserts still to cut
 
-    async def lands_then_fails(rows: Any, **kw: Any) -> None:
+    async def cut(rows: Any, **kw: Any) -> None:
+        marked = any(r["doc_version"] == document_parses.LEFT_BEHIND for r in rows)
+        if left and not marker:
+            left.pop()
+            raise RuntimeError("the insert was cut off")
         await inserted(rows, **kw)
-        if any(r["doc_version"] == document_parses.LEFT_BEHIND for r in rows):
-            raise RuntimeError("the events insert failed")
+        if left and marked:
+            left.pop()
+            raise RuntimeError("the insert was cut off")
 
-    monkeypatch.setattr(document_parses, "insert", lands_then_fails)
-    with pytest.raises(RuntimeError, match="events insert failed"):
+    monkeypatch.setattr(module, name, cut)
+    with pytest.raises(RuntimeError, match="cut off"):
         await _write(seam)
-    monkeypatch.setattr(document_parses, "insert", inserted)
+    monkeypatch.setattr(module, name, inserted)
 
 
 async def _first_keys(docs: DocumentWrites, seam: _Seam) -> list[str]:
@@ -1177,40 +1199,71 @@ async def test_a_restore_after_a_write_that_did_not_land_finds_what_the_delete_l
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
 @pytest.mark.parametrize(
-    "cut", ["known-not-landed", "may-have-landed", "end-after-its-parse-insert"]
+    "cut",
+    [
+        "known-not-landed",
+        "may-have-landed",
+        "end-cut-before-its-record",
+        "end-cut-after-its-record",
+    ],
 )
 async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_its_record_says(
     monkeypatch: pytest.MonkeyPatch, cut: str
 ) -> None:
     """Fails when the next write at a hidden document's address by that document's own
     writer, once a write over the deleted document that stored nothing ended it, keys its
-    text other than the record that end left says: a write whose row is known not to have
-    landed, its store cut off or its end failed once the record it stores as one no parse
-    carries on from landed, puts the record back as one a parse carries on from
-    (`EndedLineage.take_back`), so the owner's write carries its section keys; one whose
-    row may have landed leaves it as one no parse carries on from
-    (`document_parses.left_behind`), so the owner's write keys its text as a first write
-    does. Its record is current, at its version."""
+    text other than the record that end left says. The record of this document, whose
+    delete's effects never ran, is live. A write whose row is known not to have landed
+    puts back the record the end stored as one no parse carries on from, a tombstone once
+    the end ran the delete's effects (`EndedLineage.take_back`), and an end cut before
+    that record leaves it live, so the owner's write carries its section keys. A row that
+    may have landed, or an end whose record insert may have landed, leaves it as one no
+    parse carries on from (`document_parses.left_behind`), so the owner's write keys its
+    text as a first write does. Its record is current, at its version."""
     docs, seam = _world(monkeypatch)
     await _counting(docs, seam, monkeypatch)
     first = await _first_keys(docs, seam)
     theirs = await _their_parse(docs, seam, removed=False)
-    sent = cut == "may-have-landed"
-    if cut == "end-after-its-parse-insert":
-        await _end_cut(monkeypatch, seam)
+    if cut.startswith("end-cut-"):
+        await _end_cut(monkeypatch, seam, marker=cut == "end-cut-after-its-record")
     else:
-        await _stored_nothing(monkeypatch, seam, sent=sent)
+        await _stored_nothing(monkeypatch, seam, sent=cut == "may-have-landed")
     left = _record(seam)
     await writes.handle_knowledge_upsert(_body(THEIRS))
     record = _record(seam)
-    assert left["tombstoned_at"] is not None
-    assert document_parses.carried_on(left) is not sent
-    assert left["doc_version"] == (document_parses.LEFT_BEHIND if sent else theirs["doc_version"])
-    assert [s.key for s in record["sections"]] == (first if sent else ["their-section"])
+    marked = cut in ("may-have-landed", "end-cut-after-its-record")
+    assert (left == theirs) is (cut == "end-cut-before-its-record")
+    assert (left["tombstoned_at"] is None) is (cut == "end-cut-before-its-record")
+    assert document_parses.carried_on(left) is not marked
+    assert left["doc_version"] == (document_parses.LEFT_BEHIND if marked else theirs["doc_version"])
+    assert [s.key for s in record["sections"]] == (first if marked else ["their-section"])
     assert (record["doc_version"], record["tombstoned_at"]) == (
         docs.documents[HIDDEN[1]].version,
         None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_an_end_cut_before_its_record_leaves_the_delete_effects_to_the_reconcile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write over a deleted document its writer is not served, whose delete's
+    effects never ran (its record still live), and whose end is cut off before the record
+    it stores (here at its anchors insert), leaves that record a tombstone: the reconcile
+    runs a deleted document's effects only while its record is live, so that document's
+    anchors and marks would stay live and open. The record still reads as the delete
+    left it, and the reconcile then runs the delete's effects, its record among them."""
+    docs, seam = _world(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    theirs = await _their_parse(docs, seam, removed=False)
+    await _end_cut(monkeypatch, seam, marker=False)
+    left = _record(seam)
+    await _reconciled(docs, seam)
+    after = _record(seam)
+    assert left == theirs and left["tombstoned_at"] is None
+    assert after["tombstoned_at"] is not None and after["version"] > left["version"]
+    assert document_parses.carried_on(after)
 
 
 def _held_row(head: DocumentRow) -> dict[str, Any]:

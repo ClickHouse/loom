@@ -487,11 +487,13 @@ async def after_delete_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]
 
 @dataclass(frozen=True)
 class EndedLineage:
-    """What of `end_left_behind`'s writes a write whose row is known not to have landed
-    takes back (`take_back`): the derived_from edges it ended, which a delete leaves live
-    and inert for a restore, and the parse record it stored as one no parse carries on
-    from, with the document version that record held. The rest of what it ended is the
-    delete's own effects, which stay."""
+    """What of `end_left_behind`'s writes is taken back (`take_back`) when the write stores
+    nothing: the derived_from edges it ended, which a delete leaves live and inert for a
+    restore, and, once its insert succeeded, the parse record it stored as one no parse
+    carries on from, with the document version that record held. A failed end takes back
+    the edges alone: its record is as it was, or marked by an insert it saw fail, which
+    may have landed. A write whose row is known not to have landed takes back both. The
+    rest of what it ended is the delete's own effects, which stay."""
 
     edges: tuple[LinkRow, ...] = ()
     record: tuple[ParseRow, int] | None = None
@@ -504,7 +506,7 @@ class EndedLineage:
         and actor, and the record one its document's next parse carries on from again
         (`document_parses.carried_again`), as private work. A failure is logged and leaves
         them as the end wrote them: the caller answers its own failure. Its callers start
-        it only when the end planned either."""
+        it only when it holds either."""
         live = [document_links.link_row(e, tombstoned_at=None) for e in self.edges]
         parses = (
             [document_parses.carried_again(*self.record, at=naive_utc_now_ms())]
@@ -537,10 +539,12 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
     statements run as private work, so the request's counted work, spans and metrics
     leave them out, and its logs come after it. Any failure raises: nothing is stored
     over state the new document would take, or whose cost the request would count, and
-    the derived_from edges it may have ended and the record it may have marked are taken
-    back (`EndedLineage.take_back`), since a parse record insert that landed beside a
-    failed or cancelled events insert would leave the marker. Returns those edges and
-    that record, which a row known not to have landed takes back too."""
+    the derived_from edges it may have ended are taken back (`EndedLineage.take_back`).
+    The marker goes in on its own, once the rest of its wave is in, as a parse record
+    lands last: a failure before it leaves the record as it was, live when the delete's
+    effects never ran, so the reconcile still runs them; one that may have stored it
+    leaves it marked. Returns those edges and, once its insert succeeded, that record,
+    which a row known not to have landed takes back."""
     ctx = replace(
         WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
         links=LinkPlan(derived_from=()),  # names no source: every derived_from edge ends
@@ -555,21 +559,24 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
         plan = await _plan(ctx, at, None, wave)
         record = None  # the marker the end stores, and the document version it replaces
         if (rec := wave.record(ctx.org, ctx.namespace, ctx.source_uri)) is not None:
-            record = (document_parses.left_behind(rec, at, actor=actor), rec["doc_version"])
-            plan = replace(plan, parse=record[0])
+            marker = document_parses.left_behind(rec, at, actor=actor)
+            record = (marker, rec["doc_version"])
+            plan = replace(plan, parse=None)  # stored on its own, once the rest is in
         links = LinkWave(ctx.org, at)
         # No open mark: the delete plan closes them, as a delete's own effects do.
         await link_effects.plan_links(links, [ctx.item(plan)], {}, links_open=wave.links_open)
         edges = links.to_plan()
     ended = EndedLineage(
-        tuple(r for r in edges.links if r["kind"] == "derived_from" and r["tombstoned_at"]),
-        record,
+        tuple(r for r in edges.links if r["kind"] == "derived_from" and r["tombstoned_at"])
     )
     try:
         with private_work(logs_after=True), op_named():
             await anchoring.write_plans([plan], links=edges)
-    except BaseException:  # re-raised: the write stores nothing, so what the end wrote comes back
-        if ended:
+            if record is not None:
+                await document_parses.insert([record[0]])
+                ended = replace(ended, record=record)
+    except BaseException:  # re-raised: the write stores nothing, so the edges come back
+        if ended.edges:  # never a record: it is taken only once its insert succeeded
             # Holding the claim until they are back, however often the request is cancelled.
             await finish_cleanup(ended.take_back(), name="knowledge.end_left_behind")
         raise

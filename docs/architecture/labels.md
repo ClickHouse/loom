@@ -4360,10 +4360,12 @@ tombstoned one included.
   text as at an empty address, and the move carries no code state from the record. None
   carries its section keys or reads an anchor row or edge because of it, and the record
   each writes goes past that one's version. A write whose store is known not to have
-  landed, its head unmoved, or whose end failed, the marker perhaps in beside an events
-  insert that failed, puts the record back as one its document's next parse carries on
-  from, with the `derived_from` edges (`EndedLineage.take_back`). After a store that may
-  have landed the record stays so. It keeps the instant its delete tombstoned it at, so a
+  landed, its head unmoved, puts the record back as one its document's next parse carries
+  on from, with the `derived_from` edges (`EndedLineage.take_back`). The end stores that
+  record last and on its own, once the rest of what it writes is in, so an end that fails
+  before it leaves the record as it was: live when its delete's effects did not land,
+  which the reconcile then runs. After a store that may have landed, or an insert of that
+  record the end sent and saw fail, the record stays so. It keeps the instant its delete tombstoned it at, so a
   restore of that document within the revive window, a day inside the tombstone purge's
   horizon, finds what that delete left and revives the record at the restored version
   (`anchoring.revive`). Past that window, or when that revive fails, the restored

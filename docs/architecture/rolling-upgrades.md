@@ -28821,10 +28821,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `marks.confirm` or a `knowledge.move` before that reconcile keys the text or carries
       code state as from none: none carries that document's section keys or reads an
       anchor row or edge because of its record, and the record each writes goes past that
-      record's version. A write whose store is known not to have landed, or whose end
-      fails once the record landed, puts the record's `doc_version` back
-      (`EndedLineage.take_back`). After one that may have landed the record stays so, and
-      keeps its delete's instant, so a restore within the revive window
+      record's version. A write whose store is known not to have landed puts the
+      record's `doc_version` back (`EndedLineage.take_back`). The end stores the record
+      last and on its own, so an end that fails before it leaves the record as it was, and
+      the reconcile still runs a delete's effects that did not land. After a store that
+      may have landed, or an insert of that record the end sent and saw fail, the record
+      stays so, and keeps its delete's instant, so a restore within the revive window
       (`anchoring.revive`) finds what that delete left and sets the record's `doc_version`
       again; past that window, or when that revive fails, the restored document's parse
       and its owner's next write over the deleted document both key every section anew. A

@@ -529,7 +529,9 @@ def left_behind(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
 def carried_again(left: ParseRow, doc_version: int, *, at: datetime) -> ParseRow:
     """`left`, a record `left_behind` wrote, as one a parse at its address carries on from
     again: `doc_version`, the version of its document it held, back, a version above
-    `left`'s. It stays a tombstone at its instant, as its document's delete leaves it."""
+    `left`'s. It stays the tombstone `left` is, at its instant: the end of a deleted
+    document stores `left` only once the delete's effects it writes are in
+    (`document_effects.end_left_behind`), so the record agrees with them."""
     return cast(
         ParseRow,
         {**left, "doc_version": doc_version, "version": version_after(left["version"], at)},
