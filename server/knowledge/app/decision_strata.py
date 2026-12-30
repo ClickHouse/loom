@@ -1640,12 +1640,12 @@ async def _scored(
     stored_half = await half(
         stored_settled, stored_items, _placed(stored_found, by_item, stored_items, names)
     )
-    # A per-item item whose copy could not be confirmed now has no head here: its document
-    # is still stored, as the check withholds no removed copy, but neither whether it is
-    # at its pinned revision nor any name it holds is read. Alone in its set, it settles as
-    # it would were every name its labels compare one person's (`ds.anyone`), which takes
-    # every pair a read of the names could, and counts unless that gold holds no decision
-    # recall counts.
+    # A per-item item whose copy could not be confirmed now has no head here: its document was
+    # stored when the check read it, as the check refuses a removed copy before it can
+    # withhold one, but neither whether it is at its pinned revision nor any name it holds is
+    # read. Alone in its set, it settles as it would were every name its labels compare one
+    # person's (`ds.anyone`), which takes every pair a read of the names could, and counts
+    # unless that gold holds no decision recall counts.
     own_withheld = {
         i
         for i, r in by_item.items()

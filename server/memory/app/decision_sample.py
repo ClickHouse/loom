@@ -100,7 +100,7 @@ class PerItemOn:
     confirmed now (`decision_mirror.CountedRecords.unconfirmed`)."""
 
     found: list[MinedOn] = field(default_factory=list)
-    # Their quotes and memory ids alone: the people fields are not read, so whether the
+    # Their quotes and memory ids alone: the people fields are not taken, so whether the
     # gold of an item one quotes is found is not known.
     unconfirmed: list[MinedOn] = field(default_factory=list)
 

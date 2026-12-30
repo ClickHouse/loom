@@ -429,11 +429,12 @@ one only its decision's governing copy left out while no review read stands on i
 the review of a decision the mirror stores is read only for a caller the lists admit;
 and a labelling item whose gold holds a decision recall counts. One quoted by an
 unchecked decision is an item the report scores, live at its pinned revision. One left
-out for its own copy counts while it is not marked drifted: the check leaves out only a
-copy whose document is still stored, never a removed one, but its head is not read, so
-whether it is still at its pinned revision is not known. No name in its text is read
-either, so its labels settle as they would were every name they compare the same
-person's: two labels that mark its owner at different spans count it.
+out for its own copy counts while it is not marked drifted: the check reads a copy's
+document before it can withhold it and refuses a removed one, so a withheld copy's
+document was stored when the check read it, but its head is not read, so whether it is
+still at its pinned revision is not known. No name in its text is read either, so its
+labels settle as they would were every name they compare the same person's: two labels
+that mark its owner at different spans count it.
 `get` answers 0, and each origin's progress counts the reviews it left unread in
 `precision_unread`; a later read, after the source syncs, reads those reviews. No reply
 names a per-item item's address.
