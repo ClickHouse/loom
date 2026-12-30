@@ -67,6 +67,7 @@ def _lagging_replica(monkeypatch: pytest.MonkeyPatch) -> tuple[_CH, list[dict[st
         return [
             {
                 "memory_id": stale.memory_id,
+                "namespace": stale.namespace,
                 "agent": "cursor",
                 "user_id": "-",
                 "session_id": "-",

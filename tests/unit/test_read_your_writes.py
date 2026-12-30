@@ -94,38 +94,38 @@ async def test_not_fresh_and_flag_off_do_not_retry(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.asyncio
 async def test_by_id_lookup_retries_the_same_way() -> None:
-    # Two phases — the sort key is discovered without FINAL
-    # (retried with sequential consistency on a fresh miss), then the row is
-    # read under FINAL by that key. The fake answers: phase-1 miss, phase-1
-    # retry hit, phase-2 hit.
-    ch = _CH([None, _ROW, _ROW])
+    ch = _CH([None, _ROW])
     row = await memory_repo.get_by_id(
         _ROW["memory_id"], org="o", namespace="ns", ch=ch, fresh=True, scope=WHOLE_NAMESPACE
     )  # type: ignore[arg-type]
-    assert row is not None and len(ch.sqls) == 3
-    assert "FROM loom.memory\n" in ch.sqls[0] and "FINAL" not in ch.sqls[0]
-    assert "select_sequential_consistency = 1" in ch.sqls[1]
-    assert "memory_id = {mid:UUID}" in ch.sqls[1] and "org = {org:String}" in ch.sqls[1]
-    assert "FROM loom.memory FINAL" in ch.sqls[2]
+    assert row is not None and len(ch.sqls) == 2
+    first, retry = ch.sqls
+    assert "select_sequential_consistency" not in first
+    assert retry.strip() == first.strip() + "\n        SETTINGS select_sequential_consistency = 1"
+    before, after = first.split("PREWHERE", 1)[1].split("\n        WHERE", 1)
+    assert "FROM loom.memory FINAL" in first
+    assert "FROM loom.memory WHERE " in " ".join(before.split()) and "FINAL" not in before
+    assert "(namespace, agent, user_id, session_id, memory_key) IN (" in before
+    for pred in ("org = {org:String}", "namespace IN {lk_n:Array(String)}"):
+        assert before.count(pred) == 2
+    assert "memory_id = {mid:UUID}" in before and "created_at" not in before
     for pred in (
-        "org = {org:String}",
-        "namespace IN {lk_n:Array(String)}",
         "(namespace = {ls_t0:String})",
-        "created_at = {ca:DateTime}",
-        "memory_key = {k:String}",
         "memory_id = {mid:UUID}",
         "tombstoned_at IS NULL",
+        "ORDER BY version DESC",
     ):
-        assert pred in ch.sqls[2], pred
-    # a key that resolves to no live row (tombstoned, or a lagging replica) is None, no third read
-    ch = _CH([_ROW, None])
+        assert pred in after, pred
+    assert "created_at" not in after
+    # An ordinary read of an absent ID ends after one request.
+    ch = _CH([None])
     assert (
         await memory_repo.get_by_id(
             _ROW["memory_id"], org="o", namespace="ns", ch=ch, scope=WHOLE_NAMESPACE
         )
         is None
     )  # type: ignore[arg-type]
-    assert len(ch.sqls) == 2
+    assert len(ch.sqls) == 1
 
 
 _FETCH = "(memory_id, version) IN {pairs:"
@@ -239,12 +239,12 @@ async def test_strong_reads_with_sequential_consistency_first() -> None:
     )  # type: ignore[arg-type]
     assert row is not None and len(ch.sqls) == 1
     assert ch.sqls[0].rstrip().endswith("SETTINGS select_sequential_consistency = 1")
-    ch = _CH([_ROW, _ROW])
-    await memory_repo.get_by_id(
+    ch = _CH([_ROW])
+    row = await memory_repo.get_by_id(
         _ROW["memory_id"], org="o", namespace="ns", ch=ch, strong=True, scope=WHOLE_NAMESPACE
     )  # type: ignore[arg-type]
-    # both phases of the by-id read carry the setting
-    assert len(ch.sqls) == 2 and all("select_sequential_consistency = 1" in q for q in ch.sqls)
+    assert row is not None and len(ch.sqls) == 1
+    assert ch.sqls[0].rstrip().endswith("SETTINGS select_sequential_consistency = 1")
 
 
 @pytest.mark.asyncio

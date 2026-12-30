@@ -576,6 +576,24 @@ async def test_a_private_row_a_definition_and_a_long_fact_are_passed_over_withou
     assert world.corrections() == [] and world.searches == [] and world.prompts == []
 
 
+@pytest.mark.parametrize("field", ["agent", "user_id", "session_id", "memory_key"])
+async def test_a_restored_copy_cannot_supply_the_reported_text(
+    world: _World, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    _, mid = world.fact(1)
+    restored = SimpleNamespace(**vars(world.rows[mid]))
+    restored.value = "Only the new writer can share this."
+    setattr(restored, field, "other")
+
+    async def other_copy(org: str, namespace: str, memory_id: str) -> Any:
+        assert memory_id == mid
+        return restored
+
+    monkeypatch.setattr(step, "live_row_by_id", other_copy)
+    assert await world.step() == {"report_closed": 1}
+    assert world.corrections() == [] and world.searches == [] and world.prompts == []
+
+
 async def test_a_report_closed_since_the_listing_is_counted(world: _World) -> None:
     """Fails when a fact whose report is no longer open is taken up."""
     report_id, _ = world.fact(1)
