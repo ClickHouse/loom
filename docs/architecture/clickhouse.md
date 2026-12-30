@@ -4734,7 +4734,9 @@ it records no span. Those access reads are every read of the grant cache (a gran
 an org value such as the collection tree, the groups or the labels), the gate's read of
 one namespace's grants (`authz.read_grant_role`), the account registry's reads of a
 subject's accounts and aliases (`aliases._rows`, `aliases._tie_rows`,
-`aliases.account_handles`, `alias_rows.admitted`), an org's registry snapshots
+`aliases.account_handles`, `alias_rows.admitted`, `alias_rows.holders_of`, and the
+account check of a namespace admin's person export, `aliases.held_by_loom_principal` with
+its namespaces), an org's registry snapshots
 (`registry_snapshots.OrgSnapshots`) and, under ClickHouse-only, its namespace kinds
 (`namespace_kinds`) and the read of the namespaces a caller's grants name
 ([sharing](sharing.md#read-cost)).

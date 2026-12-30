@@ -1076,20 +1076,34 @@ async def _ties_in_postgres(
     return await pg.fetch_rows(" UNION ALL ".join(branches), *args)
 
 
-# `held_by_loom_principal`'s account and grant branches under the ClickHouse authority.
-_CH_HEADS_HELD = f"""
+# `held_by_loom_principal`'s account branch under the ClickHouse authority.
+_CH_ACCOUNT_HELD = f"""
             SELECT 1 FROM loom.namespaces FINAL
             WHERE org = {{org:String}}
               AND (lowerUTF8(owner_email) = {{e:String}}
                    OR (contact_email != '' AND lowerUTF8(contact_email) = {{e:String}}
-                       AND {VERIFIED_EMAIL_SQL}))
-            UNION ALL
+                       AND {VERIFIED_EMAIL_SQL}))"""
+# Its grant branch, of every namespace and of those an administrator asks of.
+_CH_GRANTS_HELD = """
             SELECT 1 FROM loom.namespace_grants FINAL
-            WHERE org = {{org:String}} AND lowerUTF8(subject) = {{e:String}}
+            WHERE org = {org:String} AND lowerUTF8(subject) = {e:String}
             UNION ALL"""
+_CH_GRANTS_HELD_WITHIN = """
+            SELECT 1 FROM loom.namespace_grants FINAL
+            WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+              AND lowerUTF8(subject) = {e:String}
+            UNION ALL"""
+# The term that binds the ledger branch to the namespaces an administrator asks of.
+_WITHIN = " AND namespace IN {ns:Array(String)}"
 
 
-async def held_by_loom_principal(org: str, email: str, *, ch: object | None = None) -> bool:
+async def held_by_loom_principal(
+    org: str,
+    email: str,
+    *,
+    namespaces: Collection[str] | None = None,
+    ch: object | None = None,
+) -> bool:
     """Whether `email` names a Loom principal of `org`: an account whose login handle it is
     (verified or not, with or without a contact email, active or not), an account whose
     verified contact email it is, a grant written under it (any status, revoked
@@ -1107,32 +1121,75 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     other replicas' writes; under the Postgres authority the grants and the accounts with
     their links are read from their heads first (`pg_grants.subject_held`,
     `_account_held`), and the statement reads the ledger alone. Raises when any of it
-    cannot be read, or before the grants' or the links' copy has passed."""
+    cannot be read, or before the grants' or the links' copy has passed.
+
+    With `namespaces`, as an administrator of those namespaces alone can tell
+    (`_held_within`): a grant or a request row of another namespace holds nothing."""
     from server.core import pg, pg_grants
-    from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
-    from server.core.event_source import ALL_EVENTS
+    from server.core.ch import get_client
 
     e = email.lower()
-    heads = _CH_HEADS_HELD
+    client = ch or get_client()
+    if namespaces is not None:
+        return await _held_within(org, e, sorted(set(namespaces)), client)
+    heads = _CH_ACCOUNT_HELD + "\n            UNION ALL" + _CH_GRANTS_HELD
     if pg.enabled():
         # The ClickHouse grants and links stopped at their copies: a later one is the head's.
         if await pg_grants.subject_held(org, e) or await _account_held(org, e):
             return True
         heads = ""
-    client = ch or get_client()
+    return await _ledger_held(client, heads, "", {"org": org, "e": e})
+
+
+async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> bool:
+    """`held_by_loom_principal` as an administrator of `namespaces` alone can tell: a grant
+    on one of them or a request row of one of them, read on the request in one statement
+    (under the Postgres authority, the grants from their head first), the ledger by its
+    sort key's `(org, namespace)` prefix; then, only when neither holds `e`, an account as
+    for the whole org, read as private work inside a request (`ch.uncounted_in_request`):
+    the registry is the org's, and its read takes in other principals' accounts. So
+    neither the answer nor the statements, rows and bytes the request counts depend on
+    another namespace's rows or another principal's account."""
+    from server.core import pg, pg_grants
+    from server.core.ch import own_write_reads, uncounted_in_request
+
+    heads = _CH_GRANTS_HELD_WITHIN
+    if pg.enabled():
+        if await pg_grants.subject_held(org, e, namespaces=namespaces):
+            return True
+        heads = ""
+    if await _ledger_held(client, heads, _WITHIN, {"org": org, "e": e, "ns": namespaces}):
+        return True
+    with uncounted_in_request():
+        if pg.enabled():
+            return await _account_held(org, e)
+        with own_write_reads():
+            rows = await client.query_all(
+                f"{_CH_ACCOUNT_HELD}\n            LIMIT 1", params={"org": org, "e": e}
+            )
+    return bool(rows)
+
+
+async def _ledger_held(client: Any, heads: str, within: str, params: dict[str, Any]) -> bool:
+    """Whether a request row of the org `within` the namespaces bound (every one for ''),
+    or a row one of `heads` reads, holds `params["e"]`: one statement."""
+    from server.core.ch import class_timeout_s, own_write_reads, statement_timeout
+    from server.core.event_source import ALL_EVENTS
+
     # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last branch.
     sql = f"""
         SELECT 1 AS held FROM ({heads}
             SELECT 1 FROM {ALL_EVENTS}
-            WHERE org = {{org:String}} AND kind = 'request'
+            WHERE org = {{org:String}}{within} AND kind = 'request'
               AND lowerUTF8(subject) = {{e:String}} AND impersonated_by = ''
         )
         LIMIT 1
         """
-    # No sort key orders the ledger by subject, so a false answer reads the org's whole
-    # ledger: the DDL class's deadline, as an erasure's whole-org count takes.
+    # No sort key orders the ledger by subject, so a false answer reads the whole ledger of
+    # the org, or of the namespaces bound: the DDL class's deadline, as an erasure's
+    # whole-org count takes.
     with own_write_reads(), statement_timeout(class_timeout_s("ddl")):
-        rows = await client.query_all(sql, params={"org": org, "e": e})  # type: ignore[attr-defined]
+        rows = await client.query_all(sql, params=params)
     return bool(rows)
 
 

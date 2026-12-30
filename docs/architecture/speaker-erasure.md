@@ -2168,9 +2168,17 @@ holds; `scope_sentence`, the fixed words of the requester's view and that copies
 it are not exported; and `user_erasure_sentence`, what a user erasure erases besides. The
 sentences are the same bytes whatever the person holds. The person's Loom user ids are
 their emails a Loom principal holds, each as the user id its rows are written under (an
-account's login handle where a verified email ties one). Whether an email is held can
-read the org's whole ledger, so the first page reads them and every cursor it issues
-carries them. The per-user sections (`memory`, `knowledge`, `conversations`,
+account's login handle where a verified email ties one). For an org-wide export, an
+account, a grant or a request row anywhere in the org holds an email, and a check that
+finds none reads the org's whole ledger. A namespace admin's export asks what an
+administrator of the exported namespaces can tell: an account, or a grant or a request
+row of those namespaces. The grants and the ledger are read for those namespaces alone,
+by the ledger's sort key, and the accounts as private work
+([read cost](sharing.md#read-cost)), so a grant or a request row of a namespace the
+requester does not administer makes no Loom user of the person, and neither the receipts
+the export serves nor the request's statements, rows, bytes and `Server-Timing` depend on
+another namespace's rows or another principal's account. The first page reads the ids and
+every cursor it issues carries them. The per-user sections (`memory`, `knowledge`, `conversations`,
 `conversation_threads`, `agent_events`, `audit_log`) are in the export only for an
 org-wide admin and a person who is a Loom user, each user's rows in turn; any other export
 holds none, and its `scope.user_ids` is empty. A page of their `knowledge` section refuses

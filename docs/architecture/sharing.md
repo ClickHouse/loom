@@ -1255,8 +1255,10 @@ path do too:
 - the account registry's reads of a subject's accounts and aliases
   (`server.auth.aliases`), for the spellings the gate ties to a subject, the login handle
   an address folds onto, the spellings a join or an inheriting service account's creator
-  holds grants under, and the alias holders a grant listing folds: under ClickHouse-only
-  they read every account of the org, and its aliases;
+  holds grants under, the alias holders a grant listing folds, the accounts that hold a
+  user's spellings (`alias_rows.holders_of`), and whether an account holds an address a
+  namespace admin's export of a person names: under ClickHouse-only they read every
+  account of the org, and its aliases;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`);
