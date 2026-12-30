@@ -106,7 +106,7 @@ from server.memory.domain.sensitivity import HIGH, MEDIUM, detect_sensitivity
 from server.memory.domain.trust import hash_is_set, row_content_sha256
 from server.memory.store import instructions as store
 from server.memory.store.curator import served_days_of
-from server.memory.store.instructions import Located, LocateTooBroad, RefRow
+from server.memory.store.instructions import REFS_PER_NAMESPACE, Located, LocateTooBroad, RefRow
 from server.memory.store.reads import (
     heads_by_ids,
     label_heads_by_identity_keys,
@@ -507,21 +507,31 @@ class _Planner:
     async def read_refs(self) -> None:
         """The repository's refs under the names the locate reads, watermark rows left
         out: the plan's namespaces and their readable derived shadows, since a ref is
-        stored under its memory's own namespace. Under a token narrowed to one user only
-        that user's: a ref copies its memory's identity, so another user's memory never
-        shapes this plan. The read selects the refs of every namespace of the org, so it runs
-        as private work with the op alone in its `log_comment` (`ch.op_named`): counted, it
-        would make the request's statements tell refs of namespaces its caller does not
-        read. What it logs is logged once it ends."""
-        with private_work(logs_after=True), op_named():
-            stored = await store.refs_for_repo(self.org, self.tag.removeprefix("repo:"))
+        stored under its memory's own namespace. Only those names are read, each whole up
+        to the read's cap, so a ref of another namespace never shapes this plan. Past the
+        cap the plan says its declines and keeps were read in part. Under a token narrowed
+        to one user only that user's: a ref copies its memory's identity, so another user's
+        memory never shapes this plan. A readable shadow holds refs of rows under sets the
+        caller does not read, and the read selects them, so it runs as private work with
+        the op alone in its `log_comment` (`ch.op_named`): counted, it would make the
+        request's statements tell those rows. What it logs is logged once it ends."""
         names = label_scope.read_names(await label_scope.scope(self.org, self.namespaces))
-        for key, ref in stored.items():
-            if (
-                key[0] in names
-                and key[1] != NIL_ID
-                and row_in_read_scope(self.scope, ref.user_id, ref.session_id)
-            ):
+        with private_work(logs_after=True), op_named():
+            read = await store.refs_for_repo(self.org, self.tag.removeprefix("repo:"), names)
+        if read.over:
+            over = sorted({target_of(name) for name in read.over})
+            degradations.partial(_PLAN, "refs_over_cap", ", ".join(over))
+            self.out.unavailable.append(
+                _partial(
+                    "declined and kept lines",
+                    f"{', '.join(over)} {'holds' if len(over) == 1 else 'hold'} more than "
+                    f"{REFS_PER_NAMESPACE:,} instruction-file refs for this repository",
+                    f"only the first {REFS_PER_NAMESPACE:,} were read, so check that "
+                    "no line a review declined or kept is proposed again",
+                )
+            )
+        for key, ref in read.refs.items():
+            if key[1] != NIL_ID and row_in_read_scope(self.scope, ref.user_id, ref.session_id):
                 self.refs[key] = ref
 
     async def forget_unreadable(self) -> None:

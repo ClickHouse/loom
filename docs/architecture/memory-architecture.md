@@ -3950,15 +3950,32 @@ through `guidance_heads`, which reads Postgres heads there.
   read runs whenever the namespaces it names hold a ref, and a hidden ref's marker is not
   looked up), so every sync's answer leaves its statement count and bytes read out of
   `Server-Timing` (`request_work.withhold_store_parts`); its ledger row and compute still
-  count them. The read of the repository's refs selects every namespace's, so it runs as
-  private work, counted nowhere in the request, as `memory.instructions_plan`'s read of
-  them does. The head read binds two identity keys per ref, a form field of them per
-  statement (about 780 keys of common length): a repository's 5,000 refs take about 13
-  statements, each a primary-key lookup.
-- **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in sort-key
-  order, at most 5,000, so a namespace that keeps any row past the cap keeps its
-  watermark. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
-  `PREWHERE` and resurrect an older row; every read selects `state` and filters in Python.
+  count them. The read of the repository's refs selects refs of namespaces and rows the
+  caller does not read (below), so it runs as private work, counted nowhere in the
+  request, as `memory.instructions_plan`'s read of them does. The head read binds two
+  identity keys per ref, a form field of them per statement (about 780 keys of common
+  length): a namespace's 5,000 refs take about 13 statements, each a primary-key lookup.
+- **Reads.** A sync, a plan and the hide read the repository's refs under `FINAL` in one
+  statement that binds the names the caller reads (`instructions.refs_for_repo`): the
+  sync's the namespaces it writes and their derived shadows, the plan's its namespaces and
+  their readable shadows, the hide's the namespaces its served rows sit in and their
+  shadows. Each name keeps at most 5,000 refs in sort-key order, a cap of its own
+  (`LIMIT 5001 BY namespace`), so another name's refs never push the caller's out of the
+  read, and a name that keeps any row keeps its watermark (the all-zero memory id sorts
+  first). A sync also reads, in the same statement, the refs of every other namespace
+  whose memory id is one the call names and every namespace's watermark row, so a ref
+  there still holds its id and `unwritable_namespaces` knows whether such a namespace
+  synced the commit; that arm reads the repository's whole range, and only a sync that
+  names an id runs it. A name past the cap is named in the read's answer, and each caller
+  says so: the sync leaves that namespace out of the call (no commit applied, no ref or
+  watermark written) and notes a partial answer (`refs_over_cap`), since a sync that
+  missed a ref would locate its marker again and write over the ref's decline or keep; the
+  plan goes on with the refs it read and says in `unavailable` that a declined or kept
+  line may be proposed again (`refs_over_cap`); the hide hides the refs it read and notes
+  a partial answer (`instruction_refs_over_cap`). Whether a name passes the cap counts
+  refs of rows the caller's labels or read scope hide too. No read filters `state` under
+  `FINAL`: ClickHouse may move that predicate to `PREWHERE` and resurrect an older row;
+  every read selects `state` and filters in Python.
   `memory.get` reads the newest row per repository with `argMax` by the memory's id under
   the namespace and its derived shadow, the name and the id both in the group: a restored
   namespace keeps its memory ids, so another namespace's ref of the id is not the
@@ -4050,25 +4067,27 @@ through `guidance_heads`, which reads Postgres heads there.
   `memory.for_file`, each absent at 0, and the `loom.memory.drops` counter at stage
   `instruction_file`. It is a serving decision, not a belief change: no memory is
   written, and a revised memory, whose hash no longer matches the line, is served again.
-  The repository's present refs are read once a minute per replica, by key prefix under
-  `FINAL`, in an org that holds no ref too: no probe of whether the org holds one gates
-  the read, since whether it ran, and so whether it could fail, would depend on refs of
-  namespaces the caller does not read. A sync drops its replica's cache at once, and
+  The repository's present refs of the namespaces the served rows sit in, each with its
+  derived shadow, are read once a minute per replica, by key prefix under `FINAL`, the
+  namespaces not cached in one statement, in an org that holds no ref too: no probe of
+  whether the org holds one gates the read, since whether it ran, and so whether it could
+  fail, would depend on refs of namespaces the caller does not read. A ref of a namespace
+  no served row sits in is never read, and refs of other namespaces never push the served
+  ones out of the read (Reads, above). A sync drops its replica's cache at once, and
   another replica serves the old answer for at most a minute; a read under way when a sync
   drops the cache serves its request and is not kept. Each replica's cache holds at most
-  4,096 (org, repository) entries, a count `process_cache_entries` resizes by the name
-  `memory.instruction_refs_present`, and 500,000 present or kept refs in all: past either
-  bound the least recently used entry is dropped and read again at its next request, so
-  requests that name many repositories cost reads, never an answer. The read selects refs
-  of every namespace of the org, including those the caller does not read, so it runs as
-  private work: the request counts it in neither its statements nor its `Server-Timing`,
-  its `log_comment` names the op alone, and what it logs is logged once it ends. A failed
-  read serves every memory and notes a partial answer (`instruction_refs_unread`). A ref
-  in a namespace the caller does not read still changes the request's time, by the rows
-  the read selects: `app` and `handler` in `Server-Timing`, the ledger row's duration, and
-  the waits of its other statements for a share slot. The read keeps at most 5,000 refs of
-  the repository in sort-key order, by namespace and memory id, so refs of namespaces that
-  sort first can push the caller's out of it; their memories are then served. The
+  4,096 (org, repository, namespace) entries, a count `process_cache_entries` resizes by
+  the name `memory.instruction_refs_present`, and 500,000 present or kept refs in all:
+  past either bound the least recently used entry is dropped and read again at its next
+  request, so requests that name many repositories cost reads, never an answer. The read
+  selects the refs of rows the caller's labels or read scope hide (a shadow's sets it does
+  not read, another user's rows under a narrowed token), so it runs as private work: the
+  request counts it in neither its statements nor its `Server-Timing`, its `log_comment`
+  names the op alone, and what it logs is logged once it ends. A failed read serves every
+  memory and notes a partial answer (`instruction_refs_unread`). A ref of such a row still
+  changes the request's time, by the rows the read selects: `app` and `handler` in
+  `Server-Timing`, the ledger row's duration, and the waits of its other statements for a
+  share slot. The
   dashboard, the SDKs and a plain MCP client send no header and see every memory.
   `memory.for_file`'s documents (`include_documents`) read the same `X-Loom-Client`: no
   section of a repository file the client loads by itself is offered, by the table of
@@ -4098,14 +4117,16 @@ through `guidance_heads`, which reads Postgres heads there.
   the call to be sent again. The equivalence ends at the ceilings that count a memory the
   scope leaves out. A forgotten key took a place among the locate's 20,000 keys, so the key
   just past the cap is not scanned, `scanned.repo_tagged` is lower by one, and
-  `scanned.truncated` is set. The locate's row ceiling, the cap on a repository's refs and
-  the cap on the event refs of the out-of-date check count rows and refs the request may
-  not read too. The read of the repository's refs selects every namespace's, so it runs as
-  private work, counted nowhere in the request, with the op alone in its `log_comment`. It
-  keeps the refs of each readable shadow name, a row under a label set the caller does not
-  read included; the read of label columns forgets those a marker names. A marker of such
-  a ref adds its key to that read, so whether the read runs, and how many rows it reads,
-  depend on a row the caller does not read: it runs as private work too, with no span. The
+  `scanned.truncated` is set. The locate's row ceiling, the cap on a name's refs and the
+  cap on the event refs of the out-of-date check count rows and refs the request may not
+  read too. The read of the repository's refs binds the plan's namespaces and their
+  readable shadows alone, so a ref of another namespace never shapes the plan. It keeps
+  the refs of each readable shadow name, a row under a label set the caller does not read
+  included, so it runs as private work, counted nowhere in the request, with the op alone
+  in its `log_comment`; the read of label columns forgets those a marker names. A marker
+  of such a ref adds its key to that read, so whether the read runs, and how many rows it
+  reads, depend on a row the caller does not read: it runs as private work too, with no
+  span. The
   restricted names check items only when the shadows hold a tagged rule under a set that
   carries items, which the plan never serves, so every plan's answer leaves its statement
   count and bytes read out of `Server-Timing` (`request_work.withhold_store_parts`), as
@@ -4125,7 +4146,9 @@ through `guidance_heads`, which reads Postgres heads there.
   labelled memory and reads a shadow's refs apart from its namespace's. Its sync judges
   no stored ref, by read scope or by label, so every ref of the namespace's own name
   counts for whoever calls. It reads and hides by the name a ref is stored under, so its
-  refs do not follow a moved key ([rule 1104](rolling-upgrades.md#the-rules)).
+  refs do not follow a moved key ([rule 1104](rolling-upgrades.md#the-rules)). It reads
+  the first 5,000 refs of the repository across the org, where N reads each caller's
+  names up to 5,000 a name ([rule 1106](rolling-upgrades.md#the-rules)).
 
 ## Scoped memories
 

@@ -7,9 +7,11 @@ namespace checks.
 
 from __future__ import annotations
 
+import functools
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pydantic
@@ -34,6 +36,7 @@ from server.memory.domain.instruction_lines import id12
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
+from server.memory.store import instructions as refs_store
 from server.memory.store import reads
 from server.memory.store.instructions import LeftOutHead, LocateTooBroad
 from server.memory.store.rows import ZERO_UUID
@@ -41,7 +44,9 @@ from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.event_ref_fakes import WIDGETS, WIDGETS_TAG, marked_head, repo_entry
+from tests.unit.instruction_refs_fakes import refs_on_local
 from tests.unit.instructions_world import (
     ASSISTANT,
     ORG,
@@ -203,15 +208,15 @@ async def test_all_stated_reason_and_second_plan_counts_marked(world: World) -> 
 async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_no_count(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The plan reads the repository's refs in every namespace of the org, including those
-    the caller does not read, and keeps those of its own namespaces afterwards. Its answer,
-    the statements, rows and bytes it counts, its ledger columns and its `Server-Timing`
-    are the same with or without a ref in a namespace the caller does not read, beside a
-    ref in one it reads or none. Each read of the refs is noted as one statement of 100
-    bytes a ref it selects, and one more statement is noted once the plan's step returns.
-    Fails when the request counts the read, or none past it."""
+    """The plan reads the repository's refs under the names it reads alone, so a ref in a
+    namespace the caller does not read is never selected. Its answer, the statements, rows
+    and bytes it counts, its ledger columns and its `Server-Timing` are the same with or
+    without such a ref, beside a ref in one it reads or none. Each read of the refs is
+    noted as one statement of 100 bytes a ref it selects, and one more statement is noted
+    once the plan's step returns. Fails when the request counts the read, or none past it,
+    or when the read binds a name the plan does not read."""
     from server.core import request_work
-    from server.memory.store.instructions import RefRow
+    from server.memory.store.instructions import RepoRefs
     from server.observability.event_args import request_work_columns
     from server.transport.http import server_timing_header
 
@@ -219,10 +224,12 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_n
         request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
 
     stored, read_refs = world.refs_for_repo, instructions_plan._Planner.read_refs
+    bound: set[str] = set()
 
-    async def counted(org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
-        refs = await stored(org, repo_id)
-        note(len(refs))
+    async def counted(org: str, repo_id: str, names: list[str]) -> RepoRefs:
+        bound.update(names)
+        refs = await stored(org, repo_id, names)
+        note(len(refs.refs))
         return refs
 
     async def then_counted(self: Any) -> None:
@@ -250,13 +257,15 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_n
             seen[(len(mine), len(others))] = (out.model_dump(), work, columns, header)
     assert seen[(0, 0)] == seen[(0, 1)]
     assert seen[(1, 0)] == seen[(1, 1)]
+    assert bound == {"P"}
 
 
 async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The plan's read of the repository's refs covers every namespace of the org, so it
-    runs as private work: its `log_comment` holds the op alone (`ch.op_named`), the request
+    """The plan's read of the repository's refs covers rows of a readable shadow under sets
+    the caller does not read, so it runs as private work: its `log_comment` holds the op
+    alone (`ch.op_named`), the request
     id is in neither `log_comment` nor `query_id`, its statement counts nowhere, and a
     record it logs is held until it ends. Fails when the read carries the request id or
     counts, or when its record is logged at once or dropped."""
@@ -269,13 +278,13 @@ async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comm
     def logged() -> list[str]:
         return [r.getMessage() for r in caplog.records if r.getMessage() == "refs past the cap"]
 
-    async def read(org: str, repo_id: str) -> Any:
+    async def read(org: str, repo_id: str, names: list[str]) -> Any:
         comments.append(ch.query_settings()["log_comment"])
         query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
         request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
         logging.getLogger("server.memory.store.instructions").warning("refs past the cap")
         assert logged() == [], "held until the read ends"
-        return await stored(org, repo_id)
+        return await stored(org, repo_id, names)
 
     monkeypatch.setattr(world, "refs_for_repo", read)
     world.memory(1)
@@ -1091,6 +1100,44 @@ async def test_declined_at_current_hash_refused(world: World) -> None:
     out = await plan(memory_ids=[mid(1)])
     assert [r.reason for r in out.refused] == ["declined"]
     assert out.scanned.declined == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refs_of_a_namespace_that_sorts_first_push_none_of_the_plans_out(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Namespace A, which the caller does not read, sorts before P and holds 5,000 refs of
+    the repository, as many as one read keeps. The real statement still reads P's decline
+    of memory 1 at its current hash, and the plan refuses the memory as declined. Fails
+    when the read keeps the first refs of the org in sort-key order: the decline is
+    missed and the plan proposes the memory again."""
+    world.memory(1)
+    declined = world.ref(1, state="declined")
+    world.refs.clear()
+    ch = await refs_on_local(
+        tmp_path, ORG, "0123456789", [declined], crowd="A", n=refs_store.REFS_PER_NAMESPACE
+    )
+    monkeypatch.setattr(world, "refs_for_repo", functools.partial(refs_store.refs_for_repo, ch=ch))
+    out = await plan(memory_ids=[mid(1)])
+    assert ([r.reason for r in out.refused], out.added) == (["declined"], [])
+
+
+async def test_refs_past_the_cap_say_the_plan_read_its_declines_in_part(world: World) -> None:
+    """A name the plan reads whose refs pass the read's cap: the plan goes on with the refs
+    it read and says, in `unavailable` and as a partial answer, that a declined or kept
+    line may be proposed again. Fails when a plan acts on refs read in part silently."""
+    world.memory(1)
+    world.ref(1, state="declined")
+    world.refs_over = frozenset({"P"})
+    degradations.begin()
+    out = await plan(memory_ids=[mid(1)])
+    assert [r.reason for r in out.refused] == ["declined"]
+    assert out.unavailable == [
+        "partial: declined and kept lines — P holds more than 5,000 instruction-file refs "
+        "for this repository; only the first 5,000 were read, so check that no line a "
+        "review declined or kept is proposed again"
+    ]
+    assert "memory.instructions_plan: refs_over_cap (P)" in degradations.current()
 
 
 async def test_declined_at_old_hash_allowed(world: World) -> None:

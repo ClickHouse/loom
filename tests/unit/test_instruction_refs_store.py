@@ -51,16 +51,23 @@ def _ref_row(memory_id: str = MID, **kw: Any) -> dict[str, Any]:
     } | kw
 
 
-async def test_refs_for_repo_reads_the_repository_under_final_without_a_state_filter() -> None:
+async def test_refs_for_repo_binds_the_names_under_final_without_a_state_filter() -> None:
     ch = RecordingCH().on("FROM loom.memory_instruction_refs FINAL", [_ref_row()])
-    refs = await store.refs_for_repo(ORG, REPO, ch=ch)
+    read = await store.refs_for_repo(ORG, REPO, ["P~derived", "P"], ch=ch)
     (stmt,) = ch.statements()
     assert "WHERE org = {org:String} AND repo_id = {repo:String}" in stmt.sql
-    assert "state =" not in stmt.sql and "PREWHERE" not in stmt.sql
-    # Sort-key order: a cut past the cap keeps each surviving namespace's watermark.
-    assert "ORDER BY namespace, memory_id\nLIMIT" in stmt.sql
-    assert stmt.params == {"org": ORG, "repo": REPO, "cap": store.REFS_PER_REPO + 1}
-    assert refs == {
+    assert "AND (namespace IN {names:Array(String)})" in stmt.sql
+    assert "state =" not in stmt.sql and "PREWHERE" not in stmt.sql and "/*" not in stmt.sql
+    # Sort-key order, a cap a name: a cut past it keeps each name's watermark.
+    assert "ORDER BY namespace, memory_id\nLIMIT {cap:UInt32} BY namespace" in stmt.sql
+    assert stmt.params == {
+        "org": ORG,
+        "repo": REPO,
+        "names": ["P", "P~derived"],
+        "cap": store.REFS_PER_NAMESPACE + 1,
+    }
+    assert read.over == frozenset()
+    assert read.refs == {
         ("P", MID): RefRow(
             namespace="P",
             memory_id=MID,
@@ -80,14 +87,61 @@ async def test_refs_for_repo_reads_the_repository_under_final_without_a_state_fi
     }
 
 
-async def test_refs_for_repo_keeps_the_first_rows_past_its_cap(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+async def test_refs_for_repo_with_ids_reads_their_refs_of_every_name_and_nothing_bare() -> None:
+    """With ids, the refs of every other name whose memory id starts with one of them are
+    read in the same statement; with no name and no id nothing is read."""
+    ch = RecordingCH().on("FROM loom.memory_instruction_refs FINAL", [])
+    await store.refs_for_repo(ORG, REPO, ["P"], ids=["00000001-aaaa"], ch=ch)
+    assert (await store.refs_for_repo(ORG, REPO, [], ch=ch)).refs == {}
+    (stmt,) = ch.statements()
+    assert (
+        "AND (namespace IN {names:Array(String)}"
+        " OR substring(toString(memory_id), 1, 13) IN {ids:Array(String)})"
+    ) in stmt.sql
+    assert stmt.params["ids"] == ["00000001-aaaa"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refs_for_repo_caps_each_name_alone_and_reads_no_other_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(store, "REFS_PER_REPO", 2)
-    rows = [_ref_row(f"0000000{i}-aaaa-4bbb-8ccc-dddddddddddd") for i in range(3)]
-    refs = await store.refs_for_repo(ORG, REPO, ch=RecordingCH().on("FINAL", rows))
-    assert len(refs) == 2
-    assert "holds more than 2" in caplog.text
+    """Each name keeps its first refs in memory-id order up to the cap, its watermark
+    first, whatever another name holds, and one past it is named in `over`. A name not
+    asked is read only for the ids given. Under `FINAL` a key's newest version is the one
+    read, and two versions of a key count once. Fails when one cap is shared by the names,
+    or a name not asked is read whole."""
+    monkeypatch.setattr(store, "REFS_PER_NAMESPACE", 3)
+    ch = KeptCH(tmp_path, ddl("memory_instruction_refs"))
+
+    def ref(namespace: str, i: int, **kw: Any) -> dict[str, Any]:
+        row = _ref_row(f"0000000{i}-aaaa-4bbb-8ccc-dddddddddddd", namespace=namespace) | kw
+        return {**row, "org": ORG, "repo_id": REPO}
+
+    wm = {"memory_id": NIL_ID, "state": "synced", "memory_key": ""}
+    rows = [ref("A", 0, **wm), *(ref("A", i) for i in range(1, 5))]  # one past the cap
+    rows += [ref("B", 1), ref("B", 2), ref("B", 2, state="declined", version=8)]
+    rows += [ref("C", 1), ref("C", 2)]  # a name not asked
+    for row in rows:
+        await ch.insert("loom.memory_instruction_refs", [row])
+    read = await store.refs_for_repo(ORG, REPO, ["A", "B"], ch=ch)
+    assert read.over == frozenset({"A"})
+    assert sorted(read.refs) == [
+        ("A", NIL_ID),
+        ("A", "00000001-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("A", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("B", "00000001-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("B", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+    ]
+    assert read.refs[("B", "00000002-aaaa-4bbb-8ccc-dddddddddddd")].state == "declined"
+    assert "holds more than 3 under a name" in caplog.text
+    with_ids = await store.refs_for_repo(ORG, REPO, ["B"], ids=["00000002-aaaa"], ch=ch)
+    assert sorted(with_ids.refs) == [
+        ("A", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("B", "00000001-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("B", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("C", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+    ]
+    assert with_ids.over == frozenset()
 
 
 async def test_refs_for_memories_reads_both_names_of_a_key_and_drops_undone_declines() -> None:

@@ -10,6 +10,7 @@ import time
 import uuid
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,9 +18,12 @@ import pytest
 
 from server.memory.app import instruction_hide as hide
 from server.memory.domain.request_repo import set_request_client, set_request_repo
-from server.memory.store.instructions import RefRow
+from server.memory.store import instructions as refs_store
+from server.memory.store.instructions import RefRow, RepoRefs
 from server.observability import degradations
+from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.clock_fake import ManualClock
+from tests.unit.instruction_refs_fakes import refs_on_local
 
 ORG, REPO, NS = "acme", "0123456789", "app"
 KEY = "conventions/format"
@@ -51,12 +55,15 @@ def _ref(
 
 
 class _Store:
-    """The refs store as the hide reads it, counting each read."""
+    """The refs store as the hide reads it, counting each read and keeping the names each
+    read binds. A name in `over` holds more refs than a read keeps."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.refs: list[RefRow] = []
         self.org_reads = 0
         self.repo_reads = 0
+        self.names: list[list[str]] = []
+        self.over: frozenset[str] = frozenset()
         self.fail: Exception | None = None
         monkeypatch.setattr(hide.store, "org_has_refs", self._org_has_refs)
         monkeypatch.setattr(hide.store, "refs_for_repo", self._refs_for_repo)
@@ -65,12 +72,16 @@ class _Store:
         self.org_reads += 1
         return bool(self.refs)
 
-    async def _refs_for_repo(self, org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
+    async def _refs_for_repo(self, org: str, repo_id: str, names: list[str], **_: Any) -> RepoRefs:
         self.repo_reads += 1
+        self.names.append(list(names))
         if self.fail is not None:
             raise self.fail
         assert (org, repo_id) == (ORG, REPO)
-        return {ref.key: ref for ref in self.refs}
+        return RepoRefs(
+            {ref.key: ref for ref in self.refs if ref.namespace in names},
+            self.over & frozenset(names),
+        )
 
 
 @pytest.fixture
@@ -184,7 +195,8 @@ async def test_a_ref_hides_its_key_under_either_name_of_the_namespace(
         row | {"namespace": shadow, "memory_key": KEY},
         row | {"namespace": NS, "memory_key": "labelled"},
     ]
-    kept, dropped = hide.drop_stated_rows(rows, await hide.present_refs(ORG, op="memory.for_file"))
+    refs = await hide.present_refs(ORG, hide.row_targets(rows), op="memory.for_file")
+    kept, dropped = hide.drop_stated_rows(rows, refs)
     assert (kept, dropped) == ([], 2)
 
 
@@ -235,11 +247,55 @@ async def test_empty_loaded_by_hides_nothing(store: _Store) -> None:
 async def test_watermark_row_hides_nothing(store: _Store) -> None:
     store.refs = [_ref(state="synced"), _ref("other")]
     _from()
-    masks = (await hide.present_refs(ORG, op="memory.search")).masks
+    masks = (await hide.present_refs(ORG, [NS], op="memory.search")).masks
     assert list(masks) == [(NS, "a", "-", "-", "other", SHA[:8])]
 
 
 # --- reads and caching ------------------------------------------------------------------
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refs_of_a_namespace_that_sorts_first_push_none_of_the_callers_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace the caller does not read sorts before the caller's and holds 5,000 refs
+    of the repository, as many as one read keeps: the real statement still reads the
+    caller's ref, and its memory is hidden. Fails when the read keeps the first refs of
+    the org in sort-key order, which are all the other namespace's."""
+    ch = await refs_on_local(
+        tmp_path, ORG, REPO, [_ref()], crowd="a-ops", n=refs_store.REFS_PER_NAMESPACE
+    )
+    monkeypatch.setattr(refs_store, "_default_client", lambda: ch)
+    _from()
+    assert await _served([_hit(), _hit("other")]) == ["other"]
+
+
+async def test_the_read_binds_the_served_rows_namespaces_and_their_shadows(store: _Store) -> None:
+    """The refs are read for the namespaces the hits sit in, each with its derived shadow,
+    the uncached ones in one statement: a ref of another namespace is never read. Fails
+    when the read binds no names or another namespace's."""
+    store.refs = [_ref(), _ref(namespace="team"), _ref(namespace="platform")]
+    _from()
+    assert await _served([_hit(), _hit(namespace="team~derived")]) == []
+    assert await _served([_hit(namespace="team")]) == []
+    assert store.names == [["app", "app~derived", "team", "team~derived"]]
+
+
+async def test_a_namespace_past_the_cap_hides_what_it_read_and_says_so(store: _Store) -> None:
+    """A namespace whose refs, or its shadow's, pass the read's cap hides the refs the read
+    kept and notes a partial answer; another namespace of the same request is read whole
+    and hides as before. Fails when a namespace past the cap hides silently."""
+    store.refs = [_ref(), _ref(namespace="team")]
+    store.over = frozenset({"team~derived"})
+    _from()
+    degradations.begin()
+    assert await _served([_hit(), _hit(namespace="team"), _hit("other")]) == ["other"]
+    assert degradations.current() == [
+        "memory.search: instruction_refs_over_cap (more than 5000 in a namespace)"
+    ]
+    degradations.begin()
+    assert await _served([_hit()]) == []
+    assert degradations.current() == [], "a namespace within the cap notes nothing"
 
 
 @pytest.mark.parametrize("refs", ["none", "another-namespace"])
@@ -312,8 +368,8 @@ async def test_a_read_a_sync_forgets_while_it_runs_is_not_kept(
     _from()
     read = store._refs_for_repo
 
-    async def written_during(org: str, repo_id: str, **kw: Any) -> dict[Any, RefRow]:
-        found = await read(org, repo_id, **kw)
+    async def written_during(org: str, repo_id: str, names: list[str], **kw: Any) -> RepoRefs:
+        found = await read(org, repo_id, names, **kw)
         store.refs = [_ref()]
         hide.forget(ORG)
         return found
@@ -328,8 +384,9 @@ async def test_a_read_a_sync_forgets_while_it_runs_is_not_kept(
 async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The refs read covers every namespace of the org, so it runs as private work: its
-    statement counts in no statement total or `Server-Timing`, and its `log_comment` holds
+    """The refs read covers the rows of a namespace and its derived shadow that the
+    request's labels or read scope hide too, so it runs as private work: its statement
+    counts in no statement total or `Server-Timing`, and its `log_comment` holds
     the op alone (`ch.op_named`), so an operator still finds it in `system.query_log`. The
     request id is in neither `log_comment` nor `query_id`, or the compute meter would count
     the read in the request's ledger row. A record it logs is held until it ends. A
@@ -345,20 +402,20 @@ async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     query_ids: list[str | None] = []
     refs_for_repo = store._refs_for_repo
 
-    async def _refs(org: str, repo_id: str, **kw: Any) -> dict[Any, RefRow]:
+    async def _refs(org: str, repo_id: str, names: list[str], **kw: Any) -> RepoRefs:
         comments.append(ch.query_settings()["log_comment"])
         query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
         request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
         logging.getLogger("server.memory.store.instructions").warning("refs past the cap")
         assert not caplog.records, "held until the read ends"
-        return await refs_for_repo(org, repo_id, **kw)
+        return await refs_for_repo(org, repo_id, names, **kw)
 
     monkeypatch.setattr(hide.store, "refs_for_repo", _refs)
     _from()
     bag = request_work.begin()
     try:
         with ch.query_tag("memory.search req-123"):
-            refs = await hide.present_refs(ORG, op="memory.search")
+            refs = await hide.present_refs(ORG, [NS], op="memory.search")
             assert ch.query_settings()["log_comment"] == "memory.search req-123"
         request_work.note_ch_summary({"read_rows": 0, "read_bytes": 0, "elapsed_ns": 1})
     finally:
@@ -416,7 +473,7 @@ async def test_for_file_rows_filtered(store: _Store, drops: list[Any]) -> None:
         }
         for key, sha in ((KEY, SHA.encode()), ("other", SHA), (KEY, ""))
     ]
-    refs = await hide.present_refs(ORG, op="memory.for_file")
+    refs = await hide.present_refs(ORG, hide.row_targets(rows), op="memory.for_file")
     kept, dropped = hide.drop_stated_rows(rows, refs)
     assert [r["memory_key"] for r in kept] == ["other", KEY] and dropped == 1
     assert drops == [("instruction_file", "for_file", 1)]
@@ -788,12 +845,12 @@ async def test_for_file_leaves_out_a_stated_row(
 async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_file_lookup_or_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """memory.for_file's read of the repository's refs reads every namespace of the org,
-    including those the caller does not read. Its answer, the statements, rows and bytes it
-    counts, its ledger columns and its `Server-Timing` are the same with or without a ref
-    in a namespace the caller does not read, beside a ref in one it reads or none. The
-    refs read counts nowhere, and the statement noted once the hide returns counts. Fails
-    when the request counts the read, or none past the hide."""
+    """memory.for_file reads the repository's refs of the namespaces its rows sit in. Its
+    answer, the statements, rows and bytes it counts, its ledger columns and its
+    `Server-Timing` are the same with or without a ref in a namespace the caller does not
+    read, beside a ref in one it reads or none. The refs read counts nowhere, and the
+    statement noted once the hide returns counts. Fails when the request counts the read,
+    or none past the hide."""
     from server.core import request_work
     from server.memory.app import for_file as mff
     from server.observability.event_args import request_work_columns

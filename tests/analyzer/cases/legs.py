@@ -1781,7 +1781,10 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         cap=20,
         ch=ch,
     )
-    await instructions.refs_for_repo(ORG, "0123456789", ch=ch)
+    # The names a hide or a plan reads, and a sync's with the ids it names.
+    names = [NS, f"{NS}~derived"]
+    await instructions.refs_for_repo(ORG, "0123456789", names, ch=ch)
+    await instructions.refs_for_repo(ORG, "0123456789", names, ids=["01234567-89ab"], ch=ch)
     await instructions.refs_for_memories(ORG, [(NS, "00000000-0000-0000-0000-000000000001")], ch=ch)
     await instructions.org_has_refs(ORG, ch=ch)
     # Under an erasure (the rows below answer one), a ref of a gone memory is deleted again.

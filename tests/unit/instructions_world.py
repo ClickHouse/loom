@@ -30,7 +30,7 @@ from server.memory.app.event_ref_reads import Marked
 from server.memory.app.reinforcement import Folded, FoldKey
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import marker_for
-from server.memory.store.instructions import LeftOutHead, Located, LocateTooBroad, RefRow
+from server.memory.store.instructions import LeftOutHead, Located, LocateTooBroad, RefRow, RepoRefs
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
@@ -73,6 +73,8 @@ class World:
     taken_up: list[str] = field(default_factory=list)
     scope: ReadFilters = WHOLE_NAMESPACE
     too_broad: bool = False
+    # The names whose refs pass the refs read's cap.
+    refs_over: frozenset[str] = frozenset()
     fake_embedder: bool = True
     embed_error: Exception | None = None
     # Texts embedded to one shared vector: the close-match tier reads them as equal.
@@ -233,9 +235,13 @@ class World:
             and r.user_id in ("-", "", user_id)
         ][:cap]
 
-    async def refs_for_repo(self, org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
+    async def refs_for_repo(self, org: str, repo_id: str, names: Sequence[str]) -> RepoRefs:
+        """The refs under `names`, as the store binds them."""
         assert (org, repo_id) == (ORG, self.tag.removeprefix("repo:"))
-        return dict(self.refs)
+        return RepoRefs(
+            {key: ref for key, ref in self.refs.items() if key[0] in names},
+            self.refs_over & frozenset(names),
+        )
 
     async def marked_memories(
         self,
