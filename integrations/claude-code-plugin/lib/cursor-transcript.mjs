@@ -1,6 +1,10 @@
 import { parseSwitch, promptText } from "./session-switches.mjs";
 import { fileSize, parseLines, readLinesFrom } from "./transcript.mjs";
 
+const AMBIGUOUS_QUERY = Symbol("ambiguous query");
+const OPEN = "<user_query>";
+const CLOSE = "</user_query>";
+
 // Cursor JSONL names the speaker in role. Adapt after reading so brief cursors
 // still count original bytes, and before checking for off-record prompts.
 function cursorRow(row) {
@@ -14,13 +18,16 @@ function cursorRow(row) {
     block?.type === "tool_use" && block.name === "Shell" ? { ...block, name: "Bash" } : block,
   );
   if (type === "user") {
-    // Cursor can put editor context beside the query, even in a separate block.
-    // A switch typed directly still wins over an example in the prompt.
+    // An example in editor context can come before or after the actual prompt.
     const text = promptText(blocks);
-    const start = text.indexOf("<user_query>");
-    const end = text.indexOf("</user_query>", start);
-    if (start >= 0 && end >= 0 && !parseSwitch(text).kind) {
-      const query = text.slice(start + "<user_query>".length, end).trim();
+    const start = text.indexOf(OPEN);
+    const end = text.indexOf(CLOSE);
+    if (start >= 0 || end >= 0) {
+      if (start < 0 || end < start || start !== text.lastIndexOf(OPEN) || end !== text.lastIndexOf(CLOSE)) {
+        return AMBIGUOUS_QUERY;
+      }
+      if (parseSwitch(text).kind) return AMBIGUOUS_QUERY;
+      const query = text.slice(start + OPEN.length, end).trim();
       parts = parts.filter((b) => b?.type !== "text" && b?.type !== "input_text");
       parts.unshift({ type: "text", text: query });
     }
@@ -36,8 +43,12 @@ export function cursorWindow(file, from = 0) {
   const size = file ? fileSize(file) : 0;
   if (!size || size > MAX_BYTES) return { objs: [], next: from };
   const { lines, next } = readLinesFrom(file, from, size);
-  const objs = parseLines(lines.map((line) => line.text).join("\n"))
-    .map(cursorRow)
-    .filter(Boolean);
+  const objs = [];
+  for (const row of parseLines(lines.map((line) => line.text).join("\n"))) {
+    const obj = cursorRow(row);
+    // Dropping only this row could save the reply to an off-record prompt.
+    if (obj === AMBIGUOUS_QUERY) return { objs: [], next: from };
+    if (obj) objs.push(obj);
+  }
   return { objs, next };
 }

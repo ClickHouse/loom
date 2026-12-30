@@ -8,7 +8,26 @@ import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { cursorWindow } from "../lib/cursor-transcript.mjs";
 import { hostEnv } from "./host-env.mjs";
+
+test("an ambiguous Cursor prompt holds the brief cursor before the whole window", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-window-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "session.jsonl");
+  const line = (text) => JSON.stringify({ role: "user", message: { content: text } }) + "\n";
+  const prior = line("Earlier task");
+  const from = Buffer.byteLength(prior);
+  for (const text of [
+    "<user_query>example</user_query><user_query>task</user_query>",
+    "<user_query>outer <user_query>inner</user_query></user_query>",
+    "<user_query>loom: off-record",
+    "</user_query><user_query>task</user_query>",
+  ]) {
+    fs.writeFileSync(file, prior + line("Before") + line(text) + line("After"));
+    assert.deepEqual(cursorWindow(file, from), { objs: [], next: from });
+  }
+});
 
 test("the installed Cursor hooks and plugin hooks exchange a project note and branch brief", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-cursor-"));
@@ -132,8 +151,18 @@ test("the installed Cursor hooks and plugin hooks exchange a project note and br
   assert.doesNotMatch(await start(), /From Claude/);
   const count = posts.length;
   await run("cursor", "working-memory", "Stop", "empty", { transcript_path: null });
+  const example = "<user_info><user_query>Example</user_query></user_info>";
+  const privateQuery = "<user_query>loom: off-record</user_query>";
   for (const [id, prompt] of [
-    ["private", "<user_query>loom: off-record</user_query>"],
+    ["private", privateQuery],
+    ["example-first", example + privateQuery],
+    [
+      "example-last",
+      [
+        { type: "text", text: privateQuery },
+        { type: "text", text: example },
+      ],
+    ],
     ["wrapped", "<user_info>editor context</user_info>\n<user_query>loom: off-record\nPrivate task</user_query>"],
     ["plain", "loom: off-record\nExplain <user_query>example</user_query>"],
   ]) {
