@@ -1551,7 +1551,7 @@ may not read takes a place in a page, so the read sends one more. The read of th
 read starts from (`seed_refs`) reads a hidden item's head before the check refuses it, and
 the alias read of a seed's keys (`with_keys`) reads the aliases of whatever item is stored
 at its address. So inside an HTTP request each of these reads, and each page of the end
-read with its checks, runs as private work (`ch.uncounted_in_request`). Its statements
+read with its checks, runs as private work (`ch.uncounted_in_request`). Their statements
 count in no `ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement
 figures, and they carry no request id in `log_comment` (`ch.op_named`), so `cost.summary`'s
 compute CPU leaves them out. The rest of the request stays counted: a `code.search` whose
