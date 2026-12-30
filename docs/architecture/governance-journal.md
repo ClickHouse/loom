@@ -66,12 +66,12 @@ A removal runs inside `governance_journal.removal(path, ...)`:
 
    A memory removal's record goes with its tombstone, so one whose tombstone raised drops
    it (`handlers._no_record_unless_sent`): a tombstone refused over a head that moved
-   since its read, a protection placed since the call's check, a refused rule or a lease
-   not taken, or cancelled, removed nothing, and one that failed later holds its record
-   already. A `memory.delete_version` whose tombstone was refused reconciles the key
-   inside the same removal: a tombstone the reconciliation writes carries the record and
-   the check after it, and the record is dropped when the reconciliation finds the key
-   moved on or erased, fails, or is cancelled. A memory removal of several versions (the
+   since its read, a protection placed since the call's check or a lease not taken, or
+   cancelled, removed nothing, and one that failed later holds its record already. A
+   `memory.delete_version` whose tombstone was refused over a moved head reconciles the
+   key inside the same removal: a tombstone the reconciliation writes carries the record
+   and the check after it, and the record is dropped when the reconciliation finds the
+   key moved on or erased, or fails or is cancelled before its tombstone. A memory removal of several versions (the
    versions a `memory.delete` caller is not served, or the version under the other name)
    records each version with its own tombstone, so no record names a version that
    stayed, and when a version's record cannot be written, it and the versions after it

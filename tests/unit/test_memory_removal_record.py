@@ -77,8 +77,10 @@ class _Store:
     goes_on: bool = False
     checks: list[dict[str, Any]] = field(default_factory=list)
     bodies: list[dict[str, Any]] = field(default_factory=list)
-    # Raised by the fence's rules, after its reads and before its head compare.
+    # Raised by the fence's rules, after its reads and before its head compare: the next
+    # of `per_fence` by each fence while any is left (None admits), then `refusal`.
     refusal: BaseException | None = None
+    per_fence: list[BaseException | None] = field(default_factory=list)
     # Raised by the outbox's insert: every one, or each after the first `outbox_takes`.
     outbox_down: bool = False
     outbox_takes: int | None = None
@@ -155,8 +157,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(suite_gate, "read", no_suite)
 
     def admit(*_: Any, **__: Any) -> None:
-        if s.refusal is not None:
-            raise s.refusal
+        refusal = s.per_fence.pop(0) if s.per_fence else s.refusal
+        if refusal is not None:
+            raise refusal
 
     monkeypatch.setattr(write_fence, "admit", admit)
     monkeypatch.setattr(refusals, "check_clickhouse", nothing)
@@ -351,16 +354,25 @@ async def test_a_postgres_delete_whose_commit_is_refused_writes_no_record_on_the
     assert written == ["in the commit"]
 
 
+def _protected() -> MemoryProtectedError:
+    """A protection placed since the removal's own check (423)."""
+    return MemoryProtectedError("key", "pin", "delete", memory_id=_head().memory_id, version=10)
+
+
+def _pending_proposal() -> AuthInsufficientError:
+    """The review check's refusal over a pending proposal that replaced the head since the
+    removal read it (403)."""
+    return AuthInsufficientError(
+        "An independent human administrator must approve this proposal before it can be served."
+    )
+
+
 # What the fence refuses besides a moved head, before the removal's record: a protection
-# placed since the removal's own check (423), a review rule (403), and a cancel before its
-# first send.
+# placed since the removal's own check, a pending proposal that replaced the head, and a
+# cancel before its first send.
 FENCE_REFUSALS: dict[str, Callable[[], BaseException]] = {
-    "a protection placed since": lambda: MemoryProtectedError(
-        "key", "pin", "delete", memory_id=_head().memory_id, version=10
-    ),
-    "a refused rule": lambda: AuthInsufficientError(
-        "a review rule refuses the change", reason="review_required"
-    ),
+    "a protection placed since": _protected,
+    "a pending proposal since": _pending_proposal,
     "a cancel": asyncio.CancelledError,
 }
 
@@ -381,15 +393,80 @@ async def test_any_refusal_before_the_first_send_leaves_no_record(
     assert store.sent == []
 
 
-@pytest.mark.parametrize("refusal", ["a protection placed since", "a refused rule"])
-async def test_a_refused_first_tombstone_answers_its_refusal(store: _Store, refusal: str) -> None:
-    """Fails when memory.delete_version, whose first tombstone the fence's checks refused,
-    answers the deferred 503 that says a retry or the worker finishes the delete: nothing
-    was sent and nothing is owed, so the refusal is the answer, as for memory.delete."""
-    store.refusal = FENCE_REFUSALS[refusal]()
-    with pytest.raises(type(store.refusal)):
+async def test_a_protected_first_tombstone_answers_its_refusal(store: _Store) -> None:
+    """Fails when memory.delete_version, whose first tombstone the fence refused over a
+    protection placed since the call's own check, answers the deferred 503 that says a
+    retry or the worker finishes the delete: nothing was sent and nothing is owed, so the
+    refusal is the answer, as for memory.delete."""
+    store.refusal = _protected()
+    with pytest.raises(MemoryProtectedError):
         await _delete_version()
     assert store.sent == []
+
+
+async def test_a_pending_proposal_since_the_read_is_reconciled_as_a_moved_head(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.delete_version, whose first tombstone the review check refused over
+    a pending proposal that replaced the head since its read, answers that 403: the head
+    moved, so the delete reconciles the key and answers how it moved on, with no record."""
+    store.per_fence = [_pending_proposal()]
+    _moved_on(monkeypatch, MOVED.version)
+    out = await _delete_version()
+    assert out == MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
+    assert store.records() == [] and "tombstone" not in store.kinds()
+
+
+async def test_a_refusal_of_the_reconciliations_tombstone_answers_the_503(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.delete_version, whose tombstone was refused over a moved head and
+    whose reconciliation's tombstone the fence then refused over a protection, answers that
+    refusal or keeps a record: a refusal met while reconciling answers the deferred 503,
+    and nothing of the tombstone was sent."""
+    store.heads = [MOVED, _head()]
+    store.per_fence = [None, _protected()]
+    _moved_on(monkeypatch)
+    with pytest.raises(handlers._DeleteDeferred):
+        await _delete_version()
+    assert store.sent == []
+
+
+def _reconciled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tombstone memory.delete_version's reconciliation writes, read back as its own."""
+
+    async def own(existing: Any, version: int) -> MemoryRow:
+        return existing.model_copy(
+            update={
+                "version": version,
+                "tombstoned_at": datetime(2026, 1, 2),
+                "source_trace": handlers.delete_version_trace(10),
+            }
+        )
+
+    monkeypatch.setattr(handlers, "_version_row", own)
+
+
+async def test_a_refusal_after_the_reconciliations_tombstone_answers_the_503(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.delete_version, whose reconciliation wrote its tombstone and then
+    met a refusal (a protection over the check's copy-back), answers that refusal: the
+    tombstone stands under its record and its owed check, so the answer is the deferred
+    503, and a retry or the worker finishes the delete."""
+    store.heads = [MOVED, _head()]
+    store.goes_on = True
+    _moved_on(monkeypatch)
+    _reconciled(monkeypatch)
+
+    async def refused(*_: Any, **__: Any) -> Any:
+        raise _protected()
+
+    monkeypatch.setattr(handlers, "finish_delete_check", refused)
+    with pytest.raises(handlers._DeleteDeferred):
+        await _delete_version()
+    assert store.kinds() == ["record", "check", "refusal", "tombstone"]
+    assert [c["done"] for c in store.checks] == [0]
 
 
 # What stops memory.delete_version's reconciliation before it sends a tombstone, and what
@@ -469,6 +546,47 @@ async def test_a_postgres_reconciliation_whose_commit_refuses_its_record_writes_
     with pytest.raises(GovernanceOutboxUnavailable):
         await _delete_version()
     assert written == ["in the commit", "in the commit"]
+
+
+async def test_a_postgres_record_refused_after_the_reconciliations_tombstone_answers_the_503(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.delete_version under the Postgres authority, whose reconciliation's
+    tombstone committed with its record, answers governance_outbox_unavailable because a
+    later commit of the reconciliation (the check's copy-back) could not write the record
+    again: that answer says nothing changed, and the tombstone stands."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    assert pg.enabled()
+    written: list[str] = []
+    commits = iter([AdmissionContendedError("the memory changed while it was read"), None, None])
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        written.extend("in the commit" if conn is not None else "on its own" for _ in rows)
+        if len(written) > 2:
+            raise OSError("outbox down")
+
+    async def commit(*_: Any, **__: Any) -> int:
+        refused = next(commits)
+        await governance_journal.commit_pending(object())
+        if refused is not None:
+            raise refused
+        return 1
+
+    async def published(*_: Any, **__: Any) -> None:
+        return None
+
+    async def copy_back(*_: Any, **__: Any) -> Any:
+        await memory_repo.insert_versions_over_heads([], [])
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", commit)
+    monkeypatch.setattr(handlers, "_history_in_clickhouse", published)
+    monkeypatch.setattr(handlers, "finish_delete_check", copy_back)
+    _moved_on(monkeypatch)
+    _reconciled(monkeypatch)
+    with pytest.raises(handlers._DeleteDeferred):
+        await _delete_version()
+    assert written == ["in the commit"] * 3
 
 
 def _unannounced_followers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -567,3 +685,34 @@ async def test_versions_gone_before_a_refused_record_are_judged_and_counted(
     assert await _unserved_pair() is True
     assert judged == [FIRST.memory_id]
     assert store.kinds() == ["record", "tombstone"]
+
+
+async def test_a_cancelled_delete_of_unserved_versions_stays_cancelled(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete of versions its caller is not served, cancelled after one
+    version went, judges the summaries in the cancelled task and lets an error of that
+    judging replace the cancel: the delete would answer that a version went and go on to
+    tombstone the caller's kept row in a task being cancelled."""
+    store.goes_on = True
+    store.heads = [FIRST, SECOND]
+    _unannounced_followers(monkeypatch)
+    sent_second = asyncio.Event()
+    insert = handlers.get_client().insert
+
+    async def stalled(table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
+        await insert(table, rows, *a, **kw)
+        if table == "loom.memory" and rows[0]["memory_id"] == SECOND.memory_id:
+            sent_second.set()
+            await asyncio.Event().wait()
+
+    async def judge(_row: Any) -> None:
+        raise RuntimeError("the summaries are unread")
+
+    monkeypatch.setattr(handlers.get_client(), "insert", stalled)
+    monkeypatch.setattr(handlers, "_judge_unserved_summaries", judge)
+    task = asyncio.ensure_future(_unserved_pair())
+    await sent_second.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
