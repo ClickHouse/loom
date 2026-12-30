@@ -19,6 +19,11 @@ documents, without a title or text; and the kept lineage edges of the namespace'
 served decisions. A namespace with no such fact issues the first and the last read
 alone. Nothing is written, and a failed read is raised, copy stamps that cannot
 be read among them: the caller decides what to show.
+
+The reads report on the namespace's rows, so they read no version an open publication
+request lets in. A fact is judged by the citations of the row stored under its own name,
+and its finding names that name: a person's kept version in the derived shadow shares the
+shared row's id, and each is judged on its own references.
 """
 
 from __future__ import annotations
@@ -35,11 +40,15 @@ from server.memory.store import decision_sources
 
 @dataclass(frozen=True, slots=True)
 class CitingFinding:
-    """A fact whose source document changed or is gone: the code, and the document."""
+    """A fact whose source document changed or is gone: the code, and the document.
+    `namespace` is the name the judged row is stored in, a labelled row's derived shadow,
+    where a person's kept version shares the shared row's id; '' for a decision's kept
+    edge, which every stored row of its id rests on."""
 
     memory_id: str
     code: str
     ref: str
+    namespace: str = ""
 
 
 def _definition_state(version: int, head: HeadState | None) -> str:
@@ -67,20 +76,22 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
     heads = await head_states(org, namespace, keys) if keys else {}
     findings = []
     for row in rows:
-        memory_id = str(row["id"])
+        memory_id, stored = str(row["id"]), str(row["namespace"])
         if row["grounding"] != CITED:
             key = str(row["source_resource_id"])
             code = _definition_state(int(row["version"]), heads.get(key))
             if code:
-                findings.append(CitingFinding(memory_id, code, codes.document_ref(key)))
+                findings.append(CitingFinding(memory_id, code, codes.document_ref(key), stored))
             continue
-        for key, doc_sha256 in cited.get(memory_id, ()):
+        for key, doc_sha256 in cited.get((stored, memory_id), ()):
             head = heads.get(key)
             live = None if head is None or head.deleted else head.content_sha256
             code = codes.citation_state(doc_sha256, live)
             if code:
                 # A fact is listed once, for its first reference that is stale.
-                findings.append(CitingFinding(memory_id, code, codes.document_ref(key)))
+                findings.append(
+                    CitingFinding(memory_id, code, codes.document_ref(key), stored)
+                )
                 break
     listed = {f.memory_id for f in findings}
     kept = await decision_sources.kept_edges(org, namespace, cap + 1)

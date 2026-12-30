@@ -654,6 +654,41 @@ async def test_a_page_that_serves_no_quote_reads_no_cited_document(reads):
     assert not any("decision_source_unverified" in n for n in noted)
 
 
+@pytest.mark.asyncio
+async def test_a_kept_version_and_the_shared_one_on_one_page_each_take_their_own_fields(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A page that serves the shared decision in `team` and a person's kept version of it
+    in the derived shadow, with one id, beside another decision: the trust read answers
+    by id, so the page is read in two calls, each holding one stored row of the id, within
+    one time bound, and each entry takes the fields of the row it was served. Fails when
+    the page is read in one call, where one row's fields serve both."""
+    from server.core.naming import shadow_of
+
+    calls: list[tuple[list[tuple[str, str]], float | None]] = []
+
+    async def trust_fields(org: str, rows: Any, *, timeout_s: float | None = None, **_: Any):
+        calls.append(([(r["namespace"], r["memory_id"]) for r in rows], timeout_s))
+        return {
+            r["memory_id"]: TrustFields(origin="meeting" if r["namespace"] == NS else "chat")
+            for r in rows
+        }
+
+    monkeypatch.setattr(decision_trust, "trust_fields", trust_fields)
+    shared = {"namespace": NS, "memory_id": "id-1", "memory_type": "decision"}
+    kept = {**shared, "namespace": shadow_of(NS)}
+    other = {**shared, "memory_id": "id-2"}
+    entries = [_list_entry(k) for k in ("shared", "kept", "other", "shared-again")]
+    rows = [shared, kept, other, shared]
+    await apply_page_trust(ORG, list(zip(entries, rows, strict=True)), timeout_s=1.0)
+    assert [e.origin for e in entries] == ["meeting", "chat", "meeting", "meeting"]
+    assert [c[0] for c in calls] == [
+        [(NS, "id-1"), (NS, "id-2"), (NS, "id-1")],
+        [(shadow_of(NS), "id-1")],
+    ]
+    assert all(t is not None and t <= 1.0 for _, t in calls)
+
+
 def _classed(*namespaces: str) -> list[Any]:
     from server.core.field_classes import Declaration
 

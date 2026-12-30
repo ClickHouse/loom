@@ -4022,6 +4022,73 @@ def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in
     assert (read.params["ns"], read.params["ids"]) == ("n", [_id(1), _id(4)])
 
 
+def test_under_postgres_a_kept_version_takes_its_own_heads_kind_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, a shared hypothesis in `n` and a person's kept version
+    of it in the shadow, with one identity and id: the kind state is read from the heads by
+    their whole identity under the name each is stored in, with no requested version, so
+    the shared row's item is refuted and the kept version's supported. Fails when the
+    heads are read by key in the target alone and matched by id, which serves the kept
+    version the shared row's state."""
+    refuted = ["kind-status:refuted", "kind-status-by:writer"]
+    supported = ["kind-status:supported", "kind-status-by:writer"]
+    heads = {
+        ("o", "n", "bot", "-", "-", "k4"): refuted,
+        ("o", "n~derived", "bot", "-", "-", "k4"): supported,
+    }
+    asked: list[tuple[list[Any], bool]] = []
+
+    def head(key: Any, tags: list[str]) -> dict[str, Any]:
+        org, ns, agent, user_id, session_id, memory_key = key
+        return {
+            "org": org,
+            "namespace": ns,
+            "agent": agent,
+            "user_id": user_id,
+            "session_id": session_id,
+            "memory_key": memory_key,
+            "memory_id": _id(4),
+            "memory_type": "hypothesis",
+            "tags": tags,
+            "status": "proposed",
+            "label_set_id": 7 if ns == "n~derived" else 0,
+            "input_namespaces": ["r1#0"] if ns == "n~derived" else [],
+            "reach_removed": [],
+        }
+
+    async def by_identity(
+        org: str, keys: list[Any], columns: tuple[str, ...], *, requested: bool = False
+    ) -> dict[Any, dict[str, Any]]:
+        asked.append((sorted(keys), requested))
+        return {k: {c: head(k, heads[k])[c] for c in columns} for k in keys if k in heads}
+
+    async def in_namespace(org: str, namespace: str, keys: list[str], **_: Any) -> list[Any]:
+        return [
+            {**head(k, tags), "actor": "", "created_at": AT, "version": 7, "value": "v"}
+            for k, tags in heads.items()
+            if k[1] == namespace and k[5] in keys
+        ]
+
+    async def versions(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        return {k: {"version": 7, "redacted_at": None} for k in keys}
+
+    async def admit(org: str, namespaces: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
+    monkeypatch.setattr(lifecycle.pg_memory, "heads_by_keys", versions)
+    monkeypatch.setattr(lifecycle.pg_memory, "guidance_heads_in", by_identity)
+    monkeypatch.setattr(lifecycle.pg_memory, "live_key_heads", in_namespace)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    shadow = _row("proposal", 4, namespace="n~derived", memory_type="hypothesis")
+    _ch([_row("proposal", 4, memory_type="hypothesis"), shadow]).install(monkeypatch)
+    out = _run(kinds=["proposal"])
+    states = [(i.memory_key, i.kind_state and i.kind_state.status) for i in out.items]
+    assert sorted(states, key=str) == [("k4", "refuted"), ("k4", "supported")]
+    assert asked == [(sorted(heads), False)]
+
+
 def test_every_statement_runs_inside_the_published_barrier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

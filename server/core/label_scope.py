@@ -2430,9 +2430,14 @@ async def filled(
     targets: Iterable[str] | None,
     per_item: Rows = Rows.ADMITTED,
     table: str = "",
+    requested: bool = True,
 ) -> str:
-    """`fill` of the current request's `scope(org, targets)`."""
-    return fill(sql, await scope(org, targets), params, per_item=per_item, table=table)
+    """`fill` of the current request's `scope(org, targets)`; with `requested` False, of
+    that scope with no requested version (`without_requested`), as `where` renders it."""
+    current = await scope(org, targets)
+    if not requested:
+        current = without_requested(current)
+    return fill(sql, current, params, per_item=per_item, table=table)
 
 
 async def where_pg(

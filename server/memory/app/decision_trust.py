@@ -2065,12 +2065,39 @@ async def apply_page_trust(
 ) -> None:
     """Set the trust fields of each served model from its row, one `trust_fields` call
     for the page computing only the fields the models declare (and `want` names): a page
-    that serves no quote reads no cited document."""
+    that serves no quote reads no cited document. `trust_fields` answers by memory id, and
+    a person's kept version in the derived shadow shares its id with the shared row beside
+    it, so a page that serves both, each under the name it is stored in, reads them in calls
+    of their own (`_id_rounds`), within `timeout_s` together: each takes its own row's
+    fields."""
     declared = declared_trust_fields(*{type(m) for m, _r in pairs})
     want = declared if want is None else declared & want
-    trust = await trust_fields(org, [r for _m, r in pairs], want=want, timeout_s=timeout_s)
-    for model, row in pairs:
-        apply_trust(model, trust.get(str(_field(row, "memory_id"))))
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
+    for part in _id_rounds(pairs):
+        rows = [r for _m, r in part]
+        trust = await trust_fields(org, rows, want=want, timeout_s=_left(deadline))
+        for model, row in part:
+            apply_trust(model, trust.get(str(_field(row, "memory_id"))))
+
+
+def _id_rounds(
+    pairs: Sequence[tuple[BaseModel, Row]],
+) -> list[list[tuple[BaseModel, Row]]]:
+    """`pairs` in rounds that each hold the rows of one stored name for a memory id, in
+    order: one round for a page whose ids are each stored under one name, a round more for
+    each further name an id is served under. Two pairs of one row (the same id and name)
+    share a round."""
+    rounds: list[list[tuple[BaseModel, Row]]] = []
+    names: list[dict[str, str]] = []  # each round's memory id -> its stored name
+    for pair in pairs:
+        mid, ns = str(_field(pair[1], "memory_id")), str(_field(pair[1], "namespace"))
+        at = next((n for n, held in enumerate(names) if held.get(mid, ns) == ns), len(rounds))
+        if at == len(rounds):
+            rounds.append([])
+            names.append({})
+        names[at][mid] = ns
+        rounds[at].append(pair)
+    return rounds
 
 
 async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[str, Any]]]) -> None:

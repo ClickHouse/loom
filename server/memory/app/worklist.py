@@ -4,8 +4,12 @@ A kind of live memory rows is read by the ranking statement, the most served key
 with the proposals `memory.proposals` lists the caller: the captures of others are left
 out as `capture_review.visible_to` reads them, once a call. Three statements make that part
 of the answer: the ranking read, the listed rows' own usage totals, and the sum of the
-served reads the namespace recorded in the window; while a conflicted row waits, a fourth
-counts the open conflicts as `conflicts.list` counts them. A
+served reads in the window of the rows the caller may read; while a conflicted row waits, a
+fourth counts the open conflicts as `conflicts.list` counts them. Each listed row is keyed
+by the name it is stored in, a labelled row's derived shadow, where a person's kept version
+shares the shared row's identity and id: its served reads, kind state and trust fields are
+its own row's, and the reads beside the ranking take no version an open publication
+request lets in, as a report on the namespace reads none. A
 failed statement fails the call: a list ordered without its counts would be a wrong
 answer, and a zero for a sum that failed would say no read was recorded. The rows of the
 changed-evidence kind are those the curator's citing rule names (`stale_citing`), read
@@ -164,7 +168,7 @@ from server.memory.store import review_queue as decision_queue
 from server.memory.store import worklist as store
 from server.memory.store.curator import SCAN_CAP
 from server.memory.store.lifecycle import served_rows
-from server.memory.store.reads import kind_heads
+from server.memory.store.reads import kind_state_heads
 from server.memory.store.rows import version_time
 from server.observability import degradations
 from server.settings import settings
@@ -618,17 +622,26 @@ def _unavailable(kind: Kind, error: Exception) -> NotListed:
     return NotListed(kind.kind, "unavailable", kind.listing_role, code)
 
 
-async def _changed_evidence(
-    kind: Kind, org: str, namespace: str
-) -> tuple[dict[str, str], bool] | NotListed:
-    """The served facts whose cited document changed or is gone, each id with the citing
-    rule's code, and whether the rule's scan stopped at its cap; or the kind as
-    unavailable when that read fails. Which fact is stale is the citing rule's alone."""
+# A row of the changed-evidence kind: the name it is stored under and its id, or '' and
+# its id for every stored row of the id (a decision's lineage, which its key's rows share).
+_Evidence = dict[tuple[str, str], str]
+
+
+async def _changed_evidence(kind: Kind, org: str, namespace: str) -> tuple[_Evidence, bool] | NotListed:
+    """The served facts whose cited document changed or is gone, each (stored name, id)
+    with the citing rule's code, and whether the rule's scan stopped at its cap; or the
+    kind as unavailable when that read fails. Which fact is stale is the citing rule's
+    alone."""
     try:
         findings, cut = await stale_citing(org, namespace, SCAN_CAP)
     except Exception as e:  # noqa: BLE001 — a failed citing read must not hide the other kinds
         return _unavailable(kind, e)
-    return {f.memory_id: f.code for f in findings}, cut
+    return {(f.namespace, f.memory_id): f.code for f in findings}, cut
+
+
+def _evidence_state(evidence: _Evidence, namespace: str, memory_id: str) -> str:
+    """The citing rule's code for the row stored under `namespace` with `memory_id`."""
+    return evidence.get((namespace, memory_id)) or evidence.get(("", memory_id), "")
 
 
 async def _rows(
@@ -638,14 +651,15 @@ async def _rows(
     limit: int,
     scope: ReadFilters,
     listed: frozenset[str],
-    evidence: dict[str, str],
+    evidence: _Evidence,
     count_conflicts: bool,
 ) -> tuple[dict[str, int], list[Listed], int]:
     """The memory-row kinds: each kind's whole count, the rows of the kinds in `listed`
     under the limit and, when `count_conflicts` asks while a conflicted row waits, the open
     conflicts as `conflicts.list` counts them (else 0). `evidence` holds the rows of the
-    changed-evidence kind by id, each with the state its item carries. The proposals are
-    those `memory.proposals` lists the caller (`capture_review.visible_to`)."""
+    changed-evidence kind by stored name and id, each with the state its item carries.
+    The proposals are those `memory.proposals` lists the caller
+    (`capture_review.visible_to`)."""
     # Whose captures the caller is shown among the proposals, read once for both
     # statements.
     visible_to = await capture_review.visible_to(org, namespace)
@@ -657,7 +671,7 @@ async def _rows(
         since,
         limit if listed else 1,
         scope=scope,
-        evidence_ids=list(evidence),
+        evidence_rows=list(evidence),
         visible_to=visible_to,
     )
     totals = {str(r["kind"]): int(r["total"]) for r in ranked}
@@ -683,6 +697,7 @@ async def _rows(
                 kind=str(r["kind"]),
                 memory_key=str(r["memory_key"]),
                 memory_id=str(r["id"]),
+                namespace=str(r["namespace"]),
                 version=int(r["version"]),
                 agent=str(r["agent"]),
                 user_id=str(r["user_id"]),
@@ -697,7 +712,11 @@ async def _rows(
                 last_served_at=r["last_served_at"],
                 used_count=used,
                 harm_count=harm,
-                state=evidence.get(str(r["id"]), "") if r["kind"] == EVIDENCE_CHANGED else "",
+                state=(
+                    _evidence_state(evidence, str(r["namespace"]), str(r["id"]))
+                    if r["kind"] == EVIDENCE_CHANGED
+                    else ""
+                ),
                 memory_type=str(r.get("memory_type") or ""),
             )
         )
@@ -895,7 +914,7 @@ async def waiting(
     # at a time. The citing read runs whenever its kind is counted: the kind's total
     # needs it. A failed row statement fails the call before any lister reads.
     read: dict[str, _Read | NotListed] = {}
-    evidence: dict[str, str] = {}
+    evidence: _Evidence = {}
     # Whether the citing rule's scan stopped at its cap.
     cut = False
     citing = next((k for k in readable if k.kind == EVIDENCE_CHANGED), None)
@@ -911,9 +930,10 @@ async def waiting(
         if any(k.row for k in readable)
         else ({}, [], 0)
     )
-    # Every served read of the window, of any key: what a row's served count is a share
-    # of, and what tells an unserved list from a namespace that records nothing.
-    served_total = 0 if count_only else await served.served_sum(org, namespace, since)
+    # Every served read of the window of a row the caller may read, of any key: what a
+    # row's served count is a share of, and what tells an unserved list from a namespace
+    # that records nothing.
+    served_total = 0 if count_only else await served.read_sum(org, namespace, since, scope=scope)
     runs_evidence, items = await _with_runs(org, namespace, since, items)
     for k in listers:
         read[k.kind] = await _entries(
@@ -999,26 +1019,28 @@ async def waiting(
     )
 
 
-async def apply_kind_states(
-    org: str, namespace: str, items: Sequence[Any], scope: ReadFilters
-) -> None:
-    """Set `kind_state` on each item of a requirement, hypothesis or experiment row, from
-    one read of their keys' rows. A decision item serves its stage as `stage`, and the
-    ranking statement reads no tags, so a page without those items reads nothing more. The
-    read takes every row that holds its value, as the ranking lists a proposal or an expired
-    row too. An item whose row the read did not return keeps none; a failed read leaves
-    every one without it."""
-    kinds = [i for i in items if i.memory_type in NON_DECISION_KINDS]
+async def apply_kind_states(org: str, pairs: Sequence[tuple[Any, Listed]]) -> None:
+    """Set `kind_state` on each item of a requirement, hypothesis or experiment row, paired
+    with the row it was made from, from one read of those rows' heads by their whole
+    identity under the name each is stored in (`reads.kind_state_heads`): a person's kept
+    version and the shared row beside it, with one identity and id, each take their own
+    row's state. A decision item serves its stage as `stage`, and the ranking statement
+    reads no tags, so a page without those items reads nothing more. The read takes the
+    head whatever its status, as the ranking lists a proposal or an expired row too, and
+    only one the request may read, with no version an open publication request lets in.
+    An item whose head is gone or another row's (another id) keeps none; a failed read
+    leaves every one without it."""
+    kinds = [(i, r) for i, r in pairs if r.memory_type in NON_DECISION_KINDS]
     if not kinds:
         return
-    keys = sorted({i.memory_key for i in kinds})
+    keys = [(org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key) for _i, r in kinds]
     try:
-        heads = await kind_heads(org, namespace, keys, scope=scope, held=True)
+        heads = await kind_state_heads(sorted(set(keys)))
     except Exception as e:  # noqa: BLE001 — kind state never fails the worklist
         log.warning("worklist kind state could not be read: %s", type(e).__name__)
         degradations.partial("namespace.worklist", "kind_state_unread")
         return
-    by_id = {h.memory_id: h for h in heads}
-    for i in kinds:
-        if (head := by_id.get(str(i.memory_id))) is not None:
-            i.kind_state = kind_state(head.memory_type, head.tags)
+    for (item, row), key in zip(kinds, keys, strict=True):
+        head = heads.get(key)
+        if head is not None and str(head["memory_id"]) == row.memory_id:
+            item.kind_state = kind_state(str(head["memory_type"]), head["tags"] or ())

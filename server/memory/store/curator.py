@@ -188,7 +188,8 @@ _SHOWN_CHARS_SQL = """
 # namespace's facts and not with its documents; any version of a definition names a
 # key, which only widens the lookup. No value and no `evidence` is read under FINAL.
 _CITING_ROWS_SQL = (
-    "SELECT toString(memory_id) AS id, version, grounding, memory_type, source_resource_id "
+    "SELECT namespace, toString(memory_id) AS id, version, grounding, memory_type, "
+    "source_resource_id "
     f"{_LIVE} AND user_id = '-' AND session_id = '-' "
     "AND (grounding = 'cited' OR (memory_type = 'definition' AND source_resource_id != '' "
     "AND source_resource_id IN (SELECT source_uri FROM loom.documents "
@@ -216,13 +217,13 @@ _CITED_EVIDENCE_SQL = """
                  'Array(Tuple(kind String, namespace String, key String, doc_sha256 String))'
              )
          ) AS judged
-    SELECT toString(memory_id) AS id,
+    SELECT namespace, toString(memory_id) AS id,
            arrayMap(r -> r.key, judged) AS keys,
            arrayMap(r -> r.doc_sha256, judged) AS hashes
     FROM loom.memory
     WHERE org = {org:String} AND /*key*/
-      AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
-    LIMIT 1 BY memory_id, version
+      AND (namespace, memory_id, version) IN {rows:Array(Tuple(String, UUID, UInt64))}
+    LIMIT 1 BY namespace, memory_id, version
     LIMIT {lim:UInt32}
 """
 
@@ -521,10 +522,13 @@ async def citing_rows(
     """Up to `limit` of the namespace-wide live rows, with a status of `statuses`, that
     are graded `cited` or are a definition whose source is the address of a document
     row of the namespace, the last written first:
-    each with its `id`, live `version`, `grounding`, `memory_type` and
-    `source_resource_id`."""
+    each with the `namespace` it is stored in, its `id`, live `version`, `grounding`,
+    `memory_type` and `source_resource_id`. A report on the namespace's rows, so no
+    version an open publication request lets in is read (`label_scope.without_requested`)."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
-    sql = await label_scope.filled(_CITING_ROWS_SQL, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _CITING_ROWS_SQL, params, org=org, targets=[namespace], requested=False
+    )
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -534,26 +538,32 @@ async def cited_evidence(
     rows: Sequence[Mapping[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, list[tuple[str, str]]]:
-    """The documents of the namespace each row cites with a document hash, by id: each
-    as (key, hash), in stored order. `rows` name a version each (`id`, `version`), as
-    `citing_rows` lists them; a version the table no longer holds has no entry, and a
-    stored value longer than `MAX_STORED_BYTES` holds no citation."""
-    pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
-    if not pairs:
+) -> dict[tuple[str, str], list[tuple[str, str]]]:
+    """The documents of the namespace each row cites with a document hash, by the name the
+    row is stored in and its id: each as (key, hash), in stored order. `rows` name a
+    version each (`namespace`, `id`, `version`), as `citing_rows` lists them, so a person's
+    kept version and the shared row beside it, with one id, are read apart; a version the
+    table no longer holds has no entry, and a stored value longer than `MAX_STORED_BYTES`
+    holds no citation."""
+    versions = sorted({(str(r["namespace"]), str(r["id"]), int(r["version"])) for r in rows})
+    if not versions:
         return {}
     # `ns` is the namespace a reference names, compared in the stored JSON.
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
-        "pairs": pairs,
+        "rows": versions,
         "max_bytes": MAX_STORED_BYTES,
-        "lim": len(pairs),
+        "lim": len(versions),
     }
-    sql = await label_scope.filled(_CITED_EVIDENCE_SQL, params, org=org, targets=[namespace])
-    found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
+    sql = await label_scope.filled(
+        _CITED_EVIDENCE_SQL, params, org=org, targets=[namespace], requested=False
+    )
+    found = await query_all_sliced(ch or _default_client(), sql, params, "rows")
     return {
-        str(r["id"]): list(zip(map(str, r["keys"]), map(str, r["hashes"]), strict=True))
+        (str(r["namespace"]), str(r["id"])): list(
+            zip(map(str, r["keys"]), map(str, r["hashes"]), strict=True)
+        )
         for r in found
     }
 

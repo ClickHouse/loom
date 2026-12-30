@@ -843,6 +843,10 @@ class Listed:
     kind: str
     memory_key: str
     memory_id: str
+    # The namespace the row is stored in: a labelled row's derived shadow, where a kept
+    # version shares the shared row's identity and id. The reads beside the ranking key the
+    # row by it; the reply names the target.
+    namespace: str
     version: int
     agent: str
     user_id: str

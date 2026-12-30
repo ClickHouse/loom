@@ -1310,6 +1310,41 @@ async def guidance_heads(
     return await _served_heads(keys, _GUIDANCE_COLUMNS, requested=requested)
 
 
+# What a row's kind state is read from (`models_kinds.kind_state`), its id to tell the row
+# from another at the key, and the label columns a served head is noted by.
+_KIND_STATE_COLUMNS = (
+    "memory_id",
+    "memory_type",
+    "tags",
+    "label_set_id",
+    "input_namespaces",
+    "reach_removed",
+)
+
+
+async def kind_state_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+    """The id, type and tags of each head of `keys` the request may read, whatever its
+    status (`_served_heads`, with no version an open publication request lets in), by
+    identity key: a read beside rows already listed, such as a worklist's, takes each row's
+    own head under the name it is stored in, so a person's kept version in the derived
+    shadow and the shared row beside it, with one identity and id, are read apart. Each
+    head served is noted for the request's audit rows that name it (`audit_label.note`)."""
+    heads = await _served_heads(keys, _KIND_STATE_COLUMNS)
+    for (org, namespace, agent, user_id, session_id, memory_key), head in heads.items():
+        audit_label.note(
+            {
+                **head,
+                "org": org,
+                "namespace": namespace,
+                "agent": agent,
+                "user_id": user_id,
+                "session_id": session_id,
+                "memory_key": memory_key,
+            }
+        )
+    return heads
+
+
 async def judged_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
     """`guidance_heads` of every head of `keys`, whatever the request may read: for a
     reader that tests each head's label columns itself (`label_scope.admits`) and serves

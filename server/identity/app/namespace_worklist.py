@@ -39,6 +39,7 @@ from server.memory.domain.worklist import (
     UPSTREAM_CHANGED,
     Caller,
     Entry,
+    Listed,
 )
 from server.operations.base import Role
 from server.settings import settings
@@ -86,12 +87,15 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
                 upstream_key=input.upstream_key,
                 count_only=input.count_only,
             )
-            items = [WorklistItem(**vars(item)) for item in found.items]
-            await worklist.apply_kind_states(input.org, input.namespace, items, request_scope())
-        # A decision's trust fields, one read for the page; the items are the namespace's.
-        await apply_page_trust(
-            input.org, [(i, {**vars(i), "namespace": input.namespace}) for i in items]
-        )
+            # Each item beside the row it was made from, which names the namespace the row
+            # is stored in, a labelled row's derived shadow; the reply names the target.
+            rows = [(_item(row), row) for row in found.items]
+            items = [item for item, _row in rows]
+            await worklist.apply_kind_states(input.org, rows)
+        # A decision's trust fields, one read for the page, each row read under the name it
+        # is stored in: a person's kept version and the shared row beside it each take
+        # their own.
+        await apply_page_trust(input.org, [(item, vars(row)) for item, row in rows])
     paused = (
         await link_suggestions.paused_reason(input.org, input.namespace)
         if any(c.kind.kind == LINK_SUGGESTION for c in found.kinds)
@@ -131,6 +135,11 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
         fallback_steward=found.fallback_steward,
         fallback_problem=found.fallback_problem,
     )
+
+
+def _item(row: Listed) -> WorklistItem:
+    """The wire item of a listed row, without the namespace it is stored in."""
+    return WorklistItem(**{k: v for k, v in vars(row).items() if k != "namespace"})
 
 
 def _entry_out(entry: Entry) -> WorklistEntry:
