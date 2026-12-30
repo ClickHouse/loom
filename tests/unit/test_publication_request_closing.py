@@ -827,8 +827,8 @@ async def test_a_declined_request_of_a_removed_row_leaves_the_worklist(
 
 # Fails when the worklist lists a declined request whose row's live head in its shadow is not
 # kept for the caller: a share, or a disclosure's copy stored there, is the row's next version
-# under its id without the kept entry, a withheld revision is the next version kept for its
-# writer identity, and memory.publish_request answers each as a missing row.
+# under its id without the kept entry, and a head kept for a writer identity or for another
+# person is no row of the caller's. memory.publish_request answers each as a missing row.
 async def test_a_declined_request_of_a_row_that_is_not_kept_leaves_the_worklist(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -848,7 +848,7 @@ async def test_a_declined_request_of_a_row_that_is_not_kept_leaves_the_worklist(
     heads = {
         ROW: _head(),
         OTHER: _head(memory_id=OTHER, input_namespaces=["t"]),
-        bots: _head(memory_id=bots, input_namespaces=["t", "user:bot:claude#kept"]),
+        bots: _head(memory_id=bots, input_namespaces=["t", "user:bot:sa:helper#kept"]),
         theirs: _head(memory_id=theirs, input_namespaces=["t", "user:y@acme.example#kept"]),
     }
     _serve(monkeypatch, heads)
