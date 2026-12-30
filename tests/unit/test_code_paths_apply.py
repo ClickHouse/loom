@@ -377,10 +377,9 @@ async def test_a_contract_fact_a_delta_drops_is_tombstoned(env: Any) -> None:
 
 @pytest.mark.parametrize("how", ["a delta deletes it", "a complete snapshot omits it"])
 async def test_a_path_that_leaves_the_index_keeps_no_facet_row(env: Any, how: str) -> None:
-    """`tombstone_file` retires a path's rows in seven tables, its contract facts among
-    them, and leaves its test facet rows. A shipped index holds its indexer's rows and
-    no other, so the apply retires the test facets of a deleted path, and of a path a
-    complete snapshot no longer lists, too."""
+    """The apply retires a deleted path, and a path a complete snapshot no longer lists,
+    through `tombstone_file`, which takes its test and contract facet rows with its
+    other rows."""
     first = [kit.store_record(), _file("src/a.py", "f", commit=A)]
     assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
     assert [r["name"] for r in env.store.live("code_test_facets", ORG, NS)] == ["no-fasttest"]

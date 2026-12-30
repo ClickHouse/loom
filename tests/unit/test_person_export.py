@@ -1135,8 +1135,9 @@ async def test_a_person_export_answers_the_person_sections_and_records_no_identi
     try:
         set_current_auth(_auth(Role.ORG_ADMIN))
         out = await h.handle_erasure_export(export)
-        # The receipts are read first: their directory read can refuse the export.
-        assert read == [receipts, *h.export_pages.PERSON_SECTIONS, *h.export_pages.USER_SECTIONS]
+        # The receipts and the chunks are read first: each can refuse the export.
+        per_user = [s for s in h.export_pages.USER_SECTIONS if s != "knowledge"]
+        assert read == [receipts, "knowledge", *h.export_pages.PERSON_SECTIONS, *per_user]
         assert out.scope is not None and out.scope.user_ids == ["ana"]
         assert out.scope_sentence and out.user_erasure_sentence == USER_ERASURE_SENTENCE
         [row] = audited

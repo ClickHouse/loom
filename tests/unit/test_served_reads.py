@@ -444,6 +444,7 @@ def test_a_cut_search_walked_to_its_parked_page_records_each_key_once(
     monkeypatch.setattr(search_pages, "get_client", lambda: store)
     patch_handler_name(monkeypatch, "get_client", lambda: store)
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     callers_namespaces(monkeypatch, ["n"])
     search = served_reads.records_served(served_reads.search_keys)
     first = cut_answer("a", "b", "c", "d")

@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -188,6 +189,44 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     namespace_labels.items_memo.set(None if auth is None else (auth, namespace_labels.ItemMemo()))
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
+
+
+@contextmanager
+def request_memos_apart() -> Iterator[None]:
+    """Inside the block, each memo `set_current_auth` binds for the request is one of the
+    block's own, and the request's are bound again at its end. A read inside starts from a
+    copy of the fan-outs, the creator grants, the repository answers, the caller's reach
+    of each label namespace and the login handles the request holds, and from empty label
+    scopes, gate checks and item loads, which hold running reads and locks; the item loads
+    share the request's `ApartLoads`. For work whose reads the rows a caller may not read
+    decide (a write's citation, `namespace_labels.citing`): no later read of the request
+    takes an answer read inside, so none runs fewer statements for it."""
+    labels = namespace_labels
+    reads, scopes = labels.reads_memo.get(), labels.scope_memo.get()
+    items = labels.items_memo.get()
+    apart: list[tuple[ContextVar[Any], Any]] = [
+        (fanout_memo, _copied(fanout_memo.get())),
+        (creator_grant_memo, _copied(creator_grant_memo.get())),
+        (working.repository_memo, _copied(working.repository_memo.get())),
+        (labels.reads_memo, None if reads is None else (reads[0], dict(reads[1]))),
+        (labels.reader_memo, _copied(labels.reader_memo.get())),
+        (labels.scope_memo, None if scopes is None else (scopes[0], {})),
+        (labels.reach_memo, None if labels.reach_memo.get() is None else labels.GateChecks()),
+        (
+            labels.items_memo,
+            None if items is None else (items[0], labels.ItemMemo(apart=items[1].apart)),
+        ),
+    ]
+    tokens = [(memo, memo.set(value)) for memo, value in apart]
+    try:
+        yield
+    finally:
+        for memo, token in reversed(tokens):
+            memo.reset(token)
+
+
+def _copied[K, V](memo: Mapping[K, V] | None) -> dict[K, V] | None:
+    return None if memo is None else dict(memo)
 
 
 # The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap,
