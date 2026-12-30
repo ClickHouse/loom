@@ -339,10 +339,14 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     async def head(*_a: Any, **_k: Any) -> _Head:
         return _Head()
 
+    async def no_heads(*_a: Any, **_k: Any) -> list[Any]:
+        return []  # the secret memory's key holds no live head under either name
+
     async def no_links(*_a: Any) -> str:
         return ""
 
     monkeypatch.setattr(authz, "row_in_scope", in_scope)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", no_heads)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
     return ch

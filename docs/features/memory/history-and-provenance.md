@@ -1233,7 +1233,8 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
 - It refuses the memory's live head (`refused_head=true`): delete or rewrite the key
   first. A scrubbed live profile is left out of renders, packs and profile search until the
   worker rebuilds it.
-- Both lock modes refuse it, on the memory's own key and on any profile key it reaches.
+- Both lock modes refuse it, on the memory's own key, under the target or its derived
+  shadow, and on any profile key it reaches.
 - It deletes cached `memory.ask` and `code.ask` answers and precedents that list the key or
   a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). As the
   [response cache](../../architecture/llm-architecture.md#response-cache) gives them, a
@@ -1248,6 +1249,9 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
 - The namespace is checked after the fetch, at `ADMIN`, the target's for a version stored
   in its [derived shadow](../../architecture/labels.md#one-current-version-per-key); a
   refusal answers `redacted=false`, not 403.
+- A version whose label the caller does not read is scrubbed all the same, and answered
+  `redacted=false`, as for a version that does not exist, whatever refuses or fails on
+  the way.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.
 - It runs a synchronous `ALTER TABLE … UPDATE` on the two memory tables (and on

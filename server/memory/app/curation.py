@@ -39,6 +39,7 @@ from server.core.cursors import (
     sent_instant,
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     ChecksRequiredError,
@@ -54,6 +55,7 @@ from server.core.repo_base import query_all_sliced
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
+    WHOLE_NAMESPACE,
     ReadFilters,
     scope_and,
     scope_where,
@@ -1133,8 +1135,10 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     derived copy of it (see `memory_repo.redaction` for the columns).
 
     Refuses the live head — the caller must memory.delete first, so this
-    audit-time op can't silently lose live data. A lock on the memory's key, or
-    on a profile key built from it, refuses the whole redact.
+    audit-time op can't silently lose live data. A lock on the memory's key, under
+    either of its names, or on a profile key built from it, refuses the whole redact.
+    A version the caller's label scope of its target does not admit is scrubbed all
+    the same and answered as a missing one.
     """
     import server.memory.store as memory_repo
 
@@ -1151,12 +1155,12 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     home = naming.target_of(target.namespace)
     if not await row_in_scope(input.org, home, _Role.ADMIN, files_row=True):
         return MemoryRedactOutput(redacted=False)
+    admitted = await label_scope.admits_row(input.org, home, target)
     # The scrub writes no version row, so the call's audit rows name the version only to
     # its label's readers through this note; the read leaves none out.
     await audit_label.note_admitted(input.org, home, target)
     await gate_row("memory.redact")
-
-    return await redact_version(
+    redaction = redact_version(
         input.org,
         target,
         version,
@@ -1164,6 +1168,18 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
         reason=input.reason or "",
         redacted_by=input.redacted_by or "",
     )
+    if admitted:
+        return await redaction
+    # A version the caller's labels hide is scrubbed all the same, and answered as a
+    # missing one, as memory.delete removes a version it does not serve: a refusal or a
+    # failure would tell the caller that the version exists.
+    try:
+        await redaction
+    except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden version
+        log.warning(
+            "memory.redact of a version the caller is not served failed: %s", error_summary(e)
+        )
+    return MemoryRedactOutput(redacted=False)
 
 
 def redaction_removal(
@@ -1196,16 +1212,28 @@ def _key_identity(org: str, target: HistoryTarget) -> Identity:
     )
 
 
-async def live_head(org: str, target: HistoryTarget) -> MemoryRow | None:
-    """The live head of `target`'s key, as a redaction reads the head it refuses: the
-    target is found over every version, so the head is too, whatever the caller may read,
-    seen fresh and at its latest version. A head left out here would let a redact hit
-    live data."""
+class KeyHeads(NamedTuple):
+    """The live heads of a redacted version's key: `stored` under the name the version is
+    stored under, `other` under the other of the key's names (`naming.key_names`)."""
+
+    stored: MemoryRow | None
+    other: MemoryRow | None
+
+
+async def live_heads(org: str, target: HistoryTarget) -> KeyHeads:
+    """The live heads of `target`'s key under both of its names, as a redaction reads the
+    head it refuses and the locks that refuse it: in one statement, whatever the caller
+    may read (`live_heads_of_key`), read strong. The target is found over every version,
+    so the heads are too. A head left out here would let a redact hit live data or pass a
+    lock."""
     import server.memory.store as memory_repo
 
-    return await memory_repo.get_by_key_for_write(
-        _key_identity(org, target), target.memory_key, fresh=True, strong=True
+    heads = await memory_repo.live_heads_of_key(
+        _key_identity(org, target), target.memory_key, scope=WHOLE_NAMESPACE, strong=True
     )
+    by_name = {head.namespace: head for head in heads}
+    (other,) = (n for n in naming.key_names(target.namespace) if n != target.namespace)
+    return KeyHeads(by_name.get(target.namespace), by_name.get(other))
 
 
 def refuses_head(head: MemoryRow | None, version: int) -> bool:
@@ -1243,18 +1271,20 @@ async def redact_version(
     # A hashed search row stamped after this is a newer write's, unless it carries the
     # redacted text.
     through = memory_repo.next_version()
-    head = await live_head(org, target)
+    heads = await live_heads(org, target)
+    head = heads.stored
     if refuses_head(head, version):
         return MemoryRedactOutput(redacted=False, refused_head=True)
-    if head is not None and gated:
+    if gated:
         # Scrubbing a historical version of a locked key is a deletion of its
-        # evidence: both lock modes refuse it.
+        # evidence: both lock modes refuse it, on the key's head under either name.
         from server.memory.domain import lock as _lock
 
-        # Judged by the caller's scope of the target: a shadow's own plain filter admits
-        # every row of it.
-        hidden = await label_scope.hides(org, naming.target_of(target.namespace), head)
-        _lock.assert_unlocked(head, "delete", op="memory.redact", hidden=hidden)
+        for locked in heads:
+            # Judged by the caller's scope of the target: a shadow's own plain filter
+            # admits every row of it.
+            hidden = await label_scope.hides(org, naming.target_of(target.namespace), locked)
+            _lock.assert_unlocked(locked, "delete", op="memory.redact", hidden=hidden)
     # A lock on a profile key built from this memory refuses the redact before
     # anything is scrubbed, as a lock on the memory's own key does.
     profiles = await _profiles_built_from(org, target, memory_id, gated=gated)
@@ -1274,6 +1304,7 @@ async def redact_version(
                 memory_id=memory_id,
                 identity=identity,
                 head=head,
+                other_head=heads.other,
                 profiles=profiles,
                 through=through,
                 reason=reason,
@@ -1290,13 +1321,15 @@ async def _scrub_version(
     memory_id: str,
     identity: Identity,
     head: MemoryRow | None,
+    other_head: MemoryRow | None,
     profiles: list[_ProfileScrub],
     through: int,
     reason: str,
     redacted_by: str,
     stated_only: bool = False,
 ) -> MemoryRedactOutput:
-    """`redact_version`'s writes, once nothing refuses it."""
+    """`redact_version`'s writes, once nothing refuses it; `head` and `other_head` are the
+    key's live heads it read (`live_heads`)."""
     import server.memory.store as memory_repo
 
     now = naive_utc_now()
@@ -1333,7 +1366,7 @@ async def _scrub_version(
         org,
         target,
         [version, *copies],
-        await _record_head(org, target, head_now),
+        _record_head(head_now, other_head),
         stated_only=stated_only,
     )
     scrubs = await memory_repo.key_derivative_scrubs(
@@ -1424,42 +1457,33 @@ def _record_schemas(target: HistoryTarget) -> tuple[str, ...]:
     return (SCHEMA_NAME,) if is_decision(target.memory_type, target.tags) else ()
 
 
-async def _record_head(
-    org: str, target: HistoryTarget, head_now: MemoryRow | None
-) -> MemoryRow | None:
-    """The live head of `target`'s key that its records are judged by: the newer of
-    `head_now`, the unredacted head under the name the version is stored under, and the
-    unredacted live head under the other of the key's names (`naming.key_names`), read
-    whatever the caller may read. A kind's records are filed under the target whichever
-    name holds the version they were written with, so the record a redaction keeps is
-    that of the key's live head, wherever it is stored. A version of no kind reads
-    nothing."""
-    import server.memory.store as memory_repo
-
-    if not _record_schemas(target):
+def _record_head(head_now: MemoryRow | None, other_head: MemoryRow | None) -> MemoryRow | None:
+    """The live head of a redacted version's key that its kind's records are judged by:
+    the newer of `head_now`, the unredacted head under the name the version is stored
+    under, and `other_head`, the live head under the other of the key's names, unless it
+    is redacted. A kind's records are filed under the target whichever name holds the
+    version they were written with, so the record a redaction keeps is that of the key's
+    live head, wherever it is stored. The scrub writes no row under the other name, so
+    that head is the one read before it."""
+    if other_head is None or other_head.redacted_at is not None:
         return head_now
-    (other,) = (n for n in naming.key_names(target.namespace) if n != target.namespace)
-    identity = _key_identity(org, target).model_copy(update={"namespace": other})
-    there = await memory_repo.get_by_key_for_write(
-        identity, target.memory_key, fresh=True, strong=True
-    )
-    if there is None or there.redacted_at is not None:
-        return head_now
-    return there if head_now is None or there.version > head_now.version else head_now
+    if head_now is None or other_head.version > head_now.version:
+        return other_head
+    return head_now
 
 
 async def _purge_kind_records(
     org: str,
     target: HistoryTarget,
     redacted: list[int],
-    head_now: MemoryRow | None,
+    head: MemoryRow | None,
     *,
     stated_only: bool = False,
 ) -> int:
     """Delete the typed records of the `redacted` versions of a kind's key (a decision,
     requirement, hypothesis or experiment), the named version and its later copies
     (`redaction_lineage.records_of_versions`, with `stated_only` those stating their text
-    alone), the key's live head being `head_now` (`_record_head`); returns how many
+    alone), the key's live head being `head` (`_record_head`); returns how many
     records. The records are read and purged under the target of the version's namespace,
     where a record write files them whichever name holds the key's row, and matched to
     the key's versions under both of its names. A version of any other memory reads no
@@ -1475,10 +1499,10 @@ async def _purge_kind_records(
     records = await memory_repo.kind_records((org, home, *writer), schemas)
     if not records:
         return 0
-    live = head_now.version if head_now is not None else None
+    live = head.version if head is not None else None
     memory_ids = {target.memory_id}
-    if head_now is not None:
-        memory_ids.add(str(head_now.memory_id))  # a key written again takes a new id
+    if head is not None:
+        memory_ids.add(str(head.memory_id))  # a key written again takes a new id
     history = [
         version
         for name in naming.key_names(home)

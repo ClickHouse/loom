@@ -1,10 +1,10 @@
 """`memory.restore` of a key whose versions are stored in its target's derived shadow, on
 clickhouse-local against the production tables. The routing read finds the key under
 either name, as the request's label scope serves it, so a deleted labelled key comes back,
-and its search row comes back under the name the row is stored under. The status a
-restored duplicate or conflicted row takes is judged on the rows the request reads under
-the target and its shadow, never on one its label hides. Skips without the `clickhouse`
-binary."""
+and its search row comes back under the name the row is stored under; the key's live
+version under the other name is superseded. The status a restored duplicate or conflicted
+row takes is judged on the rows the request reads under the target and its shadow, never
+on one its label hides. Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
@@ -199,27 +199,29 @@ def restoring(
     return local, announced
 
 
-def _search_row(namespace: str, version: int, **over: Any) -> dict[str, Any]:
-    """The key's search row under `namespace`, as its write left it."""
+def _search_row(
+    namespace: str, version: int, text: str = "deploys run on Thursdays", **over: Any
+) -> dict[str, Any]:
+    """The key's search row of `text` under `namespace`, as its write left it."""
     labelled = namespace == SHADOW
-    return memory_repo.build_embedding_row(
-        org=ORG,
-        namespace=namespace,
+    columns: dict[str, Any] = {
+        "org": ORG,
+        "namespace": namespace,
         **WHO,
-        memory_key=KEY,
-        memory_type="semantic",
-        content_excerpt=f'"deploys run on Thursdays" (#{KEY})',
-        embedding_model="fake-test",
-        embedding_dim=3,
-        embedding=[0.1, 0.2, 0.3],
-        memory_key_embedding=[0.3, 0.2, 0.1],
-        memory_key_embedding_dim=3,
-        content_sha256=sha256_value("deploys run on Thursdays"),
-        version=version,
-        last_reinforced_at=_WRITTEN,
-        label_set_id=READ_SET if labelled else 0,
-        **over,
-    )
+        "memory_key": KEY,
+        "memory_type": "semantic",
+        "content_excerpt": f'"{text}" (#{KEY})',
+        "embedding_model": "fake-test",
+        "embedding_dim": 3,
+        "embedding": [0.1, 0.2, 0.3],
+        "memory_key_embedding": [0.3, 0.2, 0.1],
+        "memory_key_embedding_dim": 3,
+        "content_sha256": sha256_value(text),
+        "version": version,
+        "last_reinforced_at": _WRITTEN,
+        "label_set_id": READ_SET if labelled else 0,
+    }
+    return memory_repo.build_embedding_row(**{**columns, **over})
 
 
 async def _stored(ch: KeptCH, table: str, namespace: str) -> list[dict[str, Any]]:
@@ -351,3 +353,92 @@ async def test_the_undo_of_a_labelled_supersession_serves_its_shadow_search_row_
     assert (search["status"], search["invalid_at"]) == ("active", None)
     assert await _stored(ch, "loom.memory", TARGET) == []
     assert await _stored(ch, "loom.memory_embeddings", TARGET) == []
+
+
+LABELLED_ID = "44444444-4444-4444-4444-444444444444"
+# The columns the tombstone of a superseded version writes anew.
+_SUPERSEDED = {"version", "updated_at", "tombstoned_at", "source_trace"}
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_restore_supersedes_the_keys_live_version_under_the_other_name(
+    restoring: tuple[KeptCH, list[tuple[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller deleted the key's plain version in the target; a write it is not served
+    then stored a labelled version in the shadow, which superseded nothing live. Fails
+    when the restore leaves that version live: the key then holds a current version under
+    each name. It is tombstoned as a keyed write supersedes it, with its search row,
+    and nothing announces it."""
+    ch, announced = restoring
+    monkeypatch.setattr("server.memory.app.handlers.get_client", lambda: ch)
+    friday = "deploys run on Fridays"
+    await ch.insert(
+        "loom.memory", [_row(MEMORY_ID, KEY, TARGET, version=100, tombstoned_at=_DELETED)]
+    )
+    await ch.insert("loom.memory_embeddings", [_search_row(TARGET, 100, tombstoned_at=_DELETED)])
+    labelled = _row(
+        LABELLED_ID,
+        KEY,
+        SHADOW,
+        version=200,
+        value=f'"{friday}"',
+        content_sha256=sha256_value(friday),
+        label_set_id=OTHER_SET,
+    )
+    await ch.insert("loom.memory", [labelled])
+    await ch.insert(
+        "loom.memory_embeddings", [_search_row(SHADOW, 200, friday, label_set_id=OTHER_SET)]
+    )
+    (deleted,) = await _stored(ch, "loom.memory", TARGET)
+    (deleted_search,) = await _stored(ch, "loom.memory_embeddings", TARGET)
+    (live,) = await _stored(ch, "loom.memory", SHADOW)
+    (live_search,) = await _stored(ch, "loom.memory_embeddings", SHADOW)
+
+    out = await restore.handle_memory_restore(_restore_input())
+
+    assert (out.restored, out.from_status, out.memory_id) == (True, "tombstoned", MEMORY_ID)
+    (head,) = await _stored(ch, "loom.memory", TARGET)
+    assert _changed(deleted, head) == _RESTORED
+    (search,) = await _stored(ch, "loom.memory_embeddings", TARGET)
+    assert _changed(deleted_search, search) == _SEARCH_RESTORED
+    (superseded,) = await _stored(ch, "loom.memory", SHADOW)
+    assert _changed(live, superseded) == _SUPERSEDED
+    assert superseded["source_trace"] == "superseded:label"
+    assert superseded["tombstoned_at"] is not None
+    assert int(superseded["version"]) > int(live["version"])
+    (superseded_search,) = await _stored(ch, "loom.memory_embeddings", SHADOW)
+    assert _changed(live_search, superseded_search) == {"version", "tombstoned_at"}
+    assert superseded_search["tombstoned_at"] is not None
+    [(event, row)] = announced
+    assert (event, row["namespace"]) == ("memory.restored", TARGET)
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_an_undelete_in_the_shadow_whose_search_row_was_left_deleted_is_finished(
+    restoring: tuple[KeptCH, list[tuple[str, Any]]],
+) -> None:
+    """The key's labelled version was deleted and restored in the shadow, and the restore's
+    answer and its search row were lost. Fails when the retry reads the key's history
+    under the target, which holds none: it answers `restored=false` and the search row
+    stays deleted."""
+    ch, announced = restoring
+    for version, deleted in ((100, None), (150, _DELETED), (200, None)):
+        await ch.insert(
+            "loom.memory", [_row(MEMORY_ID, KEY, SHADOW, version=version, tombstoned_at=deleted)]
+        )
+    await ch.insert("loom.memory_embeddings", [_search_row(SHADOW, 150, tombstoned_at=_DELETED)])
+    (deleted_search,) = await _stored(ch, "loom.memory_embeddings", SHADOW)
+    (head,) = await _stored(ch, "loom.memory", SHADOW)
+
+    out = await restore.handle_memory_restore(_restore_input())
+
+    assert out == MemoryRestoreOutput(
+        restored=True, memory_id=MEMORY_ID, version=200, from_status="tombstoned"
+    )
+    assert await _stored(ch, "loom.memory", SHADOW) == [head]
+    (search,) = await _stored(ch, "loom.memory_embeddings", SHADOW)
+    assert _changed(deleted_search, search) == _SEARCH_RESTORED
+    assert search["tombstoned_at"] is None and int(search["version"]) == 200
+    assert await _stored(ch, "loom.memory", TARGET) == []
+    assert await _stored(ch, "loom.memory_embeddings", TARGET) == []
+    assert announced == []

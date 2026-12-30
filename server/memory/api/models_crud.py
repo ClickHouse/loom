@@ -2470,7 +2470,8 @@ class MemoryRedactInput(BaseModel):
 
 class MemoryRedactOutput(BaseModel):
     # False when memory_id or that version is not found, or the caller is not admin of
-    # its namespace.
+    # its namespace; also for a version whose label the caller does not read, which is
+    # scrubbed all the same and answered as one that is not found.
     redacted: bool
     refused_head: bool = False  # True when the target was the live head
     # UTC time of the scrub; None when nothing was redacted.

@@ -1,9 +1,11 @@
 """`memory.redact` of a version stored in its target's derived shadow. No token reaches a
 shadow, so the caller is checked at ADMIN on the target, where the call files its ledger
 row and its policy gate; one without that role is answered as for a missing version. A
-lock on the key, or on a profile key built from it, refuses the scrub whatever the caller
-reads, and the refusal names the lock's details only to a caller whose label scope of the
-target serves the locked head."""
+version the caller's label scope of the target does not admit is scrubbed all the same and
+answered as a missing one, whatever refuses or fails on the way. A lock on the key's head
+under either of its names, or on a profile key built from it, refuses the scrub whatever
+the caller reads, and the refusal names the lock's details only to a caller whose label
+scope of the target serves the locked head."""
 
 from __future__ import annotations
 
@@ -16,7 +18,9 @@ from fastapi import HTTPException
 
 from server.auth import authz
 from server.core import label_scope, request_work
+from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryRedactInput, MemoryRedactOutput
 from server.memory.app import curation
@@ -180,10 +184,10 @@ async def test_a_lock_on_a_labelled_head_names_its_details_only_to_its_readers(
     of the shadow: the refusal then names the reason and the person behind a lock on a
     head whose label the caller does not hold."""
 
-    async def head(*_: Any, **__: Any) -> memory_repo.MemoryRow:
-        return _locked(SHADOW, label)
+    async def heads(*_: Any, **__: Any) -> list[memory_repo.MemoryRow]:
+        return [_locked(SHADOW, label)]
 
-    monkeypatch.setattr(curation, "live_head", head)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", heads)
     target = HistoryTarget.from_row(_version())
     with pytest.raises(HTTPException) as exc:
         await curation.redact_version(
@@ -218,3 +222,112 @@ async def test_a_lock_on_a_labelled_profile_head_names_its_details_only_to_its_r
     assert detail["memory_key"] == "profile"
     shown = ("", "") if hidden else ("legal review of the plan", "dana")
     assert (detail["lock_reason"], detail["locked_by"]) == shown
+
+
+@pytest.mark.parametrize(
+    ("stored", "locked_in", "label", "hidden"),
+    [(SHADOW, TARGET, 0, False), (TARGET, SHADOW, OTHER_SET, True)],
+    ids=["shadow_version", "target_version"],
+)
+async def test_a_lock_on_the_keys_head_under_the_other_name_refuses_the_redaction(
+    monkeypatch: pytest.MonkeyPatch, stored: str, locked_in: str, label: int, hidden: bool
+) -> None:
+    """Version 2 under one name was superseded by version 5 under the other, which a
+    person locked `no_delete`. Fails when the redaction reads the key's head under the
+    version's own name alone, which holds none: the scrub then deletes the evidence of a
+    locked key. The heads are read in one statement, whatever the caller reads."""
+    asked: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def heads(identity: Any, key: str, **kw: Any) -> list[memory_repo.MemoryRow]:
+        asked.append((identity.namespace, key, kw))
+        return [_locked(locked_in, label, version=5)]
+
+    async def no_scrub(*_: Any, **__: Any) -> list[int]:
+        raise AssertionError("nothing is scrubbed under a lock")
+
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", heads)
+    monkeypatch.setattr(memory_repo, "redact_versions", no_scrub)
+    target = HistoryTarget.from_row(_version(stored))
+    with pytest.raises(HTTPException) as exc:
+        await curation.redact_version(
+            ORG, target, 2, memory_id=MEMORY_ID, reason="", redacted_by=""
+        )
+    assert asked == [(stored, "plan", {"scope": WHOLE_NAMESPACE, "strong": True})]
+    detail = _refusal(exc)
+    assert detail["lock_mode"] == "no_delete"
+    shown = ("", "") if hidden else ("legal review of the plan", "dana")
+    assert (detail["lock_reason"], detail["locked_by"]) == shown
+
+
+def _redacting(monkeypatch: pytest.MonkeyPatch, label: int) -> None:
+    """Serve version 2 of the shadow, labelled `label`, to a redact whose policy gate
+    passes."""
+
+    async def passes(op: str) -> None:
+        return None
+
+    monkeypatch.setattr(history, "_default_client", lambda: _OneVersion(_version(SHADOW, label)))
+    monkeypatch.setattr(curation, "gate_row", passes)
+
+
+@pytest.mark.parametrize(("label", "admitted"), [(READ_SET, True), (OTHER_SET, False)])
+async def test_a_version_the_callers_labels_hide_is_scrubbed_and_answered_as_missing(
+    bag: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, label: int, admitted: bool
+) -> None:
+    """Fails when the answer of a scrub of a version the caller's scope of the target does
+    not admit is the scrub's own: `redacted=true` and its counts tell the caller the
+    version exists. The scrub runs either way, as memory.delete removes a version it does
+    not serve."""
+    _redacting(monkeypatch, label)
+    scrubbed: list[tuple[str, str, int, str]] = []
+    done = MemoryRedactOutput(
+        redacted=True, redacted_at=datetime(2030, 1, 1), cache_rows_deleted=1, records_deleted=1
+    )
+
+    async def redact(org: str, target: HistoryTarget, version: int, **kw: Any) -> Any:
+        scrubbed.append((org, target.namespace, version, kw["memory_id"]))
+        return done
+
+    monkeypatch.setattr(curation, "redact_version", redact)
+    out = await curation.handle_memory_redact(
+        MemoryRedactInput(org=ORG, memory_id=MEMORY_ID, version=2)
+    )
+    assert scrubbed == [(ORG, SHADOW, 2, MEMORY_ID)]
+    assert out == (done if admitted else MemoryRedactOutput(redacted=False))
+
+
+@pytest.mark.parametrize(("label", "admitted"), [(READ_SET, True), (OTHER_SET, False)])
+@pytest.mark.parametrize("refusal", ["live_head", "lock", "failure"])
+async def test_a_refusal_over_a_hidden_version_is_answered_as_for_a_missing_one(
+    bag: request_work.RequestWork,
+    monkeypatch: pytest.MonkeyPatch,
+    label: int,
+    admitted: bool,
+    refusal: str,
+) -> None:
+    """The version is the key's live head, a lock on the key's head under the target
+    refuses, or the head read fails. Fails when that reaches a caller whose scope does not
+    admit the version: `refused_head`, a 423 or a 503 tells it the version exists. A
+    caller the version is served hears each."""
+    _redacting(monkeypatch, label)
+
+    async def heads(*_: Any, **__: Any) -> list[memory_repo.MemoryRow]:
+        if refusal == "failure":
+            raise BackendUnavailableError("the head read failed", operation="memory.redact")
+        if refusal == "live_head":
+            return [_locked(SHADOW, label, version=2, lock_mode="")]
+        return [_locked(TARGET, 0)]
+
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", heads)
+    call = curation.handle_memory_redact(MemoryRedactInput(org=ORG, memory_id=MEMORY_ID, version=2))
+    if not admitted:
+        assert await call == MemoryRedactOutput(redacted=False)
+    elif refusal == "live_head":
+        assert await call == MemoryRedactOutput(redacted=False, refused_head=True)
+    elif refusal == "lock":
+        with pytest.raises(HTTPException) as exc:
+            await call
+        assert _refusal(exc)["lock_reason"] == "legal review of the plan"
+    else:
+        with pytest.raises(BackendUnavailableError):
+            await call

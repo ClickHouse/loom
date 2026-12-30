@@ -358,6 +358,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         events.append("read")
         return SimpleNamespace(
             memory_id=_MEMORY,
+            namespace="n",
             version=9,
             pinned=False,
             locked_until=None,
@@ -365,6 +366,9 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
             redacted_at=None,
             content_sha256="d" * 64,
         )
+
+    async def _heads(identity, key, *, scope, strong):
+        return [await _head(identity, key)]  # the key's head under its own name alone
 
     async def _scope(org, ns, role, *, hides_answer=True, files_row=False):
         return True
@@ -396,6 +400,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         return 3
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
 
     scrubbed: list[tuple[Any, ...]] = []

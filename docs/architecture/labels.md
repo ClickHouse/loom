@@ -2220,25 +2220,25 @@ whose scrub writes no version row, `knowledge.update_metadata`, `knowledge.dedup
 and `stewardship.assign` and `stewardship.review`, whose head read notes the rows their
 target is judged by (an assign that reads no head notes them from its label read alone):
 its live rows under the namespace and its shadow, else its newest deleted one, each read
-with its label columns whatever the condition leaves out. Of a memory's rows the read notes those the scope admits, and of a
-document's, through `audit_label.note`, those `documents.label_split` admits. So the audit
-row of an assign of a deleted target, or of a document stored in the shadow, or under
-Postgres of a memory stored there, any of which reads `missing`, carries the label too,
-whether or not the assign changes the item. A note of a row the caller is not served would
-drop the caller's audit row of the call from its own list, which would tell it the row
-exists. A row is noted under its org, its target and each of its key, id, URI, document id
-and content hash, and an audit row of that org and target takes the entry of each noted row
-one of whose identifiers is a value in its subject; the transport's row keeps the naming
-fields of an op's input as sent (`audit.input_subject`). An entry so rides only an audit
-row that names its row, or a value the row shares, which lists the audit row to fewer
-readers, never to more, and a request that touches many labelled rows hides no other row's
-audit row. The versions a keyed write or delete leaves behind without serving them to its
-caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
-`_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
-own audit row of the key or address is listed as it would be with no such version. The rows
-the owner's proposal rules decide under `run.grade` are noted for none either
-(`run._policy_apart`): the grade notes only the decided rows its answer names, those its
-caller's label scope admits.
+with its label columns whatever the condition leaves out. Of a memory's rows the read
+notes those the scope admits, and of a document's, through `audit_label.note`, those
+`documents.label_split` admits. So the audit row of an assign of a deleted target, or of a
+document stored in the shadow, or under Postgres of a memory stored there, any of which
+reads `missing`, carries the label too, whether or not the assign changes the item. A note
+of a row the caller is not served would drop the caller's audit row of the call from its
+own list, which would tell it the row exists. A row is noted under its org, its target and
+each of its key, id, URI, document id and content hash, and an audit row of that org and
+target takes the entry of each noted row one of whose identifiers is a value in its
+subject; the transport's row keeps the naming fields of an op's input as sent
+(`audit.input_subject`). An entry so rides only an audit row that names its row, or a
+value the row shares, which lists the audit row to fewer readers, never to more, and a
+request that touches many labelled rows hides no other row's audit row. The versions a
+keyed write or delete leaves behind without serving them to its caller, under the other
+name or hidden from it (`tombstone_unannounced`, a document's `_remove_unserved`), are
+noted for no audit row (`audit_label.unnoted`), so the caller's own audit row of the key
+or address is listed as it would be with no such version. The rows the owner's proposal
+rules decide under `run.grade` are noted for none either (`run._policy_apart`): the grade
+notes only the decided rows its answer names, those its caller's label scope admits.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
@@ -3601,17 +3601,25 @@ tombstoned one included.
 - **Restore.** `memory.restore` routes by the key's head as the request's label scope
   serves it under either name (`get_by_key`): a deleted or retired version stored in the
   shadow comes back there, its search row with it, and a head the caller is not served
-  answers as a key with no version. A restored duplicate or conflicted row keeps that
-  status only while an original or a peer the request reads, under the target or its
-  shadow, still stands behind it; one the caller is not served decides nothing.
+  answers as a key with no version. Once the restored row is in, each live version of the
+  key under the other name, read whatever the caller may read, is tombstoned as a keyed
+  write supersedes it (**Supersede**). A kept version stays, a kept restored row
+  supersedes none, and a version only a person may change stays when the call is not a
+  person's, as a delete leaves it; a failure to tombstone is logged and leaves the
+  restored row. A restored duplicate or conflicted row keeps that status only while an
+  original or a peer the request reads, under the target or its shadow, still stands
+  behind it; one the caller is not served decides nothing.
 - **Redact.** `memory.redact` of a version stored in the shadow checks its caller at
   `ADMIN` on the target, which also files the call, its policy gate and its governance
-  record, and names a lock's details only when the caller's scope of the target admits
-  the locked head. The version is scrubbed whether or not that scope admits it, as one
-  of the target carrying a removal is. A kind's records are filed under the target
-  whichever name holds the row, so the scrub purges them there, matched to the key's
-  versions under both names; the record of the key's live head, under either name,
-  stays.
+  record. A lock on the key's live head under either name refuses it, and the refusal
+  names the lock's details only when the caller's scope of the target admits the locked
+  head; only the head under the version's own name is refused as the version itself. The
+  version is scrubbed whether or not that scope admits it, as `memory.delete` removes a
+  version it does not serve, and one the scope does not admit is answered as a missing
+  version, `redacted=false`, whatever refuses or fails on the way. A kind's records are
+  filed under the target whichever name holds the row, so the scrub purges them there,
+  matched to the key's versions under both names; the record of the key's live head, under
+  either name, stays.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

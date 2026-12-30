@@ -23,6 +23,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core.hashing import sha256_value
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryRedactInput
 from server.memory.app import curation
 from server.memory.domain.decision_statement import memory_value
@@ -66,6 +67,16 @@ def _fields(outcome: str) -> dict[str, str]:
 
 def _sha(outcome: str) -> str:
     return sha256_value(memory_value(_fields(outcome)))
+
+
+def _heads(head: Any) -> Any:
+    """A stub of `live_heads_of_key` answering the head `head` answers, under the
+    version's own name alone."""
+
+    async def heads(*_a: Any, **_k: Any) -> list[Any]:
+        return [await head()]
+
+    return heads
 
 
 def _target(**over: Any) -> HistoryTarget:
@@ -256,30 +267,107 @@ async def test_a_record_of_the_targets_version_in_a_shadow_versions_span_stays(
     assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
 
 
-async def test_the_record_head_is_the_keys_live_head_under_either_name(
+def test_the_record_head_is_the_keys_live_head_under_either_name() -> None:
+    """The record kept is that of the newer of the key's unredacted heads under its two
+    names: the other name's head when the version's own name has none or an older one,
+    and never a redacted one."""
+    other = SimpleNamespace(memory_id=_MEMORY, version=30, redacted_at=None)
+    found = curation._record_head(None, other)
+    assert found is not None and found.version == 30
+    older = SimpleNamespace(memory_id=_MEMORY, version=20, redacted_at=None)
+    assert curation._record_head(older, other) is other
+    newer = SimpleNamespace(memory_id=_MEMORY, version=40, redacted_at=None)
+    assert curation._record_head(newer, other) is newer
+    assert curation._record_head(older, None) is older
+    redacted = SimpleNamespace(memory_id=_MEMORY, version=30, redacted_at="2026-01-01")
+    assert curation._record_head(older, redacted) is older
+    assert curation._record_head(None, redacted) is None
+
+
+async def test_a_redaction_keeps_the_record_of_the_keys_head_under_the_other_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A labelled version whose key's live head is in the target: the head under the
-    version's own name is gone, and the record kept is the target head's. A version of no
-    kind reads no head."""
-    read: list[str] = []
+    """The labelled version 10 and its tombstone copy 25 are in the shadow, left when a
+    write that was not served version 10 stored version 20 in the target; that head's
+    record was stamped at 26, after the copy, with fields its row does not state. The
+    shadow holds no live head. Fails when the scrub judges the records by the shadow's
+    head alone (none): the target head's record, inside the copy's open span, is
+    purged."""
+    ch = RecordingCH()
+    ch.on(
+        "argMin(record_json, version)",
+        [
+            {
+                "rid": _OLD,
+                "schema": "decision",
+                "first_version": 11,
+                "fields": json.dumps(_fields("old")),
+            },
+            {
+                "rid": _NEW,
+                "schema": "decision",
+                "first_version": 26,
+                "fields": json.dumps(_fields("restated")),
+            },
+        ],
+    )
+    by_name = {
+        "team~derived": [{"version": 10, "sha": _sha("old")}, {"version": 25, "sha": _sha("old")}],
+        "team": [{"version": 20, "sha": _sha("new")}],
+    }
+    ch.on("FROM loom.memory_versions", lambda _sql, params: by_name[params["ns"]])
+    ch.install(monkeypatch)
+    purged: list[tuple[str, list[str]]] = []
 
-    async def head(identity: Any, key: str, **_: Any) -> Any:
-        read.append(identity.namespace)
-        return SimpleNamespace(memory_id=_MEMORY, version=30, redacted_at=None)
+    class _Purged(Exception):
+        """Ends the scrub once the records are purged."""
 
-    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
-    target = _target(namespace="team~derived")
-    found = await curation._record_head("acme", target, None)
-    assert (read, found.version if found else None) == (["team"], 30)
-    older = SimpleNamespace(memory_id=_MEMORY, version=20, redacted_at=None)
-    assert await curation._record_head("acme", _target(), older) is not older
-    assert read == ["team", "team~derived"]
-    newer = SimpleNamespace(memory_id=_MEMORY, version=40, redacted_at=None)
-    assert await curation._record_head("acme", _target(), newer) is newer
-    plain = _target(memory_type="fact", tags=["team"])
-    assert await curation._record_head("acme", plain, older) is older
-    assert read == ["team", "team~derived", "team~derived"]
+    async def purge(org: str, namespace: str, key: str, ids: Any, schemas: Any) -> None:
+        purged.append((namespace, list(ids)))
+        raise _Purged
+
+    async def target_head(identity: Any, key: str, **kw: Any) -> list[Any]:
+        assert (identity.namespace, kw) == (
+            "team~derived",
+            {"scope": WHOLE_NAMESPACE, "strong": True},
+        )
+        return [
+            SimpleNamespace(
+                memory_id=_MEMORY,
+                namespace="team",
+                version=20,
+                lock_mode="",
+                lock_until=None,
+                redacted_at=None,
+                content_sha256=_sha("new"),
+            )
+        ]
+
+    async def no_head(*_a: Any, **_k: Any) -> None:
+        return None  # the shadow's head, read again after the scrub
+
+    async def no_rows(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def copies(*_a: Any, **_k: Any) -> list[int]:
+        return [25]
+
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", target_head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", no_head)
+    monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_rows)
+    monkeypatch.setattr(memory_repo, "redact_versions", copies)
+    monkeypatch.setattr(memory_repo, "purge_kind_records", purge)
+    monkeypatch.setattr("server.code.domain.index.repos.require_registry_read", lambda: None)
+    with pytest.raises(_Purged):
+        await curation.redact_version(
+            "acme",
+            _target(namespace="team~derived"),
+            10,
+            memory_id=_MEMORY,
+            reason="pii",
+            redacted_by="ops",
+        )
+    assert purged == [("team", [_OLD])]
 
 
 def test_the_version_mirror_is_purged_last() -> None:
@@ -423,6 +511,7 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
     async def head(*_a: Any, **_k: Any) -> Any:
         return SimpleNamespace(
             memory_id=_MEMORY,
+            namespace="team",
             version=20,
             lock_mode="",
             lock_until=None,
@@ -446,6 +535,7 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
     ch = _ch(monkeypatch)
     monkeypatch.setattr(ch, "execute", refuse)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads(head))
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_profiles)
     monkeypatch.setattr(memory_repo, "redact_versions", redact_versions)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", derivatives)
@@ -783,6 +873,7 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
     async def head(*_a: Any, **_k: Any) -> Any:
         return SimpleNamespace(
             memory_id=_MEMORY,
+            namespace="team",
             version=20,
             lock_mode="",
             lock_until=None,
@@ -811,6 +902,7 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
     _ch(monkeypatch, old=old)
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads(head))
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_rows)
     monkeypatch.setattr(memory_repo, "redact_versions", no_rows)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", no_rows)

@@ -528,12 +528,6 @@ async def test_a_live_rows_search_repair_runs_on_clickhouse_for_an_unredacted_he
     monkeypatch.setattr("server.core.pg.enabled", lambda: authority)
     monkeypatch.setattr(restore_mod, "_undelete_left_unmirrored", _unmirrored)
     monkeypatch.setattr(restore_mod, "_restore_embedding_mirror", _mirror)
-    row = {
-        "memory_id": str(existing.memory_id),
-        "version": 100,
-        "memory_type": "semantic",
-        "namespace": existing.namespace,
-    }
-    out = await restore_mod._restore_live(_restore_input(), row, ch=ch)
+    out = await restore_mod._restore_live(_restore_input(), existing, ch=ch)
     assert out.restored is mirrored
     assert calls == ([100] if mirrored else [])
