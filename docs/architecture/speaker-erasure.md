@@ -2139,11 +2139,11 @@ The record decides what each section holds:
 
 A high-sensitivity memory in `derived_rows`, `decisions` or `added_rows` is served with
 its value beside `sensitivity: high` and its key, id and version, and the page that serves
-it writes a `memory.sensitive_read` row for it, as a read by key does. Each page's
-`erasure.exported` row is filed under `-` with the request's preview id, namespaces and
-identifier hashes; an org-wide audit read shows it only to a reader from whom none of
-those namespaces is hidden and who reads every collection it names, as a person
-erasure's request row.
+it writes a `memory.sensitive_read` row for it, as a read by key does, once every section
+of the page is read. Each page's `erasure.exported` row is filed under `-` with the
+request's preview id, namespaces and identifier hashes; an org-wide audit read shows it
+only to a reader from whom none of those namespaces is hidden and who reads every
+collection it names, as a person erasure's request row.
 
 The first page also answers `matched_ids`, each upstream id the preview matched in the
 exported namespaces as its `kind`, `id_sha256` and the `step` that found it, never in

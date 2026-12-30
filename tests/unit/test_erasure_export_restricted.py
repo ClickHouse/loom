@@ -523,6 +523,49 @@ async def test_the_export_audits_each_high_row_it_serves(exports, monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_an_export_audits_a_page_once_every_section_is_read(exports, monkeypatch) -> None:
+    """A page's `memory.sensitive_read` rows are written once each of its sections is
+    read. Fails when a page whose conversations, read after its memories, cannot be read
+    writes one, or when the same page, served, writes none for its high memory."""
+
+    class Unread(Exception):
+        """The conversations could not be read."""
+
+    async def _mem(*_a, shown, **_k):
+        vault = {
+            "namespace": STD,
+            "memory_key": "vault",
+            "memory_id": "id-vault",
+            "version": 1,
+            "sensitivity": "high",
+            "value": "v",
+        }
+        return [vault], None
+
+    async def _unread(*_a, **_k):
+        raise Unread
+
+    audited: list[tuple[str, list[str]]] = []
+
+    async def _emit_many(event, **kw):
+        audited.append((kw["namespace"], [s["memory_key"] for s in kw["subjects"]]))
+
+    no_turns = h.erasure_exports.export_conversations
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(h.audit, "emit_many", _emit_many)
+    monkeypatch.setattr(h.erasure_exports, "export_conversations", _unread)
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    export = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
+    with pytest.raises(Unread):
+        await h.handle_erasure_export(export)
+    assert audited == []
+    monkeypatch.setattr(h.erasure_exports, "export_conversations", no_turns)
+    out = await h.handle_erasure_export(export)
+    assert [r["memory_key"] for r in out.memory.rows] == ["vault"]
+    assert audited == [(STD, ["vault"])]
+
+
+@pytest.mark.asyncio
 async def test_the_audit_row_of_a_high_row_carrying_a_removal_takes_its_label(
     exports, monkeypatch
 ) -> None:
