@@ -72,17 +72,12 @@ def _admitting(
     binds: bool = True,
     marks: bool = False,
 ) -> list[tuple[Any, ...]]:
-    """The caller is admitted to the per-item decisions at `admitted`, by key
-    (`admitted_keys`) or in a leg (`read_leg`), under a read plan that binds a source unless
-    `binds` is false; each check's collection, mirror, keys and whether it counted. With
-    `marks` only the copies' lists are faked (`_open_keys`), so the check runs as served
-    and marks the request once it admits a decision; its count flag is then not known
-    (None)."""
+    """The caller is admitted to the per-item decisions at `admitted`, by key (`admit`) or
+    in a leg (`read_leg`), under a read plan that binds a source unless `binds` is false;
+    each check's collection, mirror, keys and whether it counted. With `marks` only the
+    copies' lists are faked (`_open_keys`), so the check runs as served and marks the
+    request once it admits a decision; its count flag is then not known (None)."""
     calls: list[tuple[Any, ...]] = []
-
-    async def admitted_keys(org: str, collection: str, mirror: str, keys: Any) -> set[str]:
-        calls.append((collection, mirror, list(keys), False))
-        return {k for k in keys if k in admitted}
 
     async def plan(org: str, collection: str, *, counting: bool) -> object:
         return SimpleNamespace(sources={("s1", MIRROR): COLLECTION} if binds else {}, **READ)
@@ -105,7 +100,6 @@ def _admitting(
     if marks:
         monkeypatch.setattr(decision_mirror, "_open_keys", opened)
     else:
-        monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
         monkeypatch.setattr(decision_mirror, "_admitted", checked)
     return calls
 

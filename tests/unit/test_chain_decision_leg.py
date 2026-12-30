@@ -1210,6 +1210,49 @@ async def test_an_end_with_no_row_adds_no_node_no_edge_and_no_count(
     assert COMPANY not in served
 
 
+async def test_a_per_item_decision_the_chain_reaches_is_no_node_and_notes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a per-item decision a lineage link reaches, which resolves under the
+    collection that shows it while its rows live in the collection's mirror, is a node,
+    leaves its edge, is walked past, or notes anything on the run's record of the reader's
+    reads. The leg reads an end's rows in the namespace its node names, where the decision
+    holds none, so the chain serves nothing of it; its check notes nothing either
+    (`decision_ends.resolve`), so a leg that served one would also have to note the item
+    it governs from."""
+    mirror, item = "acl-0123456789abcdef01234567", "chat://acme/general/1#source-1"
+    stored, shown = _at(mirror), _at(COMPANY)
+    store = _Store([(_at(TEAM), stored, "revises")], {**_TEAM_READ, stored: "Use the stream"})
+    store.install(monkeypatch)
+    plain = store._resolved
+
+    def resolved(address: str) -> Resolved:
+        if address != stored:
+            return plain(address)
+        row = ServedRow(COMPANY, item=(mirror, item))
+        return Resolved(shown, mirror, COMPANY, stored, "live", "Use the stream",
+                        kind="decision", source_class="derived", access="per_item", row=row)  # fmt: skip
+
+    monkeypatch.setattr(store, "_resolved", resolved)
+    with request_work.collect_served() as reached:
+        found = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=200)
+    assert _nodes(found) == [(COMPANY, "", 1, "why")]
+    assert [s for read, _ in store.reads for s in read] == [_at(TEAM), shown]
+
+    _Chain(
+        [_head(TEAM, KEY, "Use the table"), _head(mirror, KEY, "Use the stream")], [], found
+    ).install(monkeypatch)
+    with request_work.collect_served() as served:
+        out = await chain.handle_memory_chain(
+            MemoryChainInput(org=ORG, namespace=TEAM, memory_key=KEY)
+        )
+
+    assert [(n.memory_key, n.namespace) for n in out.nodes] == [(KEY, "")]
+    assert out.edges == []
+    assert reached.items == served.items == set()
+    assert served.namespaces.isdisjoint({COMPANY, mirror})
+
+
 async def test_the_leg_shares_the_node_cap_and_says_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

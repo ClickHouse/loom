@@ -1688,12 +1688,12 @@ code plane's closure, each link that adds a change
 or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes, each
 link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
 decision chain notes each item asserting a link it keeps that is no decision
-([lineage links](decision-lineage.md#lineage-links)). A per-item decision the answer
-serves, as a link's other end or as the item asserting a link, is noted as a read of
-the item it governs from (`ServedRow`), and the check that admitted it notes nothing
-(`decision_ends.resolve`). So a decision the read resolves and does not serve, such as
-the end of a link whose asserter the reader may not read, leaves the record as no
-decision there does.
+([lineage links](decision-lineage.md#lineage-links)). A per-item decision whose link
+the answer serves or counts, as the link's other end or as the item asserting it, is
+noted as a read of the item it governs from (`ServedRow`), and the check that admitted
+it notes nothing (`decision_ends.resolve`). So a decision the read resolves and neither
+serves nor counts, such as the end of a link whose asserter the reader may not read,
+leaves the record as no decision there does.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one

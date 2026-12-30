@@ -1801,10 +1801,11 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   governing item (`request_work.note_served_item`), as a read of the item's copy is: on
   `decision.precedents` once the answer is cut to its `top_k` (`Admission.note_served`),
   on the `search.query` memory section for each decision the fold admits, on a links
-  read for each decision its answer serves, as a link's end or as the item asserting
-  one, its check noting none ([links](links.md#resolution-and-visibility)), and on the
-  other reads for each decision their check admits (`decision_mirror.admit`), a list's
-  or a timeline's before the answer is cut, as a search notes the copies it ranked. A
+  read for each decision whose link its answer serves or counts, as the link's end or
+  as the item asserting it, its check noting none
+  ([links](links.md#resolution-and-visibility)), and on the other reads for each
+  decision their check admits (`decision_mirror.admit`), a list's or a timeline's
+  before the answer is cut, as a search notes the copies it ranked. A
   later write of the reader is then attributed to that item (`labels.item_evidence`), so
   it is kept for its writer or stored for the readers every item's list admits, never for
   a reader of the namespace that list leaves out. The item alone is noted: noted as a
@@ -1960,11 +1961,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   narrower `since` or `until` reaches it; whether it is served tells a caller admitted
   to it how many refused decisions match ahead of it, up to the read's size, as a
   list's bound does.
-- **Links.** `knowledge.get`'s `decided_in` ends, and the decision ends `memory.chain`
-  reaches, that name a mirror decision are shown under the collection at its address
-  there (`decision:<collection>/<key>`) with `access: per_item`, never the mirror's; a
-  walk reads the decision's own links at its stored address. A chain does not walk past
-  such a decision, and serves no outcome of its versions.
+- **Links.** `knowledge.get`'s `decided_in` ends that name a mirror decision are shown
+  under the collection at its address there (`decision:<collection>/<key>`) with
+  `access: per_item`, never the mirror's; a walk reads the decision's own links at its
+  stored address. `memory.chain` reaches such an end under the collection too, and
+  serves none of it: its decision leg reads an end's rows in the namespace its node
+  names, the collection, which holds no row of a decision kept in its mirror, so the end
+  is no node and its link no edge. A chain does not walk past such a decision.
 - **The request ledger.** A per-item key carries its list origin's digest, and a call's
   row in `loom.agent_events` is read by every reader of the collection it is filed in,
   admitted to the item or not. So the row of a call whose arguments, at any depth, the

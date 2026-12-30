@@ -695,8 +695,11 @@ def _asserting_items(nl: NodeLinks, link: LogicalLink) -> tuple[item_links_read.
     (`item_links_read.asserting_rows`), as the run's record of the reader's reads takes it.
     A decision, as an end or as the owner of its lineage, is a node of the chain, read
     only in a namespace the reader's label scope leaves nothing out of (`decision_ends`):
-    the leg that serves it notes the rows it serves (`chain._decision_leg`), and the check
-    that admits a per-item one notes nothing (`decision_ends.resolve`)."""
+    the leg that serves it notes the rows it serves (`chain._decision_leg`). A per-item
+    one needs no note of the item it governs from, which its check leaves to an answer
+    that serves or counts it (`decision_ends.resolve`): its node names the collection
+    that shows it, where the leg finds no row of it, since its rows live in the mirror,
+    so the chain drops it with its links and serves nothing of it."""
     return tuple(
         row
         for owner in link.owners

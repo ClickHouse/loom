@@ -14,8 +14,8 @@ item it governs from admits the reader now (`decision_mirror.admitted_items`), a
 under the collection, at its address there, with `access: per_item`; its links are still
 read at its stored address. The check notes nothing on the run's record of the reader's
 reads: the end carries the item (`DecisionEnd.item`), which an answer notes as an item
-read only once it serves the decision. Any other decision of a mirror resolves
-nothing: a link that names it is left out with no count. Each read is a decision
+read only once it serves or counts a link of the decision. Any other decision of a mirror
+resolves nothing: a link that names it is left out with no count. Each read is a decision
 statement: what it answers decides which links are served. When the decisions cannot be
 read, none resolves: a links read drops their links, still answers and names
 `knowledge: decisions_unread` in `degraded`."""
@@ -67,7 +67,8 @@ class DecisionEnd:
     # `per_item` for a per-item decision; '' otherwise.
     access: str = ""
     # The address in the mirror of the item a per-item decision governs from, which an
-    # answer that serves the decision notes as an item read; '' otherwise.
+    # answer that serves or counts a link of the decision notes as an item read; ''
+    # otherwise.
     item: str = ""
 
 
@@ -116,8 +117,9 @@ async def _of_mirror(
     `collection`, that the list of the item each governs from admits the reader to now,
     each shown under the collection at its address there, never the mirror's, with that
     item. The check notes no item read (`request_work.uncollected`): a read may resolve a
-    decision it never serves, such as the end of a link whose asserter the reader may not
-    read, so the answer notes the item of each decision it serves (`DecisionEnd.item`)."""
+    decision it neither serves nor counts, such as the end of a link whose asserter the
+    reader may not read, so the answer notes the item of each decision whose link it
+    serves or counts (`DecisionEnd.item`)."""
     from server.memory.app import decision_mirror
 
     if await decision_mirror.item_mirror(org, collection) != mirror:
