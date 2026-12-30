@@ -17,6 +17,9 @@ with what it is:
   user erasure's change of the frozen source a copy left;
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
   under Postgres (`BRANCHED_BY` lists every caller of one that does not branch itself);
+- `writer`: a ClickHouse statement that changes the table's rows under either authority:
+  under Postgres they are the mirror's, which `pg_mirrors.publishing` lets it reach, and a
+  `pg` statement changes the head's;
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
   function runs, after a `;` the tables it reads beside when that function reads the mirror;
   `mention`: a table list or a view's text, no read of the rows.
@@ -232,11 +235,15 @@ SITES = {
     "server/core/pg_registry.py::source": "builder: patching sites",
     "server/core/pg_registry.py::term": "builder: skipping sites",
     "server/core/pg_registry.py::walk": "pg: the head's own statements",
+    "server/erasure/app/org_delete.py::_delete_tables": "mention: the texts of a partition drop that did not end",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_deletions.py::org_namespaces": "orgs: 503; beside memory and documents",
+    "server/erasure/store/org_scope.py::_drop_partitions": "writer: org deletion's drop of each org's partition, where _pg_batches deletes the head's rows",
+    "server/erasure/store/org_scope.py::_one_partition_an_org": "mention: the table's name in a read of system.tables",
+    "server/erasure/store/org_scope.py::delete_orgs": "mention: the table's name, compared to choose the partition drop",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/retention_backfill.py::_pair_items": "pg: _head_pair_items under Postgres",
     "server/erasure/store/retention_recalc.py::due": "patch: the pass runs again; beside retention_restamps (and the org defaults, bound from Postgres)",
@@ -710,7 +717,18 @@ BRANCH_FROM: dict[str, str] = {
     ),
 }
 
-KINDS = ("orgs", "patch", "skip", "pg", "copy", "ch_only", "gauge", "builder", "mention")
+KINDS = (
+    "orgs",
+    "patch",
+    "skip",
+    "pg",
+    "copy",
+    "ch_only",
+    "writer",
+    "gauge",
+    "builder",
+    "mention",
+)
 _SQL = re.compile(r"\b(SELECT|INSERT|FROM|INTO|JOIN|UPDATE|DELETE|TABLE|EXCHANGE)\b")
 
 
@@ -1001,6 +1019,23 @@ def test_each_mirror_read_says_why_it_is_not_on_the_head() -> None:
                     f"{site} says it reads beside {table}, but no statement of it names "
                     f"loom.{table}"
                 )
+
+
+def _publishes(site: str) -> bool:
+    """Whether `site`'s function opens `pg_mirrors.publishing()`."""
+    path, name = site.split("::")
+    (fn,) = [f for f in _functions(_modules()[path]) if f.name == name]
+    return bool(_calls(_own_nodes(fn), "pg_mirrors", "publishing"))
+
+
+def test_each_writer_runs_as_a_writer_of_the_mirror() -> None:
+    """Under Postgres a statement that changes the mirror's rows raises outside
+    `pg_mirrors.publishing()`: a `writer` opens it, or every function that calls it does."""
+    for site, entry in SITES.items():
+        if not entry.startswith("writer:"):
+            continue
+        callers = _callers(site)
+        assert _publishes(site) or (callers and all(map(_publishes, callers))), site
 
 
 def test_the_skip_list_is_closed() -> None:
