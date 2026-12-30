@@ -161,7 +161,12 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
     hit = _cache.get(org)
     if hit is not None and hit[0] > now:
         return hit[1]
-    from server.core.ch import decision_reads, get_client, own_write_reads
+    from server.core.ch import (
+        decision_reads,
+        get_client,
+        own_write_reads,
+        uncounted_in_request,
+    )
 
     client = get_client()
     if getattr(client, "_client", "absent") is None:
@@ -171,8 +176,10 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
         return Directory(configured_kinds(org))
     try:
         # Sequential: a read after `forget` sees the write on every replica. A decision
-        # read: a short answer keeps a soft-deleted holder of a memory id.
-        with own_write_reads(), decision_reads():
+        # read: a short answer keeps a soft-deleted holder of a memory id. Private work in
+        # a request: it reads every namespace of the org, and whether a request reads at
+        # all depends on the snapshot's age, so the request that misses counts none of it.
+        with own_write_reads(), decision_reads(), uncounted_in_request():
             rows = await client.query_all(
                 """
                 SELECT namespace, kind, active

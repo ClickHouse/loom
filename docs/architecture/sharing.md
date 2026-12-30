@@ -1258,6 +1258,36 @@ head's `(lower(subject), org)` index. There a group change re-reads, per princip
 asks, the groups listing that principal, on the member rows' `(org, member)` index, in
 place of the org's groups, and the tree comes from its head.
 
+So what a grant map or an org value reads depends on other principals' rows, and whether a
+request reads it at all on their changes since the last read. Other reads of the access
+path do too:
+
+- the gate's read of one namespace's grants (`authz.read_grant_role`), for a check that
+  holds no known grant there: a delegated token's creator, a flat token on a namespace
+  it holds no grant on, a service account that inherits. It takes in every principal's
+  grants there, and under ClickHouse-only the rest of their granules;
+- the account registry's reads of a subject's accounts and aliases
+  (`server.auth.aliases`), for the spellings the gate ties to a subject, the login handle
+  an address folds onto, the spellings a join or an inheriting service account's creator
+  holds grants under, and the alias holders a grant listing folds: under ClickHouse-only
+  they read every account of the org, and its aliases;
+- the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
+  namespace of the org, and the registry snapshots the Postgres authority keeps of an
+  org's kinds and classification (`registry_snapshots.OrgSnapshots`);
+- under ClickHouse-only, the read of the namespaces a flat or delegated token's grants
+  name, which scans the org's grants as a grant map does.
+
+Each is the private work of the request that starts it (`ch.uncounted_in_request`): it
+counts in no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure
+of the request's ledger row, and its statements carry the first word of the query tag in
+`log_comment`, the op or a tag the read sets itself, with no request id. A request that
+joins the read or is served the cached value counts nothing either. The request's `app` and
+`handler` times include the wait, and a failure reaches the request as it does outside
+private work. An org-wide scope's restricted verdicts take the caller's grant map, read
+once, and when the map is read, read no namespace's grants. A worker pass or a CLI
+run counts what it reads and waits for; a grant-cache read-ahead runs with no work bag
+bound, so nothing counts it.
+
 ## Erasure
 
 Every document and chunk carries who wrote it and what it is: the agent, the end user,

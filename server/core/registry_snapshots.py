@@ -105,13 +105,20 @@ class OrgSnapshots[V]:
 
     async def snapshot(self, org: str) -> Snapshot[V]:
         """The org's snapshot: read whole when none is kept or it expired, then each
-        pending name read again. Raises what a read raises, leaving the names pending."""
+        pending name read again. Raises what a read raises, leaving the names pending. The
+        reads are private work inside a request (`ch.uncounted_in_request`): a whole read
+        takes in every row of the org, and whether a request reads at all depends on the
+        snapshot's age and on other principals' changes, so the request that reads counts
+        none of it."""
+        from server.core.ch import uncounted_in_request
+
         hit = self._kept.get(org)
         if hit is None or hit.expires <= time.monotonic():
-            hit = await self._read_whole(org)
+            with uncounted_in_request():
+                hit = await self._read_whole(org)
         if hit.pending:
             names = sorted(hit.pending)
-            with self._hearing(org) as heard:
+            with self._hearing(org) as heard, uncounted_in_request():
                 found = await self._some(org, names)
             for name in names:
                 hit.rows.pop(name, None)
