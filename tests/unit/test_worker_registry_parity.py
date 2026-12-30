@@ -20,7 +20,7 @@ from server.workers.registry import enabled_workers, worker_meta
 _WORKER_ENABLE_FLAGS = sorted(
     name
     for name, field in Settings.model_fields.items()
-    if name.endswith("_enabled") and field.annotation is bool
+    if name == "curator_enabled" or (name.endswith("_enabled") and field.annotation is bool)
 )
 
 
