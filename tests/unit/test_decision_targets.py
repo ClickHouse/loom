@@ -50,6 +50,7 @@ def ver(key: str, mid: str, minutes: float, *, user: str = "-", **kw: Any) -> Ve
         "content_sha256": "h1",
         "actor": "human:ann",
         "memory_type": "decision",
+        "namespace": NS,
     }
     return Version(**(fields | kw))
 
@@ -92,7 +93,8 @@ class Store:
             if row_in_read_scope(scope, v.user_id, v.session_id)
         ]
         versions = {k: [v for v in held if v.memory_key == k] for k in keys}
-        return upstream.KeysRead(versions, set(), dict(self.heads.get(namespace, {})))
+        heads = {(namespace, i): h for i, h in self.heads.get(namespace, {}).items()}
+        return upstream.KeysRead(versions, set(), heads)
 
     async def record_history(self, org: str, namespace: str, keys: list[str], **_: Any):
         return {k: h for k, h in self.history.get(namespace, {}).items() if k in keys}

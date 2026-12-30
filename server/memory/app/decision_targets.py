@@ -166,12 +166,16 @@ async def _read(
         ),
     )
     # Grouped once: a scan of the whole read per key would cost the square of the keys.
+    behind = upstream.lagging_heads(read.versions, read.heads)
     lagging: dict[str, set[KeyId]] = {}
-    for i in upstream.lagging_ids(read.versions, read.heads):
+    for _, i in behind:
         lagging.setdefault(i[3], set()).add(i)
     heads: dict[str, list[tuple[KeyId, int]]] = {}
-    for i, (_memory_id, version) in read.heads.items():
+    behind_at: dict[str, list[tuple[KeyId, int]]] = {}
+    for (name, i), (_memory_id, version) in read.heads.items():
         heads.setdefault(i[3], []).append((i, version))
+        if (name, i) in behind:
+            behind_at.setdefault(i[3], []).append((i, version))
     current = _current(active)
     rows = {k: upstream.key_rows(read, k) for k in wanted}
     live = {k: _live_ids(rows[k], lagging.get(k, set()), at) for k in wanted}
@@ -190,7 +194,7 @@ async def _read(
             current.get(k),
             left[k],
             successor=succ.get(via.get(k, ""), ""),
-            lagging=[(v, i[1]) for i, v in heads.get(k, []) if i in lagging.get(k, ())],
+            lagging=[(v, i[1]) for i, v in behind_at.get(k, [])],
             fingerprint=_fingerprint(read.versions.get(k, []), heads.get(k, []), history.get(k)),
             now=at,
         )

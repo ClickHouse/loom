@@ -176,14 +176,24 @@ def _body(label: LabelSet | None, **kw: Any) -> MemorySetInput:
     return body
 
 
-def test_a_document_the_scope_does_not_admit_is_decided_over_as_none() -> None:
-    scope = label_scope.LabelScope(targets=("c",), shadows={"c~derived": (LABELLED.label_set_id,)})
-    own = SimpleNamespace(namespace="c~derived", label_set_id=LABELLED.label_set_id)
-    other = SimpleNamespace(namespace="c~derived", label_set_id=OTHER.label_set_id)
-    assert knowledge_writes._seen(own, scope) is own
-    assert knowledge_writes._seen(other, scope) is None
+# The caller's scope of `c`: it reads LABELLED in the shadow, whose sets its loader read.
+SCOPE = label_scope.LabelScope(
+    targets=("c",),
+    shadows={"c~derived": (LABELLED.label_set_id,)},
+    loaded={"c~derived": frozenset({LABELLED.label_set_id, OTHER.label_set_id})},
+)
+
+
+def _head(label: LabelSet) -> Any:
+    return SimpleNamespace(org="acme", namespace="c~derived", label_set_id=label.label_set_id)
+
+
+async def test_a_document_the_scope_does_not_admit_is_decided_over_as_none() -> None:
+    own, other = _head(LABELLED), _head(OTHER)
+    assert await knowledge_writes._seen(own, SCOPE) is own
+    assert await knowledge_writes._seen(other, SCOPE) is None
     # A write that carries no scope (an in-process writer) decides over the head as read.
-    assert knowledge_writes._seen(other, None) is other
+    assert await knowledge_writes._seen(other, None) is other
 
 
 # --- what a write is judged beside --------------------------------------------------------
@@ -519,7 +529,6 @@ async def test_an_upsert_over_a_document_it_is_not_served_counts_none_of_its_chu
     """The reply's `chunks_superseded` counts the live chunks of the document its caller is
     served at the address: those of one its label scope does not admit are no answer of
     it."""
-    scope = label_scope.LabelScope(targets=("c",), shadows={"c~derived": (LABELLED.label_set_id,)})
 
     async def count(*_: Any, **__: Any) -> int:
         return 3
@@ -529,9 +538,8 @@ async def test_an_upsert_over_a_document_it_is_not_served_counts_none_of_its_chu
     body = KnowledgeUpsertInput(org="acme", namespace="c~derived", source_uri="a.md", content="t")
 
     async def superseded(label: LabelSet) -> int:
-        prior = SimpleNamespace(namespace="c~derived", label_set_id=label.label_set_id)
-        p = SimpleNamespace(text=object(), prior=prior)
-        _, n = await knowledge_writes._prior_counts(body, p, False, scope)  # type: ignore[arg-type]
+        p = SimpleNamespace(text=object(), prior=_head(label))
+        _, n = await knowledge_writes._prior_counts(body, p, False, SCOPE)  # type: ignore[arg-type]
         return n
 
     assert await superseded(OTHER) == 0

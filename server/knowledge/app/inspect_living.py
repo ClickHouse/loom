@@ -13,7 +13,8 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, timedelta
 
-from server.core.background import bounded_gather
+from server.core import naming
+from server.core.background import bounded_gather, gather_or_cancel
 from server.knowledge.api.models_inspect import (
     AnchorStateCount,
     AnchorTotals,
@@ -122,31 +123,49 @@ def trend(
 
 async def document_living(
     org: str,
-    namespace: str,
     docs: Sequence[InspectDocument],
     rules: Callable[[], Awaitable[Mapping[str, ReviewRules]]],
 ) -> None:
     """Set each live listed document's `anchors` and `marks`, as served to the caller,
     the marks' notes worded for the verdict the caller's write would get under `rules()`
-    (`agent_rules`), asked only when a listed document is live."""
+    (`agent_rules`), asked only when a listed document is live. Each is read under the
+    name that stores the document (`InspectDocument._stored_in`), the target's derived
+    shadow for a labelled one, so a person's kept document and the shared one at its
+    address each carry their own, and a document stored in the shadow is judged by its
+    target's rules, as its writes are."""
     # not served: the list rows give the documents' marks; their preview is not read
-    uris = [d.source_uri for d in docs if d.deleted_at is None]
-    if not uris:
+    keys = [(d._stored_in, d.source_uri) for d in docs if d.deleted_at is None]
+    if not keys:
         return
-    keys = [(namespace, uri) for uri in uris]
-    anchors, page, rows, by_namespace = await asyncio.gather(
-        anchor_views.documents_served(org, namespace, uris),
+    uris_in: dict[str, list[str]] = {}
+    for ns, uri in keys:
+        uris_in.setdefault(ns, []).append(uri)
+    anchors, page, rows, by_target = await asyncio.gather(
+        gather_or_cancel(
+            *(anchor_views.documents_served(org, ns, uris) for ns, uris in uris_in.items())
+        ),
         marks_read.marks_for(org, keys),
         documents_repo.owner_rows_at(org, keys),
         rules(),
     )
+    anchored = {
+        (ns, uri): out
+        for ns, found in zip(uris_in, anchors, strict=True)
+        for uri, out in found.items()
+    }
+    # Under each target and each stored name, so a lookup by either finds the target's.
+    by_name = {
+        **by_target,
+        **{ns: by_target[t] for ns in uris_in if (t := naming.target_of(ns)) in by_target},
+    }
     served = marks_read.served(page)
     living = list_living.Living(org, page, served)
-    by_uri = {r["source_uri"]: living.fields(r, by_namespace) for r in rows}
+    by_key = {list_living.stored_at(r): living.fields(r, by_name) for r in rows}
     for doc in docs:
-        if doc.source_uri in by_uri:
-            doc.anchors = anchors.get(doc.source_uri, [])
-            doc.marks = by_uri[doc.source_uri].get("marks", [])
+        key = (doc._stored_in, doc.source_uri)
+        if key in by_key:
+            doc.anchors = anchored.get(key, [])
+            doc.marks = by_key[key].get("marks", [])
 
 
 async def agent_rules(org: str, namespace: str) -> Mapping[str, ReviewRules]:

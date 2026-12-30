@@ -328,18 +328,22 @@ async def _revision(
     )
 
 
-async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(heads: Any) -> None:
-    """`pg_memory.heads_with_undelivered` reads, beside each shadow head, every revision of
-    its row key whose memory row an unsettled delivery owes, owed or parked, and
-    `past_time._authority_kept` takes the newest the reader does not leave out as the head
-    the history lacks, deleted as it was stored. A revision parked with nothing to send,
-    which the history holds, and one under the kept set the reader does not read are not
-    taken; an owed one is, since a past-time read waits only for its target namespace's
-    deliveries. Once the kept head's own revision is owed too, the history need hold no
-    version at or above it (`answer.heads` binds 0). `head_versions_at_keys` reads the same
-    revisions beside a shadow head, each with its memory id. Fails when either statement
-    does not run on Postgres, reads parked revisions alone, reads a revision the history
-    holds, or reads a revision's fields wrong."""
+async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(
+    heads: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pg_memory.heads_with_undelivered` reads, beside each shadow head under a kept set the
+    reader does not read, every revision of its row key whose memory row an unsettled
+    delivery owes, owed or parked, and `past_time._authority_kept` takes the newest the
+    reader does not leave out as the head the history lacks, deleted as it was stored. A
+    revision parked with nothing to send, which the history holds, and one under the kept
+    set the reader does not read are not taken; an owed one is, since a past-time read
+    waits only for its target namespace's deliveries. Once the kept head's own revision is
+    owed too, the history need hold no version at or above it (`answer.heads` binds 0).
+    `kept_heads_at_keys` reads the same revisions beside a kept head at the asked keys, each
+    with its memory id, and with no kept head among them it reads no delivery. Fails when
+    either statement does not run on Postgres, reads parked revisions alone, reads a
+    revision the history holds, reads a revision's fields wrong, or reads the deliveries
+    with no kept head to read them for."""
     org = unique_org("past-time-undelivered-pg")
     await _write(
         heads,
@@ -362,9 +366,9 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(heads:
     expected = [(5, READ_SET, True), (7, UNREAD_SET, True), (8, READ_SET, True)]
     found = {
         r["memory_key"]: r
-        for r in await pg_memory.heads_with_undelivered(org, SHADOW, [kept, other])
+        for r in await pg_memory.heads_with_undelivered(org, SHADOW, [kept, other], [UNREAD_SET])
     }
-    assert lacking(found["kept"]) == expected and found["other"]["undelivered"] == []
+    assert list(found) == ["kept"] and lacking(found["kept"]) == expected
     assert {"input_namespaces", "reach_removed"} <= found["kept"]["undelivered"][0].keys()
 
     label = LabelScope(
@@ -384,12 +388,34 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(heads:
     assert answer is not None and answer.heads == [(kept, 0)]
     assert answer.undelivered[kept].version == 8
 
-    rows = {
-        r["memory_key"]: r
-        for r in await pg_memory.head_versions_at_keys(
-            org, NS, ["kept", "other"], scope=WHOLE_NAMESPACE, label=label
+    (row,) = await pg_memory.kept_heads_at_keys(
+        org, SHADOW, ["kept", "other"], [UNREAD_SET], scope=WHOLE_NAMESPACE
+    )
+    assert (row["memory_key"], row["version"]) == ("kept", 9)
+    assert lacking(row) == [*expected, (9, UNREAD_SET, True)]
+    assert all(uuid.UUID(r["memory_id"]) for r in [row, *row["undelivered"]])
+
+    # With no kept head among the asked keys, each leg's `EXISTS` keeps its index unread.
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    fetch = pg.fetch
+
+    async def recorded(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        return await fetch(sql, *args)
+
+    monkeypatch.setattr(pg, "fetch", recorded)
+    assert (
+        await pg_memory.kept_heads_at_keys(
+            org, SHADOW, ["other"], [UNREAD_SET], scope=WHOLE_NAMESPACE
         )
-    }
-    assert lacking(rows["kept"]) == [*expected, (9, UNREAD_SET, True)]
-    assert rows["other"]["undelivered"] == []
-    assert all(uuid.UUID(r["memory_id"]) for r in rows["kept"]["undelivered"])
+        == []
+    )
+    ((sql, args),) = sent
+    plan = [
+        r[0]
+        for r in await heads.fetch(
+            f"EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) {sql}", *args
+        )
+    ]
+    scans = [line for line in plan if " on memory_deliveries " in line]
+    assert scans and all("never executed" in line for line in scans), plan

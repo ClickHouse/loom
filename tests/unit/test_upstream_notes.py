@@ -38,6 +38,7 @@ def ver(key: str, mid: str, minutes: float, sha: str, *, agent: str = "a", **kw:
         stamped_at=stamp,
         content_sha256=sha,
         actor=kw.pop("actor", f"human:{agent}"),
+        namespace=kw.pop("namespace", NS),
         **kw,
     )
 
@@ -52,6 +53,7 @@ class Store:
             ver("assumption/pg", "up", -20, "u1"),
             ver("assumption/pg", "up", 5, "u2"),
         ]
+        # (name, identity) of each head, and of each head the scope hides
         self.heads: dict[Any, tuple[str, int]] = {}
         self.hidden: set[Any] = set()
         self.texts: dict[Any, str] = {}
@@ -288,7 +290,7 @@ async def test_a_lagging_history_is_read_again_once_published(
     from server.memory.store import pg_memory
 
     revised = ver("assumption/pg", "up", 6, "u3")
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", revised.version)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", revised.version)}
     waits = _publication(monkeypatch, lambda: store.versions.append(revised))
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
     assert found[DEP].state == "changed"
@@ -311,7 +313,7 @@ async def test_a_labelled_rows_lagging_history_waits_for_the_shadows_writes(
 
     shadow = naming.shadow_of(NS)
     revised = ver("assumption/pg", "up", 6, "u3")
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", revised.version)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", revised.version)}
     waits: list[list[str]] = []
 
     async def admit(org: str, namespaces: list[str], owed: int) -> bool:
@@ -334,7 +336,7 @@ async def test_a_history_lagging_past_the_wait_answers_unknown(
 ) -> None:
     from server.memory.app.pg_admission import ProjectionBehindError
 
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", 1)}
 
     def behind() -> None:
         raise ProjectionBehindError("earlier writes have not reached search yet")
@@ -353,7 +355,7 @@ async def test_a_failed_read_and_a_lagging_namespace_write_one_note(
     """Fails when the handler of a failed read and the code after it each write a note, or
     when the note drops the failure or a namespace's own reason: a read that ends in the
     handler names both in one `upstream_unavailable` note and raises nothing."""
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", 1)}
     other = upstream.RowRef("other", "a", "-", "-", "decisions/db")
     read = upstream._namespace_notes
     lagged = asyncio.Event()
@@ -372,19 +374,22 @@ async def test_a_failed_read_and_a_lagging_namespace_write_one_note(
     assert degraded == [("memory.search", "upstream_unavailable", "RuntimeError, projection_lag")]
 
 
-async def test_a_hidden_head_the_history_has_not_received_reads_as_cut(
+async def test_a_hidden_head_the_history_has_not_received_leaves_its_name_no_version(
     store: Store, degraded: list
 ) -> None:
     """Under the Postgres authority the label scope hides the row's head, a version above
-    every version the history holds of the row. Fails when the older version stands for the
-    key, which reads the row as live and serves its notes, or when the identity reads as
-    lagging, a lag that never clears."""
+    every version the history holds of the row under its name. Fails when the older version
+    stands for the key, which reads the row as live and serves its notes, or when the
+    identity reads as lagging, a lag that never clears. The identity's list under that
+    name answers as missing."""
     own = DEP[1:]
-    store.hidden = {own}
+    store.versions = [replace(v, namespace=NS) for v in store.versions]
+    store.hidden = {(NS, own)}
     read = await upstream.read_keys(
         "o", NS, ["decisions/db", "assumption/pg"], scope=WHOLE_NAMESPACE
     )
-    assert read.versions["decisions/db"] == [] and own in read.cut and read.heads == {}
+    assert read.versions["decisions/db"] == [] and read.heads == {}
+    assert own not in read.cut
     assert upstream.live_identities(read, "decisions/db", datetime.now(UTC)) == set()
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
     assert found[DEP].state == "unknown" and store.ladder_reads == 2
@@ -429,7 +434,7 @@ async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
         return stored
 
     monkeypatch.setattr(operator_edges, "watched_edge_rows", watched_edge_rows)
-    store.heads = {("a", "-", "-", "assumption/new"): ("new", 1)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/new")): ("new", 1)}
     plan = await upstream_settle.plan_link(
         _edge_row("assumption/new"), reaffirm=False, successor_key=None
     )
@@ -439,7 +444,7 @@ async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
     # row at the old key is committed but not flushed yet.
     replaced = replace(store.versions[2], version=store.versions[2].version + 1)
     store.versions.append(replace(replaced, status="superseded", superseded_by="s2"))
-    store.heads = {("b", "-", "-", "assumption/pg"): ("up-b", 1)}
+    store.heads = {(NS, ("b", "-", "-", "assumption/pg")): ("up-b", 1)}
     stored.append(_edge_row("assumption/pg"))
 
     async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:

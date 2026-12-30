@@ -4080,7 +4080,7 @@ async def test_a_contract_lesson_follows_a_rename_with_a_small_edit(env, before,
     await _pass()
     await _relink_once(env, "reader.py", after)
     (link,) = await _links(mid)
-    assert (link["symbol"], link["state"]) == ("reader::load_rows", "changed")
+    assert (link["symbol"], link["state"]) == ("/reader.py::load_rows", "changed")
     # still found, marked, on the current name, and its text as written
     hits = await _search(MEM, "compatibility contract deprecated wrapper old public name")
     assert hits.get("contract") == "changed"

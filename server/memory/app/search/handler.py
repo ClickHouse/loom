@@ -379,7 +379,16 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
     # `ch.shared_context` or `detached_task`, unless it puts the account back as the
     # recall-credit closer read does.
     with scan_slots.counting(input.org):
-        return await _memory_search(input)
+        if not (input._merged_into_parent and naming.is_mirror_name(input.namespace)):
+            return await _memory_search(input)
+        # The ranking checks decisions before the caller's access list filters them.
+        # Its warnings can identify a match even when the caller gets no rows.
+        with degradations.scoped():
+            ranked = await _memory_search(input)
+            complete = degradations.keepable()
+        if not complete:
+            degradations.unkeepable()
+        return ranked
 
 
 async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:

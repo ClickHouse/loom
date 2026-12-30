@@ -1047,8 +1047,8 @@ async def _authority_kept(
     authority is another person's kept version: its label set is one of the shadow's kept
     sets the request does not read (`label_scope.kept_unread`). None when the request reads
     no set of the shadow, and so none of its rows. One statement reads the shadow's heads
-    of every key, whatever their sets, so the statements do not depend on whether any is
-    kept. A kept set the loader did not reach (a shadow read short, a set stored since the
+    of the keys under those sets, sent whether any is kept, so the statements do not depend
+    on it. A kept set the loader did not reach (a shadow read short, a set stored since the
     request's copy was loaded) is not among them: such a head stays one the request may not
     read, and its key has no head there, which fails closed.
 
@@ -1068,7 +1068,7 @@ async def _authority_kept(
     shadow = naming.shadow_of(namespace)
     heads: list[tuple[KeyId, int]] = []
     undelivered: dict[KeyId, _KeptLine] = {}
-    for head in await pg_memory.heads_with_undelivered(org, shadow, ids):
+    for head in await pg_memory.heads_with_undelivered(org, shadow, ids, sorted(unread)):
         if int(head["label_set_id"] or 0) not in unread or not row_in_read_scope(
             scope, str(head["user_id"]), str(head["session_id"])
         ):
