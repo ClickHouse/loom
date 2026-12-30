@@ -107,6 +107,8 @@ export async function reachOrg(org: string): Promise<void> {
   now.setOrgNamespaces(
     listed.rows.map((n) => ({
       namespace: n.namespace,
+      // A picker retry may read this sign-in's direct grants after the org list arrives.
+      restricted: n.kind === "memory" && n.classification === "standard" ? false : undefined,
       role: "jwt",
       kind: "memory",
       visibility: n.visibility,

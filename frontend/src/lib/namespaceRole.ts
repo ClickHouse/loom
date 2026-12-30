@@ -130,7 +130,13 @@ export function roleLimits(org: string, who: WhoAmI, rows: MineRows | null): Set
 
 /** Only a new answer for this namespace can lift an earlier restriction.
  *  A list can be complete and still omit a formerly listed namespace. */
-export function keepRoleLimits(org: string, who: WhoAmI, rows: MineRows, confirmed?: string, standardAdmin = false) {
+export function keepRoleLimits(
+  org: string,
+  who: WhoAmI,
+  rows: MineRows,
+  confirmed?: string,
+  standard?: ReadonlySet<string>,
+) {
   const now = useStore.getState();
   if (now.whoami !== who || now.identity?.org !== org || now.sessionExpired) return;
   const blocked = roleLimits(org, who, now.myNamespaces);
@@ -147,8 +153,8 @@ export function keepRoleLimits(org: string, who: WhoAmI, rows: MineRows, confirm
       (row.namespace !== now.reachRefused || confirmed === row.namespace) &&
       blocked.delete(row.namespace)
     ) {
-      // The picker can confirm the org admin's reach on one standard namespace.
-      if (standardAdmin && confirmed === row.namespace) grantOnly.delete(row.namespace);
+      // Only a standard memory confirmed for this sign-in can use the wider claim.
+      if (standard?.has(row.namespace)) grantOnly.delete(row.namespace);
       else grantOnly.add(row.namespace);
     }
   }

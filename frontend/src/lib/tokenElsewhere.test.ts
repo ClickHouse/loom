@@ -49,62 +49,79 @@ const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntr
 });
 
 describe("tokenChangedElsewhere", () => {
-  it.each(["picker", "org list", "restricted", "unknown"] as const)(
-    "uses an org admin's reach only for confirmed standard memory (%s)",
-    async (via) => {
-      const saved = useStore.getState();
-      const whoami = { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true };
-      const listed = via !== "picker";
-      const classification = via === "unknown" ? undefined : via === "restricted" ? "restricted" : "standard";
-      const mine = vi
-        .mocked(listMine)
-        .mockResolvedValueOnce(Object.assign([row("team", "viewer")], { token_roles_read: true }));
-      const get = vi.mocked(getNamespace);
-      if (!listed)
-        get.mockResolvedValueOnce({ active: true, kind: "memory", classification } as NonNullable<
-          Awaited<ReturnType<typeof getNamespace>>
-        >);
-      const list = vi.mocked(listOrgNamespaces);
-      if (listed)
-        list.mockResolvedValueOnce({
-          rows: [
-            {
-              namespace: "team",
-              kind: "memory",
-              owner_email: "",
-              description: "",
-              tags: [],
-              visibility: "private",
-              classification,
-            },
-          ],
-          truncated: false,
-        });
-      try {
-        invalidateShared();
-        useStore.setState({
-          identity: { org: "dev", namespace: "open", agent: "loom-ui" },
-          whoami,
-          sessionExpired: false,
-          reachRefused: listed ? null : "team",
-          reachedNamespaces: [],
-          orgNamespaces: [],
-          myNamespaces: Object.assign([row("team", "viewer")], { grantOnly: new Set(["team"]) }),
-        });
-        await recoverMemberships("dev");
-        if (listed) await reachOrg("dev");
-        expect(heldRole(whoami, useStore.getState().myNamespaces, "team")).toBe(
-          classification === "standard" ? "admin" : "viewer",
-        );
-      } finally {
-        invalidateShared();
-        mine.mockReset();
-        get.mockReset();
-        list.mockReset();
-        useStore.setState(saved);
+  it.each([
+    "picker",
+    "org list",
+    "restricted",
+    "unknown",
+    "standard before retry",
+    "unknown before retry",
+    "restricted before retry",
+    "explicit viewer before retry",
+  ] as const)("uses an org admin's reach only for confirmed standard memory (%s)", async (via) => {
+    const saved = useStore.getState();
+    const whoami = { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true };
+    const listed = via !== "picker";
+    const first = via.endsWith("before retry");
+    const classification = via.startsWith("unknown")
+      ? undefined
+      : via.startsWith("restricted")
+        ? "restricted"
+        : "standard";
+    const viewer = row("team", "viewer");
+    if (via === "explicit viewer before retry") viewer.token_role = "viewer";
+    const mine = vi.mocked(listMine).mockResolvedValueOnce(Object.assign([viewer], { token_roles_read: true }));
+    const get = vi.mocked(getNamespace);
+    if (!listed)
+      get.mockResolvedValueOnce({ active: true, kind: "memory", classification } as NonNullable<
+        Awaited<ReturnType<typeof getNamespace>>
+      >);
+    const list = vi.mocked(listOrgNamespaces);
+    if (listed)
+      list.mockResolvedValueOnce({
+        rows: [
+          {
+            namespace: "team",
+            kind: "memory",
+            owner_email: "",
+            description: "",
+            tags: [],
+            visibility: "private",
+            classification,
+          },
+        ],
+        truncated: false,
+      });
+    try {
+      invalidateShared();
+      useStore.setState({
+        identity: { org: "dev", namespace: "open", agent: "loom-ui" },
+        whoami,
+        sessionExpired: false,
+        reachRefused: listed ? null : "team",
+        reachedNamespaces: [],
+        orgNamespaces: [],
+        myNamespaces: first
+          ? Object.assign([], { denied: new Set(["team"]), listUnread: true, token_roles_read: false })
+          : Object.assign([row("team", "viewer")], { grantOnly: new Set(["team"]) }),
+      });
+      if (first) {
+        await reachOrg("dev");
+        expect(heldRole(whoami, useStore.getState().myNamespaces, "team")).toBe("none");
       }
-    },
-  );
+      await recoverMemberships("dev");
+      if (listed && !first) await reachOrg("dev");
+      expect(heldRole(whoami, useStore.getState().myNamespaces, "team")).toBe(
+        classification === "standard" && !viewer.token_role ? "admin" : "viewer",
+      );
+    } finally {
+      invalidateShared();
+      mine.mockReset();
+      get.mockReset();
+      list.mockReset();
+      useStore.setState(saved);
+    }
+  });
 
   it.each(["viewer", "writer", "no grant", "failed read", "later admin"] as const)(
     "retains only the restriction across renewal on another namespace (%s)",

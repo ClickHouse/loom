@@ -65,9 +65,15 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
     // A reach decision can change while list_mine is cached. Preserve
     // the shared answer and give subscribers a new list in that case.
     const checked = reachRefused ? sameAnswer(rows, [...rows]) : rows;
-    const standardAdmin =
-      confirmed?.restricted === false && (confirmed.kind ?? "memory") === "memory" && hasOwnReach(whoami);
-    keepRoleLimits(org, whoami, checked, confirmed?.namespace, standardAdmin);
+    const standard = new Set<string>();
+    if (hasOwnReach(whoami)) {
+      for (const row of now.orgNamespaces) {
+        if (row.restricted === false && row.namespace !== reachRefused) standard.add(row.namespace);
+      }
+      if (confirmed?.restricted === false && (confirmed.kind ?? "memory") === "memory")
+        standard.add(confirmed.namespace);
+    }
+    keepRoleLimits(org, whoami, checked, confirmed?.namespace, standard);
     // A missing or refused row returns null. A failed check can be retried.
     if (confirmed === undefined && reachRefused) checked.reachUnread = reachRefused;
     now.setMyNamespaces(checked, rows);
