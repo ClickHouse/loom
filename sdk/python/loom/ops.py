@@ -20275,6 +20275,9 @@ class CuratorFinding(TypedDict, total=False):
 
     memory_id: Required[str]
     memory_key: Required[str]
+    agent: NotRequired[Optional[str]]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
     code: Required[str]
     title: Required[str]
     count: NotRequired[int]

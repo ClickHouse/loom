@@ -28322,15 +28322,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version beside its shared row, and a ref of a row the caller does not read (another
       user's under a narrowed token, a shadow's set it does not read, a removal it does
       not hold, no row at all) is not there for the call: its marker is unmatched, its
-      undo is unmatched, and the commit applies to it counted nowhere. N-1's sync judges
-      no stored ref, by read scope or by label: every ref of the namespace's own name is
-      there for the call and counts in its answer, whoever calls. A sync N-1 applies moves
-      the namespace's watermark past a commit without the marker and leaves the shadow's
-      `present` ref as it was, so a session in the repository keeps not receiving that
-      memory at that hash until N applies a later commit, which declines it. N's sync and
-      N's lists under `instruction_state` leave their statement counts and bytes read out
-      of `Server-Timing`, and N's `memory.get`, `memory.get_by_id` and `memory.list` read
-      a memory's refs as private work, counted in no request; N-1 counts those reads and
+      undo is unmatched, and the commit applies to it counted nowhere. Beside one served
+      ref of an id, N resolves a marker, decline, keep or undo of the id to that ref and
+      writes it; N-1 counts every ref of the id under a name the call writes, whoever's
+      memory it is, so a ref the caller does not read under such a name leaves the id
+      unmatched and N-1 writes nothing for it, for a marker until N applies a later commit
+      that holds it. Whether or not a namespace applies the commit, N-1 then also names a
+      readable, unwritable namespace that holds a ref of the id in
+      `unwritable_namespaces`, where N names none. N looks up any marker's, decline's or
+      keep's id that a namespace tried can hold and that no served ref of the call's
+      namespaces or of a readable namespace tried knows, in the readable namespaces tried,
+      and names those that hold it; when the head read of those refs fails, any ref of a
+      readable namespace tried knows the id. N-1 takes any ref of the id as knowing it,
+      one of a namespace the token does not read, of a readable namespace the call did not
+      try, or a hidden ref of a readable namespace tried included, looks nothing up, and
+      names none of them. N checks the token's reach on the namespaces tried whenever an
+      id is left that a namespace tried can hold, where N-1 checks it only when a
+      namespace tried that can hold the id holds a ref of it, or no ref knows the id.
+      N-1's sync judges no stored ref, by read scope or by label: every ref of the
+      namespace's own name is there for the call and counts in its answer, whoever calls.
+      A sync N-1 applies moves the namespace's watermark past a commit without the marker
+      and leaves the shadow's `present` ref as it was, so a session in the repository
+      keeps not receiving that memory at that hash until N applies a later commit, which
+      declines it. N's sync, N's plan and N's lists under `instruction_state` leave their
+      statement counts and bytes read out of `Server-Timing`. N's `memory.get`,
+      `memory.get_by_id` and `memory.list` read a memory's refs, N's hide, plan and sync
+      read a repository's refs, and N's plan reads the label columns of its located keys
+      and marked refs, as private work, counted in no request, and N's hide and lists
+      under `instruction_state` ask no probe of whether the org holds a ref first; N-1
+      counts those reads, asks that probe before the hide's read and the list's, and
       answers every store part. N hides a served row by a ref of its key under either
       name; N-1 (`instruction_hide._present_masks`) by the name the ref is stored under,
       so on N-1 a ref synced before its key moved hides nothing, and a shadow's ref still
@@ -28350,7 +28370,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stays out of sessions in the repository while its ref is at its hash, and N-1
       declines none of them, until N serves again and applies a later commit. No operator
       step is needed, and none deletes them. `tests/unit/test_instructions_sync.py`,
-      `tests/unit/test_instruction_hide.py` and
+      `tests/unit/test_instructions_plan.py`, `tests/unit/test_instruction_hide.py` and
       `tests/unit/test_memory_list_instruction_filters.py` check N's side; the
       mixed-version gate does not check this rule.
 
@@ -28472,7 +28492,86 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step is needed. `tests/unit/test_document_past_time.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1110. **`namespace.audit` and `namespace.validate` answer `healthy: false` when a rule
+1110. **A cut of a reply takes items back by doubling steps, and over MCP counts each item
+      as the longer block of the reply holds it, for every client** (no migration; no
+      stored form, wire field or setting differs). The text block of an op's reply over
+      MCP is its structured content fenced, for every client, and the reply is measured as
+      the longer of the two. To choose the items a cut keeps, both builds count an item of
+      a list fenced and with its non-ASCII characters escaped for a client whose model
+      reads `structuredContent` (Claude Code and Codex), as that content holds it. For any
+      other client N-1 counts the item unfenced with those characters escaped, as the
+      structured content holds it, and N counts an item that names its own class or needs
+      none to be fenced as the longer of that and the item fenced, as the text block holds
+      it; an item that takes its class from a record above its list is counted unfenced on
+      both builds. Both builds check the cut reply whole against its budget, so neither
+      sends one over it. Where the cut the counts give is over its budget, N-1 takes back
+      one item for each measure of the whole reply, and N takes back one item, then two,
+      four and on by doubling, then halves the gap between the most items that fit and the
+      fewest that did not, over HTTP as over MCP, for a list an answer holds beside its
+      own items too. Both end on the most items that fit wherever a reply of fewer items
+      is shorter, so the two cuts differ only by the count. N's count of such an item is
+      no less than what the text block or the structured content sends of it, so for such
+      a client N's cut holds as many items as N-1's or fewer: fewer where one block holds
+      part of the reply longer and the other block holds the rest longer, as a list that
+      mixes items that are longer in the text block with items that are longer in the
+      structured content does, or a list of items that are longer in the text block in a
+      reply whose other fields are longer in the structured content. The first item of a
+      list is the exception: for such a client N measures the reply that holds it alone
+      before it clips or refuses it, and serves it whole wherever that reply fits, where
+      N-1 goes by its count of the item, which can pass that reply. A read op that
+      declares no shape is cut in its largest top-level list, or in its longest top-level
+      text when that is larger, and N measures a list by the same rule as its items, so
+      for such a client N and N-1 can cut different parts of an answer that holds two
+      lists, or a list and a text, near in size. A `cut.next` of either build names where
+      its page stopped, which both read alike, so the pages N and N-1 serve in turn join;
+      a replay by `reply_offset` that reaches a build that cuts the other list or text
+      reads on in that list or text, says `set_changed` and serves every item, some of
+      them again, or is refused with `reply_budget_too_small` for the least budget that
+      build serves when the list or text it holds whole does not fit. A `loom_search`
+      reply, whose text is a summary, and a reply over HTTP are measured alike on both
+      builds. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_mcp_lean_results.py`, `tests/unit/test_reply_budget.py` and
+      `tests/unit/test_reply_shaping.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1111. **A labelled document write that cannot remove the hidden document at its address
+      stores nothing, and a hold on a document the caller is not served answers as a
+      hidden kept version does** (no migration, no setting, no wire field; no stored row
+      changes shape; `writes._target_holds`, `writes._holds_under_claim`,
+      `writes._holds_kept`, `writes._head_after_removing_unserved`). A
+      `knowledge.upsert` or `knowledge.bulk_add` entry stored under a label over a live
+      document at its address that the caller is not served removes that document under
+      the address's claim before it stores its row. N reads the target's legal holds for
+      every `knowledge.upsert` over the wire and every `knowledge.bulk_add` entry
+      written alone, whatever the address holds: once per request before the claim,
+      before the write is judged against a kept version and before it embeds (a bulk
+      call before any write), and once under the claim. It decides a hold over a head
+      the caller is not served from the held set and the head's own source tags, with no
+      read of the heads: it refuses the write 422 `row_key_held` when a hold covers such
+      a live head, or a source tag the write drops from such a head, live or deleted,
+      before the claim or under it, and the removal of a live head decides from the
+      holds read under the claim. Holds that cannot be read, more active holds than the
+      build takes included, refuse every such write 503 `HOLDS_UNREADABLE`. Under the
+      claim, a removal the store refuses for a hold placed since answers 422
+      `row_key_held`, holds the store cannot read 503, and a head moved since the
+      claim's read, or one ClickHouse does not hold, 409, or a `conflict` for a write
+      that sends `expected_revision`. In each case N stores nothing. N-1 reads the holds
+      for a write that drops a `source:` tag of the head at the address, before the
+      claim and under it, and for the removal of a hidden live head; it logs a refused
+      removal and stores the row above the hidden document, whose open marks and live
+      edges stay at the address under that row. A write that drops a held `source:` tag
+      of a head the caller is not served is refused on both builds: 423 `LEGAL_HOLD` on
+      N-1, 422 `row_key_held` on N. While both serve, the same write can be stored by
+      N-1 and refused by N, a write sent while the holds cannot be read among them, and
+      the same refusal can carry either answer. A row N-1 stored that way stays, and no
+      pass closes the marks or edges it left. A write over a hidden document an erasure
+      took meanwhile lands on both builds. A rollback needs no step, and no operator
+      step is needed. `tests/unit/test_label_one_document.py`,
+      `tests/unit/test_label_storage_rows.py` and
+      `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1112. **`namespace.audit` and `namespace.validate` answer `healthy: false` when a rule
       the verdict rests on did not run** (no migration, no stored form; wire change): N
       answers `healthy: false` on `namespace.audit` when `coverage.rules_skipped` names
       `summary_live`, `summary_ledger`, `exact_key_store`, `double_encoded_values` or

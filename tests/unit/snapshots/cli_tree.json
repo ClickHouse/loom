@@ -74829,6 +74829,7 @@
             "orgs",
             "as_org",
             "wait_for_erasures",
+            "person_addresses_file",
             "source_secret_file",
             "live",
             "abandon",
@@ -74937,6 +74938,21 @@
            "required": false,
            "help": "With ClickHouse alone. Wait up to this many seconds for erasures to finish on the source before reading content (default: refuse immediately)",
            "metavar": "SECONDS"
+          },
+          {
+           "option_strings": [
+            "--person-addresses-file"
+           ],
+           "dest": "person_addresses_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "With --as-org, a local file of historical source email addresses, one per line, to translate matching stored identifiers without creating accounts or grants",
+           "metavar": "PATH"
           },
           {
            "option_strings": [
