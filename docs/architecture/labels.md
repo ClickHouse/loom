@@ -1058,17 +1058,24 @@ and leaves out no row of its target, so it keeps them.
 
 The other reads at keys, ids or a block's identity that prune by the names alone and judge
 what they read after decide the same way under the request's scope
-(`reads._hold_figures_under`): `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
-`served_heads_holding`, `key_holds_established_fact`, `whole_rows`, the heads and holds a
-served row's guidance is read from (`guidance_heads`, `row_dates`, `fetch_holds`), the
-`high` and evidence guards (`high_memory_ids`, `evidence_marks`), a read of memory at a
-past time (each statement `past_time.scope_filled` builds, which `versions_at`,
-`versions_naming`, `version_rows`, `ladder`, `rows_today`, `bounds_and_heads` and the reads
-of `memory.upstream` take, and `holders_at`, `key_of_id` and the Postgres heads of
-`rows_today` and `bounds_and_heads`) and a render of working-memory blocks
-(`working_memory._render_rows`). `rows_at_keys` decides so under a scope that is not plain;
-under a plain one, which a write passes whatever its caller reads and which it cannot tell
-from the request's own, it holds the figures back where labels may be, as below.
+(`reads.hold_figures_under`): `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
+`served_heads_holding`, `key_holds_established_fact`, `whole_rows`, `rows_at_keys`, the
+heads and holds a served row's guidance is read from (`guidance_heads`, `row_dates`,
+`fetch_holds`), the `high` and evidence guards (`high_memory_ids`, `evidence_marks`), a
+key's history, each version judged on its own row with no `FINAL` (`history.list_history`,
+which `memory.history` reads, `versions_by_hashes` and `key_versions`), a read of memory at
+a past time (each statement `past_time.scope_filled` builds, which `versions_at`,
+`versions_naming`, `version_rows`, `ladder`, `rows_today` and `bounds_and_heads` take, and
+`holders_at`, `key_of_id` and the Postgres heads of `rows_today`), the upstream rule's reads
+(`upstream_reads.version_states`, `holds_state_rows` and `keys_of_ids`, which the
+`upstream_changes` of `memory.get` and `memory.get_by_id`, search guidance and the worklist
+reach through `scope_filled`, and the rule's ladder and Postgres heads,
+`upstream_reads._ladder` and `pg_head_versions`), the decision rows and records that
+`decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts` and
+`decision_rows_in_scope`, through `records._in_scope`, and `active_decision_records`) and a
+render of working-memory blocks (`working_memory._render_rows`). A write that passes one of
+them the plain filter of the names it decides on, which leaves no row of them out whatever
+its caller reads, holds the figures back itself, as below.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -1109,9 +1116,16 @@ judge of a link's ends under both names (`reads._judged`, for `memory.backlinks`
 `memory.provenance` and `memory.export_evidence`), the heads a parked search page and a
 procedure's fields are judged by (`judged_heads`, `procedure_fields`), a working-memory
 block's rows under both names (`working_memory._block_rows`, and the block's Postgres
-transaction, `_pg_write`) and a knowledge write's read of an address under both names
+transaction, `_pg_write`), a knowledge write's read of an address under both names
 (`source_claims.document_pair`), whose read of the target counts a document there that
-carries a removal its caller does not hold; the shadow's runs uncounted. Under ClickHouse a record read under a scope that leaves removed rows out
+carries a removal its caller does not hold, the shadow's runs uncounted, and the writes that
+pass a keyed read the plain filter of the names they decide on: a copy rule's read of the
+destination's keys (`copy_rules._evaluate` through `rows_at_keys`), a user correction's team
+row (`user_corrections_ops._write_team`, the same) and a move's read of the source's move
+markers (`move._keeps_chain`, through `upstream_reads._ladder`); the copy rule's and the
+move's reads name the shadow too, so they hold the figures back in every org, as a read of a
+shadow's own name does.
+Under ClickHouse a record read under a scope that leaves removed rows out
 judges each record by its writer's row through `label_heads_by_identity_keys`
 (`record_query.hidden_records`), so it holds them back as well; under Postgres
 `pg_records.hidden_heads` judges the records inside its one statement, which runs whether or
