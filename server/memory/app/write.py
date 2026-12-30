@@ -125,6 +125,7 @@ MEMORY_SET = "memory.set"
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
 from server.memory.domain.memory_types import (  # noqa: E402
+    KIND_TYPES,
     NOT_SEARCHABLE_ADVISORIES,
     is_embedded,
     is_searchable_type,
@@ -792,16 +793,12 @@ REVISION_FROM_ITEMS_TEXT: Final = (
     "documents admit, or send it from a run that read none once this writer's reads of "
     "them have left labels_token_run_window_s."
 )
-REVISION_KEPT_TEXT: Final = (
-    "This revision would change who its memory is kept for: a memory kept for one person "
-    "stays theirs, and one its readers share stays shared, but what this revision draws "
-    "on would settle it otherwise. Nothing was written; save it with memory.set under "
-    "another key."
-)
-REVISION_PERSON_TEXT: Final = (
-    "This revision draws on reads made for one person, so its text is that person's, and "
-    "its memory is stored under another user. Nothing was written; save it with "
-    "memory.set under that person's user_id."
+# A revision leaves who its row is served to as it was (`revised_label`).
+REVISION_OUTCOME_TEXT: Final = (
+    "This revision was refused: what it draws on would change who its memory is served "
+    "to, keeping for one person or one writer a memory others read, or the reverse. A "
+    "revision leaves its memory's readers as they are. Nothing was stored; save it with "
+    "memory.set, which stores such text beside the version every other reader reads."
 )
 
 
@@ -825,19 +822,36 @@ async def revision_label(org: str, row: Any) -> LabelSet:
     (memory.update, memory.update_by_id, memory.amend), computed once, before any lock, as
     memory.set computes a write's (`_rewriter_label`): refused as memory.set refuses it,
     503 `derivation_pending` when a run record or the label state cannot be read, 422
-    `label_too_wide` or `per_item_label_over_limit`, 503 `rollout_incomplete`. A label of
-    a person's entry files a memory.set row under that person; a revision keeps its row's
-    user, so over another user's row it is refused 422 `person_entry_user`."""
-    ctx = _revision_context(org, row)
-    label = await _rewriter_label(ctx)
-    user = str(row.user_id)
-    if label.person and (await labels.person_user(ctx, label, user)).lower() != user.lower():
-        raise ValidationError(REVISION_PERSON_TEXT, reason="person_entry_user")
-    return label
+    `label_too_wide` or `per_item_label_over_limit`, 503 `rollout_incomplete`."""
+    return await _rewriter_label(_revision_context(org, row))
 
 
-def _kept_entries(entries: Sequence[str]) -> frozenset[str]:
-    return frozenset(e for e in entries if label_scope.is_kept_entry(e))
+def _person_entries(entries: Sequence[str]) -> frozenset[str]:
+    """The person entries of a label, kept ones among them: who alone a row of it is
+    served to."""
+    return frozenset(e for e in entries if label_scope.is_person_entry(e))
+
+
+def _refuse_apart(row: Any, stored: LabelSet) -> None:
+    """Refuse `stored`, the label a revision of `row` would store in place, when only a
+    row of the derived shadow carries it and the revision would write one there that may
+    not be: `row` is stored in its target itself, or it is a kind row (`KIND_TYPES`),
+    served with its state to every reader of its namespace and never stored apart. One
+    that carries items is refused 422 `derived_from_mirror`, counted as a refused write
+    drawn from a mirror; any other 422 `label_too_wide` with limit 0, cause `revision`, or
+    `record` for a kind row, as memory.record.write refuses a record's."""
+    from server.memory.app.records import RECORD_FROM_ITEMS_TEXT, RECORD_LABEL_TEXT
+
+    kind = str(row.memory_type) in KIND_TYPES
+    if not stored.stored_apart or (naming.is_shadow(str(row.namespace)) and not kind):
+        return
+    if stored.items:
+        metrics.count_write_derived_from_mirror("refused", stored.writer_kind)
+        text = RECORD_FROM_ITEMS_TEXT if kind else REVISION_FROM_ITEMS_TEXT
+        raise DerivedFromMirrorError(text, namespaces=())
+    if kind:
+        raise labels.not_carried(RECORD_LABEL_TEXT, stored.names, cause="record")
+    raise labels.not_carried(REVISION_LABEL_TEXT, stored.names, cause="revision")
 
 
 async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
@@ -848,11 +862,12 @@ async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
     stores a revision of a version it is served (`label_rules.union`,
     `labels.with_revised_items`), refused 422 `label_too_wide` where the join widens past
     the limit and past the row's label. A revision is written under its row's name and
-    user, so a label the row cannot carry there is refused with nothing written: one that
-    names a namespace or a person over a row of the target itself (422 `label_too_wide`,
-    cause `revision`, limit 0), one that carries items there (422 `derived_from_mirror`,
-    counted as a refused write drawn from a mirror), and one that would change who the row
-    is kept for (422 `kept_beside_shared`). Nothing is stored here: the revision stores the
+    user, so a label the row cannot carry there is refused with nothing written: one only
+    the derived shadow carries over a row of the target or a kind row (`_refuse_apart`),
+    and one whose person entries, kept ones among them, differ from the row's, which
+    would change who the row is served to (422, as a move that would change its row's
+    outcome is refused): a revision never makes the version every reader reads one person's
+    or one writer's, nor the reverse. Nothing is stored here: the revision stores the
     label's set and removal entries right before its row (`labels.record_write`)."""
     replaced = label_rules.row_label(row)
     if not label.items and label_rules.joined(replaced, (label.entries, label.reach_removed)) == (
@@ -862,13 +877,9 @@ async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
     ctx = _revision_context(org, row)
     stored = await labels.with_revised_items(org, label_rules.union(replaced, label), row, ctx=ctx)
     labels.held_to_width(stored, replaced)
-    if stored.stored_apart and not naming.is_shadow(str(row.namespace)):
-        if stored.items:
-            metrics.count_write_derived_from_mirror("refused", stored.writer_kind)
-            raise DerivedFromMirrorError(REVISION_FROM_ITEMS_TEXT, namespaces=())
-        raise labels.not_carried(REVISION_LABEL_TEXT, stored.names, cause="revision")
-    if _kept_entries(stored.entries) != _kept_entries(replaced[0]):
-        raise ValidationError(REVISION_KEPT_TEXT, reason="kept_beside_shared")
+    _refuse_apart(row, stored)
+    if _person_entries(stored.entries) != _person_entries(replaced[0]):
+        raise ValidationError(REVISION_OUTCOME_TEXT)
     return stored
 
 

@@ -122,7 +122,8 @@ key takes the defaults, but a document written with `moved_from` takes the label
 document it replaces, which is in the same org and namespace, and the new key of a
 `memory.move` takes the label of the row it renames, its item set included, so a row of a
 derived shadow is renamed within that shadow and served to no reader the old key did not
-have; a move with a `value` joins the mover's label to it (below). A build that knows the columns therefore keeps a label a later build wrote through
+have; a move that overrides the value, tags or entities joins the mover's label to it
+(below). A build that knows the columns therefore keeps a label a later build wrote through
 its own appends, replacements and deletes. A working-memory write instead stores the label
 it computes, with its head's added when it keeps the head's text
 ([working memory](#working-memory)).
@@ -147,9 +148,16 @@ the limit, `person_entry_user` for a row of another user than a person entry nam
 `kept_label_max_items`. The op takes no declaration, so, as an ingest op, it stands on an
 implicit `labels: []` when no run of the request recorded a read: a bot that read nothing
 is not refused `derivation_required`, and its text takes the row's label alone. A `tags` or
-`entities` override without a `value` is stored under the row's label. Either way a rename
+`entities` override is labelled as a `value` is: the mover chose them, as a `memory.set`
+writer chooses those of a write it labels whole, and they can hold what its runs read. A
+move with none of the three carries the row's label. Either way a rename
 that adds no namespace is held to its row's width, not to a lower
 `write_label_max_namespaces` set since the row was stored (`MemorySetInput._renamed_label`).
+A move's dry run computes the new key's label as the move does, storing and counting
+nothing, and settles it at the new key as `memory.set` does (`write.refuse_as_stored`), so
+it answers the label refusal its move would give. It reads the new key's versions under
+both names in one statement and splits them by the request's label scope, as the write
+does, so a version there the caller does not read is answered as none.
 The move removes an edge from the old key only when no other live row there rests on it:
 another writer's, the writer's own other version (its version under the target's other
 name, a kept version beside its shared one), or a row its caller cannot read, which it
@@ -1666,6 +1674,55 @@ label rests on (`labels.count_stored`). The record a `memory.set_from_messages`
 extraction projects is written in process with no label of its own, as that op stores its
 memories ([derivation census](#derivation-census)).
 
+### Revisions
+
+`memory.update_by_id`, `memory.update` and `memory.amend` write the caller's text over a
+stored row in place: the revision keeps the row's name, `user_id` and memory id, and an
+amend's correction of a past span is written beside the row's head. A revision that sends
+content (`value`, `tags`, `concepts`, `entities`, `entity_types` or `relations`; every
+amend) computes the writer's label in its wire handler, before any lock, as `memory.set`
+computes a write's (`write.revision_label`): from the request's run, its token's run and
+the per-item reads that attribute it, under the same writer rules. The ops take no
+declaration, so a revision stands on an implicit `labels: []` when no run of the request
+recorded a read: a bot that read nothing is not refused `derivation_required`, and its
+text takes the row's label alone. It is refused as `memory.set` is, 503
+`derivation_pending` when a run record, a grant or the label state cannot be read, and
+422 `label_too_wide` or `per_item_label_over_limit`. A revision that sends no content (a
+`char_limit`, a revival) reads no run and keeps the row's label. An in-process revision the
+server makes (a fact scope's tags, the decision miner's, an accepted change request)
+computes none either.
+
+Under the key's lock, the writer's label is joined with the head's (`write.revised_label`):
+
+- A label that adds no entry, removal or item leaves the row's label as it is, the common
+  case of a writer that read nothing beyond the row's readers.
+- Otherwise the row's label with the writer's joined, settled again over both labels' items
+  for the outcome the row holds (kept when its label holds a kept entry, labelled
+  otherwise), is stored in place of the row's, its label set, item set and removal entries
+  stored right before the row (`labels.record_write`) under either authority, and held to
+  the width of the row's label as `memory.set` holds a revision.
+- A revision stays where its row is, so a label only the derived shadow carries is refused
+  over a row of the target itself: 422 `label_too_wide` with `cause: revision` and
+  `limit: 0`, naming the namespaces and persons, or 422 `derived_from_mirror` for one that
+  carries items, counted as a refused write drawn from a mirror. A kind row (a decision,
+  requirement, hypothesis or experiment) is served with its state to every reader of its
+  namespace and never stored apart, so such a label is refused over it wherever it is
+  stored, as `memory.record.write` refuses a record's (`cause: record`,
+  `records.RECORD_FROM_ITEMS_TEXT`).
+- A revision never changes who its row is served to: a joined label whose person entries,
+  kept ones among them, differ from the row's is refused 422 (`write.REVISION_OUTCOME_TEXT`)
+  with nothing stored. A shared row a bot revises after reading a person's rows, or one
+  withheld for the bot past `write_label_max_items`, would otherwise become one person's or
+  one writer's in place of the version every other reader reads. The message points at
+  `memory.set`, which stores such text beside that version.
+
+The revision's audit row keeps the label's fields (`labels.audit_fields`), and a stored
+revision is counted by what its label rests on under its own op (`labels.count_stored`).
+A revision that sends content adds the reads of its label computation, the same reads
+`memory.set` makes, and one that stores a joined label adds the waited inserts of its
+label state; the join reads only the head the revision was authorized on, so neither
+reads a row the caller does not read.
+
 ## Derivation census
 
 `tests/unit/test_label_derivation_census.py` holds every path content takes into a
@@ -1686,9 +1743,12 @@ account of its label:
   rewrites or tombstones rows it read with their label columns, it stores a conversation
   turn (`stores_turns`) with the per-item outcome alone, it stores content without a
   computed label yet (one of these marked `per_item_only` still takes the outcome its
-  item reads settle, [outcomes](#outcomes)), or it computes a label and stores its row in
-  the namespace itself, refusing a label that names a namespace (`IN_NAMESPACE`:
-  `memory.record.write`, [typed records](#typed-records)). An op may take content when
+  item reads settle, [outcomes](#outcomes)), it rewrites a row it read with the content
+  it sends under the writer's label joined with the row's (`REVISES`: `memory.update`,
+  `memory.update_by_id`, `memory.amend` and `memory.move`, [revisions](#revisions)), or it
+  computes a label and stores its row in the namespace itself, refusing a label that names
+  a namespace (`IN_NAMESPACE`: `memory.record.write`, [typed records](#typed-records)). An
+  op may take content when
   its input has a field a tag or name rule calls content (`content_fields`), a string
   field no rule classifies (`unclassified`: input models need not classify their fields,
   so a text field under any other name counts), or when a hook sends it session text
@@ -3222,9 +3282,11 @@ upload, which store no content of their own, refuse a label that names a mirror,
 set is stored, before the checks that follow it (a precondition, a quota, a conflict), so
 a write they refuse is counted too, and each refusal past `kept_label_max_items` as it is
 refused, unless the write is a dry run (`loom.write.derived_from_mirror`). A `memory.move`
-without a `value` over a version with items is counted neither way: it stores the outcome
-of the row it renames, which no read of the move settled (`labels.record_carried`). One
-with a `value` is counted as the write its reads settled.
+with no `value`, `tags` or `entities` override over a version with items is counted
+neither way: it stores the outcome of the row it renames, which no read of the move
+settled (`labels.record_carried`). One with an override is counted as the write its reads
+settled, and so is a revision whose joined label it stores in place
+([revisions](#revisions)).
 
 ## Tasks and the run board
 
@@ -3908,12 +3970,12 @@ function under `server/` that calls `pair_of` without either.
   served, or, for a write filed under its person, the version under the `user_id` the
   request named. A kept document or block answers it null.
 
-`memory.update_by_id`, `memory.update`, `memory.amend` and `memory.record.write` store
-content without a computed label yet (the [derivation census](#derivation-census) lists
-them), so they compute no per-item outcome: each revises its row in place under that
-row's label, so a revision of a kept row stays kept and a revision of a shared row stays
-shared. `decision.record`, `decision.outcome` and `decision.review` compute none either,
-and refuse the caller's text per-item reads attribute ([decisions and user
+`memory.update_by_id`, `memory.update` and `memory.amend` settle what per-item reads
+attribute to a revision for the outcome its row holds, in place, and refuse one that would
+change it ([revisions](#revisions)): a revision of a kept row stays kept and a revision of
+a shared row stays shared. `memory.record.write`, `decision.record`, `decision.outcome`
+and `decision.review` compute no per-item outcome, and refuse the caller's text per-item
+reads attribute ([typed records](#typed-records), [decisions and user
 corrections](#decisions-and-user-corrections)).
 
 A person shares a kept row with `memory.update_by_id` and `per_item_outcome: labelled`
@@ -4947,9 +5009,11 @@ only once it reads `enforced`, from the `STORES_CONTENT` table each SDK generate
 the call fails with the SDK's not-applied error, naming `write_labels` with nothing stored
 ([upgrades](../operations/upgrades.md)). Those ops, `memory.set`, `memory.pin`,
 `knowledge.upsert`, the working-memory writes and the bulk writes (`memory.bulk_set`,
-`memory.import`, `knowledge.bulk_add`), are the writes that compute a label: every other
-write of content, such as `knowledge.add`, `memory.update` and `memory.update_by_id`, is
-stored unlabelled whatever the option. A build at the
+`memory.import`, `knowledge.bulk_add`), are the writes the option gates. A revision
+(`memory.update`, `memory.update_by_id`, `memory.amend`) and `memory.move` compute their
+label from the writer's reads ([revisions](#revisions)) but are sent whatever the option,
+and every other write of content, such as `knowledge.add`, is stored unlabelled whatever
+the option. A build at the
 label-write migration (`label_scope.WRITE_LABELS_MIGRATION`) labels the other writes, but
 names the label fields of a working-memory write in `ignored_args` and stores the block
 unlabelled, a block sent with no label field included, so while such a build serves this
