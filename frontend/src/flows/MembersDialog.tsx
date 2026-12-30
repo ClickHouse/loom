@@ -14,7 +14,6 @@ import { needsRole } from "../lib/namespaceRole";
 import { allows } from "../lib/canCall";
 import { useRoleRead } from "../lib/useGrantRows";
 import { manageLine } from "../lib/callReason";
-import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { renewReaders } from "./renewReaders";
@@ -923,9 +922,6 @@ export function MembersDialog({
                           try {
                             await withdrawRequest(org, namespace);
                             toast(`Withdrew ${roleWord(r.requested_role)} request`, "ok");
-                            // The shared list_mine read still holds the request, which the
-                            // pending-request notice and the picker show.
-                            invalidateShared("mine:");
                             load();
                           } catch (e) {
                             toastError("Cancel failed", e);
