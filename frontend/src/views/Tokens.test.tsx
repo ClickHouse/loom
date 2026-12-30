@@ -633,6 +633,51 @@ describe("the token form", () => {
     expect(tokenName).toHaveFocus();
   });
 
+  it.each(["kept", "lost", "failed"])(
+    "keeps focus inside the form across a delayed registration (%s)",
+    async (result) => {
+      let stored!: () => void;
+      vi.mocked(registerNamespace).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            stored = () => resolve({ registered: true, created: true, namespace: "weekly-review", updated_at: "" });
+          }),
+      );
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+      await createNamespaceNamed("weekly-review");
+      await waitFor(() => expect(registerNamespace).toHaveBeenCalledTimes(1), WAIT);
+      let listed!: () => void;
+      vi.mocked(listMine).mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            listed = () =>
+              result === "failed"
+                ? reject(new Error("down"))
+                : resolve([...(result === "kept" ? ROWS : []), row("weekly-review")]);
+          }),
+      );
+      const box = screen.getByRole("checkbox", { name: "Read ns-a" });
+      await userEvent.click(box);
+      expect(box).toHaveFocus();
+      await act(async () => stored());
+      await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2), WAIT);
+      expect(box).toHaveFocus();
+      expect(box).toBeChecked();
+      expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+      await act(async () => listed());
+      if (result === "failed") {
+        expect(await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT)).toBeVisible();
+        expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+      } else {
+        expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+      }
+      if (result === "kept") expect(box).toHaveFocus();
+      else expect(screen.getByLabelText("New namespace name")).toHaveFocus();
+      expect(createToken).not.toHaveBeenCalled();
+    },
+  );
+
   it("only what you choose: a failed read of the name stops the create, and nothing is written", async () => {
     const failure = new ApiError({ status: 503, code: "OVERLOADED", message: "busy" });
     vi.mocked(getNamespace).mockRejectedValueOnce(failure);

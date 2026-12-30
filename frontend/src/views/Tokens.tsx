@@ -706,9 +706,16 @@ function TokenForm({
   const touch = useMedia(COARSE_POINTER);
   const [loadFailure, setLoadFailure] = useState<{ message: string; missingGrant?: boolean } | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  // A refresh may remove the focused grant, including on a failed read.
+  useEffect(() => {
+    if (loadAttempt && document.activeElement === document.body) {
+      (newNsField.current ?? formRef.current?.querySelector<HTMLElement>("#new-token-title"))?.focus();
+    }
+  }, [formRef, newNsField, loadAttempt, rows, loadFailure]);
   const retryMemberships = () => {
     // Both recovery buttons disappear when the read starts.
     (newNsField.current ?? formRef.current?.querySelector<HTMLElement>("#new-token-title"))?.focus();
+    setRows(null);
     setLoadFailure(null);
     setLoadAttempt((n) => n + 1);
   };
@@ -936,8 +943,8 @@ function TokenForm({
       membershipRead.current++;
       registered.current = { org: identity.org, owner, ns, created: answer.created };
       forgetShared(`mine:${identity.org}`);
+      // Keep earlier choices mounted while addingNs blocks token creation.
       setLoadFailure(null);
-      setRows(null);
       setNewNs("");
       focusNewNs();
       setLoadAttempt((n) => n + 1);
@@ -1092,7 +1099,7 @@ function TokenForm({
           }
         />
       ) : (
-        <fieldset className="space-y-3">
+        <fieldset className="space-y-3" aria-busy={addingNs && !loadFailure}>
           <legend className="sr-only">What this token reads</legend>
           {nothingListed && <p className="text-sm text-text-muted">No namespaces are available for this token yet.</p>}
           {eligibleNs.length > 0 && (
