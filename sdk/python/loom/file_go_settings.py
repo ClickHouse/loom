@@ -309,14 +309,17 @@ def sites(
 
 
 def paths(
-    query: str, parts: tuple[str, str, str], settings: tuple[Setting, ...], digest: _Digest
-) -> tuple[str, ...]:
+    query: str,
+    parts: tuple[str, str, str],
+    settings: tuple[Setting, ...],
+    docs: tuple[terms.Document, ...],
+    digest: _Digest,
+) -> tuple[str, ...] | None:
+    """Leave unrelated reports to ranking. A default and zero check need a verified pair."""
     context, first, second = parts
-    if (
-        not settings
-        or not re.search(r"\bdefault\b", first, re.I)
-        or not (zero := _ZERO.match(second))
-    ):
+    if not re.search(r"\bdefault\b", first, re.I) or not (zero := _ZERO.match(second)):
+        return None
+    if not settings:
         return ()
     platforms = {digest(p) for p in _targets(query)}
     observed = {
@@ -349,4 +352,9 @@ def paths(
             continue
         if (right - left - observe) & setting.effect & setting.words:
             matches.append(setting.paths)
-    return _locations(query, matches[0]) if len(matches) == 1 else ()
+    if len(matches) != 1:
+        return ()
+    selected = tuple(doc for doc in docs if doc.path in matches[0])
+    if len(selected) != 2 or not terms.observed_names(selected, context, digest):
+        return ()
+    return _locations(query, matches[0])

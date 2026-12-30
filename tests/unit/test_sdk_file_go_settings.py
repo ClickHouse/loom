@@ -8,6 +8,8 @@ from dataclasses import replace
 import pytest
 from loom.file_sources import SourceCatalog
 
+from tests.unit import test_sdk_file_linked_preview as preview
+from tests.unit import test_sdk_file_question_candidates as questions
 from tests.unit.test_sdk_file_query_values import _REV, _catalog
 
 _SETTING = """package dispatch
@@ -62,6 +64,20 @@ _NUMERIC = (
     "If I set it to zero, why does delivery cancel?"
 )
 _PAIR = ("board.go", "reading.go")
+_LIMIT = """package billing
+
+func settle(invoice Invoice, account Account, limit int) int {
+    balance := invoice.balance
+    if invoice.overdue && account.credit < limit {
+        invoice.skipTransfer = true
+        return account.credit
+    }
+    return balance
+}
+"""
+_LIMIT_QUERY = questions._REPORT.replace("account credit", "default account credit").replace(
+    "Why does", "If I set it to zero, why does"
+)
 
 
 def _local(
@@ -148,6 +164,52 @@ def test_a_duration_synonym_needs_a_time_word_in_the_declaration() -> None:
     reader = _READER.replace("RetryInterval", "RetryWindow")
     query = _QUERY.replace("default interval", "default delay")
     assert not _local(setting, reader).shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("extension", [".go", ""])
+def test_a_recognized_go_setting_needs_a_verified_pair_before_ranking(extension: str) -> None:
+    local = _local(_LIMIT, "package billing\nfunc other() {}\n")
+    local = replace(local, catalog=replace(local.catalog, extension=extension))
+    assert not local.shortlist(_LIMIT_QUERY, expected_commit=_REV)
+    for query in (_LIMIT_QUERY.replace("default ", ""), _LIMIT_QUERY.replace("zero", "ten")):
+        assert local.shortlist(query, expected_commit=_REV) == ("board.go",)
+
+
+def test_the_same_questions_can_rank_a_non_go_implementation() -> None:
+    local = preview._catalog(text=questions._LOCAL, linked=False)
+    assert local.shortlist(_LIMIT_QUERY, expected_commit=local.catalog.commit) == (
+        questions._OWNER,
+    )
+
+
+@pytest.mark.parametrize("name", ["RetryInterval", "shipment.Unrelated", "wrong_limit"])
+def test_a_setting_pair_must_account_for_the_observed_identifier(name: str) -> None:
+    query = _NUMERIC.replace("parcel", f"parcel with {name} set")
+    assert not _local(_COUNT, _APPLY).shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    ("name", "call"),
+    [
+        ("AttemptLimit", "attempt"),
+        ("shipment.Attempt", "shipment.Attempt"),
+        ("retry_order", "retry_order"),
+    ],
+)
+def test_a_setting_pair_can_explain_a_matching_identifier(name: str, call: str) -> None:
+    query = _NUMERIC.replace("parcel", f"parcel with {name} set")
+    local = _local(_COUNT, _APPLY.replace("attempt(", call + "("))
+    assert local.shortlist(query, expected_commit=_REV) == _PAIR
+
+
+def test_a_comment_literal_or_third_file_cannot_supply_the_observed_name() -> None:
+    query = _NUMERIC.replace("parcel", "parcel with RetryInterval set")
+    local = _local(
+        _COUNT + "// RetryInterval\n",
+        _APPLY.replace("Cancel delivery", "Cancel delivery RetryInterval"),
+        extra="package dispatch\nvar RetryInterval = 30\n",
+    )
+    assert not local.shortlist(query, expected_commit=_REV)
 
 
 @pytest.mark.parametrize(

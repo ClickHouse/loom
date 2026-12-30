@@ -2723,6 +2723,12 @@ class SourceCatalog:
             return ()
         return _locations(query, (path,))
 
+    def _only_go(self) -> bool:
+        return self.catalog.extension == ".go" or (
+            not self.catalog.extension
+            and all(m.path.endswith(".go") for m in self.catalog._modules)
+        )
+
     def _report_paths(self, query: str) -> tuple[str, ...]:
         """Try source-specific evidence before ranking a behavior report."""
         paths = self._rank_sources(query)
@@ -2741,8 +2747,12 @@ class SourceCatalog:
             parts = file_passages.questions(query) if not paths else None
             if not parts or _claimed(query, self.catalog):
                 return paths
-            if settings := file_go_settings.paths(query, parts, self._go_settings, _digest):
-                return settings
+            if self._only_go():
+                settings = file_go_settings.paths(
+                    query, parts, self._go_settings, self._passage_docs, _digest
+                )
+                if settings is not None:
+                    return settings
             owner = file_passage_terms.agreed_owner(self._passage_docs, parts, _digest)
             return _locations(query, (owner,), same_owner=True) if owner else ()
         if pair and (spelling := self._spelling_paths(pair)) is not None:
@@ -2751,10 +2761,7 @@ class SourceCatalog:
         if not paths and _claimed(query, self.catalog):
             return ()
         if pair:
-            if self.catalog.extension == ".go" or (
-                not self.catalog.extension
-                and all(m.path.endswith(".go") for m in self.catalog._modules)
-            ):
+            if self._only_go():
                 typed = file_collection_errors.paths(
                     query, pair, self._collection_errors, self.catalog
                 )
