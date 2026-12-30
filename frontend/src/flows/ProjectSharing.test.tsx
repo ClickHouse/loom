@@ -108,3 +108,15 @@ it.each([{ matched: 1 }, { matched: null }, { revision: 2 }, { truncated: true }
     expect(vi.mocked(setCopyRule).mock.calls[0][1].enabled).toBe(false);
   },
 );
+
+it("keeps the offer stable across unrelated list updates and hides it on consent", async () => {
+  const listed = { rules: [], unattended_runs_enabled: true, project_rule_id: "" };
+  const { rerender } = render(<ProjectSharing listed={listed} />);
+  const action = await screen.findByRole("button", { name: "Enable automatic sharing" });
+  const reads = vi.mocked(getNamespace).mock.calls.length;
+  rerender(<ProjectSharing listed={{ ...listed, rules: [] }} />);
+  expect(action).toBeVisible();
+  expect(getNamespace).toHaveBeenCalledTimes(reads);
+  rerender(<ProjectSharing listed={{ ...listed, project_rule_id: "project-" + "b".repeat(32) }} />);
+  expect(action).not.toBeInTheDocument();
+});

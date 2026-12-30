@@ -75,6 +75,14 @@ export async function startProjectSharing(team: Team, source: string, rule_id: s
   return saved.rule;
 }
 
+function canOffer(rules: CopyRuleList, team: string, subject: string | undefined) {
+  return (
+    rules.unattended_runs_enabled === true &&
+    rules.project_rule_id === "" &&
+    !rules.rules.some((r) => r.owner === subject && isProjectRule(team, r))
+  );
+}
+
 interface Props {
   listed?: CopyRuleList;
   onSaved?: (rule: CopyRule) => void;
@@ -89,6 +97,7 @@ export function ProjectSharing({ listed, onSaved, onClose }: Props) {
     useStore((s) => s.myNamespaces),
     { org, namespace },
   );
+  const eligible = listed && canOffer(listed, namespace, who?.subject);
   const [audience, setAudience] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -99,11 +108,11 @@ export function ProjectSharing({ listed, onSaved, onClose }: Props) {
   useAbortableEffect(
     async (signal, live) => {
       setAudience("");
-      if (!source || isOwnPlace(namespace) || (listed && listed.project_rule_id !== "")) return;
+      if (!source || isOwnPlace(namespace) || eligible === false) return;
       const [home, team, rules] = await Promise.all([
         getNamespace({ org, namespace: source }, { signal }),
         getNamespace({ org, namespace }, { signal }),
-        listed ?? listCopyRules({ org, namespace }, { signal }),
+        eligible ? null : listCopyRules({ org, namespace }, { signal }),
       ]);
       if (
         !live() ||
@@ -115,16 +124,14 @@ export function ProjectSharing({ listed, onSaved, onClose }: Props) {
         team.own !== false ||
         team.classification === "restricted" ||
         isOwnPlace(namespace, team.owner_email) ||
-        rules.unattended_runs_enabled !== true ||
-        rules.project_rule_id !== "" ||
-        rules.rules.some((r) => r.owner === who?.subject && isProjectRule(namespace, r))
+        (rules && !canOffer(rules, namespace, who?.subject))
       )
         return;
       setAudience(team.visibility === "private" ? "Team readers" : "Anyone in the organization who joins");
     },
-    [org, namespace, source, who?.subject, listed],
+    [org, namespace, source, who?.subject, eligible],
   );
-  if (!source || !audience) return null;
+  if (!source || !audience || eligible === false) return null;
 
   const enable = async () => {
     setBusy(true);
