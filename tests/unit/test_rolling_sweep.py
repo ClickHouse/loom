@@ -13,7 +13,7 @@ import json
 import logging
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -307,6 +307,7 @@ class World:
         return stale[:limit]
 
     async def _held_set(self, org: str, ns: str) -> HeldSet:
+        self.calls["held_set"].append((org, ns))
         if self.holds_unreadable:
             raise HoldsUnreadable("down")
         return self.held_in.get(ns, self.held)
@@ -473,6 +474,72 @@ def _held_in_mirror(*targets: tuple[str, str]) -> HeldSet:
         version=1,
     )
     return held_set_in(MIRROR, [hold])
+
+
+def _stamping(
+    monkeypatch: pytest.MonkeyPatch, path: str, *, mirror: bool = False
+) -> tuple[World, KnowledgeSource, list[str]]:
+    """A world whose decision step reads every edge at its next sweep, by `path`: `once`
+    while an older build may write, `due` by revision. Two edges of the source at two
+    addresses, answered in that order; with `mirror` the source is mirrored, its copies,
+    decisions and state are in its mirror, and its own namespace answers no hold."""
+    src = _mirrored() if mirror else _src()
+    world = World(monkeypatch, src)
+    world.terms = path == "due"
+    if mirror:
+        _mirror_state(world, src)[rolling.SINCE_KEY] = (NOW - FORCED_SWEEP_EVERY).isoformat()
+        uris = [mirror_uri(f"https://example.com/{n}", src.source_id) for n in "ab"]
+        world.edges = [_in_mirror(f"decision:{n}", u) for n, u in zip("ab", uris, strict=True)]
+        world.held_in = {src.namespace: HeldSet({}, {})}
+    else:
+        world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+        uris = ["https://example.com/a", "https://example.com/b"]
+        world.edges = [_edge(f"decision:{n}", u) for n, u in zip("ab", uris, strict=True)]
+    return world, src, uris
+
+
+def _before_page(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[], object],
+    *,
+    later: bool = False,
+) -> None:
+    """Apply `change` right before the first page of edges is answered, or with `later`
+    before each page past the first: after the sweep's own read of the holds."""
+
+    async def page(*a: Any, **kw: Any) -> list[LineageEdge]:
+        if (kw["after"] != ("", "")) is later:
+            change()
+        return await world._edges_of_source(*a, **kw)
+
+    monkeypatch.setattr(decision_sources, "edges_of_source", page)
+
+
+def _head_tags(monkeypatch: pytest.MonkeyPatch, where: str, tagged: dict[str, str]) -> list[Any]:
+    """Stand in for the head tag read: `tagged` (address -> a source name) in the
+    namespace `where` and nothing elsewhere; answers the (org, namespace, addresses) asked."""
+    asked: list[Any] = []
+
+    async def tags_of(org: str, ns: str, uris: list[str], **kw: Any) -> dict[str, Any]:
+        asked.append((org, ns, sorted(uris)))
+        return {u: (frozenset({tagged[u]}), "") for u in uris if ns == where and u in tagged}
+
+    monkeypatch.setattr(legal_holds.store, "source_tags_of", tags_of)
+    return asked
+
+
+# The state keys that record the decision step's progress: its position, the addresses
+# it left, whether it is done, and by revision whether it read every edge, when that
+# read began and the ranges due when it began.
+_STEP_KEYS = (
+    rolling.DECISIONS_AFTER_KEY,
+    rolling.DECISIONS_HELD_KEY,
+    rolling.DECISIONS_DONE_KEY,
+    rolling.TERMS_SWEPT_KEY,
+    rolling.TERMS_READ_AT_KEY,
+    rolling.TERMS_SPENT_KEY,
+)
 
 
 @pytest.fixture
@@ -987,6 +1054,33 @@ async def test_holds_read_for_the_mirror_keep_a_mirrored_sources_decisions(
     assert world.failures == []
 
 
+@pytest.mark.parametrize("path", ["once", "due"])
+async def test_a_mirrored_sources_page_of_decisions_reads_the_holds_of_its_mirror(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A mirrored source's step reads the holds beside a page for its mirror, the namespace
+    it reads and stamps its edges in: a hold on the source read there leaves the page
+    whole, with the step's state in the mirror, while its own namespace answers no hold."""
+    world, src, _uris = _stamping(monkeypatch, path, mirror=True)
+    _before_page(
+        world,
+        monkeypatch,
+        lambda: world.held_in.__setitem__(MIRROR, _held_in_mirror(("source", src.name))),
+    )
+    await world.sweep()
+    assert world.calls["set_edge_state"] == []
+    assert world.calls["held_set"] == [("acme", MIRROR)] * 2
+    state = _mirror_state(world, src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == ["", ""]
+    if path == "once":
+        assert rolling.DECISIONS_DONE_KEY not in state and rolling.TERMS_SWEPT_KEY not in state
+    else:
+        assert state[rolling.DECISIONS_DONE_KEY] is True
+        assert state[rolling.TERMS_SWEPT_KEY] is False
+    assert ("acme", "docs", src.name) not in world.states
+    assert world.failures == []
+
+
 async def test_a_worker_fed_mirrored_sources_decisions_in_its_mirror_are_stamped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1227,6 +1321,157 @@ async def test_holds_defer_the_decision_step(world: World) -> None:
     assert world.calls["edges_of_documents"] == [[held_uri]]
     assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:b"]]
     assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+
+
+@pytest.mark.parametrize("path", ["once", "due"])
+async def test_a_hold_placed_after_the_sweep_read_its_holds_leaves_the_decisions_of_its_address_unstamped(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """The step reads the holds by address beside each page of edges it writes: an address
+    a hold covers at that read is left unstamped, counted, and kept for the next sweeps,
+    which read it alone and stamp it after the release."""
+    world, src, uris = _stamping(monkeypatch, path)
+    _before_page(world, monkeypatch, lambda: setattr(world, "held", HeldSet({}, {uris[1]: (2,)})))
+    tally = await world.sweep()
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    assert tally.decisions_held == 1
+    state = world.state(src)
+    assert state[rolling.DECISIONS_HELD_KEY] == [uris[1]]
+    assert state[rolling.DECISIONS_AFTER_KEY] == []
+    assert state[rolling.DECISIONS_DONE_KEY] is (path == "due")
+    if path == "due":
+        assert state[rolling.TERMS_SWEPT_KEY] is True
+    # The sweep's own read, then the one beside the page.
+    assert world.calls["held_set"] == [("acme", "docs")] * 2
+    # The hold standing: the kept address is read alone, and left again.
+    monkeypatch.setattr(decision_sources, "edges_of_source", world._edges_of_source)
+    world.calls.clear()
+    world.now += rolling_sweep.SWEEP_EVERY
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == []
+    assert world.calls["edges_of_documents"] == [[uris[1]]]
+    assert world.calls["set_edge_state"] == [] and tally.decisions_held == 1
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == [uris[1]]
+    # Released: the next sweep stamps it.
+    world.held = HeldSet({}, {})
+    world.calls.clear()
+    world.now += rolling_sweep.SWEEP_EVERY
+    tally = await world.sweep()
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:b"]]
+    assert tally.decisions_held == 0
+    state = world.state(src)
+    assert state[rolling.DECISIONS_HELD_KEY] == [] and state[rolling.DECISIONS_DONE_KEY] is True
+    assert world.failures == []
+
+
+@pytest.mark.parametrize("path", ["once", "due"])
+async def test_a_hold_on_the_source_placed_after_the_sweep_read_its_holds_stamps_no_decision_and_keeps_the_step(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A hold that names the source at the read beside a page leaves the page whole: no
+    edge of it is written, the stored position stays before it, the sweep ends as any
+    other, the next sweep defers the step with no read while the hold stands, and the
+    first sweep after the release stamps the page."""
+    world, src, _uris = _stamping(monkeypatch, path)
+    _before_page(world, monkeypatch, lambda: setattr(world, "held", HeldSet({src.name: (1,)}, {})))
+    tally = await world.sweep()
+    assert world.calls["set_edge_state"] == []
+    assert tally.decisions_held == 0 and tally.behind is False
+    state = world.state(src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == ["", ""]
+    assert state[rolling.DECISIONS_HELD_KEY] == []
+    if path == "once":
+        assert rolling.DECISIONS_DONE_KEY not in state and rolling.TERMS_SWEPT_KEY not in state
+    else:
+        assert state[rolling.DECISIONS_DONE_KEY] is True
+        assert state[rolling.TERMS_SWEPT_KEY] is False
+        assert state[rolling.TERMS_READ_AT_KEY] == NOW.isoformat()
+        assert state[rolling.TERMS_SPENT_KEY] == {}
+    assert rolling.EXPIRY_SWEPT_KEY in state
+    assert world.calls["held_set"] == [("acme", "docs")] * 2
+    left = {key: state.get(key, "absent") for key in _STEP_KEYS}
+    # The hold standing: the step is deferred at its start, with no read.
+    monkeypatch.setattr(decision_sources, "edges_of_source", world._edges_of_source)
+    world.calls.clear()
+    world.now += rolling_sweep.SWEEP_EVERY
+    await world.sweep()
+    assert (
+        world.calls["edges_of_source"]
+        == world.calls["edges_of_documents"]
+        == world.calls["read_below"]
+        == []
+    )
+    assert world.calls["held_set"] == [("acme", "docs")]
+    assert {key: world.state(src).get(key, "absent") for key in _STEP_KEYS} == left
+    # Released: the page is read from the stored position and stamped.
+    world.held = HeldSet({}, {})
+    world.calls.clear()
+    world.now += rolling_sweep.SWEEP_EVERY
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a", "decision:b"]]
+    state = world.state(src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == [] and state[rolling.DECISIONS_DONE_KEY] is True
+    if path == "due":
+        assert state[rolling.TERMS_SWEPT_KEY] is True
+    assert world.failures == []
+
+
+@pytest.mark.parametrize("path", ["once", "due"])
+async def test_a_hold_on_the_source_read_beside_a_later_page_keeps_the_pages_before_it(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Each page has its own read of the holds: a hold that names the source at the read
+    beside a later page leaves that page whole, and the stored position is the one past
+    the last page written whole."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 1)
+    world, src, uris = _stamping(monkeypatch, path)
+    _before_page(
+        world,
+        monkeypatch,
+        lambda: setattr(world, "held", HeldSet({src.name: (1,)}, {})),
+        later=True,
+    )
+    tally = await world.sweep()
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    assert tally.decisions_marked == 1
+    assert world.calls["edges_of_source"] == [("", ""), ("decision:a", uris[0])]
+    state = world.state(src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == ["decision:a", uris[0]]
+    assert state[rolling.DECISIONS_HELD_KEY] == []
+    if path == "once":
+        assert rolling.DECISIONS_DONE_KEY not in state
+    else:
+        assert state[rolling.DECISIONS_DONE_KEY] is True
+        assert state[rolling.TERMS_SWEPT_KEY] is False
+    assert rolling.EXPIRY_SWEPT_KEY in state
+    assert world.failures == []
+
+
+async def test_a_page_left_for_a_hold_on_the_source_stores_none_of_its_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page a hold on the source leaves stores none of its addresses, one whose due edge
+    is left to the cascade included: the first sweep after the release reads the page
+    again and keeps that address then."""
+    world, src, uris = _stamping(monkeypatch, "due")
+    # A due edge that carries another removal's mark is left to the cascade.
+    world.edges[1] = replace(world.edges[1], cause="optout", kept_by="pinned")
+    _before_page(world, monkeypatch, lambda: setattr(world, "held", HeldSet({src.name: (1,)}, {})))
+    await world.sweep()
+    state = world.state(src)
+    assert world.calls["set_edge_state"] == []
+    assert state[rolling.DECISIONS_AFTER_KEY] == ["", ""]
+    assert state[rolling.DECISIONS_HELD_KEY] == []
+    world.held = HeldSet({}, {})
+    monkeypatch.setattr(decision_sources, "edges_of_source", world._edges_of_source)
+    world.calls.clear()
+    world.now += rolling_sweep.SWEEP_EVERY
+    tally = await world.sweep()
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == [uris[1]]
+    assert tally.decisions_held == 0
+    assert world.failures == []
 
 
 async def test_a_source_that_rolls_again_is_stamped_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2191,3 +2436,158 @@ async def test_holds_unread_beside_a_purge_of_versions_end_the_sweep_and_purge_n
     assert world.calls["purge"] == [] and tally.versions_purged == 0
     assert [f[0] for f in world.failures] == ["rolling sweep"]
     assert rolling.EXPIRY_SWEPT_KEY not in world.state(src)
+
+
+@pytest.mark.parametrize("unread", ["set", "heads"])
+@pytest.mark.parametrize("later", [False, True])
+@pytest.mark.parametrize("path", ["once", "due"])
+async def test_holds_unread_beside_a_page_of_decisions_stamp_nothing_of_it_and_end_the_sweep(
+    monkeypatch: pytest.MonkeyPatch, path: str, later: bool, unread: str
+) -> None:
+    """Holds that cannot be read beside a page of edges stamp nothing of that page, whether
+    the read that fails is the held set's or, under a hold that names another source, the
+    read of the heads at the page's addresses: the sweep ends as a failed one, noted on the
+    pass, and records nothing of the step's progress and no sweep time, so the next pass
+    takes the source again and reads from the stored position."""
+    if later:
+        monkeypatch.setattr(decision_lineage, "MARK_PAGE", 1)
+    world, src, uris = _stamping(monkeypatch, path)
+    heads_down: list[bool] = []  # holds an entry while the heads cannot be read
+
+    async def tags_of(*_a: Any, **_k: Any) -> dict[str, Any]:
+        if heads_down:
+            raise ConnectionError("store down")
+        return {}  # no head names the held source
+
+    def fail() -> None:
+        if unread == "heads":
+            heads_down.append(True)
+        else:
+            world.holds_unreadable = True
+
+    if unread == "heads":
+        # A hold on another source: the read by address reads the heads of the page.
+        world.held = HeldSet({"plans": (3,)}, {})
+        monkeypatch.setattr(legal_holds.store, "source_tags_of", tags_of)
+    _before_page(world, monkeypatch, fail, later=later)
+    await world.sweep()
+    stamped = [keys for keys, _ in world.calls["set_edge_state"]]
+    assert stamped == ([["decision:a"]] if later else [])
+    assert [f[0] for f in world.failures] == ["rolling sweep"]
+    state = world.state(src)
+    for key in (*_STEP_KEYS, rolling.EXPIRY_SWEPT_KEY):
+        assert key not in state
+    # The holds read again: the next pass takes the source at the same time.
+    world.holds_unreadable = False
+    heads_down.clear()
+    monkeypatch.setattr(decision_sources, "edges_of_source", world._edges_of_source)
+    world.calls.clear()
+    await world.sweep()
+    stamped = [keys for keys, _ in world.calls["set_edge_state"]]
+    if later:  # the first page is found stamped
+        assert stamped == [["decision:b"]]
+        assert world.calls["edges_of_source"] == [
+            ("", ""),
+            ("decision:a", uris[0]),
+            ("decision:b", uris[1]),
+        ]
+    else:
+        assert stamped == [["decision:a", "decision:b"]]
+        assert world.calls["edges_of_source"] == [("", "")]
+    state = world.state(src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == [] and state[rolling.DECISIONS_HELD_KEY] == []
+    assert state[rolling.DECISIONS_DONE_KEY] is True
+    if path == "due":
+        assert state[rolling.TERMS_SWEPT_KEY] is True
+    assert rolling.EXPIRY_SWEPT_KEY in state
+    assert [f[0] for f in world.failures] == ["rolling sweep"]
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("path", ["once", "due"])
+async def test_an_edge_whose_head_another_held_source_tags_is_left_unstamped(
+    monkeypatch: pytest.MonkeyPatch, path: str, mirror: bool
+) -> None:
+    """The read beside a page is the read by address: where a hold names a source, it reads
+    the head tags of the page's addresses in the namespace the step stamps in, and an
+    address whose head carries that source's name is left unstamped, counted and kept."""
+    world, src, uris = _stamping(monkeypatch, path, mirror=mirror)
+    ns = MIRROR if mirror else "docs"
+    if mirror:
+        world.held_in[MIRROR] = HeldSet({"plans": (3,)}, {})
+    else:
+        world.held = HeldSet({"plans": (3,)}, {})
+    asked = _head_tags(monkeypatch, ns, {uris[1]: "plans"})
+    tally = await world.sweep()
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    assert tally.decisions_held == 1
+    state = _mirror_state(world, src) if mirror else world.state(src)
+    assert state[rolling.DECISIONS_HELD_KEY] == [uris[1]]
+    assert state[rolling.DECISIONS_AFTER_KEY] == []
+    assert state[rolling.DECISIONS_DONE_KEY] is (path == "due")
+    assert asked == [("acme", ns, uris)]
+    assert world.calls["held_set"] == [("acme", ns)] * 2
+    assert world.failures == []
+
+
+@pytest.mark.parametrize("path", ["once", "due"])
+async def test_a_hold_on_the_source_read_beside_the_kept_addresses_writes_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A hold that names the source at the read beside the kept addresses, which a sweep
+    reads alone, writes no edge and stores nothing: the kept addresses stay as stored."""
+    world, src, uris = _stamping(monkeypatch, path)
+    world.held = HeldSet({}, {uris[1]: (2,)})
+    await world.sweep()
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == [uris[1]]
+    before = dict(world.state(src))
+    world.held = HeldSet({}, {})
+    world.calls.clear()
+    world.now += rolling_sweep.SWEEP_EVERY
+
+    async def kept_then_held(*a: Any, **kw: Any) -> list[LineageEdge]:
+        # The read of the kept addresses follows the sweep's own read of the holds.
+        world.held = HeldSet({src.name: (1,)}, {})
+        return await world._edges_of_documents(*a, **kw)
+
+    monkeypatch.setattr(decision_sources, "edges_of_documents", kept_then_held)
+    tally = await world.sweep()
+    assert world.calls["set_edge_state"] == [] and tally.decisions_held == 0
+    state = world.state(src)
+    for key in _STEP_KEYS:
+        assert state.get(key, "absent") == before.get(key, "absent")
+    assert world.failures == []
+
+
+@pytest.mark.parametrize("path", ["once", "due"])
+async def test_holds_unread_beside_the_kept_addresses_stamp_nothing_and_end_the_sweep(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Holds that cannot be read beside the kept addresses, which a sweep reads alone, stamp
+    no edge citing them: the sweep ends as a failed one, noted on the pass, and the step's
+    progress and the sweep time stay as stored, so the next pass takes the source again."""
+    world, src, uris = _stamping(monkeypatch, path)
+    world.held = HeldSet({}, {uris[1]: (2,)})
+    await world.sweep()
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == [uris[1]]
+    before = dict(world.state(src))
+    world.held = HeldSet({}, {})
+    world.calls.clear()
+    world.now += rolling_sweep.SWEEP_EVERY
+
+    async def kept_then_unread(*a: Any, **kw: Any) -> list[LineageEdge]:
+        # The read of the kept addresses follows the sweep's own read of the holds.
+        world.holds_unreadable = True
+        return await world._edges_of_documents(*a, **kw)
+
+    monkeypatch.setattr(decision_sources, "edges_of_documents", kept_then_unread)
+    await world.sweep()
+    assert world.calls["edges_of_documents"] == [[uris[1]]]
+    assert world.calls["set_edge_state"] == []
+    assert [f[0] for f in world.failures] == ["rolling sweep"]
+    state = world.state(src)
+    for key in _STEP_KEYS:
+        assert state.get(key, "absent") == before.get(key, "absent")
+    assert state[rolling.EXPIRY_SWEPT_KEY] == before[rolling.EXPIRY_SWEPT_KEY]

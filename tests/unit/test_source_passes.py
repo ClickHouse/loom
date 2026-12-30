@@ -462,7 +462,6 @@ def test_list_shows_a_served_sources_progress_and_its_last_good_pass(
             NS,
             [served, mirrored],
             {"docs": {passes.LISTING: listing}, "private": {}},
-            mirror_figures_shown=False,
             op="knowledge.source.list",
             sync_block_shown={"docs", "private"},
         )
@@ -500,7 +499,6 @@ def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
             NS,
             [_source(), connected],
             {},
-            mirror_figures_shown=False,
             op="knowledge.source.list",
             sync_block_shown={"docs"},
         )
@@ -520,7 +518,6 @@ def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
             NS,
             [connected],
             {},
-            mirror_figures_shown=False,
             op="knowledge.source.list",
             sync_block_shown=(),
         )
@@ -528,35 +525,22 @@ def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
     assert ch.statements("last_ended_at") == ch.statements("sum(written)") == []
 
 
-def test_a_platform_admin_reads_a_mirrored_sources_progress_from_its_mirror(
+def test_a_mirrored_sources_coverage_reads_nothing_of_its_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a platform admin is shown a source whose copies live in the mirror with
-    its home namespace's listing, its home record's zero counts as its last good pass, or
-    a rate read under any namespace but the mirror's."""
+    """Fails when coverage reads a mirrored source's mirror, its state there or its records
+    under the mirror, or shows its home namespace's listing: a mirror's figures count
+    copies only some readers of the namespace may read, so no caller is shown them."""
     from server.knowledge.app import mirrors
 
-    home_row = _good_row("sid-private") | {"listed": 0, "written": 0, "unchanged": 0}
-    rates = [
-        {"source_id": "sid-private", "namespace": "mirror-1", "written": 30},
-        {"source_id": "sid-private", "namespace": NS, "written": 0},
-    ]
-    ch = _coverage_ch(monkeypatch, [home_row, _good_row("sid-private", "mirror-1")], rates)
-    read: list[tuple[str, str, dict[str, str]]] = []
+    ch = _coverage_ch(monkeypatch, [], [])
 
-    async def live_mirror(org: str, namespace: str) -> str:
-        return "mirror-1"
+    async def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the mirror was read")
 
-    async def read_states(org: str, namespace: str, names: dict[str, str]) -> dict[str, Any]:
-        read.append((org, namespace, names))
-        listing = passes.ListingProgress(T0, "", None, 40, None)
-        return {"sid-private": {"detail": json.dumps({passes.LISTING: listing.stored()})}}
-
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
-    monkeypatch.setattr(app.request_work, "mark_mirrored", lambda: True)
-    monkeypatch.setattr(app.source_store, "read_states", read_states)
+    monkeypatch.setattr(mirrors, "live_mirror", never)
+    monkeypatch.setattr(app.source_store, "read_states", never)
     mirrored = _source("private", access=MIRRORED_ACCESS)
-    # The home namespace's row holds no listing of the mirror's copies.
     home = {passes.LISTING: passes.ListingProgress(T0, T1, None, 5, None).stored()}
     covered = asyncio.run(
         app.coverage(
@@ -564,56 +548,14 @@ def test_a_platform_admin_reads_a_mirrored_sources_progress_from_its_mirror(
             NS,
             [mirrored],
             {"private": home},
-            mirror_figures_shown=True,
             op="knowledge.source.list",
             sync_block_shown={"private"},
         )
     )
-    assert read == [(ORG, "mirror-1", {"sid-private": "sid-private"})]
     progress = covered["private"].progress
-    assert (progress.scope, progress.documents_done, progress.listing_ended_at) == ("all", 40, "")
-    assert progress.rate_per_hour == 30
-    [good] = covered["private"].last_good_pass
-    assert (good.listed, good.written, good.unchanged) == (9, 4, 5)
+    assert progress is None or progress.documents_done is None, progress
     [rows] = ch.statements("last_ended_at")
-    assert rows.params["nss"] == sorted([NS, "mirror-1"])
-
-
-def test_coverage_takes_the_mirror_the_request_read_and_shows_it_only_with_its_figures(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when coverage reads the mirror again beside the read the request made for the
-    unread record (`mirror_side`), or shows a caller not shown a mirror's figures the
-    listing it was handed."""
-    from server.knowledge.app import mirrors
-
-    _coverage_ch(monkeypatch, [], [])
-
-    async def live_mirror(org: str, namespace: str) -> str:
-        raise AssertionError("the mirror is read once, by the request")
-
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
-    mirrored = _source("private", access=MIRRORED_ACCESS)
-    listing = passes.ListingProgress(T0, "", None, 40, None)
-    side = app.MirrorSide("mirror-1", {"sid-private": {passes.LISTING: listing.stored()}})
-
-    def covered(figures_shown: bool) -> Any:
-        found = asyncio.run(
-            app.coverage(
-                ORG,
-                NS,
-                [mirrored],
-                {"private": {}},
-                mirror_figures_shown=figures_shown,
-                op="knowledge.source.list",
-                sync_block_shown=(),
-                side=side,
-            )
-        )
-        return found["private"].progress
-
-    assert covered(True).documents_done == 40
-    assert covered(False).documents_done is None
+    assert rows.params["nss"] == [NS]
 
 
 def test_a_mirrored_turn_keeps_its_counts_and_listing_in_the_mirror(

@@ -71,15 +71,10 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
     if await _lookup_grant(org, namespace, subject) is None:
         return False
     try:
-        # The read is the member's own: a platform admin's repository read is not
-        # membership, nor is a read of the trunk whose readers read this branch.
+        # The read is the member's own: a read of the trunk whose readers read this branch
+        # is not membership.
         await check_authorized(
-            auth,
-            Role.VIEWER,
-            org=org,
-            namespace=namespace,
-            allow_repository_read=False,
-            allow_trunk_read=False,
+            auth, Role.VIEWER, org=org, namespace=namespace, allow_trunk_read=False
         )
     except (PermissionError, IdentityIncompleteError):
         return False

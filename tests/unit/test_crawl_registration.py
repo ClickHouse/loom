@@ -109,29 +109,14 @@ async def test_a_stored_approval_an_org_admin_of_every_org_sealed_is_refused(
             await approval.validate(fresh=fresh)
 
 
-async def test_a_platform_admins_stored_approval_is_judged_off_the_readers_host(
-    world: Any,
-    key_view: list[str],
-) -> None:
-    """A stored approval holds the registrant's claims, so they are judged off any host,
-    as the crawl worker judges them: a read of the indexed copy on the org's own host
-    passes the approval a platform admin's token of `*` sealed on the deployment's host,
-    though that host counts the role as `org_admin` (`AuthInfo.wielded_roles`), of no
-    org on a token of `*`. In the org the operator registers as `platform:<subject>`, never
-    as the member who shares its handle."""
-    from server.auth import org_host
-
+async def test_a_platform_admin_approves_no_source(world: Any, key_view: list[str]) -> None:
+    """Fails when a platform admin's token approves a crawl source: a registration needs
+    admin on the namespace, which no platform grant reaches (a grant to `platform:<subject>`
+    is capped at writer), so the gate refuses it with a grant in place too."""
     state, _http = world
-    _auth, registrant, encoded, _raw = await _approval(state, org="*", roles=["platform_admin"])
-    assert registrant == "platform:person@example.com"
-    approval = registration.load(encoded, _SCOPE, registrant=registrant)
-    bound = org_host.bind(_SCOPE.org)
-    try:
-        for fresh in (True, False):
-            await approval.validate(fresh=fresh)
-        assert org_host.current() == _SCOPE.org
-    finally:
-        org_host.unbind(bound)
+    for org in ("*", _SCOPE.org, "other"):
+        with pytest.raises((registration.Refused, PermissionError)):
+            await _approval(state, org=org, roles=["platform_admin"])
 
 
 async def test_a_refused_stored_approval_restores_the_readers_host(
@@ -155,20 +140,14 @@ async def test_a_refused_stored_approval_restores_the_readers_host(
 async def test_a_platform_admins_live_token_is_judged_on_the_org_host(
     world: Any,
     key_view: list[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A presenter's own token is judged on the host it calls. A platform admin's token of
-    the org counts the role as `org_admin` there, for which a registry row is a repository
-    with code self-service off too, so a writer grant does not administer it."""
+    """A presenter's own token is judged on the host it calls. A platform admin's token
+    counts the role as nothing on the org's host, so its writer grant does not administer
+    the source."""
     from server.auth import org_host
 
     state, _http = world
     state.grant = Role.WRITER
-
-    async def is_repository(_org: str, _namespace: str, *, self_service_off_too: bool) -> bool:
-        return self_service_off_too
-
-    monkeypatch.setattr(state, "is_repository", is_repository)
     bound = org_host.bind(_SCOPE.org)
     try:
         auth = verify_token(_token(roles=["platform_admin"]))

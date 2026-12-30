@@ -1,7 +1,8 @@
 """`loom knowledge vector-search status|set|report`: a namespace's vector search method
 per vector class and scope, over a running server's `knowledge.vector_search_status` and
 `knowledge.vector_search_set` ops, as the token's principal, and the vector scopes past
-their method's threshold over `knowledge.vector_search_report`.
+their method's threshold over `knowledge.vector_search_report` (every org's over
+`/v1/admin/vector_search.report`, a platform admin's read).
 
 `status` prints one block per class that holds a scope, each scope on one line with its
 sentence, warnings, clusters, figures, a line per ClickHouse replica of a graph a search
@@ -33,6 +34,7 @@ from server.cli._client import (
     answered_detail,
     connect,
     detail_line,
+    post_json,
     post_op,
     print_notes,
     refuse_unapplied,
@@ -64,6 +66,8 @@ from server.knowledge.domain.vector_search_option import (
 )
 
 REPORT_OP: Final = "knowledge.vector_search_report"
+# Every org's report: a platform admin's read, on a route of its own.
+EVERY_ORG_ROUTE: Final = "/v1/admin/vector_search.report"
 # The scopes a report page holds unless `--page-size` says otherwise: the op's default.
 _PAGE_SIZE: Final[int] = VectorSearchReportInput.model_fields["page_size"].default
 
@@ -671,16 +675,22 @@ def _show_report(
 def _report_page(
     args: argparse.Namespace, token: str, body: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """One page of the report, or None once the refusal is printed."""
-    status, out = post_op(args.server_url, REPORT_OP, body, token)
+    """One page of the report, or None once the refusal is printed: one org's from the op,
+    every org's from `EVERY_ORG_ROUTE`."""
+    if body["org"] is None:
+        asked = EVERY_ORG_ROUTE
+        status, out = post_json(f"{args.server_url.rstrip('/')}{EVERY_ORG_ROUTE}", body, token)
+    else:
+        asked = REPORT_OP
+        status, out = post_op(args.server_url, REPORT_OP, body, token)
     if status == 0:
-        print(f"{REPORT_OP} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
+        print(f"{asked} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
         return None
     if status != 200:
         line = detail_line(status, _phrase(status), answered_detail(out))
-        print(f"{REPORT_OP} → {line}", file=sys.stderr)
+        print(f"{asked} → {line}", file=sys.stderr)
         if no_route(status, out.get("detail")):
-            print(UNSERVED_LINE.format(op=REPORT_OP), file=sys.stderr)
+            print(UNSERVED_LINE.format(op=asked), file=sys.stderr)
         return None
     return out
 

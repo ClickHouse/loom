@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as InputError
 
-from server.auth import authz
 from server.core import request_work
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import (
@@ -26,7 +25,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceWarning,
 )
-from server.knowledge.app import mirrors, overlap, source_covering, source_passes
+from server.knowledge.app import mirrors, overlap, source_covering
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import KnowledgeSource
@@ -194,10 +193,6 @@ def mirror_reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return rows
 
 
-def _platform_admin(monkeypatch: pytest.MonkeyPatch, admin: bool) -> None:
-    monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: admin)
-
-
 def _inspected() -> KnowledgeSourceInspectOutput:
     return KnowledgeSourceInspectOutput.model_construct(
         covered=None, overlaps=None, duplicate_reason=""
@@ -222,24 +217,20 @@ async def test_inspect_answers_the_reason_overlaps_and_covered_items(
     counted = {overlap.OVERLAPS_KEY: {"s2": 4}, source_covering.COVERED_KEY: 12}
     mirror_reads["s1"] = counted
 
-    async def shown(
-        s: KnowledgeSource, detail: dict[str, Any], *, figures: bool
-    ) -> list[KnowledgeSourceOverlap]:
-        assert detail == counted and not figures
+    async def shown(s: KnowledgeSource, detail: dict[str, Any]) -> list[KnowledgeSourceOverlap]:
+        assert detail == counted
         return [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
 
-    _platform_admin(monkeypatch, False)
     monkeypatch.setattr(overlap, "shown", shown)
     output = _inspected()
-    side = source_passes.MirrorSide()
-    await app._fill_overlaps(src, output, {} if connected else counted, side, details=True)
+    await app._fill_overlaps(src, output, {} if connected else counted, details=True)
     assert output.overlaps == [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
     assert output.covered == (12 if connected else None)
     assert output.duplicate_reason == ("" if connected else "support only")
     # The owner of a connected source reads its own row under the mirror, once.
     assert mirror_reads["reads"] == ([MIRROR] if connected else [])
     hidden = _inspected()
-    await app._fill_overlaps(src, hidden, counted, side, details=False)
+    await app._fill_overlaps(src, hidden, counted, details=False)
     assert (hidden.covered, hidden.overlaps, hidden.duplicate_reason) == (None, None, "")
 
 
@@ -265,20 +256,19 @@ async def test_inspect_answers_no_covered_count_where_no_turn_counted_one(
         owner_subject="ada@example.com",
     )
     mirror_reads["s1"] = detail
-    _platform_admin(monkeypatch, False)
     output = _inspected()
-    await app._fill_overlaps(src, output, {}, source_passes.MirrorSide(), details=True)
+    await app._fill_overlaps(src, output, {}, details=True)
     assert output.covered is None
     # A kind that never covers sends no read for counts it never answers.
     assert mirror_reads["reads"] == ([MIRROR] if kind == "notion" else [])
 
 
-async def test_a_shared_per_item_source_s_overlaps_go_to_a_platform_admin_alone(
+async def test_a_shared_per_item_source_s_overlaps_go_to_no_caller(
     monkeypatch: pytest.MonkeyPatch, mirror_reads: dict[str, Any]
 ) -> None:
-    """Fails when a reader of the namespace is shown the overlaps of a chat source whose
-    private channels are read for their members, counts of copies only some readers may
-    read, or when a platform admin's are not read from the request's one mirror read."""
+    """Fails when anyone is shown the overlaps of a chat source whose private channels are
+    read for their members, counts of copies only some readers may read, or when its row
+    under the mirror is read for them."""
     channels = KnowledgeSource(
         ORG,
         NS,
@@ -289,35 +279,18 @@ async def test_a_shared_per_item_source_s_overlaps_go_to_a_platform_admin_alone(
         access=domain.MIRRORED_ACCESS,
         tenant_key="slack:T1",
     )
-    other = KnowledgeSource(ORG, "eng", "general", "slack", "s2", tenant_key="slack:T1")
-
-    async def latest_by_id(org: str, ids: list[str]) -> list[KnowledgeSource]:
-        return [s for s in (channels, other) if s.source_id in ids]
-
-    async def readable(org: str, namespaces: list[str], *, unverified: str) -> list[str]:
-        return namespaces
-
-    monkeypatch.setattr(store, "latest_by_id", latest_by_id)
-    monkeypatch.setattr(authz, "readable_among", readable)
-    side = source_passes.MirrorSide(MIRROR, {"s1": {overlap.OVERLAPS_KEY: {"s2": 5}}})
-    _platform_admin(monkeypatch, False)
-    viewer = _inspected()
-    await app._fill_overlaps(channels, viewer, {}, side, details=True)
-    assert viewer.overlaps is None
-    _platform_admin(monkeypatch, True)
-    admin = _inspected()
-    await app._fill_overlaps(channels, admin, {}, side, details=True)
-    assert admin.overlaps == [KnowledgeSourceOverlap(namespace="eng", name="general", items=5)]
-    assert mirror_reads["reads"] == []  # the request's one read, which `side` holds
+    mirror_reads["s1"] = {overlap.OVERLAPS_KEY: {"s2": 5}}
+    output = _inspected()
+    await app._fill_overlaps(channels, output, {}, details=True)
+    assert output.overlaps is None
+    assert mirror_reads["reads"] == []
 
 
-@pytest.mark.parametrize("admin", [False, True])
-async def test_inspect_answers_an_observed_source_s_counts_to_a_platform_admin_alone(
-    monkeypatch: pytest.MonkeyPatch, mirror_reads: dict[str, Any], admin: bool
+async def test_inspect_answers_an_observed_source_s_counts_to_no_caller(
+    monkeypatch: pytest.MonkeyPatch, mirror_reads: dict[str, Any]
 ) -> None:
-    """Fails when a reader of the namespace is shown the counts of an observed source,
-    which come from its presenters' own listings, or when a platform admin's are not read
-    from the source's own row in the request's one mirror read."""
+    """Fails when anyone is shown the counts of an observed source, which come from its
+    presenters' own listings, or when its row under the mirror is read for them."""
     src = KnowledgeSource(
         ORG,
         NS,
@@ -328,28 +301,12 @@ async def test_inspect_answers_an_observed_source_s_counts_to_a_platform_admin_a
         credential_mode="shared",
         duplicate_reason="support only",
     )
-    counted = {overlap.OVERLAPS_KEY: {"s2": 4}, source_covering.COVERED_KEY: 7}
-
-    async def shown(
-        s: KnowledgeSource, detail: dict[str, Any], *, figures: bool
-    ) -> list[KnowledgeSourceOverlap]:
-        assert detail == counted and figures
-        return [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
-
-    monkeypatch.setattr(overlap, "shown", shown)
-    _platform_admin(monkeypatch, admin)
+    mirror_reads["s1"] = {overlap.OVERLAPS_KEY: {"s2": 4}, source_covering.COVERED_KEY: 7}
     output = _inspected()
-    # Every reader of a shared source is shown its details, so the namespace row's state
-    # is handed in; the counts are read from the source's own row under the mirror.
-    side = source_passes.MirrorSide(MIRROR, {"s1": counted})
-    await app._fill_overlaps(src, output, {}, side, details=True)
+    await app._fill_overlaps(src, output, {}, details=True)
     assert output.duplicate_reason == "support only"
-    if admin:
-        assert output.covered == 7
-        assert output.overlaps == [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
-    else:
-        assert (output.covered, output.overlaps) == (None, None)
-    assert mirror_reads["reads"] == []  # the request's one read, which `side` holds
+    assert (output.covered, output.overlaps) == (None, None)
+    assert mirror_reads["reads"] == []
 
 
 # ---- the CLI ----

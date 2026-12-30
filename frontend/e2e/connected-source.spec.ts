@@ -228,8 +228,7 @@ function heldSourceRow() {
 
 const DECK_URIS = ["https://docs.example.com/d/roadmap", "https://docs.example.com/d/pricing"];
 const HANDBOOK_PREFIX = "source-doc:11111111-2222-4333-8444-000000000005:";
-const ONLY_ITS_MANAGER =
-  "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+const ONLY_ITS_MANAGER = "Only sa:host-control, who assigned this source, or an org admin can change what it excludes.";
 
 /** Signs the page in as an administrator of the Research collection, which holds two
  *  sources that keep an exclusion list: `decks`, added with a shared credential, and
