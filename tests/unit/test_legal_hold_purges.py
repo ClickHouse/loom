@@ -80,11 +80,15 @@ def _by_address(
 
 
 class _Batch(_Client):
-    """The walk's one batch over two orgs, every address purgeable."""
+    """The walk's one batch over two orgs, every address purgeable but those of
+    `left_out`, which the read of what may go does not answer."""
 
-    def __init__(self, keys: list[tuple[str, str, str, str, int]]) -> None:
+    def __init__(
+        self, keys: list[tuple[str, str, str, str, int]], *, left_out: Sequence[str] = ()
+    ) -> None:
         super().__init__()
         self.keys = keys
+        self.left_out = frozenset(left_out)
         self.executed: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
@@ -96,7 +100,8 @@ class _Batch(_Client):
         if "FROM loom.discussion_turns" in sql:
             return []
         if "FROM loom.documents FINAL" in sql:
-            return [{"source_uri": u, "revision": 0, "deleted": False} for u in params["uris"]]
+            may_go = [u for u in params["uris"] if u not in self.left_out]
+            return [{"source_uri": u, "revision": 0, "deleted": False} for u in may_go]
         return []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any]:
@@ -164,6 +169,54 @@ def test_a_held_namespace_keeps_every_version_of_an_address_a_hold_covers(
     assert (result.purged, result.kept) == (2, 1)
 
 
+def test_a_held_namespace_asks_the_read_by_address_for_what_may_go_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace with an active hold asks the read by address for an address
+    the read of what may go did not answer, or deletes a version of such an address."""
+    _held_reads(monkeypatch, {"a": {"held"}})
+    by_address = _by_address(monkeypatch, {})
+    table = _Batch([("a", "held", "m", "u1", 1), ("a", "held", "m", "u2", 1)], left_out=["u2"])
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=86400))  # type: ignore[arg-type]
+    assert by_address == [("a", "held", ["u1"])]
+    assert table.keys == [("a", "held", "m", "u2", 1)]
+    assert (result.purged, result.kept) == (1, 1)
+
+
+def test_a_held_namespace_where_nothing_may_go_asks_no_read_by_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace with an active hold whose read of what may go answers no
+    address asks the read by address or sends a delete, or when its versions are not
+    counted as kept."""
+    _held_reads(monkeypatch, {"a": {"held"}})
+    by_address = _by_address(monkeypatch, {})
+    keys = [("a", "held", "m", "u1", 1), ("a", "held", "m", "u2", 1)]
+    table = _Batch(list(keys), left_out=["u1", "u2"])
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=86400))  # type: ignore[arg-type]
+    assert by_address == [] and table.executed == []
+    assert table.keys == keys and (result.purged, result.kept) == (0, 2)
+
+
+def test_a_held_namespace_asks_one_read_by_address_for_every_slice_of_what_may_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace with an active hold whose addresses go to the read of what
+    may go in two slices asks the read by address for each slice or for one of them, when
+    the address of the first slice a hold covers loses its version, or when the address
+    no hold covers keeps its own."""
+    # Each address is wider than half of one bound parameter, so each is a slice alone.
+    first, second = (f"doc://made-up/{letter * 40_000}" for letter in "ab")
+    _held_reads(monkeypatch, {"a": {"held"}})
+    by_address = _by_address(monkeypatch, {"held": {first}})
+    table = _Batch([("a", "held", "m", first, 1), ("a", "held", "m", second, 1)])
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=86400))  # type: ignore[arg-type]
+    assert table.purgeable_reads() == [("a", "held"), ("a", "held")]
+    assert by_address == [("a", "held", [first, second])]
+    assert table.keys == [("a", "held", "m", first, 1)]
+    assert (result.purged, result.kept) == (1, 1)
+
+
 def test_unread_holds_purge_nothing_of_that_org(monkeypatch: pytest.MonkeyPatch) -> None:
     _held_reads(monkeypatch, {"a": None})
     table = _Batch(_keys())
@@ -209,7 +262,8 @@ def test_a_source_hold_covers_an_address_by_either_head(
     """Fails when a hold on a source keeps no version of an address whose head carries
     the source's tag: the head ClickHouse stores (`stored`), or under the Postgres
     authority the head committed in Postgres while the stored head carries another
-    source's (`committed`); or when an address under another source by both stays."""
+    source's (`committed`); or when an address under another source by each head read
+    stays."""
     _held_reads(monkeypatch, {"org-a": {"a"}})
     heads_read: list[tuple[str, str, list[str]]] = []
 
@@ -223,7 +277,8 @@ def test_a_source_hold_covers_an_address_by_either_head(
     async def heads(org: str, namespace: str, uris: Sequence[str], **_: Any) -> Any:
         heads_read.append((org, namespace, sorted(uris)))
         row = {"source_uri": ONE, "version": 2, "tags": ["source:plans"]}
-        return {ONE: pg_documents.Head(row, True)}
+        other = {"source_uri": TWO, "version": 2, "tags": ["source:other"]}
+        return {ONE: pg_documents.Head(row, True), TWO: pg_documents.Head(other, True)}
 
     monkeypatch.setattr(pg, "enabled", lambda: head == "committed")
     monkeypatch.setattr(legal_holds, "held_set", held_set)
