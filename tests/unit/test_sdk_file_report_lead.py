@@ -300,6 +300,36 @@ async def test_link_the_live_leader_to_one_checked_body() -> None:
     assert await lazy._check_preview(*args) == (_PATH,)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("rate.log_invoice_charge_warning()", ()),
+        ("rate.charge_invoice(); rate.log_warning()", (_PATH,)),
+        ("rate.charge_invoice().log_warning()", (_PATH,)),
+        ("rate.charge_invoice(); rate.log_invoice_charge_warning()", (_PATH,)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_each_question_needs_a_distinct_operation(
+    body: str, expected: tuple[str, ...], reverse: bool
+) -> None:
+    files = _FILES | {_PATH: _FILES[_PATH].replace("rate.check_again()", body)}
+    catalog = _catalog(files)
+    local = catalog.with_sources(files, expected_commit=_REV)
+    lazy = catalog.defer_sources(lambda *_: files, expected_commit=_REV)
+    assert local and lazy
+    first = "How does a rule charge the invoice?"
+    second = "Why does a coupon trigger another warning?"
+    questions = (second, first) if reverse else (first, second)
+    query = " ".join(
+        ("Calculating discounts twice leaves the shipment total unchanged.", *questions)
+    )
+    args = (query, "main", "code-parcel", _reply())
+    assert local._check_preview(*args) == expected
+    assert await lazy._check_preview(*args) == expected
+
+
 @pytest.mark.parametrize("offset", range(8))
 def test_a_short_function_can_span_partial_sections(offset: int) -> None:
     lines = [

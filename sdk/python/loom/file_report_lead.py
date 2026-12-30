@@ -76,10 +76,18 @@ def _name_words(value: str, digest: _Digest) -> tuple[bytes, ...]:
     return tuple(digest(terms._base(token.lower())) for token in terms._PART.findall(value))
 
 
+_Site = tuple[int, int, int | None, int | None]
+
+
+def _site(node: ast.stmt | ast.expr) -> _Site:
+    # Two calls can share a line. Chained calls also share a start column.
+    return node.lineno, node.col_offset, node.end_lineno, node.end_col_offset
+
+
 class _Write(NamedTuple):
     owner: tuple[bytes, ...]
     attribute: tuple[bytes, ...]
-    line: int
+    site: _Site
 
 
 def setter_names(
@@ -142,14 +150,14 @@ def _write(
     receiver = owner.id if isinstance(owner, ast.Name) else owner.attr
     if len(receiver) + len(attribute) > 128:
         return None
-    write = _Write(_name_words(receiver, digest), _name_words(attribute, digest), node.lineno)
+    write = _Write(_name_words(receiver, digest), _name_words(attribute, digest), _site(node))
     return write if write.owner and write.attribute else None
 
 
 class _Adjustment(NamedTuple):
     fields: frozenset[bytes]
     start: int
-    end: int
+    site: _Site
 
 
 def _adjustment(node: ast.If, digest: _Digest) -> _Adjustment | None:
@@ -159,7 +167,7 @@ def _adjustment(node: ast.If, digest: _Digest) -> _Adjustment | None:
             ast.AugAssign(_, ast.Add() | ast.Sub(), ast.Attribute(ast.Name(source), field)) as step
         ] if owner == source:
             fields = terms.terms(guard, digest) | terms.terms(field, digest)
-            return _Adjustment(frozenset(fields), node.lineno, step.lineno)
+            return _Adjustment(frozenset(fields), node.lineno, _site(step))
     return None
 
 
@@ -169,7 +177,7 @@ class Body(NamedTuple):
     prefix: int
     suffix: int
     controls: frozenset[int]
-    calls: tuple[tuple[frozenset[bytes], int], ...]
+    calls: tuple[tuple[frozenset[bytes], _Site], ...]
     guards: tuple[tuple[frozenset[bytes], int, int], ...]
     adjustments: tuple[_Adjustment, ...]
     writes: tuple[_Write, ...]
@@ -203,7 +211,7 @@ def body(
     stmts = fn.body[1:] if ast.get_docstring(fn, clean=False) is not None else fn.body
     if not stmts or fn.end_lineno - stmts[0].lineno > 256:
         return None
-    calls: list[tuple[frozenset[bytes], int]] = []
+    calls: list[tuple[frozenset[bytes], _Site]] = []
     guards: list[tuple[frozenset[bytes], int, int]] = []
     adjustments = []
     writes: list[_Write] = []
@@ -248,7 +256,7 @@ def body(
                     checked_scope = True
                 words = terms.terms(name, digest)
                 if len(words) >= 2:
-                    calls.append((frozenset(words), node.func.lineno))
+                    calls.append((frozenset(words), _site(node)))
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Call)):
                 if target := _write(node, digest, setters):
                     writes.append(target)
@@ -310,44 +318,47 @@ _CAUSE = re.compile(r"(.+?)\s+(?:trigger|cause|prompt|require)s?\s+(?:another\s+
 _WRITE = re.compile(r"\b(?:set|write|update|change|modify|replace|assign)\b", re.I)
 
 
-def _written(target: str, observation: str, window: _Window, facts: Body, digest: _Digest) -> bool:
+def _written(
+    target: str, observation: str, window: _Window, facts: Body, digest: _Digest
+) -> set[_Site]:
     # A report can name the property in the symptom and refer to the
     # receiver's metadata in the question. Both must identify the write.
     generic = re.search(r"\s+(?:metadata|attributes?|properties)$", target, re.I)
     requested = _name_words(target, digest)
     observed = _name_words(observation, digest) if generic else ()
+    sites: set[_Site] = set()
     for write in facts.writes:
-        if write.line not in window.lines:
+        if write.site[0] not in window.lines:
             continue
         pair = write.owner + write.attribute
         if requested[-len(pair) :] == pair:
-            return True
+            sites.add(write.site)
         if generic and requested[:-1][-len(write.owner) :] == write.owner:
             if any(observed[i : i + len(pair)] == pair for i in range(len(observed))):
-                return True
-    return False
+                sites.add(write.site)
+    return sites
 
 
-def _explains(
+def _operations(
     part: str, words: set[bytes], window: _Window, facts: Body, digest: _Digest, observation: str
-) -> bool:
+) -> set[_Site]:
     code = words & window.code
     if effect := _CAUSE.fullmatch(part):
         condition = terms.terms(effect[1], digest) & words
         action = terms.terms(effect[2], digest) & words
-        return bool(condition and action) and any(
-            start in window.lines
-            and condition <= guard
-            and any(
-                start < line <= end and line in window.lines and action <= call
-                for call, line in facts.calls
-            )
+        if not condition or not action:
+            return set()
+        return {
+            site
             for guard, start, end in facts.guards
-        )
+            if start in window.lines and condition <= guard
+            for call, site in facts.calls
+            if start < site[0] <= end and site[0] in window.lines and action <= call
+        }
     actor = passages.actor_prefix(part)
     if write := _WRITE.search(part):
         if actor and not terms.terms(actor, digest) <= window.code:
-            return False
+            return set()
         return _written(part[write.end() :], observation, window, facts, digest)
     if actor:
         verb, _, obj = part.partition(actor)[2].strip().partition(" ")
@@ -357,28 +368,28 @@ def _explains(
         )
         # A second call or local binding can mention the requested object.
         # Require the distinctive object words on the operation itself.
-        return (
-            terms.terms(actor, digest) <= window.evidence
-            and target <= code
-            and any(
-                operation & call and target <= call and line in window.lines
-                for call, line in facts.calls
-            )
-        )
+        if not terms.terms(actor, digest) <= window.evidence or not target <= code:
+            return set()
+        return {
+            site
+            for call, site in facts.calls
+            if operation & call and target <= call and site[0] in window.lines
+        }
     if change := re.search(r"\s(?:adjusted|corrected|recalculated)$", part, re.I):
         fields = terms.terms(part[: change.start()], digest)
-        return (
-            words <= window.evidence
-            and len(fields) >= 2
-            and any(
-                fields == entry.fields and entry.start in window.lines and entry.end in window.lines
-                for entry in facts.adjustments
-            )
-        )
+        if not words <= window.evidence or len(fields) < 2:
+            return set()
+        return {
+            entry.site
+            for entry in facts.adjustments
+            if fields == entry.fields
+            and entry.start in window.lines
+            and entry.site[0] in window.lines
+        }
     # Noun reads and a comment alone cannot establish an operation.
-    return words <= window.code and any(
-        words <= call and line in window.lines for call, line in facts.calls
-    )
+    if not words <= window.code:
+        return set()
+    return {site for call, site in facts.calls if words <= call and site[0] in window.lines}
 
 
 def supports(lead: Lead, doc: terms.Document, facts: Body, digest: _Digest) -> bool:
@@ -404,11 +415,14 @@ def supports(lead: Lead, doc: terms.Document, facts: Body, digest: _Digest) -> b
         window = _in_window(doc, i, j, p | q | name, facts)
         if not name <= window.code or facts.controls.isdisjoint(window.lines):
             continue
-        if all(
-            len(words & window.evidence) >= 2
-            and (words & window.evidence) - observed
-            and _explains(part, words, window, facts, digest, observation)
-            for part, words in groups
+        if not all(
+            len(words & window.evidence) >= 2 and (words & window.evidence) - observed
+            for _, words in groups
         ):
+            continue
+        first, second = (
+            _operations(part, words, window, facts, digest, observation) for part, words in groups
+        )
+        if first and second and len(first | second) > 1:
             return True
     return False

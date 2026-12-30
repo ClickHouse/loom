@@ -277,8 +277,8 @@ A report with two questions can point to one top-level Python function.
 The first preview hit must have both lexical and vector support. Its
 opening and line range must match the function in the catalog. The SDK
 checks for a unique name that matches the report, then looks for both
-actions near that name in the body. Each action needs separate evidence
-in code. A comment can corroborate that evidence. A nested function or a
+actions near that name in the body. Each action needs a distinct call
+or write. A comment can corroborate that evidence. A nested function or a
 competing declaration prevents this suggestion. The check requires a
 linked catalog with 2 to 64 Python files totaling at most 1 MiB and up
 to 4,096 declarations. The SDK checks these limits before reading files
