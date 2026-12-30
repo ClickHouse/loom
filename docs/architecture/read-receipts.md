@@ -939,7 +939,8 @@ server's own counts take both fragments from `server/memory/store/receipt_reads.
 lower case), and `SERVED`, which binds the inspecting consumers from their one list
 (`INSPECTOR_CONSUMERS` in `server/observability/consumer.py`). `run.revision_runs`
 counts with both, and so does the `pin` section of `curator.status`, which counts the
-readers and sessions of each memory key's recall reads of the last 7 days
+readers and sessions of the recall reads of the last 7 days of each row the caller reads,
+by the version each receipt names
 ([curator status](curator.md#pin)). `run.reliance` does not filter on the consumer: it lists what was read
 under a run's label, whichever client read.
 
@@ -2647,8 +2648,8 @@ removed answer answers as missing.
   statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
   the runs of two revisions and what they cost, for `run.compare_revisions`;
   `receipt_namespaces`, `session_servings` and `served_counts`: what a coding session was
-  served; `broad_readers`: the readers of every memory key
-  of a namespace, for the `pin` section of `curator.status`) and
+  served; `broad_readers`: the readers of every live row of a
+  namespace the caller reads, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers, and
   `knowledge.grep`'s), `server/code/app/read_receipts.py` (the code reads':

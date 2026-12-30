@@ -28292,6 +28292,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1104. **The curator's counts depend only on the rows their caller reads** (no migration,
+      no setting, no wire field; the values of the `pin` section of `curator.status`, of
+      its `last_pass`, and of a curator pass row's `metadata` from `run.get` and
+      `run.list` differ by build). N counts a served day and a receipt for the one row
+      each names, by the name the row is stored under and its memory id, and only for a
+      row the caller's label condition admits: a day or a receipt of a row the caller's
+      labels hide counts for no row, and the day rule lists only rows the caller reads
+      ([the curator's counts](labels.md#the-curators-counts)). N serves a scheduled
+      pass's counts, model work, opinions, questions and corrections only to a viewer
+      whose label scope leaves out no row of the namespace, and to any other viewer the
+      pass with no count and every section `unreadable`. N-1 counts a key's receipts for
+      the one live row the caller reads under the key, those of a row the caller's
+      labels hide included, and for none where the caller reads several; its day rule
+      takes the days of every memory id the served log holds under the namespace's name,
+      so a kept version takes the days of the shared row; and it serves a pass's counts
+      to every viewer. While both serve, two calls of one caller can differ by the facts
+      the section lists, their counts, the statements it sends, and whether a pass's
+      counts are served. A rollback needs no step, and the upgrade needs no operator
+      step. `tests/unit/test_curator_pin_hidden_rows_local_ch.py`,
+      `tests/unit/test_curator_pass_counts_readable.py` and
+      `tests/unit/test_curator_status.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

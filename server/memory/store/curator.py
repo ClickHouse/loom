@@ -227,27 +227,48 @@ _CITED_EVIDENCE_SQL = """
 """
 
 # The table holds one row for a memory, an agent label and a day. A caller chooses its
-# agent label, so the days are counted over the memory alone. The sort key bounds the
-# read to the namespace, and the month partitions to the window.
+# agent label, so the days are counted over the memory alone. A row is written under the
+# name its memory is stored under, and only the days of a live row the request's label
+# condition admits are counted, matched by that name and its memory id together: one id can
+# be live under both names (a person's kept version beside the shared row) under other
+# labels, so a row of one name never counts the days of the other. The table holds no label
+# column, so it takes the names alone, and the inner id list keeps the FINAL read to the
+# memories served in the window. The sort key bounds the read to the names, and the month
+# partitions to the window.
 _SERVED_DAYS_SQL = """
     SELECT toString(memory_id) AS id, uniqExact(day) AS days
     FROM loom.memory_served_daily
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND /*key*/
       AND day > {since:Date}
+      AND (namespace, memory_id) IN (
+          SELECT namespace, memory_id FROM loom.memory FINAL
+          WHERE org = {org:String} AND /*label*/
+            AND tombstoned_at IS NULL AND status IN {statuses:Array(String)}
+            AND memory_id IN (
+                SELECT memory_id FROM loom.memory_served_daily
+                WHERE org = {org:String} AND /*key*/ AND day > {since:Date}
+            )
+      )
     GROUP BY memory_id
     HAVING days >= {min_days:UInt32}
     ORDER BY days DESC, memory_id
     LIMIT {lim:UInt32}
 """
 
-# A range of the sort key (org, namespace, memory_id, agent, day) for each id, with the
-# cutoff `_SERVED_DAYS_SQL` binds.
+# A range of the sort key (org, namespace, memory_id, agent, day) for each id and name,
+# with the cutoff `_SERVED_DAYS_SQL` binds, counted for the live rows the label condition
+# admits by name and id together, as there.
 _SERVED_DAYS_OF_SQL = """
     SELECT toString(memory_id) AS id, uniqExact(day) AS days
     FROM loom.memory_served_daily
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND /*key*/
       AND memory_id IN {ids:Array(UUID)}
       AND day > {since:Date}
+      AND (namespace, memory_id) IN (
+          SELECT namespace, memory_id FROM loom.memory FINAL
+          WHERE org = {org:String} AND /*label*/
+            AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL
+      )
     GROUP BY memory_id
     LIMIT {lim:UInt32}
 """
@@ -616,22 +637,31 @@ async def served_days(
     *,
     window_days: int,
     min_days: int,
+    statuses: Sequence[str],
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` of the namespace's memory ids served on at least `min_days` of the
-    last `window_days` days, today among them, the id of the most days first: each with
-    its `id` and `days`. Whatever the row is now: the caller keeps the live ones."""
-    return await (ch or _default_client()).query_all(
+    """Up to `limit` of the namespace's live rows with a status of `statuses` that the
+    request's label condition admits, served on at least `min_days` of the last
+    `window_days` days, today among them, the id of the most days first: each with its
+    `id` and `days`. A served day counts for the row stored under the name it was written
+    under."""
+    params: dict[str, Any] = {
+        "org": org,
+        "since": _served_since(window_days),
+        "statuses": list(statuses),
+        "min_days": int(min_days),
+        "lim": int(limit),
+    }
+    sql = await label_scope.filled(
         _SERVED_DAYS_SQL,
-        params={
-            "org": org,
-            "ns": namespace,
-            "since": _served_since(window_days),
-            "min_days": int(min_days),
-            "lim": int(limit),
-        },
+        params,
+        org=org,
+        targets=[namespace],
+        table="loom.memory",
+        requested=False,
     )
+    return await (ch or _default_client()).query_all(sql, params=params)
 
 
 def _served_since(window_days: int) -> date:
@@ -649,21 +679,25 @@ async def served_days_of(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """The days of the last `window_days`, today among them, each of `ids` was served
-    on: an id served on none has no entry."""
+    on, counted for its live rows the request's label condition admits, each under the
+    name it is stored under: an id served on none has no entry."""
     if not ids:
         return {}
-    rows = await query_all_sliced(
-        ch or _default_client(),
+    params: dict[str, Any] = {
+        "org": org,
+        "ids": sorted(set(ids)),
+        "since": _served_since(window_days),
+        "lim": len(ids),
+    }
+    sql = await label_scope.filled(
         _SERVED_DAYS_OF_SQL,
-        {
-            "org": org,
-            "ns": namespace,
-            "ids": sorted(set(ids)),
-            "since": _served_since(window_days),
-            "lim": len(ids),
-        },
-        "ids",
+        params,
+        org=org,
+        targets=[namespace],
+        table="loom.memory",
+        requested=False,
     )
+    rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]): int(r["days"]) for r in rows}
 
 

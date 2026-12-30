@@ -877,6 +877,33 @@ def pass_facts(metadata: Mapping[str, object]) -> tuple[str, str, dict[str, int]
     )
 
 
+# What a pass row's metadata says of how its pass ran, which a viewer reads as the row's
+# own columns (`status`, `duration_ms`). The rest of it counts or names what the pass read,
+# and the pass read the namespace under the plain filter, rows its viewers' labels hide
+# included.
+PASS_RUN_KEYS = frozenset({"mode", "outcome", "duration_ms", "findings_stored"})
+
+
+def withheld_pass(metadata: Mapping[str, object]) -> dict[str, object]:
+    """A pass row's `metadata` as a viewer reads it whose label scope leaves out rows of
+    the namespace: how the pass ran (`PASS_RUN_KEYS`), no count, and each section the pass
+    counted or could not count under `unavailable` as `UNREADABLE`, the form of a count not
+    read. Its model calls and their cost, its opinions, the proposals it has no opinion on,
+    its questions, its corrections and the actions of its team rules are left out: each
+    counts or names rows the pass read. A key no build writes yet is left out too."""
+    counts, unavailable = metadata.get("counts"), metadata.get("unavailable")
+    sections = {
+        str(section)
+        for held in (counts, unavailable)
+        if isinstance(held, Mapping)
+        for section in held
+    }
+    return {k: v for k, v in metadata.items() if k in PASS_RUN_KEYS} | {
+        "counts": {},
+        "unavailable": {section: UNREADABLE for section in sorted(sections)},
+    }
+
+
 # ---- what the curator needs before it runs (`setup` of `curator.status`) ---------------
 
 # What a prerequisite is needed for: a scheduled pass; the model's opinions of a pass in

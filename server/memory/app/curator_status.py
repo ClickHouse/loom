@@ -47,7 +47,6 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections import Counter
 from collections.abc import AsyncIterator, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -434,11 +433,14 @@ async def _running(org: str, ns: str) -> _Running:
         now_s=int(time.time()),
         cadence_s=int(settings.curator_cadence_seconds),
     )
+    # The pass counted every row of the namespace: a caller whose labels leave some out
+    # reads none of its counts (`run.passes_withheld`), as `run.get` serves the row.
+    withheld = row is not None and await run.passes_withheld(org, ns)
     return _Running(
         mode=mode,
         state=state,
         next_due_at=None if due_s is None else _at(datetime.fromtimestamp(due_s, UTC)),
-        last_pass=None if row is None else _last_pass(row),
+        last_pass=None if row is None else _last_pass(row, withheld=withheld),
         setup=setup,
         mirrored=mirrored,
     )
@@ -465,14 +467,18 @@ async def _budget(org: str, ns: str) -> CuratorBudget:
     )
 
 
-def _last_pass(row: Any) -> CuratorLastPass:
+def _last_pass(row: Any, *, withheld: bool = False) -> CuratorLastPass:
     """A pass row as the answer shows it: the row's own columns, and of its metadata the
     mode, the outcome, the counts, what its model work did, the repeated questions it
     counted by code and the reported facts its correction step counted by code. A
-    metadata that is no JSON object reads as empty."""
+    metadata that is no JSON object reads as empty. `withheld`: the caller reads the row
+    without what the pass counted (`codes.withheld_pass`), and with no model work, which
+    reads as not stated rather than as no call."""
     metadata = run.pass_metadata(row)
+    if withheld:
+        metadata = codes.withheld_pass(metadata)
     mode, outcome, counts = codes.pass_facts(metadata)
-    model, llm_calls, spend_usd = codes.model_facts(metadata)
+    model, llm_calls, spend_usd = ("", 0, 0.0) if withheld else codes.model_facts(metadata)
     maintenance = metadata.get("maintenance")
     return CuratorLastPass(
         maintenance={
@@ -713,27 +719,29 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     """The facts served on enough of the last days, and those served to enough readers
     in them, that are served facts now and not pinned: a proposal, a rejected or a
     deleted fact is no candidate. Most days first, then most readers, then by id. The
-    days come from the served-read log and the readers from the read record, which
-    names a key: a key one live row holds counts for that row, and a key several rows
-    hold counts for none. With the read record not counted, the section lists the facts
-    of the day rule alone and says so in `partial`."""
+    days come from the served-read log and the readers from the read record. A served day
+    and a receipt each count for the one row they name, by the name it is stored under and
+    its memory id, and only for a row the caller reads: one of a row the caller's labels
+    hide counts for no row, so the section answers, and sends the statements, it would in
+    a namespace without that row. With the read record not counted, the section lists the
+    facts of the day rule alone and says so in `partial`."""
     cap = store.SCAN_CAP
-    served, broad = await asyncio.gather(
+    served, by_row = await asyncio.gather(
         store.served_days(
             org,
             ns,
             window_days=codes.PIN_WINDOW_DAYS,
             min_days=codes.PIN_MIN_DAYS,
+            statuses=SERVED_STATUSES,
             limit=cap + 1,
         ),
-        _broad_keys(org, ns, cap),
+        _broad_rows(org, ns, cap),
     )
     if len(served) > cap:
         return _Section(unavailable=codes.TOO_LARGE)
-    counted = None if broad is None else await _counted_rows(org, ns, broad, cap)
     days = {str(s["id"]): int(s["days"]) for s in served}
-    by_row = counted or {}
-    wide = [i for i, (readers, _) in by_row.items() if readers >= codes.PIN_MIN_READERS]
+    counted = by_row or {}
+    wide = [i for i, (readers, _) in counted.items() if readers >= codes.PIN_MIN_READERS]
     candidates = await store.unpinned_ids(org, ns, sorted({*days, *wide}), statuses=SERVED_STATUSES)
     # A fact that qualifies by its readers alone was served on fewer days than the day
     # rule reads, or on none the log holds.
@@ -742,21 +750,22 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     )
     listed = []
     for i in candidates:
-        readers, sessions = by_row.get(i, (None, None))
+        readers, sessions = counted.get(i, (None, None))
         listed.append(
             _Listed(i, codes.SERVED_OFTEN, count=days.get(i, 0), readers=readers, sessions=sessions)
         )
     listed.sort(key=lambda f: (-f.count, -(f.readers or 0), f.memory_id))
     return _Section(
-        tuple(listed[:limit]), partial="" if counted is not None else codes.BREADTH_UNREAD
+        tuple(listed[:limit]), partial="" if by_row is not None else codes.BREADTH_UNREAD
     )
 
 
-async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]] | None:
-    """The readers and sessions of each key the read record counts for the pin window,
-    by key; None when the record was not counted: receipts are off, the read failed or
-    was refused at its bound, or it holds more keys than `cap`. A deployment that
-    switched receipts off chose it, so that case sends no statement and notes nothing."""
+async def _broad_rows(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]] | None:
+    """The readers and sessions the read record counts for the pin window of each served
+    row the caller reads, by memory id; None when the record was not counted: receipts are
+    off, the read failed or was refused at its bound, or it holds more rows than `cap`. A
+    deployment that switched receipts off chose it, so that case sends no statement and
+    notes nothing."""
     if not settings.read_receipts_enabled:
         return None
     try:
@@ -764,6 +773,7 @@ async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]]
             org,
             ns,
             window_days=codes.PIN_WINDOW_DAYS,
+            statuses=SERVED_STATUSES,
             min_readers=codes.PIN_MIN_READERS,
             min_days=codes.PIN_MIN_DAYS,
             limit=cap + 1,
@@ -773,25 +783,7 @@ async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]]
         return None
     if len(rows) > cap:
         return None
-    return {str(r["item_key"]): (int(r["readers"]), int(r["sessions"])) for r in rows}
-
-
-async def _counted_rows(
-    org: str, ns: str, broad: Mapping[str, tuple[int, int]], cap: int
-) -> dict[str, tuple[int, int]] | None:
-    """The readers and sessions of each served row whose key `broad` counts, by memory
-    id. A receipt names a key, and every identity that holds the key holds a fact under
-    it: only a key one live row holds is that row's. None when more than `cap` rows sit
-    under the keys."""
-    rows = await store.rows_by_key(org, ns, list(broad), statuses=SERVED_STATUSES, limit=cap + 1)
-    if len(rows) > cap:
-        return None
-    holders = Counter(str(r["memory_key"]) for r in rows)
-    return {
-        str(r["id"]): broad[str(r["memory_key"])]
-        for r in rows
-        if holders[str(r["memory_key"])] == 1
-    }
+    return {str(r["id"]): (int(r["readers"]), int(r["sessions"])) for r in rows}
 
 
 async def _pinned(

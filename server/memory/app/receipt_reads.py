@@ -1,6 +1,6 @@
 """The reads of the served receipts that other modules call, each run by its statement
 of `server/memory/store/receipt_reads.py`: five of one item, which take the client, and
-the readers of every memory key of a namespace."""
+the readers of every served row of a namespace the request reads."""
 
 from __future__ import annotations
 
@@ -156,21 +156,25 @@ async def broad_readers(
     namespace: str,
     *,
     window_days: int,
+    statuses: Sequence[str],
     min_readers: int,
     min_days: int,
     limit: int,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` of the namespace's memory keys that at least `min_readers` readers
-    were served in the last `window_days` UTC dates, today among them, or that were
-    served on at least `min_days` of those dates: each with its `item_key`, `readers`,
-    `sessions` and `days`. The reads counted are the recall operations', the ones a
-    served day is written for."""
+    """Up to `limit` of the namespace's live rows with a status of `statuses` that the
+    request reads and that at least `min_readers` readers were served in the last
+    `window_days` UTC dates, today among them, or that were served on at least `min_days`
+    of those dates: each with its memory id as `id`, `readers`, `sessions` and `days`. A
+    read counts for the row whose version its receipt names, under the name the row is
+    stored under. The reads counted are the recall operations', the ones a served day is
+    written for."""
     first_day = naive_utc_now().date() - timedelta(days=window_days - 1)
     return await receipt_reads.broad_readers(
         org,
         namespace,
         since=datetime.combine(first_day, time.min),
         recall_ops=RECALL_OPS,
+        statuses=statuses,
         min_readers=min_readers,
         min_days=min_days,
         limit=limit,

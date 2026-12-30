@@ -2724,6 +2724,13 @@ over a namespace, so the ledger shows when the curator looked and how the pass e
 | `memories_used`, `memories_written` | Empty. `run.list(memory_activity="with")` therefore leaves a finished pass out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `metadata`                          | `mode`, `outcome`, `counts` and `unavailable` by section, `duration_ms`, and `findings_stored`: whether the pass stored the namespace's [finding counts](../architecture/curator.md#the-finding-counts), none of which the row holds. It holds no key, value or question. A pass in `assist` mode adds how its model calls ended, the model's [opinions](../architecture/curator.md#the-pass-row) and the proposals it has no opinion on: proposal ids and codes, no value. It also adds `questions`: a count for each code of [the question walk](../architecture/curator.md#the-question-walk), and each question's code under a keyed hash of its gap's id, never the question. |
 
+A pass reads the namespace under the plain filter, so its counts cover rows that carry a
+label removal. A viewer whose label scope leaves out rows of the namespace reads a pass's
+`metadata` with its `mode`, `outcome`, `duration_ms` and `findings_stored`, an empty
+`counts`, every section under `unavailable` as `unreadable`, and none of the `assist`
+keys, whether or not the namespace holds such a row
+([the curator's counts](../architecture/labels.md#the-curators-counts)).
+
 `agent` is a label any caller's `run.begin` can carry. A row is a pass when its
 `run_id` has the reserved shape.
 

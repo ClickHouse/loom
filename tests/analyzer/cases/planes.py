@@ -2600,12 +2600,13 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
         now=_DT,
     )
-    # The pin section's count of the readers of every memory key of a namespace.
+    # The pin section's count of the readers of every served row of a namespace.
     await receipt_reads.broad_readers(
         ORG,
         NS,
         since=_DT,
         recall_ops=["memory.search", "context.pack"],
+        statuses=["active", "conflicted"],
         min_readers=3,
         min_days=3,
         limit=2001,
@@ -3731,7 +3732,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
     # The ranking outside the caller's own namespace: the captures of others left out.
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, visible_to="a", ch=ch)
-    await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
+    await store.served_days(
+        ORG, NS, window_days=7, min_days=3, statuses=["active", "conflicted"], limit=20, ch=ch
+    )
     await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
     await store.usage_labelled(ORG, NS, ch=ch)

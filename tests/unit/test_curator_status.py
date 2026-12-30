@@ -465,7 +465,7 @@ def _store(
     links: list[dict[str, Any]] | None = None,
     pinned: list[tuple[int, int]] | None = None,
     served: list[tuple[int, int]] | None = None,
-    broad: list[tuple[str, int, int]] | Exception | None = None,
+    broad: list[tuple[int, int, int]] | Exception | None = None,
     used: dict[int, int] | None = None,
     labelled: bool = True,
     guide: NamespaceGuideGetOutput | None = None,
@@ -499,8 +499,8 @@ def _store(
     order, `unmeasured` as the pinned row numbers whose listed version is gone when its
     value is read, `served` as (row number, days served on) with the most days first
     (the days the served-read log holds, whether or not they reach the day rule),
-    `broad` as (key, readers, sessions) for each key the read record counts, the most
-    readers first, or the error that read raises,
+    `broad` as (row number, readers, sessions) for each served row the read record counts,
+    the most readers first, or the error that read raises,
     `used` as the `used` labels of a row number inside the window, `labelled` as whether
     any fact has such a label at all. `mode` is the word the registry row holds,
     `switch` the deployment's, `fleet` whether every replica has the mode's migration
@@ -586,10 +586,21 @@ def _store(
         }
 
     async def served_days(
-        org: str, ns: str, *, window_days: int, min_days: int, limit: int, **_: Any
+        org: str,
+        ns: str,
+        *,
+        window_days: int,
+        min_days: int,
+        statuses: tuple[str, ...],
+        limit: int,
+        **_: Any,
     ) -> list[dict[str, Any]]:
-        assert (window_days, min_days) == (7, 3)
-        return [{"id": _id(n), "days": d} for n, d in (served or []) if d >= min_days][:limit]
+        # As the statement answers: the live rows of a served status alone.
+        assert (window_days, min_days, statuses) == (7, 3, ("active", "conflicted"))
+        held = {r["id"] for r in live if r["status"] in statuses}
+        return [
+            {"id": _id(n), "days": d} for n, d in (served or []) if d >= min_days and _id(n) in held
+        ][:limit]
 
     async def served_days_of(
         org: str, ns: str, ids: list[str], *, window_days: int, **_: Any
@@ -598,14 +609,26 @@ def _store(
         return {_id(n): d for n, d in (served or []) if _id(n) in ids and d > 0}
 
     async def broad_readers(
-        org: str, ns: str, *, window_days: int, min_readers: int, min_days: int, limit: int
+        org: str,
+        ns: str,
+        *,
+        window_days: int,
+        statuses: tuple[str, ...],
+        min_readers: int,
+        min_days: int,
+        limit: int,
     ) -> list[dict[str, Any]]:
-        assert (window_days, min_readers, min_days) == (7, 3, 3)
+        assert (window_days, statuses, min_readers, min_days) == (
+            7,
+            ("active", "conflicted"),
+            3,
+            3,
+        )
         if isinstance(broad, Exception):
             raise broad
         return [
-            {"item_key": key, "readers": readers, "sessions": sessions}
-            for key, readers, sessions in (broad or [])
+            {"id": _id(n), "readers": readers, "sessions": sessions}
+            for n, readers, sessions in (broad or [])
         ][:limit]
 
     monkeypatch.setattr(curator_status, "broad_readers", broad_readers)
@@ -2111,7 +2134,7 @@ async def test_a_day_candidate_with_no_receipt_has_null_readers(
     """Null is "not counted": a fact the read record holds no counted read of was not
     read by 0 readers. The section is whole, so it carries no `partial`."""
     live = [_row(1, "a"), _row(2, "b")]
-    _store(monkeypatch, rows=live, served=[(1, 4), (2, 3)], broad=[("b", 1, 0)])
+    _store(monkeypatch, rows=live, served=[(1, 4), (2, 3)], broad=[(2, 1, 0)])
     pin = (await _status(sections=["pin"])).pin
     assert pin is not None and pin.partial is None
     assert _pinnable(pin) == [("a", 4, None, None), ("b", 3, 1, 0)]
@@ -2127,14 +2150,15 @@ async def test_a_breadth_candidate_takes_its_days_from_the_served_log(
         rows=live,
         # Rows 1 and 2 are below the day rule; the log holds nothing for row 4.
         served=[(1, 2), (2, 1)],
-        # `c` is held by two live rows, `d` was read by evaluations alone, `e` has two
-        # readers and `f` is pinned.
-        broad=[("a", 5, 9), ("c", 4, 4), ("d", 3, 0), ("f", 3, 3), ("b", 2, 2), ("e", 2, 1)],
+        # Rows 3 and 7 hold `c`, and the record counts each by its own reads: row 3's
+        # reach the rule and row 7's do not. Row 4 was read by evaluations alone, row 5
+        # has two readers and row 6 is pinned.
+        broad=[(1, 5, 9), (3, 4, 4), (4, 3, 0), (6, 3, 3), (2, 2, 2), (5, 2, 1)],
         pinned=[(6, 40)],
     )
     pin = (await _status(sections=["pin"])).pin
     assert pin is not None and pin.partial is None
-    assert _pinnable(pin) == [("a", 2, 5, 9), ("d", 0, 3, 0)]
+    assert _pinnable(pin) == [("a", 2, 5, 9), ("c", 0, 4, 4), ("d", 0, 3, 0)]
     assert {i.code for i in pin.items} == {"served_often"}
     assert all(i.apply is not None and i.apply.op == "memory.pin" for i in pin.items)
 
@@ -2149,7 +2173,7 @@ async def test_candidates_are_ordered_by_days_then_readers(
         served=[(3, 5), (1, 3), (2, 3), (4, 3), (5, 3), (6, 1)],
         # `a` has no counted read: its null readers sort as 0, after `e` and before
         # nothing of its days. `b` and `d` tie and are listed by memory id.
-        broad=[("f", 9, 9), ("b", 4, 1), ("d", 4, 2), ("e", 1, 1)],
+        broad=[(6, 9, 9), (2, 4, 1), (4, 4, 2), (5, 1, 1)],
     )
     pin = (await _status(sections=["pin"])).pin
     assert pin is not None
@@ -2165,20 +2189,14 @@ async def test_candidates_are_ordered_by_days_then_readers(
     assert cut is not None and [i.memory_key for i in cut.items] == ["c", "b"]
 
 
-@pytest.mark.parametrize("over", ["keys", "rows"])
-async def test_more_broad_keys_than_the_scan_cap_say_breadth_unread(
-    monkeypatch: pytest.MonkeyPatch, over: str
+async def test_more_broad_rows_than_the_scan_cap_say_breadth_unread(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Past the scan cap the broad facts are a cut list, which would read as complete:
     the day candidates are known and shown, and the section says what it leaves out."""
     monkeypatch.setattr(store, "SCAN_CAP", 2)
     live = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
-    if over == "keys":
-        broad = [("a", 5, 5), ("b", 4, 4), ("c", 3, 3)]
-    else:
-        # Two keys, and three live rows under them.
-        live.append(_row(4, "b"))
-        broad = [("a", 5, 5), ("b", 4, 4)]
+    broad = [(1, 5, 5), (2, 4, 4), (3, 3, 3)]
     _store(monkeypatch, rows=live, served=[(3, 3)], broad=broad)
     degradations.begin()
     pin = (await _status(sections=["pin"])).pin
@@ -2187,7 +2205,7 @@ async def test_more_broad_keys_than_the_scan_cap_say_breadth_unread(
     assert pin.partial is not None and pin.partial.code == "breadth_unread"
     # Nothing failed: the read answered, with more than the section lists.
     assert degradations.current() == []
-    _store(monkeypatch, rows=live[:3], served=[(3, 3)], broad=broad[:2])
+    _store(monkeypatch, rows=live, served=[(3, 3)], broad=broad[:2])
     at = (await _status(sections=["pin"])).pin
     assert at is not None and at.partial is None
     assert _pinnable(at) == [("c", 3, None, None), ("a", 0, 5, 5), ("b", 0, 4, 4)]
@@ -3851,7 +3869,12 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
 @needs_clickhouse
 async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> None:
     ch = LocalCH(
+        ddl("memory"),
         ddl("memory_served_daily"),
+        *[_fact(n, key) for n, key in enumerate("abcd", start=1)],
+        _fact(5, "e", ns="other"),
+        _fact(6, "f", "proposed"),
+        _fact(7, "g", deleted=True),
         # Three days of the window, one of them under two agent labels.
         _served_on(1, 0),
         _served_on(1, 0, agent="other-reader"),
@@ -3866,10 +3889,20 @@ async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> 
         _served_on(3, 7),
         *[_served_on(4, day) for day in range(4)],
         *[_served_on(5, day, ns="other") for day in range(3)],
+        # A proposal and a deleted fact are no served row, however often they were read.
+        *[_served_on(n, day) for n in (6, 7) for day in range(3)],
     )
 
     async def served(limit: int) -> list[tuple[str, int]]:
-        rows = await store.served_days(ORG, NS, window_days=7, min_days=3, limit=limit, ch=ch)
+        rows = await store.served_days(
+            ORG,
+            NS,
+            window_days=7,
+            min_days=3,
+            statuses=("active", "conflicted"),
+            limit=limit,
+            ch=ch,
+        )
         return [(r["id"], int(r["days"])) for r in rows]
 
     assert await served(10) == [(_id(4), 4), (_id(1), 3)]
@@ -3879,7 +3912,9 @@ async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> 
 @needs_clickhouse
 async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
     ch = LocalCH(
+        ddl("memory"),
         ddl("memory_served_daily"),
+        *[_fact(n, key) for n, key in ((1, "a"), (2, "b"), (3, "c"), (4, "d"))],
         # Two days of the window, one of them under two agent labels, and one before it.
         _served_on(1, 0),
         _served_on(1, 0, agent="other-reader"),
@@ -3887,23 +3922,26 @@ async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
         _served_on(1, 7),
         # Served, and not asked for.
         _served_on(2, 1),
-        # Asked for, and served in another namespace alone.
+        # Asked for, and served under another namespace alone, which holds the id too.
         _served_on(3, 0, ns="other"),
+        _fact(3, "c", ns="other"),
     )
     days = await store.served_days_of(ORG, NS, [_id(1), _id(3), _id(4)], window_days=7, ch=ch)
     assert days == {_id(1): 2}
     assert await store.served_days_of(ORG, NS, [], window_days=7, ch=ch) == {}
 
 
-def _receipt(key: str, actor: str, days_ago: int = 0, **kw: str) -> str:
-    """One receipt of a read of `key` by the token subject `actor`; `user` and `session`
-    are the ones the read named, `op` its operation and `consumer` the client's name."""
+def _receipt(key: str, actor: str, days_ago: int = 0, **kw: Any) -> str:
+    """One receipt of a read of `key` at `version` (1 unless given) by the token subject
+    `actor`; `user` and `session` are the ones the read named, `op` its operation and
+    `consumer` the client's name."""
     cols = {
         "ts": f"now() - toIntervalDay({days_ago})",
         "org": f"'{ORG}'",
         "namespace": f"'{kw.get('ns', NS)}'",
         "kind": f"'{kw.get('kind', 'memory')}'",
         "item_key": f"'{key}'",
+        "version": str(kw.get("version", 1)),
         "operation": f"'{kw.get('op', 'memory.search')}'",
         "actor": f"'{actor}'",
         "user_id": f"'{kw.get('user', '-')}'",
@@ -3913,14 +3951,32 @@ def _receipt(key: str, actor: str, days_ago: int = 0, **kw: str) -> str:
     return f"INSERT INTO loom.read_receipts ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
 
 
+def _held(n: int, key: str, status: str = "active", **kw: Any) -> list[str]:
+    """A live row and its version in the history, as both tables hold one row."""
+    fact = _fact(n, key, status, **kw)
+    return [fact, fact.replace("INTO loom.memory ", "INTO loom.memory_versions ", 1)]
+
+
 @needs_clickhouse
 async def test_broad_readers_counts_readers_sessions_and_days_of_recall_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The rule of the breadth read lives in its statement: who is one reader, which
-    reads count, which sessions are distinct and which keys come back."""
+    reads count, which sessions are distinct and which rows come back. A receipt counts
+    for the row whose version it names, under the name that row is stored under."""
     ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
         ddl("read_receipts"),
+        *_held(1, "wide"),
+        *_held(2, "narrow"),
+        *_held(3, "daily"),
+        *_held(4, "elsewhere", ns="other"),
+        # A second identity's row of `wide`, which none of `wide`'s receipts names.
+        *_held(5, "wide", agent="other-writer", version=2),
+        # A proposal three readers were served is no served row.
+        *_held(6, "asked", "proposed"),
+        *[_receipt("asked", who) for who in ("ann", "bob", "cat")],
         # One reader under a user id and under the same name as a token subject, in
         # either case; a second reader in the session id the first one named; a third
         # that named no session.
@@ -3929,12 +3985,15 @@ async def test_broad_readers_counts_readers_sessions_and_days_of_recall_reads(
         _receipt("wide", "bob", session="s1"),
         _receipt("wide", "cat", op="context.pack"),
         # Reads that count for nobody: a fetch by key, an inspecting client, a document
-        # of the same name, a read before the window and one in another namespace.
+        # of the same name, a read before the window, one in another namespace, a
+        # passage of the row (no version) and a version no row holds.
         _receipt("wide", "dan", op="memory.get", session="s2"),
         _receipt("wide", "eve", consumer="loom-ui", session="s3"),
         _receipt("wide", "fay", kind="document", session="s4"),
         _receipt("wide", "gus", 7, session="s5"),
         _receipt("wide", "hal", ns="other", session="s6"),
+        _receipt("wide", "ivy", version=0, session="s7"),
+        _receipt("wide", "jon", version=9, session="s8"),
         # Two readers on two days reach neither rule.
         _receipt("narrow", "ann", 0),
         _receipt("narrow", "bob", 1),
@@ -3947,14 +4006,18 @@ async def test_broad_readers_counts_readers_sessions_and_days_of_recall_reads(
 
     async def broad(limit: int) -> list[tuple[str, int, int, int]]:
         rows = await receipt_reads.broad_readers(
-            ORG, NS, window_days=7, min_readers=3, min_days=3, limit=limit
+            ORG,
+            NS,
+            window_days=7,
+            statuses=("active", "conflicted"),
+            min_readers=3,
+            min_days=3,
+            limit=limit,
         )
-        return [
-            (r["item_key"], int(r["readers"]), int(r["sessions"]), int(r["days"])) for r in rows
-        ]
+        return [(r["id"], int(r["readers"]), int(r["sessions"]), int(r["days"])) for r in rows]
 
-    assert await broad(10) == [("wide", 3, 2, 1), ("daily", 1, 0, 3)]
-    assert await broad(1) == [("wide", 3, 2, 1)]
+    assert await broad(10) == [(_id(1), 3, 2, 1), (_id(3), 1, 0, 3)]
+    assert await broad(1) == [(_id(1), 3, 2, 1)]
 
 
 @needs_clickhouse

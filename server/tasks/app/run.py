@@ -55,6 +55,7 @@ from server.memory.app import (
     run_retention,
 )
 from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label, one_call
+from server.memory.domain import curator as curator_codes
 from server.memory.domain import labels
 from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
@@ -111,6 +112,7 @@ from server.tasks.domain.session_runs import (
     REQUEST_GOAL,
     SESSION_RUN,
     is_curator_run_id,
+    is_pass_run_id,
     is_request_run_id,
     is_reserved_run_id,
     pass_run_id,
@@ -523,6 +525,24 @@ async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
     for run, keys in zip(runs, stored, strict=True):
         if hidden.intersection(keys):
             run.metadata[RECALLED] = [k for k in keys if k not in hidden]
+
+
+async def passes_withheld(org: str, namespace: str) -> bool:
+    """Whether the caller reads a curator pass's row of the namespace without what the
+    pass counted (`curator_codes.withheld_pass`): its label scope leaves out rows of the
+    namespace (`LabelScope.leaves_out`), and a pass counts every one of them, a row that
+    carries a removal included. Decided by the scope alone, never by whether the
+    namespace holds such a row."""
+    return (await label_scope.scope(org, [namespace])).leaves_out(namespace)
+
+
+async def _passes_as_read(runs: Sequence[RunRow], org: str, namespace: str) -> None:
+    """Withhold from each curator pass among `runs` what its pass counted and named, for a
+    caller `passes_withheld` holds for. No pass among them, no scope is read."""
+    passes = [run for run in runs if is_pass_run_id(run.run_id)]
+    if passes and await passes_withheld(org, namespace):
+        for run in passes:
+            run.metadata = curator_codes.withheld_pass(run.metadata)
 
 
 def _run_in_scope(run: RunLedgerRow) -> bool:
@@ -2329,6 +2349,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
     await _hide_item_keys([run], input.org, input.namespace)
+    await _passes_as_read([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     written, observations, recalled, story, signals = await asyncio.gather(
@@ -2633,6 +2654,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     await hide_store_writes(runs, input.org, input.namespace)
     if shown is None or "metadata" in shown:
         await _hide_item_keys(runs, input.org, input.namespace)
+        await _passes_as_read(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)

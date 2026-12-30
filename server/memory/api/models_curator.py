@@ -660,14 +660,17 @@ class CuratorLastPass(BaseModel):
     duration_ms: int
     # The mode the pass ran in; '' for a row whose metadata cannot be read.
     mode: str
-    # What the pass counted, by section; a section it did not count has no entry.
+    # What the pass counted, by section; a section it did not count has no entry. Empty,
+    # with no model work, questions, corrections or maintenance, for a caller whose labels
+    # leave out rows of the namespace: the pass counted every row.
     counts: dict[str, int] = Field(default_factory=dict)
     # How the model work of the pass ended: `ok`; `not_called` for a pass that made no
     # call, and for every pass outside `assist` mode; `no_provider` when the deployment
     # has no model provider; `off` when the org's model calls are switched off or the
     # switch could not be read; `over_cap` when the curator's share of the namespace's
     # daily cost cap is spent or the spend could not be read; `unavailable` after three
-    # calls in a row raised or ran out of time. '' from a build that does not state it.
+    # calls in a row raised or ran out of time. '' from a build that does not state it,
+    # and for a caller served no count of the pass.
     model: str = ""
     # The model calls the pass made.
     llm_calls: int = 0

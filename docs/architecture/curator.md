@@ -251,11 +251,12 @@ The pinned rows are read in two statements. The first lists each pinned row's id
 Served facts, `status` `active` or `conflicted`, that are not pinned and that either rule lists: served on at least 3 of the last 7 days, or served to at least 3 readers in them. A pin puts a fact in front of every session of the namespace, so how many readers needed it counts beside how many days one reader asked for it.
 
 1. Side by side:
-   - The day rule: the memory ids of `loom.memory_served_daily` with a row on at least 3 of the last 7 days, today among them. The table holds one row for a memory, an agent label and a day. A caller chooses its agent label, so the days are counted and the labels are not: a fact that many agents read on one day was served on one day.
-   - The breadth read: one statement over the namespace's memory receipts of the same seven UTC dates ([read receipts](read-receipts.md)). For each key it counts the distinct readers, the distinct pairs of reader and session among the receipts that name a session, and the UTC dates, and returns the keys with at least 3 readers or at least 3 dates, so it also returns the readers of the day rule's facts.
-2. The live rows with a served status under the keys the breadth read returned. A receipt names a key, not a row, and a key is held once by each agent, user and session that wrote it: a key one row holds counts for that row, and a key several rows hold counts for none of them.
-3. Those of the ids of both rules that are live rows of the namespace, not pinned, with a served status. A proposal that was not accepted, a rejected fact and a deleted fact are not candidates, however often they were read.
-4. The days of the facts listed for their readers alone, read by id from `loom.memory_served_daily`.
+   - The day rule: the live rows with a served status that the caller reads and that `loom.memory_served_daily` holds a row of on at least 3 of the last 7 days, today among them. The table holds one row for a memory, an agent label and a day. A caller chooses its agent label, so the days are counted and the labels are not: a fact that many agents read on one day was served on one day.
+   - The breadth read: one statement over the namespace's memory receipts of the same seven UTC dates ([read receipts](read-receipts.md)). For each live row with a served status that the caller reads, it counts the distinct readers, the distinct pairs of reader and session among the receipts that name a session, and the UTC dates, and returns the rows with at least 3 readers or at least 3 dates, so it also returns the readers of the day rule's facts.
+2. Those of the ids of both rules that are live rows of the namespace, not pinned, with a served status. A proposal that was not accepted, a rejected fact and a deleted fact are not candidates, however often they were read.
+3. The days of the facts listed for their readers alone, read by id from `loom.memory_served_daily`.
+
+A served day and a receipt each count for the one row they name, and only for a row the caller's label scope admits ([labels](labels.md#the-curators-counts)). A served day names the row's memory id under the name the row is stored under, and is matched to a live row by that name and id together: a person's kept version in the derived shadow shares the memory id of the shared row, and neither counts the other's days. A receipt names a key and the version the answer carried, and each version is one row's: the breadth read joins the receipt to that version of the key in `loom.memory_versions` under the receipt's name, and counts it for the row that version is of. So two rows that hold one key, one for each agent, user or session that wrote it, are each counted by their own receipts, an older version of the row included. A receipt that names a row the caller's labels hide counts for no row, and so does a receipt with no version (a passage of a row served alone), which names no row. A receipt is written only under an ordinary name ([the private store](read-receipts.md#the-private-store)), so the breadth read counts rows stored under the namespace itself, and a row of the derived shadow takes its days alone. The section answers, and sends the statements, it would in a namespace that never held a row the caller's labels hide: no statement is sent or left out, no bound is reached and no fact is listed or counted because of such a row.
 
 A reader is the user a read named, else the token's subject, compared in lower case. A service account is a reader, and every end user behind a token that names no user is one reader.
 
@@ -265,20 +266,19 @@ Each candidate carries three counts and names no reader and no session:
 
 - `count`: the days of the window the served-read log holds for the fact. It is below 3 for a fact listed for its readers alone, and 0 when every read of it was one the log leaves out.
 - `readers` and `sessions`: the counts of the fact's key from the breadth read. `sessions` is 0 when no receipt named a session.
-- Both are null, together, when they were not counted: several live rows hold the fact's key, the breadth read did not return the key (the record holds receipts of it on fewer than 3 days from fewer than 3 readers, which happens for a fact of the day rule where receipts were off or lost for part of the window), or the breadth read was not used. Null never means 0.
+- Both are null, together, when they were not counted: the breadth read did not return the row (the record holds receipts of it on fewer than 3 days from fewer than 3 readers, which happens for a fact of the day rule where receipts were off or lost for part of the window, and for a row of the derived shadow), or the breadth read was not used. Null never means 0.
 
 The list is ordered by days, most first, then by readers, most first with null as 0, then by memory id, and is cut at `limit`.
 
-The section carries `partial`, `{code: "breadth_unread", title: "Facts read by many readers are not listed: the read record could not be counted"}`, when the breadth read was not used. It then lists the facts of the day rule, each with null `readers` and `sessions`. There are four cases:
+The section carries `partial`, `{code: "breadth_unread", title: "Facts read by many readers are not listed: the read record could not be counted"}`, when the breadth read was not used. It then lists the facts of the day rule, each with null `readers` and `sessions`. There are three cases:
 
 - Read receipts are off (`LOOM_READ_RECEIPTS_ENABLED`): no statement is sent and the answer is not degraded.
 - The breadth statement fails: its row bound, its time bound or any other error. The answer says so in `degraded` (`curator.status: breadth_unread`).
-- The statement returns more than 2,000 keys.
-- More than 2,000 live rows sit under the keys it returned.
+- The statement returns more than 2,000 rows.
 
 `partial` is null in every other case, and whenever the section is `unavailable`. More than 2,000 ids from the day rule's read still answers `too_large`.
 
-A build one release behind lists the facts of the day rule and sends no `readers`, `sessions` or `partial`, so two calls can differ by the facts listed for their readers alone while both builds serve.
+A build one release behind counts a key's receipts for the one live row the caller reads under it and none where the caller reads several, and its day rule takes the days of every id the namespace's served log holds: two calls can differ by the facts listed and their counts while both builds serve ([rolling upgrades](rolling-upgrades.md#the-rules), rule 1104).
 
 ### `unpin`
 
@@ -985,6 +985,8 @@ A pass is a row of `loom.agent_runs`, whose key is `(org, namespace, run_id)`:
 
 `counts` holds one number a section: the pending proposals, the findings a list section holds (at most 20), and 1 for a `primer` over a startup budget. A section that cannot be computed has its code in `unavailable` and no count. The metadata of a pass in `findings` mode holds no key, no value, no memory id, no question and no count of the namespace's open reports, because `run.get` and `run.list` serve the row to every viewer of the namespace, while the findings themselves and the open reports need the admin role.
 
+A pass reads the namespace with the plain filter, so its counts cover every row stored under the namespace, those that carry a label removal a person does not hold among them. `run.get` and `run.list` serve the counts only to a viewer whose label scope reads all of the namespace: one whose scope [leaves nothing out](labels.md#the-curators-counts). Any other viewer is served the pass's `mode`, `outcome`, `duration_ms` and `findings_stored`, an empty `counts`, and every section the pass counted or could not count under `unavailable` as `unreadable`, the code of a figure not read. The `assist` keys are left out. The choice reads the viewer's scope alone, never the rows the pass read, so a viewer is served the same form whether or not a hidden row exists. The `last_pass` of `curator.status` follows the same rule. A build one release behind serves the counts to every viewer ([rolling upgrades](rolling-upgrades.md#the-rules), rule 1104).
+
 `findings_stored` is true on the row a pass closed after it stored [the finding counts](#the-finding-counts); a row a later tick closed as `abandoned` says false. The metadata holds none of those counts: they include worklist kinds only an admin lists.
 
 A pass in `assist` mode adds what [the model step](#the-model-step) did:
@@ -1199,6 +1201,8 @@ Every answer of `curator.status` holds seven fields besides its sections, whatev
 | `corrections`                                   | The row's `metadata`: one entry for each code the correction step counted a reported fact under ([prepared corrections](#prepared-corrections)), with `code`, `title` and `count`. A code with no title of its own, the reason of a cancel or of a refused plan, is its own title. Empty for a pass that took up no reported fact. |
 
 A row whose metadata is not a JSON object answers with the row's columns, an empty `outcome` and `mode` and no count, and so does a value of another type for its field. Neither fails the call.
+
+A caller whose label scope leaves out rows of the namespace reads the newest pass as `run.list` serves it to that caller ([the pass row](#the-pass-row)): its columns, `outcome` and `mode`, and no count, question, correction or maintenance count. `model` is empty and `llm_calls` and `spend_usd` are 0, which says the figures are not served, not that the pass made no call.
 
 The state costs two reads, the registry row and the namespace's newest pass row, beside the reads of [`setup`](#what-the-curator-needs), whose `deployment_on` and `fleet_ready` entries decide `deployment_off`. The pass row is read through [the statement every read of a pass uses](#the-pass-row), so a caller's row under a pass-shaped id is never the last pass.
 

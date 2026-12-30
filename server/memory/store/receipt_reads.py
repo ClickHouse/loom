@@ -7,7 +7,8 @@ through these fragments, so every such count agrees on who read and which reads 
 and `run_tally` joins the run labels of those receipts to the run rows of the namespaces
 it is given, as `run_comparison` does for two revisions, by the set of them each label
 was served, and `runs_cost` joins the run rows of the two sides to the turns of their
-sessions; `broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
+sessions; `broad_readers` counts the readers of every served row of a namespace the request
+reads, each receipt for the row whose version it names. `readers_by_key`
 names the readers of some memory keys at one content each for a copy rule's `served_to`
 condition, which counts every reader, whichever client made the read. `runs_behind_keys`
 counts the runs some memory keys were served to and the grades of the newest of them,
@@ -21,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc
@@ -305,23 +307,48 @@ _READERS_BY_KEY_SQL = f"""
     GROUP BY item_key, content_sha256
 """
 
-# The readers, the sessions and the days of each memory key's recall reads since `since`.
-# The (org, namespace, kind) prefix of the sort key bounds the read to the namespace's
-# memory receipts, and the monthly partitions to the months of the window. A session is
-# one reader's: the same session id under two readers is two.
+# The readers, the sessions and the days of the recall reads since `since` of each served
+# row of a namespace the request reads. The (org, namespace, kind) prefix of the sort key
+# bounds the receipts to the namespace's memory receipts, and the monthly partitions to the
+# months of the window. A receipt names a key and the version the answer carried, and each
+# version is a row's: it is joined to the version of that key stored under the receipt's
+# name, so a receipt counts for the one row it names, by that name and the row's memory id,
+# and only when the label condition admits the row. A receipt of a row the request does not
+# read, another holder of the key's included, counts for no row. The ordinary table holds no
+# reserved name, so only rows stored under the namespace itself are counted. A receipt that
+# names no version (a passage of a row) names no row. The history holds no label column the
+# condition reads (`LABELLED_HISTORY`), so it takes the names alone, and its versions are
+# matched to a live head by name and id together, since one id can be live under both names
+# (a person's kept version beside the shared row). A session is one reader's: the same
+# session id under two readers is two.
 _BROAD_READERS_SQL = """
-    SELECT item_key,
-           uniqExact({reader}) AS readers,
-           uniqExactIf(({reader}, session_id), session_id != '-') AS sessions,
-           uniqExact(toDate(ts, 'UTC')) AS days
-    FROM loom.read_receipts
-    WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'
-      AND ts >= {since:DateTime}
-      AND operation IN {recall_ops:Array(String)}
-      AND {served}
-    GROUP BY item_key
+    SELECT toString(v.memory_id) AS id,
+           uniqExact(r.reader) AS readers,
+           uniqExactIf((r.reader, r.session_id), r.session_id != '-') AS sessions,
+           uniqExact(r.day) AS days
+    FROM (
+        SELECT namespace, item_key, version, {reader} AS reader, session_id,
+               toDate(ts, 'UTC') AS day
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'
+          AND ts >= {since:DateTime}
+          AND operation IN {recall_ops:Array(String)}
+          AND {served}
+          AND version != 0
+    ) AS r
+    INNER JOIN (
+        SELECT namespace, memory_key, version, memory_id
+        FROM loom.memory_versions
+        WHERE org = {org:String} AND /*key*/
+          AND (namespace, memory_id) IN (
+              SELECT namespace, memory_id FROM loom.memory FINAL
+              WHERE org = {org:String} AND /*label*/
+                AND tombstoned_at IS NULL AND status IN {statuses:Array(String)}
+          )
+    ) AS v ON v.namespace = r.namespace AND v.memory_key = r.item_key AND v.version = r.version
+    GROUP BY v.memory_id
     HAVING readers >= {min_readers:UInt32} OR days >= {min_days:UInt32}
-    ORDER BY readers DESC, item_key
+    ORDER BY readers DESC, id
     LIMIT {lim:UInt32}
 """
 
@@ -646,35 +673,45 @@ async def broad_readers(
     *,
     since: datetime,
     recall_ops: Sequence[str],
+    statuses: Sequence[str],
     min_readers: int,
     min_days: int,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` of the namespace's memory keys that at least `min_readers` readers
-    read since `since`, or that were read on at least `min_days` UTC dates since then,
-    the key of the most readers first: each with its `item_key`, `readers`, `sessions`
-    (the distinct pairs of reader and session among the reads that named a session) and
-    `days`. A read counts when its operation is one of `recall_ops` and no inspecting
-    consumer made it. The statement is refused past `BREADTH_MAX_ROWS` rows or
-    `BREADTH_MAX_SECONDS` seconds."""
+    """Up to `limit` of the namespace's live rows with a status of `statuses` that the
+    request's label condition admits and that at least `min_readers` readers read since
+    `since`, or that were read on at least `min_days` UTC dates since then, the row of the
+    most readers first: each with its memory id as `id`, `readers`, `sessions` (the
+    distinct pairs of reader and session among the reads that named a session) and `days`.
+    A read counts for the row whose version its receipt names under the name the row is
+    stored under, when its operation is one of `recall_ops` and no inspecting consumer made
+    it. The statement is refused past `BREADTH_MAX_ROWS` rows or `BREADTH_MAX_SECONDS`
+    seconds."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "since": since,
+        "recall_ops": list(recall_ops),
+        "statuses": list(statuses),
+        "min_readers": int(min_readers),
+        "min_days": int(min_days),
+        "lim": int(limit),
+        **served_params(),
+    }
+    sql = await label_scope.filled(
+        _BROAD_READERS_SQL.replace("{reader}", READER).replace("{served}", SERVED),
+        params,
+        org=org,
+        targets=[namespace],
+        table="loom.memory",
+        requested=False,
+    )
     with (
         statement_timeout(BREADTH_MAX_SECONDS),
         statement_ceilings(max_rows_to_read=BREADTH_MAX_ROWS),
     ):
-        return await (ch or _default_client()).query_all(
-            _BROAD_READERS_SQL.replace("{reader}", READER).replace("{served}", SERVED),
-            params={
-                "org": org,
-                "ns": namespace,
-                "since": since,
-                "recall_ops": list(recall_ops),
-                "min_readers": int(min_readers),
-                "min_days": int(min_days),
-                "lim": int(limit),
-                **served_params(),
-            },
-        )
+        return await (ch or _default_client()).query_all(sql, params=params)
 
 
 async def readers_by_key(

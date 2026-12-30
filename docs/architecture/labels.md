@@ -2651,6 +2651,33 @@ retired passes the request's label condition, in the statement, as the document 
 judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
 caller.
 
+### The curator's counts
+
+The `pin` section of `curator.status` counts, for each served fact, the days the
+served-read log holds it on and the readers and sessions of its recall reads in the read
+record. Neither table holds a label column, and each of their rows counts for the one row
+it names, never for another row under the same key. A served day names a memory id under
+the name its row is stored under, and counts for the live row that name and id name
+together, when the request's label condition (`/*label*/`) admits it. A receipt names a
+key and the version the answer carried, and counts for the row that version of the key in
+`loom.memory_versions` is of, under the receipt's name, matched the same way. A day or a
+receipt of a row the caller's labels hide counts for no row: not for the caller's row
+under the same key, and not for a person's kept version, which shares the memory id of the
+shared row. So the section sends the same statements, reaches the same bounds and lists
+the same facts with the same counts as in a namespace without that row
+([pin](curator.md#pin)).
+
+A scheduled pass reads its namespace as the worker, under the plain filter, so the
+section counts its pass row holds cover rows that carry a removal the viewer does not
+hold. `run.get`, `run.list` and the `last_pass` of `curator.status` serve those counts
+only to a viewer whose label scope leaves out no row of the namespace
+(`LabelScope.leaves_out`: no unheld entry, removals read, and the namespace's own rows
+read). Any other viewer reads the pass with no count and every section `unreadable`
+(`curator.withheld_pass`), and without its model work, opinions, questions and
+corrections ([the pass row](curator.md#the-pass-row)). The choice reads the viewer's scope
+alone, so a viewer reads the same form whether or not the namespace holds a row its labels
+hide.
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the
