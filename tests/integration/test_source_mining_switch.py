@@ -8,7 +8,7 @@ import json
 from typing import Any
 
 from tests.integration._resources import unique_org
-from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._sources import ATTESTED, CONFIG, NAME, seed_source
 from tests.integration.test_knowledge_sources import _post, _query
 
 _CARRIED = (
@@ -47,12 +47,15 @@ def test_the_switch_is_written_to_the_row_and_read_back(
 ) -> None:
     """A row seeded without the key mines. Off writes one new version whose options
     hold the key and whose other columns are the row's own; a restated value writes
-    nothing; on writes the options a row without the key has."""
+    nothing; on writes the options a row without the key has. The source is attested: a
+    Drive source that is not keeps rolling copies, which are never mined."""
     org, ns = unique_org("kmine"), "team-kmine"
-    seed_source(ch_client, org, ns)
+    options = {"kind_options": ATTESTED}
+    seed_source(ch_client, org, ns, kind_options=ATTESTED)
     named = {"org": org, "namespace": ns, "name": NAME}
     seeded = _row(ch_client, org, ns)
-    assert seeded["options_json"] == "{}" and _shown(control_plane_url, named) == (True, True)
+    assert json.loads(seeded["options_json"]) == options
+    assert _shown(control_plane_url, named) == (True, True)
 
     off = _post(control_plane_url, "knowledge.source.update", {**named, "mine_decisions": False})
     assert off.status_code == 200, off.text
@@ -66,7 +69,7 @@ def test_the_switch_is_written_to_the_row_and_read_back(
     assert _shown(control_plane_url, named) == (False, False)
     stored = _row(ch_client, org, ns)
     assert stored["version"] > seeded["version"]
-    assert json.loads(stored["options_json"]) == {"mine_decisions": False}
+    assert json.loads(stored["options_json"]) == {**options, "mine_decisions": False}
     # The seeded row is in the form that names its items in its config alone; a rewrite
     # names its kind and items in their own columns too, and carries the rest.
     rewritten = ("options_json", "items_json", "source_kind", "version")
@@ -85,7 +88,9 @@ def test_the_switch_is_written_to_the_row_and_read_back(
     # Only the options and the version differ from the row that was off.
     last = _row(ch_client, org, ns)
     assert last["version"] > stored["version"]
-    assert last == {**stored, "options_json": "{}", "version": last["version"]}
+    assert json.loads(last["options_json"]) == options
+    unchanged = {"options_json": last["options_json"], "version": last["version"]}
+    assert last == {**stored, **unchanged}
 
     # An update that names nothing to change is refused as before.
     nothing = _post(control_plane_url, "knowledge.source.update", named)

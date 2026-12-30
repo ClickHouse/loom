@@ -35,8 +35,16 @@ def _path(files: dict[str, str], ask: str = _STEP, obs: str = _OBS) -> str:
     return terms.colocated(docs, obs, ask, _digest)
 
 
-def test_ignoring_a_bad_input_is_an_action_with_a_subject() -> None:
-    q = _OBS + " " + _ASK
+@pytest.mark.parametrize(
+    "observation",
+    [
+        _OBS,
+        "After bypassing the cache the stream resumes with a broken frame.",
+        "After disregarding the warning the stream resumes with a broken frame.",
+    ],
+)
+def test_ignoring_a_bad_input_is_an_action_with_a_subject(observation: str) -> None:
+    q = observation + " " + _ASK
     catalog = _catalog(_TEXT)
     read = Mock(return_value=_TEXT)
     deferred = catalog.defer_sources(read, expected_commit=_COMMIT)
