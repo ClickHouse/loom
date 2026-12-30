@@ -596,11 +596,17 @@ def plugin_plane(schema_profile: str | None) -> str:
     return next((p for p, name in PLUGIN_PLANE_PROFILES.items() if name == profile), "")
 
 
+# URL-only projection for a coding connection with a bound repository.
+CODE_GRAPH_PROFILE = "graph"
+
+
 def resolve_schema_profile(requested: str | None, configured: str | None) -> str:
     default = str(configured or DEFAULT_SCHEMA_PROFILE).lower()
     if default not in SCHEMA_PROFILES:
         default = DEFAULT_SCHEMA_PROFILE
     profile = str(requested or default).lower()
+    if profile == CODE_GRAPH_PROFILE:
+        return "compact"
     return profile if profile in (*SCHEMA_PROFILES, *PLUGIN_SCHEMA_PROFILES) else default
 
 

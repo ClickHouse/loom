@@ -263,14 +263,15 @@ def _filters(workflow: dict, text: str = "") -> dict[str, tuple[list[str], str, 
     pull_request_target and push take `paths`): its location, its entries, how a line reads
     in `text`, the workflow's source, and False for no sparse checkout. A trigger without a
     filter runs on every change and has no list to hold. A list that a later trigger repeats
-    by an alias, of the list or of the whole trigger, is one filter at the trigger that
-    writes it: the source has one place for a line. The source is parsed once for the forms
-    of all its filters, and not at all for a workflow with none."""
+    by an alias, of the list or of the whole trigger, the latter also through a merge key, is
+    one filter at the trigger that writes it: the source has one place for a line. The source
+    is parsed once for the forms of all its filters, and not at all for a workflow with none."""
     held: dict[int, tuple[list[str], list[str]]] = {}
     for event, body in _triggers(workflow).items():
         if body.get("paths"):
             # An alias gives its trigger the list object of the anchor.
-            held.setdefault(id(body["paths"]), (body["paths"], []))[1].append(event)
+            _, events = held.setdefault(id(body["paths"]), (body["paths"], []))
+            events.append(event)
     triggers = _under(yaml.compose(text, Loader=yaml.SafeLoader), "on") if text and held else None
     return {
         _where(events): (entries, _line(triggers, events[0]), False)
@@ -958,6 +959,7 @@ def test_a_line_to_add_is_written_in_the_form_of_its_own_filter(
 _FLOW = '["tests/__init__.py", "tests/conftest.py", "tests/suite/**"]'
 _ANCHORED = "\n  pull_request:{0}\n    paths:{1} " + _FLOW
 _ON_LIST = _ANCHORED.format("", " &carried")
+_ON_TRIGGER = _ANCHORED.format(" &filtered", "")
 _ALIAS = "\n  {0}:\n    paths: *carried"
 _BY_PUSH = "on.pull_request.paths (aliased by on.push.paths)"
 
@@ -966,10 +968,11 @@ _BY_PUSH = "on.pull_request.paths (aliased by on.push.paths)"
     ("on", "where"),
     [
         pytest.param(_ON_LIST + _ALIAS.format("push"), _BY_PUSH, id="the list"),
+        pytest.param(_ON_TRIGGER + "\n  push: *filtered", _BY_PUSH, id="the whole trigger"),
         pytest.param(
-            _ANCHORED.format(" &filtered", "") + "\n  push: *filtered",
+            _ON_TRIGGER + "\n  push: {<<: *filtered, branches: [main]}",
             _BY_PUSH,
-            id="the whole trigger",
+            id="the whole trigger, through a merge key",
         ),
         pytest.param(
             _ON_LIST + _ALIAS.format("pull_request_target") + _ALIAS.format("push"),
@@ -983,9 +986,40 @@ def test_a_filter_repeated_by_an_alias_is_one_list_with_one_line_to_add(
 ) -> None:
     """Fails when the rule asks for a line under a trigger that holds an alias, where the
     source has no list to take one, or forms the line from the text under that trigger and
-    not from the list the alias names."""
+    not from the list the alias names. A trigger that takes the list through a merge key has
+    no `paths` key in the source: the form is read under the trigger that writes the list."""
     _tree(tmp_path, {**_SUITE, _CHECK: _one_step(on, _PYTEST)})
     assert _unheld(tmp_path, {}) == _refusal(_CHECK, f'{where}: add `"tests/helper.py"`')
+
+
+def test_a_filter_repeated_by_an_alias_is_one_list_beside_a_sparse_checkout() -> None:
+    """The sparse checkout case reads the filters with no source. Fails when a filter that a
+    second trigger aliases is two lists there, each asked for the line."""
+    workflow = yaml.safe_load(_one_step(_ON_LIST + _ALIAS.format("push"), _PYTEST))
+    checkout = {
+        "name": "Check out",
+        "uses": "actions/checkout@v7",
+        "with": {"sparse-checkout": "/tests/"},
+    }
+    workflow["jobs"]["check"]["steps"].insert(0, checkout)
+    lists = _lists(workflow)
+    assert list(lists) == [_BY_PUSH, 'jobs.check step "Check out" sparse-checkout']
+    reason = "imported by tests/suite/test_a.py"
+    assert _missing(lists, {"tests/helper.py": reason}) == [
+        f"  {_BY_PUSH}: add `- tests/helper.py` ({reason})"
+    ]
+
+
+def test_an_entry_the_rule_does_not_read_in_an_aliased_filter_is_refused_once(
+    tmp_path: Path,
+) -> None:
+    """Fails when the refusal names the entry under each trigger that holds the list."""
+    on = "\n  pull_request:\n    paths: &carried ['tests/**', '**']" + _ALIAS.format("push")
+    _tree(tmp_path, {**_SUITE, _CHECK: _one_step(on, _PYTEST)})
+    with pytest.raises(AssertionError) as refused:
+        _unheld(tmp_path, {})
+    lines = [line.strip() for line in str(refused.value).splitlines()]
+    assert [line for line in lines if line.endswith(": **")] == [f"{_BY_PUSH}: **"]
 
 
 # An input of `workflow_dispatch` named as the trigger written below it.

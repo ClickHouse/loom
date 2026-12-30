@@ -283,7 +283,7 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
     """Fails when a pin that an instruction file of the request's repository already
     carries, at its current text, is served, or when another pin is left out with it."""
     from server.memory.app import instruction_hide
-    from server.memory.store.instructions import RefRow
+    from server.memory.store.instructions import RefRow, RepoRefs
 
     stated = "a" * 64
     world.take_up(
@@ -305,8 +305,8 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
     async def _has_refs(org: str, **_: Any) -> bool:
         return True
 
-    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
-        return {ref.key: ref}
+    async def _refs(org: str, repo_id: str, names: Any, **_: Any) -> RepoRefs:
+        return RepoRefs({ref.key: ref} if ref.namespace in names else {})
 
     monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
     monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)

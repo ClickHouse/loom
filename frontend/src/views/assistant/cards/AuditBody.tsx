@@ -111,12 +111,17 @@ export function AuditBody({
   };
   const findings = sortFindings(result.findings);
   const s = result.summary;
+  // Not healthy with no critical finding: a rule that could find one did not run, and
+  // the "Skipped:" line names it.
+  const verdict = result.healthy
+    ? { label: "Healthy", colour: "text-success" }
+    : result.criticals > 0
+      ? { label: "Needs attention", colour: "text-danger" }
+      : { label: "Not judged", colour: "text-warn" };
   return (
     <div className="space-y-3">
       <p className="text-sm text-text leading-relaxed" data-testid="audit-summary">
-        <span className={`font-semibold ${result.healthy ? "text-success" : "text-danger"}`}>
-          {result.healthy ? "Healthy" : "Needs attention"}
-        </span>
+        <span className={`font-semibold ${verdict.colour}`}>{verdict.label}</span>
         <span className="text-text-muted">
           {" "}
           · {result.criticals} critical, {result.warnings} warning, {result.infos} info over{" "}
