@@ -4019,7 +4019,7 @@ the public fallback. No reranking provider receives the provisional pools.
   shared across readers (the repository-docs listing cache, `memory.ask`'s precedents,
   the provider response and embedding caches) is read or written with text a mirror leg
   gave, and no field or row of its `agent_events`, trace, exposure, metric or span
-  records, of recall credit (it writes none to `loom.memory_usage_events`), nor a
+  records, of recall credit (no mirror read writes to `loom.memory_usage_events`), nor a
   generation's captured text, depends on the mirror. Every request that runs a mirror
   leg is marked, whether or not anything was admitted, since marking on admission would
   tell existence. A count of the copies a call's per-item scope leaves out reads the
@@ -4042,10 +4042,11 @@ the public fallback. No reranking provider receives the provisional pools.
     included;
   - every marked knowledge read drops out of `cost.summary` by `user_id`, `operation`
     and `agent`;
-  - a marked request writes no recall credit, so the usage signals (`recall_count`,
-    `last_recalled_at`, the usage totals) leave out every marked read, and its exposure
-    rows name none of what it read in a mirror: they hold the other keys it served, and
-    it may file none;
+  - what a marked request read in a mirror is credited no recall, so the usage signals
+    (`recall_count`, `last_recalled_at`, the usage totals) leave it out, while the other
+    memory rows its searches served are credited as an unmarked search's are; its
+    exposure rows name none of what it read in a mirror either: they hold the other keys
+    it served, and it may file none;
   - a marked request, and a call made inside one, records no
     [knowledge-gap miss](knowledge-gaps.md#recording-misses), so the gaps of a namespace
     with an active mirrored source form from the `memory.search` calls a caller invokes;
