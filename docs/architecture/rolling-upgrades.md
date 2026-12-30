@@ -28155,10 +28155,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       webhook, so a reader of the source who does not read that row finds the old key
       missing. Over a kept version of the old key in the shadow, a move whose own label
       narrows the source is refused 422 `kept_beside_shared` or `row_key_held` before its
-      write; one the new key's version narrows deletes the source and answers
-      `redirected: false`, and a `no_delete` source is refused 423 before the write. Its
-      receipt names the mover's writer rule, kind and declaration, the outcome is counted in
-      `loom.write.derived_from_mirror`, and the stored label's counters name
+      write; one that the version of the new key the caller is served narrows deletes the
+      source as a move without a redirect does, its tombstone naming the destination, and
+      answers `redirected: false`, and a `no_delete` source is refused 423 before the
+      write. Its receipt names the mover's writer rule, kind and declaration, the outcome
+      is counted in `loom.write.derived_from_mirror`, and the stored label's counters name
       `memory.move`: an implicit declaration in `loom.write.label_declared_empty`, and a
       bot's label that left out what only its token run read in
       `loom.write.token_run_excluded`. A move without a `value` refused 503

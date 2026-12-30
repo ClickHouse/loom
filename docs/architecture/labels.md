@@ -159,27 +159,31 @@ it moves labels the row with their entry and leaves it under their user, which
 row it points to as stored: the new row, or on a merge the row the write merged into. Where
 that row's label is narrower than the moved row's, the redirect takes its label columns
 and is stored where that row is (`move._redirect_source`), so it is never written under a
-label set no row was stored with. The moved row's version under the target is tombstoned
-in the same insert, as `memory.set` tombstones a key's version under the other name than
-the row it stores (`labels.SUPERSEDED_TRACE`, with no webhook), and the redirect is
-written over the identity's version of the old key in the shadow, a deleted one included.
-A reader of the moved row who does not read that label then finds the old key missing,
-with `follow` or without, as after `memory.set` of the text over it, and is sent no id;
-the row's readers follow the redirect. A row merged into with no label keeps the redirect
-under the moved row's label: every reader of the moved row reads it. Where the identity
-holds a kept version of the old key in the shadow, which `memory.set` never writes over,
-a move whose own label narrows the row is refused before its write, as `memory.set` of that
-label at the old key is: 422 `kept_beside_shared`, or `row_key_held` for a caller who does
-not read the kept version (`move._refuse_redirect_beside`). Where only the version of the
-new key the row is written over narrows it, the kept version stays, the moved row is
-deleted and the old key holds no redirect (`redirected: false`); a row locked
-`no_delete` is refused 423 `LOCKED` before the write when the new key holds such a
-version. The refusal and `redirected: false` each tell the caller that a version it may
-not read holds the old key, the one bit `row_key_held` tells after `memory.set`, which
-this design accepts. A decision, requirement,
-hypothesis or experiment of the namespace itself keeps its record only beside a row of
-that namespace, so a value whose label would store it in the shadow is refused as the
-decision and record ops refuse text drawn from restricted documents, 422
+label set no row was stored with. Under the moved row's name, its vectors take that label
+too, or are retired where that fails. The moved row's version under the target is
+tombstoned in the same insert, as `memory.set` tombstones a key's version under the other
+name than the row it stores (`labels.SUPERSEDED_TRACE`, with no webhook), and the redirect
+is written over the identity's version of the old key in the shadow, a deleted one
+included. A reader of the moved row who does not read that label then finds the old key
+missing, with `follow` or without, as after `memory.set` of the text over it, and is sent
+no id; the row's readers follow the redirect. A row merged into with no label keeps the
+redirect under the moved row's label: every reader of the moved row reads it. Where the
+identity holds a kept version of the old key in the shadow, which `memory.set` never writes
+over, a move whose own label narrows the row is refused before its write, as `memory.set`
+of that label at the old key is: 422 `kept_beside_shared`, or `row_key_held` for a caller
+who does not read the kept version (`move._refuse_redirect_beside`). Where only the version
+of the new key the caller is served narrows it, the kept version stays, the old key holds
+no redirect (`redirected: false`), and the moved row is deleted as a move without a
+redirect deletes it, its tombstone naming the new row so what rests on the old key follows
+it; a row locked `no_delete` is then refused 423 `LOCKED` before the write, uncounted in
+the write outcomes as the move's other lock refusals are. A version of the new key the
+caller does not read narrows nothing, as `memory.set` joins only the version it serves.
+The refusal and `redirected` each depend on a version the caller may not read, the one
+bit `row_key_held` tells after `memory.set`, which this design accepts. A decision,
+requirement, hypothesis or experiment of the namespace itself keeps its record only
+beside a row of that namespace, so a value whose own label, the mover's joined with the
+row's before the version at the new key is, would store it in the shadow is refused as
+the decision and record ops refuse text drawn from restricted documents, 422
 `derived_from_mirror`, and as a typed record's label naming a namespace is, 422
 `label_too_wide` with cause `record`. The op takes no declaration, so, as an ingest op, it
 stands on an implicit `labels: []` when no run of the request recorded a read: a bot that
