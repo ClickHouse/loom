@@ -1,0 +1,183 @@
+"""Check the branch and the call behind a qualified package attribute."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog
+from tests.unit.test_sdk_file_result_preview import _choice, _row
+
+pytestmark = pytest.mark.asyncio
+_MODULE = "src/cargo/__init__.py"
+_FORMAT = "src/cargo/codes.py"
+_EXTRA = "src/labels.py"
+_NOTES = "src/logging_tools.py"
+_QUERY = (
+    "A parcel is in transit. Where does cargo.tracking read its code? How is an empty code handled?"
+)
+_FILES = {
+    _MODULE: """from .codes import normalize
+
+def __getattr__(key):
+    if key == "tracking":
+        return normalize(lookup())
+    raise AttributeError(key)
+""",
+    _FORMAT: """def normalize(value):
+    if not value:
+        return "missing"
+    return value.strip()
+""",
+    _EXTRA: "def print_label(label):\n    return label.text\n",
+    _NOTES: "def log(event):\n    return event.time\n",
+}
+_FACTORY = {
+    _MODULE: """from .codes import Badge
+
+def make_lookup(store):
+    def __getattr__(name):
+        if name == "tracking":
+            return Badge.normalize(store())
+        raise AttributeError(name)
+    return __getattr__
+
+__getattr__ = make_lookup(current)
+""",
+    _FORMAT: """class Badge:
+    @classmethod
+    def normalize(cls, value):
+        if not value:
+            return cls("missing")
+        return cls(value)
+""",
+}
+_MATCH = ((_MODULE, (4, 5)), (_FORMAT, (1, 2, 3)))
+_NESTED = ((0, 1, 1, 1),)
+
+
+async def _inspect(
+    query: str = _QUERY,
+    *,
+    edits: dict[str, str] | None = None,
+    links: tuple[tuple[int, int, int, int], ...] = ((0, 0, 1, 0),),
+    texts: dict[str, str] | None = None,
+    hits: list[dict[str, Any]] | None = None,
+    commit: str = _REV,
+) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    files = _FILES | (edits or {})
+    source = _catalog(files, links, nested=True).with_sources(files, expected_commit=_REV)
+    assert source
+    choice = await _choice(query, hits or [_row(p, files[p]) for p in (_EXTRA, _NOTES)])
+    kwargs: dict[str, Any] = {
+        "sources": source,
+        "expected_commit": commit,
+        "texts": files if texts is None else texts,
+    }
+    lines = choice.candidate_lines(query, **kwargs)
+    assert choice.inspect_preview(query, **kwargs) == (None, lines)
+    return lines
+
+
+async def test_the_named_branch_can_recover_two_omitted_files() -> None:
+    assert await _inspect() == _MATCH
+    assert await _inspect(edits=_FACTORY, links=_NESTED) == (
+        (_MODULE, (5, 6)),
+        (_FORMAT, (3, 4, 5)),
+    )
+    assert not await _inspect(links=())
+
+
+@pytest.mark.parametrize("path", list(_FILES))
+async def test_every_opening_and_endpoint_needs_the_same_source(path: str) -> None:
+    assert not await _inspect(texts=_FILES | {path: _FILES[path].replace("e", "a")})
+    assert not await _inspect(texts={p: v for p, v in _FILES.items() if p != path})
+
+
+async def test_a_stale_opening_or_checkout_prevents_the_comparison() -> None:
+    stale = _row(_NOTES, _FILES[_NOTES].replace("time", "date"))
+    assert not await _inspect(hits=[_row(_EXTRA, _FILES[_EXTRA]), stale])
+    assert not await _inspect(commit="c" * 40)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("tracking", "missing"),
+        _QUERY.replace("cargo.", "other."),
+        _QUERY.replace("cargo.", "cargo::"),
+        _QUERY.replace("cargo.", "nested.cargo."),
+        _QUERY.replace("cargo.", ""),
+        _QUERY.replace("its code", "store.default_code"),
+        _QUERY.replace("in transit", "missing a label"),
+        _QUERY.replace("Where", "In which test files"),
+        _QUERY.replace("Where", "In which single file"),
+    ],
+)
+async def test_a_different_owner_or_request_does_not_select_the_branch(query: str) -> None:
+    assert not await _inspect(query)
+
+
+@pytest.mark.parametrize(
+    ("needle", "replacement"),
+    [
+        ("from .codes", "from .missing"),
+        ('"tracking"', '"shipping"'),
+        ('key == "tracking"', 'flag == "tracking"'),
+        ("return normalize", "return other"),
+        ("return normalize", "return cache or normalize"),
+        ("def __getattr__", "tracking = 0\ndef __getattr__"),
+        ("def __getattr__", "from overrides import *\ndef __getattr__"),
+        ("def __getattr__", "normalize = other\ndef __getattr__"),
+        ("def __getattr__", "@replace\ndef __getattr__"),
+        ("    if key", "    normalize = other\n    if key"),
+        ("    if key", "    key = alias\n    if key"),
+        ("    if key", "    return None\n    if key"),
+        ("    if key", '    if key == "tracking":\n        return cached\n    if key'),
+        ("lookup()", "lookup('" + "z" * 125 + "')"),
+    ],
+)
+async def test_only_a_direct_guarded_call_provides_evidence(needle: str, replacement: str) -> None:
+    assert not await _inspect(edits={_MODULE: _FILES[_MODULE].replace(needle, replacement)})
+
+
+@pytest.mark.parametrize(
+    "replacement", ["other = make_lookup(current)", "__getattr__ = other(current)"]
+)
+async def test_a_nested_getter_must_be_bound_to_the_package(replacement: str) -> None:
+    changed = _FACTORY[_MODULE].replace("__getattr__ = make_lookup(current)", replacement)
+    assert not await _inspect(edits=_FACTORY | {_MODULE: changed}, links=_NESTED)
+
+
+@pytest.mark.parametrize(
+    "path", ["src/cargo/tracking.py", "cargo/__init__.py", "src/cargo/codes/__init__.py"]
+)
+async def test_another_module_can_change_the_binding(path: str) -> None:
+    assert not await _inspect(edits={path: "def other(): pass\n"})
+
+
+@pytest.mark.parametrize("name", ["__file__", "__doc__", "__name__", "__path__", "__spec__"])
+async def test_an_existing_package_attribute_can_bypass_the_getter(name: str) -> None:
+    assert not await _inspect(
+        _QUERY.replace("tracking", name),
+        edits={_MODULE: _FILES[_MODULE].replace("tracking", name)},
+    )
+
+
+@pytest.mark.parametrize(
+    "suffix", ["normalize = other", "from extra import *", "def normalize(): pass"]
+)
+async def test_another_definition_can_hide_the_indexed_target(suffix: str) -> None:
+    assert not await _inspect(edits={_FORMAT: _FILES[_FORMAT] + suffix + "\n"})
+
+
+async def test_a_second_target_needs_a_more_specific_link() -> None:
+    assert not await _inspect(links=((0, 0, 1, 0), (0, 0, 2, 0)))
+
+
+async def test_a_match_in_the_preview_still_needs_its_own_opening() -> None:
+    hits = [_row(_MODULE, _FILES[_MODULE]), _row(_NOTES, _FILES[_NOTES])]
+    assert await _inspect(hits=hits) == _MATCH
+    hits[0] = _row(_MODULE, _FILES[_MODULE].replace("tracking", "shipping"))
+    assert not await _inspect(hits=hits)

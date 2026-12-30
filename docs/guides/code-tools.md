@@ -411,6 +411,14 @@ the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
 
+For a question about a Python package attribute such as `cargo.tracking`,
+the host can show the matching check in `__getattr__` and the imported
+helper its branch calls. Both files can be outside the preview. The
+catalog must link the getter to that helper. A nested getter also
+needs a factory that returns it and a package assignment that calls
+the factory. These lines suggest where to read. An earlier branch
+can still return a value first.
+
 For two separate questions about the same observation, the host can
 compare a preview hit with another file in the catalog. Each must lead
 one question on words found in code. Together they must also be the two
