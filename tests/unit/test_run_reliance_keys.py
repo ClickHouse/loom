@@ -595,7 +595,7 @@ def test_a_request_whose_receipts_are_all_of_hidden_documents_answers_as_one_tha
 
 # The gap the coverage of an answer whose memory items, documents and skills are unread
 # names: of the receipts, whose list leaves them out.
-UNREAD_GAP = {"kind": "receipts", "reason": "stored_keys_unread", "count": None}
+UNREAD_GAP = {"kind": "receipts", "reason": "access_unchecked", "count": None}
 
 
 def _unread_by(monkeypatch: pytest.MonkeyPatch, h: Any, case: str) -> None:
@@ -638,7 +638,7 @@ def _unread_reads(case: str, memory: list[dict[str, Any]]) -> list[list[dict[str
 def test_run_reliance_coverage_names_the_items_it_left_unread(ledger, monkeypatch, case) -> None:
     """Fails when an answer that leaves a run's memory items, documents and skills unread,
     and lists the catch-up position it kept, says it is complete: its coverage names the
-    gap `stored_keys_unread` of the receipts, as `degraded` names the note, and its
+    gap `access_unchecked` of the receipts beside the note `degraded` names, and its
     summary says those items are left out. The same run, judged, answers complete."""
     fake, _, h = ledger
     _counted_judgment(monkeypatch, set())
@@ -732,7 +732,10 @@ def test_a_namespace_answered_unread_cancels_the_judgment_of_another_in_flight(
     answer, when one namespace's judgment passes its keys' ceiling, or runs past what is
     left of the op's budget, while the other's is in flight: the namespaces are judged
     side by side under one deadline, so the first to answer unread cancels the rest, and
-    the answer names `stored_keys_unread` and its coverage gap."""
+    the answer names `stored_keys_unread` and its coverage gap. The note's reason is the
+    ceiling's when the ceiling ended the judgment, not the deadline's, so judging one
+    namespace at a time, or gathering the failure only once every namespace ends, fails
+    here too."""
     from server.memory import store as memory_repo
     from server.memory.domain.search_types import KeyRowsPastCeiling
 
@@ -769,9 +772,10 @@ def test_a_namespace_answered_unread_cancels_the_judgment_of_another_in_flight(
     team = _item("ci:b", 2, namespace="team")
     _stored(fake, _report_row(["ci:a"], [V], [], []), [_item("ci:a", 1), team, DOC, CATCH_UP])
     with _readable(h, "team"):
-        out, _, _, notes = _answered(h, _NoLogs(), run_id="r1", namespaces=["team"])
+        out, _, _, notes = _answered(h, _NoLogs(), reasons=True, run_id="r1", namespaces=["team"])
     assert _listed(out) == [("n", "dir:src", "returned")]
-    assert notes == ["run.reliance: stored_keys_unread"]
+    reason = "KeyRowsPastCeiling" if case == "past-ceiling" else "TimeoutError"
+    assert notes == [f"run.reliance: stored_keys_unread ({reason})"]
     assert UNREAD_GAP in out["coverage"]["gaps"]
     assert at_answer == [["n"] if case == "past-ceiling" else ["n", "team"]]
 
@@ -797,7 +801,8 @@ def test_a_request_whose_wait_for_postgres_fails_answers_found_false_with_its_it
     """Fails when run.reliance by request id, while the wait for Postgres fails, fails the
     op, finds a request whose receipts are all of memory items, documents or skills, or
     answers it without the note and the coverage gap: those items are unread, so a request
-    found by them alone answers `found: false` with `stored_keys_unread` named in both."""
+    found by them alone answers `found: false` with the note and the gap
+    `access_unchecked`."""
     fake, _, h = ledger
     _behind(monkeypatch)
 

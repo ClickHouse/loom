@@ -1788,9 +1788,9 @@ answers without the session's reads while a rolling upgrade lasts
   Under the Postgres memory authority the call first waits for ClickHouse once. When that
   wait fails, the judgment does not end within the op's latency budget or reads more rows
   than its keys' ceiling, or the receipts hold more than 5,000 items or name, with the
-  report, more than 5,000 keys, none of them is listed, and `degraded` and the coverage's
-  gaps name `stored_keys_unread`, so the coverage is not complete; catch-up positions are
-  still listed.
+  report, more than 5,000 keys, none of them is listed, `degraded` names
+  `stored_keys_unread` and the coverage's gaps name `access_unchecked`, so the coverage is
+  not complete; catch-up positions are still listed.
 - **An item of a namespace the call did not name.** A receipt is filed under the
   namespace that holds the item, and the call reads the run's namespace and the ones it
   names. A report keeps only keys of the run's namespace.

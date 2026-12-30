@@ -500,7 +500,7 @@ fn a_coverage_gap_this_build_does_not_know_reads_unknown() {
             "complete": false,
             "summary": "memory, document and skill items are left out",
             "gaps": [
-                {"kind": "receipts", "reason": "stored_keys_unread"},
+                {"kind": "receipts", "reason": "access_unchecked"},
                 {"kind": "receipts", "reason": "a_later_reason", "count": 3},
                 {"kind": "a_later_kind", "reason": "a_later_reason"}
             ]
@@ -509,7 +509,7 @@ fn a_coverage_gap_this_build_does_not_know_reads_unknown() {
     let output: RunRelianceOutput = serde_json::from_value(value).unwrap();
     let gaps = output.coverage.unwrap().gaps;
     assert_eq!(gaps[0].kind, GapKind::Receipts);
-    assert_eq!(gaps[0].reason, GapReason::StoredKeysUnread);
+    assert_eq!(gaps[0].reason, GapReason::AccessUnchecked);
     assert_eq!(gaps[1].reason, GapReason::Unknown);
     assert_eq!(gaps[1].count, Some(Integer::from(3)));
     assert_eq!(gaps[2].kind, GapKind::Unknown);

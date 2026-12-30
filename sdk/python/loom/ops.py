@@ -11381,7 +11381,7 @@ class Gap(TypedDict, total=False):
             "date_not_stated",
             "below_precision",
             "todays",
-            "stored_keys_unread",
+            "access_unchecked",
         ]
     ]
     count: NotRequired[Optional[int]]

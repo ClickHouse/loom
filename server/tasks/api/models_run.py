@@ -1579,7 +1579,7 @@ class RunRelianceOutput(AudienceEcho):
     # request's wait or the wait found Postgres down or busy, the judgment did not end
     # within the op's budget or read more rows than its keys' ceiling, or the receipts
     # hold more than 5,000 items or name, with the report, more than 5,000 keys
-    # (`degraded` and the coverage's gaps name `stored_keys_unread`).
+    # (`degraded` names `stored_keys_unread`, and the coverage's gaps `access_unchecked`).
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
     # most recently, of those it lists, 500 recorded items in all (200 with
@@ -1592,7 +1592,7 @@ class RunRelianceOutput(AudienceEcho):
     # What the answer covers and every reason it may be incomplete: a run with no
     # receipt is never `complete`, so an empty list is not read as "nothing was served",
     # and an answer whose memory items, documents and skills are unread names the gap
-    # `stored_keys_unread`.
+    # `access_unchecked`.
     # An id that is not found carries one too, never complete. Null only from a build
     # that does not send it.
     coverage: Coverage | None = None
