@@ -1532,6 +1532,49 @@ async def test_a_share_of_a_kept_row_meets_a_pin_of_another_text_its_new_readers
 
 
 @pytest.mark.pinned_holders
+@pytest.mark.parametrize("pinned_by", ["agent", "alice"], ids=["agent", "person"])
+async def test_a_share_of_a_pinned_kept_row_meets_the_pins_as_memory_set_does(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, pinned_by: str
+) -> None:
+    """Fails when a share of the writer's pinned kept row (`pin_guard.refuse_relabelled`)
+    answers otherwise than memory.set's restatement of that row under the label the share
+    stores: a pinned version meets the pin rules, never the 409 of an unpinned text. An
+    agent's pinned text is new to the share's readers (`reaches_past`), so a row a person
+    pinned in the set it moves to refuses it 423, named; a person's pin stands beside
+    other pins (`pin_guard.pin_stands`), so it lands."""
+    per_item = _reading_both(pins, monkeypatch)
+    kept = (*_HELD, label_scope.kept_entry("alice"))
+    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
+    pin = {"pinned": True, "pinned_by": pinned_by}
+    head = _labelled_head(label_scope.label_identity(kept, _ITEMS), kept).model_copy(
+        update=said | pin
+    )
+    other = {"value": _OTHER, "content_sha256": sha256_value(_OTHER)}
+    await _hold(
+        pins, _pinned_in(_SHADOW, 3, agent="pinner-3", **_set_columns(_HELD, _ITEMS), **other)
+    )
+    label = _computed(_HELD, _ITEMS)
+    columns = {"input_namespaces": list(_HELD), "label_set_id": _PER_ITEM}
+    body = _set(_PINNED)
+
+    async def answer(call: Callable[[], Awaitable[Any]]) -> str:
+        try:
+            await call()
+        except MemoryProtectedError as refused:
+            return str(refused.extra["memory_id"])
+        return "landed"
+
+    async def memory_set() -> Any:
+        holder = await write._key_holder(body, [], pins.ch, label=label)
+        return await _guard_existing_row(head, body, "", holder, label=label)
+
+    with per_item_scope.bound(per_item), review_policy.known(PEOPLE_ONLY):
+        shared = await answer(lambda: pin_guard.refuse_relabelled(head, columns, ch=pins.ch))
+        restated = await answer(memory_set)
+    assert shared == restated == (_PIN if pinned_by == "agent" else "landed")
+
+
+@pytest.mark.pinned_holders
 @pytest.mark.parametrize(
     ("where", "unchecked"),
     [("own-set", False), ("target", False), ("own-set", True)],
@@ -2137,9 +2180,13 @@ async def test_update_by_id_meets_the_pin_of_its_rows_label_set_alone(
 
 
 @pytest.mark.pinned_holders
-@pytest.mark.parametrize("conditional", [False, True], ids=["plain", "if-match"])
+@pytest.mark.parametrize(
+    ("conditional", "pinned"),
+    [(False, True), (True, True), (False, False)],
+    ids=["plain", "if-match", "unpinned"],
+)
 async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
-    written: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, conditional: bool
+    written: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, conditional: bool, pinned: bool
 ) -> None:
     """Fails when a share's write (`memory.update_by_id` with `per_item_outcome:
     labelled`) judges its row beside the pinned rows without the share's own settlement
@@ -2148,7 +2195,8 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
     pins, and another identity's pin of another text there refuses the share 409,
     unnamed, with no version stored. The share stored its label set first (check 7 runs
     at the write), which serves no row. Under `if_match_sha256` the share is written
-    from the head read again under the key's lock."""
+    from the head read again under the key's lock. With no pin the share lands, its next
+    version stored under the new set without the kept entry."""
     from server.memory.store import protection_gate
 
     kept = (*_S.entries, label_scope.kept_entry("alice"))
@@ -2212,14 +2260,27 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
         input_namespaces=list(kept),
     )
     written.store.insert("loom.memory", [row])
-    await written.pins.insert("loom.memory", [_pin_of(_S.entries, items=_ITEMS)])
+    if pinned:
+        await written.pins.insert("loom.memory", [_pin_of(_S.entries, items=_ITEMS)])
     stored = copy.deepcopy(written.store.versions)
     sent = {"if_match_sha256": sha256_value(_THIRD)} if conditional else {}
     body = MemoryUpdateByIdInput(
         org="o", memory_id=row["memory_id"], per_item_outcome="labelled", **sent
     )
-    with per_item_scope.bound(_MODES["admitted"][0]), pytest.raises(HTTPException) as refused:
-        await update_mod.handle_memory_update_by_id(body)
+    with per_item_scope.bound(_MODES["admitted"][0]):
+        if not pinned:
+            assert (await update_mod.handle_memory_update_by_id(body)).updated
+            (shared,) = _key_rows(written.store)
+            assert _stored(shared) == (
+                _SHADOW,
+                label_scope.label_identity(_S.entries, _ITEMS),
+                _THIRD,
+            )
+            assert (shared["memory_id"], shared["input_namespaces"]) == (row["memory_id"], ["r1#0"])
+            assert shared["version"] > row["version"]
+            return
+        with pytest.raises(HTTPException) as refused:
+            await update_mod.handle_memory_update_by_id(body)
     assert refused.value.status_code == 409
     assert refused.value.detail["pinned_blocker_id"] == ""
     assert written.store.versions == stored
