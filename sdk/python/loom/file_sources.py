@@ -1375,7 +1375,11 @@ def source_catalog(
         _errors=MappingProxyType(errors),
         _interfaces=MappingProxyType(interfaces),
         _orders=MappingProxyType(orders),
-        _copies=MappingProxyType(returned_copies(python_files, names, trees)),
+        _copies=MappingProxyType(
+            returned_copies(
+                python_files, names, trees, share=bool(passage_docs) and can_verify(catalog)
+            )
+        ),
         _delegated=MappingProxyType(error_operations(catalog, scripts, _digest)),
         _queries=MappingProxyType(query_sites(catalog, scripts, go, _digest)),
         _intervals=MappingProxyType(interval_sites(catalog, python_files, trees)),

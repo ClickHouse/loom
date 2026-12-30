@@ -2073,14 +2073,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `loom.memory`. The chunk leg reads its chunks' parent heads by agent, user, session and
   key, a blank user or session read as `-`: it drops a chunk whose parent has a head the
   read would not serve, and keeps one whose parent has none. A chunk whose session has no
-  digest takes the newest dates over the live heads of its parent's key under any identity
+  digest takes the newest dates over the live heads of its parent's key inside the read's
+  agent, user, session and run bounds
   ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
-  keys' live heads by namespace and key, inside the reader's user and session, the evidence
-  count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
-  matched against its row's head; a head read for set chunks that fails beside the chunk
-  leg's stage 2 is made again after the legs. Any other failed head read leaves out the
-  chunk rows, the counters or the set chunks it was for, noted in `degraded`, as a failed
-  ClickHouse read does.
+  keys' live heads by namespace and key, inside the reader's user, session and set of
+  sessions, the evidence count the greater of the head's and its
+  `loom.memory_usage_counters` row's. A set chunk is matched against its row's head; a head
+  read for set chunks that fails beside the chunk leg's stage 2 is made again after the
+  legs. Any other failed head read leaves out the chunk rows, the counters or the set chunks
+  it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** The check reads up to one page of replacements from the ranked remainder.
   `stale_dropped` counts the dropped hits. An ordinary replacement does not repeat the
   assembler's per-key, session and token limits. If a match by name goes stale, the
@@ -3564,12 +3565,15 @@ A privacy removal (`document_removals.privacy_remove`) whose call holds such a s
 refused with the 409 of a list delete before it writes a removal record, a tombstone or
 an audit row for any address of the call; `knowledge.source.set_rules` answers it for a
 `document` rule's copy with the rule stored, and a pass, a turn or an erasure step that
-removes for privacy fails where it called. The hold release leg fails with the same 409
-before it cancels a record, or marks one removed whose document is not live, at such a
-source, and the governance pass's store leg before it cancels a candidate it judged on
-the row it read, or its stale-copy step before it drops a `rule_stale` entry without a
-removal, or its owed thread purges before one is settled with nothing purged, at one:
-those records, entries and owed purges stay as they were. A user or
+removes for privacy fails where it called. A removal's delete tombstones an address only
+at the version the removal read, under either authority: an address written after that
+read answers the 409 of a moved head, and the removal's caller asks again ([removal
+records](decision-lineage.md#removal-records)). The hold release leg fails with the 409
+of a list delete before it cancels a record, or marks one removed whose document is not
+live, at such a source, and the governance pass's store leg before it cancels a candidate
+it judged on the row it read, or its stale-copy step before it drops a `rule_stale` entry
+without a removal, or its owed thread purges before one is settled with nothing purged,
+at one: those records, entries and owed purges stay as they were. A user or
 namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
 while a document it lists has one, and completes once the head is published or, for a
 document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.

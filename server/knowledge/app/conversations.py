@@ -2069,7 +2069,8 @@ async def handle_conversation_delete(
     shadow those the caller reads alone, and of the evidence turns there those the caller
     wrote alone (`session_writers`): another reader's turn there neither refuses nor shows,
     and is erased with the session. A caller who wrote none of it is answered as for a
-    missing session, never with a 403 that would confirm it exists.
+    missing session, never with a 403 that would confirm it exists, unless an unfinished
+    delete of it is their own: they are answered that one, whose turns may be gone already.
 
     Under the session's cluster lease, a saga of the session still running is answered as it
     stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
@@ -2093,9 +2094,10 @@ async def handle_conversation_delete(
             },
         )
     me = session_owner()
-    await _authorize_session_delete(org, namespace, session_id, me)
-
     requester = me or "conversation.delete"
+    own = await _authorize_session_delete(org, namespace, session_id, me, requester)
+    if own is not None:
+        return _unfinished_delete(session_id, own)
     async with conversation_repo.saved_message_write_lock(org, namespace, session_id):
         # One read inside the lease, so two deletes of a session on two replicas open one saga.
         open_sagas = await ledger_reads.open_session_sagas(
@@ -2103,11 +2105,7 @@ async def handle_conversation_delete(
         )
         for saga in open_sagas:
             if (saga["namespace"], saga["session_id"]) == (namespace, session_id):
-                return ConversationDeleteOutput(
-                    thread_id=session_id,
-                    erasure_id=str(saga["erasure_id"]),
-                    status="failed" if saga["state"] == "failed" else "in_progress",
-                )
+                return _unfinished_delete(session_id, saga)
         held = sum(saga["requester"] == requester for saga in open_sagas)
         if held >= SESSION_SAGAS_PER_REQUESTER:
             raise OverloadedError(
@@ -2130,10 +2128,23 @@ async def handle_conversation_delete(
     )
 
 
-async def _authorize_session_delete(org: str, namespace: str, session_id: str, me: str) -> None:
+def _unfinished_delete(session_id: str, saga: dict[str, Any]) -> ConversationDeleteOutput:
+    """The answer for a session whose erasure `saga` (`open_session_sagas`) will still run."""
+    return ConversationDeleteOutput(
+        thread_id=session_id,
+        erasure_id=str(saga["erasure_id"]),
+        status="failed" if saga["state"] == "failed" else "in_progress",
+    )
+
+
+async def _authorize_session_delete(
+    org: str, namespace: str, session_id: str, me: str, requester: str
+) -> dict[str, Any] | None:
     """Refuse the delete unless `delete_verdict` allows it: a 404 for a caller who wrote
     none of the session (or a session with no rows), a 403 that names no other writer for
-    one who wrote part of it, which they already read."""
+    one who wrote part of it, which they already read. In place of the 404, `requester`'s
+    own unfinished erasure of the session, whose rows it may have deleted: one another
+    person asked for is not told."""
     found, admin = await asyncio.gather(
         session_lexical.session_writers(org, [(namespace, session_id)]),
         authz.row_reach(org, namespace, Role.ADMIN),
@@ -2147,7 +2158,13 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
         apart=found.apart.get(session, set()),
     )
     if verdict == "allowed":
-        return
+        return None
+    if verdict == "none":
+        for saga in await ledger_reads.open_session_sagas(
+            org, namespace, session_id, requester=requester
+        ):
+            if (saga["requester"], saga["namespace"], saga["session_id"]) == (requester, *session):
+                return saga
     if admin is None:  # the admin check could not be read: the refusal is the server's
         note_answered_unverified()
     if verdict == "part":

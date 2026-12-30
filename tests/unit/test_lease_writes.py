@@ -47,7 +47,7 @@ def _within_its_wait(elapsed: float, wait_s: float) -> None:
     never lets the loop go idle, so the loop's timer cannot end a wait there: an admission
     that stopped reading the module's clock would retry without end, and the suite has no
     timeout for a test."""
-    assert elapsed <= wait_s + 0.1, f"an admission of {wait_s} s paused to {elapsed} s"
+    assert elapsed < wait_s + 0.1, f"an admission of {wait_s} s paused to {elapsed} s"
 
 
 @pytest.mark.asyncio
@@ -857,9 +857,11 @@ async def test_a_wait_refused_after_a_pause_names_the_busy_lease(monkeypatch, id
 @pytest.mark.asyncio
 async def test_a_take_that_uses_up_the_wait_names_the_busy_lease(monkeypatch, idle_loop) -> None:
     elapsed = 0.0
+    takes = 0
 
     async def take(name, **kw):
-        nonlocal elapsed
+        nonlocal elapsed, takes
+        takes += 1
         elapsed += 0.3
         return await _busy_take(name, **kw)
 
@@ -867,6 +869,9 @@ async def test_a_take_that_uses_up_the_wait_names_the_busy_lease(monkeypatch, id
     monkeypatch.setattr(writes.leases, "take", take)
     monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
     refused = await _admission_refused([name], wait_s=0.25)
+    # one refused take: a pause ends at once on the idle loop, so an admission that pauses
+    # here takes more than once and is refused at the loop's deadline with the same lease
+    assert takes == 1
     assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
     assert _busy_lease_of(refused) == (name, HOLDER)
 

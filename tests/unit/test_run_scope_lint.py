@@ -51,8 +51,8 @@ ALLOW: dict[str, str] = {
     ),
     "_chunk_graph_sql": "stage 1 over the chunks a graph proposed: receives the chunk leg's predicates (run included) as a string",
     "_chunk_overlap_join": (
-        "the entity-overlap join over the parents' embedding rows: joined onto chunks the "
-        "chunk leg's identity terms (run included, from _chunk_identity_pred) already scope"
+        "the entity-overlap join over the parents' embedding rows: its WHERE takes the "
+        "terms _parent_reach builds, which join the bounds `read_bounds` builds (run included)"
     ),
     "_chunk_stage2_one_trip_sql": "receives the chunk leg's predicates (run included) as a string; both union branches carry them",
     "key_match_sql": "composes the key-match arm's `where` list built in _rows_for_ns (run included)",
@@ -72,12 +72,14 @@ ALLOW: dict[str, str] = {
     ),
     # Point reads by memory identity, not a search window.
     "fetch_current_state_observation": "single-attribute current-state read over a named key set",
-    "_apply_mention_boost": "re-reads keys already in the scoped pool to count mentions; serves no new row",
     "read_row_tags": "re-reads pooled / served keys for their `tags` — include_tags and the hard tag belt; serves no new row",
     "_chunk_parent_pred": "builds the chunk leg's parent semi-join predicate — narrows the leg that already carries `c.run_id`; serves no row itself",
     "retrieval/chunks.py:parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
     "_named_chunks": "the parent keys of the chunks a statement names, for _chunk_parent_pred — narrows the leg that already carries `c.run_id`; serves no row itself",
-    "_parent_date_join": "the chunk leg's parent-date join: dates chunks the leg's predicates (run included) already chose, one row per parent key; serves no row itself",
+    "_parent_date_join": (
+        "the chunk leg's parent-date join, one row per parent key: its WHERE takes the "
+        "terms _parent_reach builds, which join the bounds `read_bounds` builds (run included)"
+    ),
     "_neighbour_parent_keys": "the parent keys of the neighbour windows for _parent_date_join: a superset of keys joined by key onto chunks the leg already scoped; serves no row itself",
     "_key_stats": "the key-match idf weights: key and stem counts over the namespace's keys, no rows read out (as _probe_key_reuse)",
     # Statement builders: the predicates arrive as `where_sql`
