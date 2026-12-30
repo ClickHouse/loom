@@ -11,8 +11,9 @@ step; a flip cut short before its commit leaves the namespace serving from the s
 one cut short after it is finished by the next run while erasures wait for it; queue rows
 parked at the epoch or stamped ahead of the source's clock reach the target; a namespace
 erasure before the flip aborts the move and drops what the target holds, whenever it read
-the namespace's row, and one after the flip drops both copies; a move does not start under
-an erasure's key step; a restore of the target before the drop sets the namespace back on
+the namespace's row, and one after the flip drops both copies; an org deletion's key step
+aborts an unflipped move, and its shard step waits for the target copy's drop; a move does
+not start under an erasure's key step; a restore of the target before the drop sets the namespace back on
 its source copy with what it took since, whether or not the flip's `draining` row landed
 there, and a restore of the org that held only that namespace there restores no backup; a
 move's drop and a set-back never both take the source copy, whichever comes first; the drop
@@ -37,7 +38,9 @@ from server.core import ch, content_directory, content_placement, leases, pg
 from server.core.content_directory import ShardRange, ShardRefused
 from server.core.errors import BackendUnavailableError
 from server.core.schema import content_migrate
-from server.erasure.app import content_masking
+from server.erasure.app import content_masking, org_delete_content
+from server.erasure.store import org_deletions
+from server.erasure.store.org_deletions import CONTENT_KEYS, CONTENT_SHARDS
 from server.knowledge.app import (
     content_erasure,
     content_move,
@@ -870,7 +873,7 @@ async def test_an_erasure_whose_row_predates_the_flip_drops_both_copies(
         return e
 
     # The row as the step read it, before the flip.
-    monkeypatch.setattr(content_erasure, "_stop_move", as_read)
+    monkeypatch.setattr(content_erasure, "stop_move", as_read)
     await content_erasure._drop(entry, mark=_mark, saga="")
 
     for shard in (source, target):
@@ -883,6 +886,44 @@ async def test_an_erasure_whose_row_predates_the_flip_drops_both_copies(
     for shard in (source, target):
         await content_masking.mask_shard(shard, content_masking.Result())
         assert all(rows == [] for rows in (await _rows(shard, entry)).values()), shard
+
+
+async def test_an_org_deletion_aborts_an_unflipped_move_and_waits_for_its_target_copy(
+    shards: Shards,
+) -> None:
+    """The deletion's key step aborts the move, so no run flips it after, and marks what
+    the target holds `dropping`; the shard step waits until the target's masking pass
+    dropped that copy, which the directory never named."""
+    org = unique_org("cm-org")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+    with pytest.MonkeyPatch.context() as mp:
+        await _copied(org, entry, target, mp)
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+
+    assert await org_delete_content.key_step(record, lambda: 600.0)
+
+    assert await _move_row(org) == {"step": "aborted", "target": target, "ended": True}
+    assert (await _now(org, "docs")).state == "dropping"
+    with pytest.raises(ShardRefused, match="dropping"):
+        await content_move.move(org, "docs", target)
+    for shard in (source, target):
+        found = await _placed(shard, entry)
+        assert found is not None and found.state == "dropping", shard
+    record.step = CONTENT_SHARDS
+    await content_masking.mask_shard(source, content_masking.Result())
+    assert await org_delete_content.shard_step(record) is False
+    await content_masking.mask_shard(target, content_masking.Result())
+    assert all(rows == [] for rows in (await _rows(target, entry)).values())
+    assert await org_delete_content.shard_step(record) is True
+    assert await content_directory.org_places(org) == (None, {})
 
 
 async def test_a_move_started_after_the_erasures_read_refuses_its_key_step_and_vice_versa(
@@ -910,7 +951,7 @@ async def test_a_move_started_after_the_erasures_read_refuses_its_key_step_and_v
     # A move that started between the step's read and its leases refuses the key step:
     # nothing is dropped, and the saga runs the step again.
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(content_erasure, "_stop_move", as_read)
+        mp.setattr(content_erasure, "stop_move", as_read)
         with pytest.raises(ShardRefused, match="turned moving"):
             await content_erasure._drop(entry, mark=_mark, saga="")
     assert (await _placed(source, entry)).state == "active"  # type: ignore[union-attr]

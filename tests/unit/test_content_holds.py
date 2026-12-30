@@ -40,7 +40,7 @@ from server.knowledge.domain.content_holds import (
 )
 from server.knowledge.domain.legal_holds import MAX_ACTIVE_HOLDS, HeldSet, Hold, Target
 from server.knowledge.domain.sources import source_tag
-from server.knowledge.store import hold_keys, pg_legal_holds
+from server.knowledge.store import content_moves, hold_keys, pg_legal_holds
 from server.knowledge.store import shard_holds as shard_store
 from server.knowledge.workers import source_governance
 from server.settings import settings
@@ -600,15 +600,14 @@ async def test_a_restore_applies_the_rule_unguarded_to_its_buckets_where_a_hold_
     ]
 
 
-async def test_the_rule_writes_on_a_flipped_moves_source_copy_too_until_its_drop(
+async def test_the_rule_leaves_a_flipped_moves_source_copy_to_a_set_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the rule's heads skip the source copy a flipped move keeps until its drop,
-    which every erasure step writes on (docs/architecture/content-shards.md
-    #moving-a-namespace), or when that copy takes only the buckets the directory row places
-    on it: the source holds every bucket of the namespace."""
+    """Fails when the rule writes on the source copy a flipped move keeps until its drop: a
+    document target's `held_keys` rows reach the target alone, so the rule there would end
+    versions the hold keeps, and a set-back onto that copy writes the rule again once its
+    replay brought those rows back (`rule_after_restore`)."""
     calls: list[tuple[Any, ...]] = []
-    draining: list[int] = []
 
     async def rule(*_a: Any) -> tuple[str, dict[str, Any]]:
         return "sql", {}
@@ -623,30 +622,17 @@ async def test_the_rule_writes_on_a_flipped_moves_source_copy_too_until_its_drop
     async def mark_recount(c: Any, **_kw: Any) -> None:
         calls.append(("recount", c))
 
-    async def moved(_org: str, _ns: str, ns_id: int) -> list[int]:
-        assert ns_id == TEAM.ns_id
-        return draining
+    async def draining(*_a: Any) -> list[int]:
+        return [5]
 
     monkeypatch.setattr(content_holds, "_rule", rule)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(shard_store, "apply_rule", apply_rule)
     monkeypatch.setattr(content_holds, "mark_recount", mark_recount)
-    monkeypatch.setattr(content_holds.content_moves, "draining", moved)
-    holds = content_holds.Holds("team", (1,), NO_HOLDS)
+    monkeypatch.setattr(content_moves, "draining", draining)
     first, _ = bucket_range(0, TEAM.writer_buckets)
-    second, _ = bucket_range(1, TEAM.writer_buckets)
-    assert await content_holds.apply_rule(TEAM, holds) == 1
+    assert await content_holds.apply_rule(TEAM, content_holds.Holds("team", (1,), NO_HOLDS)) == 1
     assert calls == [("rule", "shard1", first), ("recount", "shard1")]
-    calls.clear()
-    draining.append(5)
-    assert await content_holds.apply_rule(TEAM, holds) == 3
-    assert calls == [
-        ("rule", "shard1", first),
-        ("recount", "shard1"),
-        ("rule", "shard5", first),
-        ("rule", "shard5", second),
-        ("recount", "shard5"),
-    ]
 
 
 # -- more targets than one field carries ---------------------------------------------------

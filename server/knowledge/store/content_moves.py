@@ -312,21 +312,6 @@ async def draining(org: str, namespace: str, ns_id: int) -> list[int]:
     return [] if row is None else _move(row).source_shards()
 
 
-async def draining_of_org(org: str) -> dict[int, list[int]]:
-    """Each source shard of `org`'s flipped moves whose copy is not dropped yet, with the
-    ids of the namespaces moved off it."""
-    rows = await pg.fetch(
-        f"SELECT {_COLUMNS} FROM loom.content_moves WHERE org = $1 "
-        "AND ended_at IS NULL AND step IN ('flipped', 'dropping')",
-        org,
-    )
-    places: dict[int, list[int]] = {}
-    for move in map(_move, rows):
-        for shard in move.source_shards():
-            places.setdefault(shard, []).append(move.ns_id)
-    return places
-
-
 async def flipped_onto(shard: int) -> list[Move]:
     """The flipped moves onto `shard` whose drop no run has claimed (`claim_drop`): until
     the target's next backup holds what they copied, no backup or batch log does, and a

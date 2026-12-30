@@ -1,9 +1,10 @@
 """The end of a content namespace's move that does not flip
 (docs/architecture/content-shards.md#moving-a-namespace): its abort under the namespace's
-writer leases, and the drop of what it copied to its target. A namespace erasure aborts an
-unflipped move (`content_erasure`); a move run aborts one whose target a restore replaced,
-and finishes one an erasure aborted, before it starts another (`content_move`). Postgres
-mode only: ClickHouse-only and Loom Lite have no content shards.
+writer leases, and the drop of what it copied to its target. A namespace erasure and an org
+deletion's key step abort an unflipped move (`content_erasure.stop_move`); a move run aborts
+one whose target a restore replaced, and finishes one an erasure aborted, before it starts
+another (`content_move`). Postgres mode only: ClickHouse-only and Loom Lite have no content
+shards.
 """
 
 from __future__ import annotations

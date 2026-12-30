@@ -61,7 +61,7 @@ from server.knowledge.domain.legal_holds import (
     held_set_in,
     hold_from_row,
 )
-from server.knowledge.store import content_moves, hold_keys, pg_legal_holds, source_keys
+from server.knowledge.store import hold_keys, pg_legal_holds, source_keys
 from server.knowledge.store import shard_holds as store
 from server.knowledge.store.content_postings import mark_recount
 from server.knowledge.store.hold_keys import KeptKey
@@ -265,18 +265,13 @@ async def rewrap(conn: Any, entry: Entry, holds: Holds, kept: Sequence[KeptKey])
 async def apply_rule(entry: Entry, holds: Holds) -> int:
     """The hold rule on every writer bucket of `entry`: an `erased` head for each version
     whose sealing key is gone and that no active hold of `holds` keeps, then the recount
-    mark of each shard, since the heads carry no count correction. The source copy of the
-    namespace's flipped move takes the heads too until its drop, as it takes every erasure
-    step's (docs/architecture/content-shards.md#moving-a-namespace). The caller holds every
+    mark of each shard, since the heads carry no count correction. The caller holds every
     writer lease of the namespace. The heads written."""
     sql, params = await _rule(entry, holds, content_placement.head_guard(entry, erasure=True))
-    shards = {s: entry.buckets_on(s) for s in entry.shard_ids()}
-    for s in await content_moves.draining(entry.org, entry.namespace, entry.ns_id):
-        shards.setdefault(s, list(range(entry.writer_buckets)))
     written = 0
-    for shard_id, buckets in shards.items():
+    for shard_id in entry.shard_ids():
         c = await content_directory.writer_client(shard_id)
-        for bucket in buckets:
+        for bucket in entry.buckets_on(shard_id):
             bounds = bucket_params(bucket, entry.writer_buckets)
             written += await store.apply_rule(c, sql, {**params, **bounds})
         await mark_recount(

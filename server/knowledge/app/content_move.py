@@ -41,8 +41,10 @@ started again goes on after the last one.
    `draining` at it. The leases go back; each bucket's next holder starts an epoch above
    every one the target holds.
 8. A reader that still has the old row finds the source `draining` and reads the
-   directory again (`content_placement.served`). Every erasure step writes its heads on
-   both copies until the drop (`content_writer`), and the masking pass masks both.
+   directory again (`content_placement.served`). Every erasure step's batch writes its
+   heads on both copies until the drop (`content_writer`), and the masking pass masks
+   both. The hold rule writes on the target alone: a set-back onto the source copy writes
+   it again (`content_holds.rule_after_restore`).
 9. Once a complete backup of the target started after the flip, the run marks the move
    `dropping` in a transaction that holds the namespace's directory row lock, finds the row
    still serving from the target and finds no restore of the target unfinished; a restore's
@@ -51,18 +53,18 @@ started again goes on after the last one.
    masking pass drops the source copy, leaving its id-only `dropped` row with this cell's
    number.
 
-A namespace erasure aborts an unflipped move under the namespace's leases and drops what the
-target holds (`content_move_abort`), and a run that finds a move aborted finishes that
-first; after the flip the erasure drops both copies (`content_erasure`). No move flips onto
-a target that is not `active` or that a restore of the namespace's org, or of the whole
-shard, runs on (`content_directory.flip_move`); a run aborts an unflipped move whose target
-a restore replaced, and starts a new one. A restore of the target before the drop's claim
-sets the namespace back on its source copy (`content_restore.set_back`), and the claim waits
-while one runs; a restore after the claim refuses a backup older than the flip
-(`content_moves.check_backup`). A whole restore of the source ends the move
-(`content_moves.end_from`), `source_lost` before the claim, and so does a set-back that
-finds that restore unfinished; a restore of the org on the target whose backup is older than
-the flip then keeps the namespace's rows there.
+A namespace erasure, and an org deletion's key step, aborts an unflipped move under the
+namespace's leases and drops what the target holds (`content_move_abort`), and a run that
+finds a move aborted finishes that first; after the flip the erasure drops both copies
+(`content_erasure`). No move flips onto a target that is not `active` or that a restore of
+the namespace's org, or of the whole shard, runs on (`content_directory.flip_move`); a run
+aborts an unflipped move whose target a restore replaced, and starts a new one. A restore of
+the target before the drop's claim sets the namespace back on its source copy
+(`content_restore.set_back`), and the claim waits while one runs; a restore after the claim
+refuses a backup older than the flip (`content_moves.check_backup`). A whole restore of the
+source ends the move (`content_moves.end_from`), `source_lost` before the claim, and so does
+a set-back that finds that restore unfinished; a restore of the org on the target whose
+backup is older than the flip then keeps the namespace's rows there.
 """
 
 from __future__ import annotations
@@ -555,6 +557,12 @@ async def _next_generation(run: _Run) -> int:
 SET_BACK: Final = (
     "the restore of the target shard, which sets the namespace back on its source copy"
 )
+# What a run waits for while the namespace reads `dropping` under its id: a namespace
+# erasure under a legal hold turns it `active` again, and an org deletion drops both copies.
+DROPPING: Final = (
+    "the erasure or org deletion that reads the namespace dropping, which turns it active "
+    "again or drops both copies"
+)
 
 
 def _on_target(entry: Entry, move: Move) -> bool:
@@ -563,25 +571,28 @@ def _on_target(entry: Entry, move: Move) -> bool:
     return entry.state == "active" and entry.shard_ids() == (move.target,)
 
 
+def _away(entry: Entry | None) -> str:
+    """What a run waits for while `entry`, None once its row is gone, does not serve from
+    its flipped move's target."""
+    return DROPPING if entry is None or entry.state == "dropping" else SET_BACK
+
+
 async def _drop_source(run: _Run, backup: str) -> None:
     """Step 9, once the target's backup holds the move (`_backed_up`) and the run claimed
     the drop (`_claim_drop`): the source's row `dropping` after the fence, then the move
     `dropped` once the masking pass left its `dropped` row. Until the claim, a run that
-    finds the namespace served from elsewhere leaves the source copy as it is, and one that
-    finds a restore of the target running waits for it."""
+    finds the namespace served from elsewhere or being dropped leaves the source copy as it
+    is, and one that finds a restore of the target running waits for it."""
     if run.move.past("dropped"):
         return
     if not run.move.past("dropping"):
         if not _on_target(run.entry, run.move):
-            run.report.waiting = SET_BACK
+            run.report.waiting = _away(run.entry)
             return
         await _drain(run)
-        waiting = await _backed_up(run, backup)
+        waiting = await _backed_up(run, backup) or await _claim_drop(run)
         if waiting:
             run.report.waiting = waiting
-            return
-        if not await _claim_drop(run):
-            run.report.waiting = SET_BACK
             return
     e = run.entry
     found = (await content_placement.rows(run.source, e.org_id, [e.ns_id])).get(e.ns_id)
@@ -596,23 +607,24 @@ async def _drop_source(run: _Run, backup: str) -> None:
     run.report.waiting = "the source shard's masking pass, which drops the source copy"
 
 
-async def _claim_drop(run: _Run) -> bool:
+async def _claim_drop(run: _Run) -> str:
     """Claim the source copy's drop: the move `dropping`, under the namespace's directory
     row lock while the row serves from the target, and while no restore of the target, whole
     or of the org, is unfinished (`content_directory.restore_runs_on`). A set-back reads the
     move under the directory row lock (`content_restore.set_back`), and a restore's run row
     written after the claim refuses a backup older than the flip
     (`content_moves.check_backup`), so the source copy has one owner and no restore loses
-    what the move copied. False when the run waits for a restore."""
+    what the move copied. '' once claimed, else what the run waits for: a restore, or the
+    drop of the namespace."""
     e = run.entry
     async with pg.transaction() as conn:
         found = await content_directory.lock_entry(conn, e.org, e.namespace)
         if found is None or not _on_target(found, run.move):
-            return False
+            return _away(found)
         if await content_directory.restore_runs_on(conn, run.move.target, e.org):
-            return False
+            return SET_BACK
         run.move = await moves.claim_drop(conn, run.move)
-    return True
+    return ""
 
 
 async def _backed_up(run: _Run, backup: str) -> str:

@@ -602,6 +602,8 @@ CLAIMED = ["backup?", "locked", "restore?", "claimed", "sleep:12", "src:dropping
         ("target", "flipped", "target", True, ["backup?", "locked", "restore?"]),
         ("target", "flipped", "target", False, CLAIMED),
         ("target", "dropping", "", False, ["sleep:12", "src:dropping:5"]),
+        ("dropping", "flipped", "", False, []),
+        ("target", "flipped", "dropping", False, ["backup?", "locked"]),
     ],
     ids=[
         "set_back_runs",
@@ -611,6 +613,8 @@ CLAIMED = ["backup?", "locked", "restore?", "claimed", "sleep:12", "src:dropping
         "restore_runs",
         "claimed",
         "resumed",
+        "being_dropped",
+        "dropped_since",
     ],
 )
 async def test_the_source_copy_drops_only_after_the_runs_claim(
@@ -623,9 +627,9 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
 ) -> None:
     """The run claims the drop under the namespace's directory row lock while the row serves
     from the target and no restore of the target runs. A run that finds the namespace set
-    back, or being set back, before the lock or under it, or a restore of the target
-    unfinished, writes nothing on the source copy; a claimed run goes on without waiting for
-    the backup again."""
+    back, being set back or being dropped, before the lock or under it, or a restore of the
+    target unfinished, writes nothing on the source copy, and says which it waits for; a
+    claimed run goes on without waiting for the backup again."""
     calls: list[str] = []
     run = _flip_run(monkeypatch, calls)
     on_target = replace(ENTRY, state="active", shards=ENTRY.target, target=(), generation=4)
@@ -633,6 +637,7 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
         "target": on_target,
         "restoring": replace(on_target, state="restoring"),
         "source": replace(on_target, shards=ENTRY.shards, generation=6),
+        "dropping": replace(on_target, state="dropping"),
     }
     run.entry = rows[served]
     run.move = replace(run.move, step=step, flipped_at=T0)
@@ -672,12 +677,13 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
     await content_move._drop_source(run, "")
 
     assert calls == expected
-    dropping = expected[-1:] == ["src:dropping:5"]
-    assert run.report.waiting == (
-        "the source shard's masking pass, which drops the source copy"
-        if dropping
-        else content_move.SET_BACK
-    )
+    if expected[-1:] == ["src:dropping:5"]:
+        waiting = "the source shard's masking pass, which drops the source copy"
+    elif "dropping" in (served, locked):
+        waiting = content_move.DROPPING
+    else:
+        waiting = content_move.SET_BACK
+    assert run.report.waiting == waiting
 
 
 async def test_a_move_an_erasure_aborted_has_its_target_copy_dropped_before_a_new_one(

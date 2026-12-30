@@ -9,6 +9,7 @@ import contextlib
 import dataclasses
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,7 +18,7 @@ from server.cli import doctor
 from server.clients import clickhouse_cloud
 from server.core import content_directory, content_placement, election_fence, pg
 from server.core.ch_errors import error_code
-from server.core.content_directory import Entry, Shard, ShardRange, Warehouse
+from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
 from server.core.content_placement import Placed
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.erasure.app import org_delete_content as odc
@@ -45,12 +46,14 @@ OPS = Entry(
     org_id=7,
     ns_id=12,
     shards=(ShardRange(0, 1, 9),),
-    state="active",
+    state="moving",
     generation=2,
     writer_buckets=2,
     target=(ShardRange(0, 1, 2),),
 )
 POOLED = Shard(1, "pooled", "", "pool", "c1", "", 0)
+# A pooled shard the directory places none of the org's namespaces on.
+OTHER = Shard(2, "pooled", "", "pool", "c2", "", 0)
 OWN = Shard(9, "dedicated", "acme", "acme-wh", "acme_db", "", 0)
 OWN_WH = Warehouse("acme-wh", "w.acme:9440", "s.acme:9440")
 
@@ -81,6 +84,8 @@ class _World:
         self.saved: list[Deletion] = []
         # The source shards of each namespace's flipped move whose copy is not dropped yet.
         self.moved: dict[str, list[int]] = {}
+        # Each namespace's directory row state under its lock, where not `active`.
+        self.locked: dict[str, str] = {}
 
 
 @pytest.fixture
@@ -108,17 +113,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def moved_from(entry: Entry) -> list[int]:
         return w.moved.get(entry.namespace, [])
 
-    async def moved_places(org: str) -> dict[int, list[int]]:
-        ids = {e.namespace: e.ns_id for e in w.entries}
-        places: dict[int, list[int]] = {}
-        for ns, shards in w.moved.items():
-            for shard in shards:
-                places.setdefault(shard, []).append(ids[ns])
-        return places
+    async def stop_move(entry: Entry) -> Entry:
+        # An unflipped move is aborted, and its target copy marked `dropping` by the abort.
+        if entry.state != "moving":
+            return entry
+        w.calls.append(("abort", entry.namespace, [r.shard for r in entry.target]))
+        return dataclasses.replace(entry, state="active", target=())
 
     @contextlib.asynccontextmanager
-    async def writing() -> AsyncIterator[str]:
-        yield "w"
+    async def writing() -> AsyncIterator[SimpleNamespace]:
+        yield SimpleNamespace(conn="conn")
+
+    async def lock_entry(_conn: Any, org: str, ns: str) -> Entry:
+        return dataclasses.replace(TEAM, namespace=ns, state=w.locked.get(ns, "active"))
 
     async def set_state(_w: Any, org: str, ns: str, state: str) -> None:
         w.calls.append(("set_state", ns, state))
@@ -157,6 +164,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def rows(c: int, org_id: int, ns_ids: list[int]) -> dict[int, Placed]:
         return {n: p for n, p in w.placed.get(c, {}).items() if n in ns_ids}
 
+    async def org_rows(c: int, org_id: int) -> list[Placed]:
+        return list(w.placed.get(c, {}).values())
+
     async def insert(c: int, placed: list[Placed]) -> None:
         w.calls.append(("insert_placed", c, placed))
         if w.keeps:
@@ -192,6 +202,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(content_directory, "org_places", org_places)
     monkeypatch.setattr(content_directory, "org_entries", org_entries)
     monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "lock_entry", lock_entry)
     monkeypatch.setattr(content_directory, "set_state", set_state)
     monkeypatch.setattr(content_directory, "registry", registry)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
@@ -201,12 +212,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(content_writer, "operation_leases", leases)
     monkeypatch.setattr(content_erasure, "mark_dropping", mark_dropping)
     monkeypatch.setattr(content_erasure, "moved_from", moved_from)
-    monkeypatch.setattr(content_erasure, "moved_places", moved_places)
+    monkeypatch.setattr(content_erasure, "stop_move", stop_move)
     monkeypatch.setattr(election_fence, "transaction", transaction)
     monkeypatch.setattr(org_scope, "delete_content_keys", delete_content_keys)
     monkeypatch.setattr(org_deletions, "save", save)
     monkeypatch.setattr(org_deletions, "clock", clock)
     monkeypatch.setattr(content_placement, "rows", rows)
+    monkeypatch.setattr(content_placement, "org_rows", org_rows)
     monkeypatch.setattr(content_placement, "insert", insert)
     monkeypatch.setattr(org_content, "drop_database", drop_database)
     monkeypatch.setattr(org_content, "drop_cache", drop_cache)
@@ -236,9 +248,10 @@ async def test_the_key_step_stops_every_namespace_then_deletes_the_keys_in_one_c
     record = _record()
     assert await odc.key_step(record, _ample)
     assert world.calls == [
-        # In name order. Its dedicated shard turns, and so does a move's target.
+        # In name order. An unflipped move is aborted first, then its dedicated shard turns.
+        ("abort", "ops", [2]),
         ("leases", "ops", [0, 1]),
-        ("mark_dropping", "ops", [9, 2]),
+        ("mark_dropping", "ops", [9]),
         ("set_state", "ops", "dropping"),
         ("leases", "team", [0, 1, 2, 3]),
         ("mark_dropping", "team", [1]),
@@ -266,13 +279,15 @@ async def test_a_key_step_run_again_leaves_out_the_dedicated_shards_the_shard_st
     stopped leaves the directory row `dropping` with its `placement` rows `active`."""
     world.entries = [
         dataclasses.replace(TEAM, state="dropping"),
-        dataclasses.replace(OPS, state="dropping"),
+        dataclasses.replace(OPS, target=(), state="dropping"),
         dataclasses.replace(OPS, namespace="docs", ns_id=13, target=(), state="dropping"),
     ]
+    # ops moved from pooled shard 2, whose source copy its move has not dropped yet.
+    world.moved = {"ops": [2]}
     await odc.key_step(_record(), _ample)
     assert world.calls == [
         # docs, on its dedicated shard alone: no lease taken, no shard written.
-        # ops: its dedicated shard is left out; the move's pooled target is marked again.
+        # ops: its dedicated shard is left out; the move's source copy is marked again.
         ("leases", "ops", [0, 1]),
         ("mark_dropping", "ops", [2]),
         ("leases", "team", [0, 1, 2, 3]),
@@ -295,8 +310,9 @@ async def test_a_key_step_out_of_time_saves_the_last_namespace_it_stopped_and_go
     record = _record()
     assert not await odc.key_step(record, lambda: next(left))
     assert world.calls == [
+        ("abort", "ops", [2]),
         ("leases", "ops", [0, 1]),
-        ("mark_dropping", "ops", [9, 2]),
+        ("mark_dropping", "ops", [9]),
         ("set_state", "ops", "dropping"),
         ("save", "content_keys", False),
     ]
@@ -393,6 +409,7 @@ async def test_a_flipped_moves_source_copy_is_dropped_and_waited_for_too(
     `draining`, which the masking pass then masks for good and never drops, or when the
     shard step goes on before the masking pass dropped that copy on its pooled shard."""
     world.moved = {"team": [4]}
+    world.shards[4] = dataclasses.replace(POOLED, shard=4, database="c4")
     await odc.key_step(_record(), _ample)
     assert ("mark_dropping", "team", [1, 4]) in world.calls
     world.calls.clear()
@@ -404,6 +421,43 @@ async def test_a_flipped_moves_source_copy_is_dropped_and_waited_for_too(
     world.placed[4][11] = Placed(7, 11, 3, "dropped", 0, "", "")
     assert await odc.shard_step(record) is True
     assert world.calls[-1] == ("forget_org", "acme", 7, ["acme-wh"])
+
+
+async def test_an_unflipped_moves_target_copy_is_aborted_and_waited_for(world: _World) -> None:
+    """Fails when the key step stops a namespace mid-move without aborting its move, so a
+    run of the move flips it onto a full copy after the deletion, or when the shard step
+    goes on before the masking pass dropped what the move copied to a pooled shard that the
+    directory no longer names, or another copy of the org's left there."""
+    await odc.key_step(_record(), _ample)
+    assert world.calls.index(("abort", "ops", [2])) < world.calls.index(("leases", "ops", [0, 1]))
+    world.calls.clear()
+    world.shards[2] = OTHER
+    # The abort's `dropping` row on the target, and an erased id's on the pooled shard.
+    world.placed[2] = {12: Placed(7, 12, 3, "dropping", 0, "acme", "ops")}
+    world.placed[1][10] = Placed(7, 10, 2, "dropping", 0, "acme", "team")
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is False
+    world.placed[1][10] = Placed(7, 10, 3, "dropped", 0, "", "")
+    assert await odc.shard_step(record) is False
+    assert world.calls == []
+    world.placed[2][12] = Placed(7, 12, 4, "dropped", 0, "", "")
+    assert await odc.shard_step(record) is True
+    assert world.calls[-1] == ("forget_org", "acme", 7, ["acme-wh"])
+
+
+async def test_a_namespace_that_turned_moving_since_its_read_refuses_its_stop(
+    world: _World,
+) -> None:
+    """Fails when the directory row of a namespace whose move started after the key step
+    read it turns `dropping`, which clears the move's target: the move then copies on and
+    leaves its target copy, which no row names `dropping`, for good. The cursor stays, so
+    the next pass aborts the move."""
+    world.locked = {"team": "moving"}
+    record = _record()
+    with pytest.raises(ShardRefused, match="next pass aborts it"):
+        await odc.key_step(record, _ample)
+    assert ("set_state", "team", "dropping") not in world.calls
+    assert record.cursor == {"stopped": "ops"} and record.step == "content_keys"
 
 
 async def test_a_dedicated_shard_keeps_its_ids_before_its_database_and_backups_go(

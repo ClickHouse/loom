@@ -379,7 +379,7 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     the first did not refuses before any key goes, and the saga runs the step again. The
     row is read again first, as `drop_namespaces` read every row before the first drop: a
     namespace being moved has its move aborted then, and what the target holds of it marked
-    `dropping` (`_stop_move`). Step 2 reads the row under the leases and takes it as it is
+    `dropping` (`stop_move`). Step 2 reads the row under the leases and takes it as it is
     there: a move that flipped while the step waited for the leases is dropped on its
     target, and, until the move drops its source copy, step 3 marks the source copy too;
     one that started since refuses the step, which the saga runs again. A namespace being
@@ -390,7 +390,7 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     retrying, but not once step 3 turned the shards' rows `dropping`: from there no read
     serves the namespace, and only the unheld step can finish it."""
     org, namespace = entry.org, entry.namespace
-    entry = await _stop_move(entry)
+    entry = await stop_move(entry)
     if entry.state not in ("active", "dropping"):
         raise BackendUnavailableError(
             f"content namespace {quoted_name(namespace)} is {entry.state}: "
@@ -525,10 +525,11 @@ async def _renumber(
     return fresh
 
 
-async def _stop_move(entry: Entry) -> Entry:
+async def stop_move(entry: Entry) -> Entry:
     """`entry`'s namespace as its row is now, with no unflipped move: a move found unflipped
     is aborted, and what an aborted move copied to its target is marked `dropping` there
-    (`content_move_abort`)."""
+    (`content_move_abort`). A namespace erasure and an org deletion's key step call it
+    before they take the namespace's leases."""
     entry = await _now(entry)
     if entry.state == "moving":
         await content_move_abort.abort(entry)
@@ -550,13 +551,6 @@ async def moved_from(entry: Entry) -> list[int]:
     """The source shards of `entry`'s flipped move whose copy the move has not dropped yet:
     a drop of the namespace drops it there too."""
     return await content_moves.draining(entry.org, entry.namespace, entry.ns_id)
-
-
-async def moved_places(org: str) -> dict[int, list[int]]:
-    """Each shard that keeps the source copy of a flipped move of a namespace of `org`
-    until the move drops it, with the moved namespaces' ids: an org deletion turns them
-    `dropping` with the rest (`moved_from`) and waits for their drop."""
-    return await content_moves.draining_of_org(org)
 
 
 async def mark_dropping(entry: Entry, shard_ids: Sequence[int] | None = None) -> None:

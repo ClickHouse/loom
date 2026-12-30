@@ -2138,45 +2138,50 @@ An org deletion (`server/erasure/app/org_delete.py`) reaches its content shards 
 of its own, on a cell alone (`server/erasure/app/org_delete_content.py`); ClickHouse-only
 and Loom Lite have no content shard:
 
-1. The content key step, before the job's Postgres batches: each namespace's writer leases
-   are taken, its `placement` row on each shard turns `dropping`, a move's target and a
-   flipped move's source copy included ([moving a namespace](#moving-a-namespace)), read
-   back, and its directory row turns `dropping`. The leases come with none of a take's wait
-   ([leases](content-writers.md#leases)), which the org's stop wait ([deleting an
-   org](cells.md#deleting-an-org)) has outlasted. A namespace whose directory row reads
-   `dropping` already leaves out the org's dedicated shards: the row keeps reads and writes
-   off it, and step 2 drops those shards whole, or has dropped them. The namespaces go in
-   name order, each org at this step in an even share of the pass's time, as at the job's
-   other steps: one whose share runs out stops before the next namespace, keeps the last one
-   it stopped on its record, and goes on after it at the next pass. Then one Postgres
-   transaction deletes the org's source keys, hold keys and held source keys, and records
-   the org's content id and, the first time, the commit's time as the deletion's
+1. The content key step, before the job's Postgres batches: each namespace's unflipped move
+   is aborted, and what an aborted move copied turns `dropping` on its target, as a
+   namespace erasure does ([moving a namespace](#moving-a-namespace)); then its writer
+   leases are taken, its `placement` row on each shard turns `dropping`, a flipped move's
+   source copy included, read back, and its directory row turns `dropping`, refused for a
+   row that turned `moving` since, whose move the next pass aborts. The leases come with
+   none of a take's wait ([leases](content-writers.md#leases)), which the org's stop wait
+   ([deleting an org](cells.md#deleting-an-org)) has outlasted. A namespace whose directory
+   row reads `dropping` already leaves out the org's dedicated shards: the row keeps reads
+   and writes off it, and step 2 drops those shards whole, or has dropped them. The
+   namespaces go in name order, each org at this step in an even share of the pass's time,
+   as at the job's other steps: one whose share runs out stops before the next namespace,
+   keeps the last one it stopped on its record, and goes on after it at the next pass. Then
+   one Postgres transaction deletes the org's source keys, hold keys and held source keys,
+   and records the org's content id and, the first time, the commit's time as the deletion's
    `unreadable_at`; the job's record takes them only once that transaction committed. From
    that commit no sealed byte of the org opens, in a shard, a batch log or a backup, held
    versions included: an org's deletion is outside a hold's scope. The org's wraps go with
    main's key batch, since they wrap its memory and journal keys too.
 2. The content shard step, after the batches. On a pooled shard the masking pass drops the
-   org's `dropping` namespaces whole, and the source copies of their flipped moves, and
-   turns their `placement` rows `dropped`, ids only, which the step waits for. Before any database drops, the step reads what depends on the
-   cell's configuration, so a cell that cannot read it waits with every database in place:
-   the backup configuration of each ClickHouse Cloud service that may have held the org's
-   rows, those of the pooled warehouses and the org's own (another org's dedicated warehouse
-   never did), and each dedicated warehouse's caches. Each service of a dedicated warehouse
-   drops its filesystem cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`) and reads
-   it back from each (`clusterAllReplicas`). A replica that does not answer, or a cluster
-   name the service does not know, fails the read, and the step waits rather than read one
-   replica alone; a ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since
-   its endpoint balances over its replicas. Then each dedicated shard's namespaces get
-   `dropped` rows, ids only and naming the cell, on the cell's first pooled shard, read
-   back, so a Postgres restore's reconcile still finds the ids; then its database is dropped
-   (`DROP DATABASE … SYNC`) and, where Loom backs it up rather than a ClickHouse Cloud
-   service, its backups deleted once no backup of it runs. The caches are dropped again and
-   must read back empty. The deletion records the dedicated warehouses, `dropped_at`, and
-   `backups_expire_at`, by when every backup that held the org's rows has expired: the
-   longest of two `content_backup_window_days` where Loom backs shards up and each of those
-   Cloud services' backup period and retention together. Then `content_directory.forget_org`
-   deletes the org's lease rows, `content_moves` rows, `content_namespaces` rows, dedicated
-   `content_shards` rows, the warehouses left with no shard, and `content_orgs` last.
+   org's `dropping` namespaces whole, and the copies their moves left, and turns their
+   `placement` rows `dropped`, ids only. The step waits until every `placement` row of the
+   org on every pooled shard reads `dropped`, which also covers a copy the directory no
+   longer names, such as an aborted or reverted move's target. Before any database drops,
+   the step reads what depends on the cell's configuration, so a cell that cannot read it
+   waits with every database in place: the backup configuration of each ClickHouse Cloud
+   service that may have held the org's rows, those of the pooled warehouses and the org's
+   own (another org's dedicated warehouse never did), and each dedicated warehouse's caches.
+   Each service of a dedicated warehouse drops its filesystem cache on every replica of
+   `LOOM_CH_CLUSTER` (`ON CLUSTER`) and reads it back from each (`clusterAllReplicas`). A
+   replica that does not answer, or a cluster name the service does not know, fails the
+   read, and the step waits rather than read one replica alone; a ClickHouse Cloud warehouse
+   waits while `LOOM_CH_CLUSTER` is empty, since its endpoint balances over its replicas.
+   Then each dedicated shard's namespaces get `dropped` rows, ids only and naming the cell,
+   on the cell's first pooled shard, read back, so a Postgres restore's reconcile still
+   finds the ids; then its database is dropped (`DROP DATABASE … SYNC`) and, where Loom
+   backs it up rather than a ClickHouse Cloud service, its backups deleted once no backup of
+   it runs. The caches are dropped again and must read back empty. The deletion records the
+   dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every backup that
+   held the org's rows has expired: the longest of two `content_backup_window_days` where
+   Loom backs shards up and each of those Cloud services' backup period and retention
+   together. Then `content_directory.forget_org` deletes the org's lease rows,
+   `content_moves` rows, `content_namespaces` rows, dedicated `content_shards` rows, the
+   warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
@@ -2959,13 +2964,18 @@ after its last step. A move an erasure aborted stays unfinished until its target
    bound passed, so no write lands on the target while a reader may still read the source as
    `active`; a run started again writes the source's `draining` row first.
 8. A reader that still has the old row finds the source `draining` and reads the directory
-   again ([stale readers](#stale-readers), `content_placement.served`). Every erasure step
-   writes its heads on the source copy too until its drop: a user erasure's batch inserts
-   its `erased` heads there under the placement guard, which admits them on a `draining`
-   row (`content_placement.head_guard`), before its own on the target, and the masking
-   pass masks the source copy as it masks a served one. A source copy that refuses them
-   once its drop began is left; any other failure fails the batch before its heads land on
-   the target, so the step runs again on both copies.
+   again ([stale readers](#stale-readers), `content_placement.served`). Every erasure step's
+   batch writes its heads on the source copy too until its drop: a user erasure's batch
+   inserts its `erased` heads there under the placement guard, which admits them on a
+   `draining` row (`content_placement.head_guard`), before its own on the target, and the
+   masking pass masks the source copy as it masks a served one. A source copy that refuses
+   them once its drop began is left; any other failure fails the batch before its heads land
+   on the target, so the step runs again on both copies. The [hold
+   rule](legal-holds.md#holds-on-content-shards), which a namespace erasure under a hold and
+   a hold's release write, goes to the target alone: the `held_keys` rows it reads go there
+   through the namespace's writer, and a set-back onto the source copy (below) replays them
+   and writes the rule again. Until then the versions it would end stay on the source copy,
+   sealed under keys that are gone.
 9. Once a complete backup of the target that started after the flip exists, the run claims
    the drop: the move `dropping`, in a transaction that holds the namespace's directory row
    lock, finds the row still serving from the target and finds no restore of the target
@@ -3003,12 +3013,14 @@ move refuses to start while the key step is marked. After the flip, until the dr
 erasure marks both copies `dropping`, and the run then ends the move. A target that still
 drops a copy refuses a move to it until its masking pass.
 
-**An org deletion during a move.** The deletion's content key step marks a moving
-namespace's target as well as its source, and a flipped move's source copy as well as its
-target, until the move drops it ([deleting an org](#deleting-an-org)). The move's rows stay
-until the content shard step, which waits for the masking pass to drop that source copy on
-a pooled shard as it does the org's namespaces, and then deletes them with the directory
-rows.
+**An org deletion during a move.** The deletion's content key step aborts an unflipped move
+and drops what its target holds, as a namespace erasure does, and marks a flipped move's
+source copy `dropping` as well as its target, until the move drops it ([deleting an
+org](#deleting-an-org)). The move's rows stay until the content shard step, which waits for
+the masking pass to drop every copy of the org's namespaces on the pooled shards, and then
+deletes them with the directory rows. A run that finds the namespace `dropping` under its
+id, as an org deletion leaves it and a namespace erasure under a hold does while it runs,
+leaves the source copy as it is and says so in `waiting`.
 
 **The target lost.** Until the drop's claim no backup or batch log of the target may hold
 the rows the move copied. A restore of the target, whole or of the namespace's org, sets
@@ -3057,7 +3069,7 @@ it under the namespace's leases and starts a new one, or at a namespace erasure,
 reaches the lost shard.
 
 **The source lost.** After the flip the namespace serves from the target, but until the drop
-every erasure step of it also writes on the source copy, so a source that does not answer
+every erasure batch of it also writes on the source copy, so a source that does not answer
 fails those steps, which the saga runs again. A whole restore of the source shard deletes
 what its backup held of the namespace, as of any namespace the directory no longer places
 there, and in the transaction that sets the shard `replaced` it ends each flipped move off
