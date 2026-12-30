@@ -1336,9 +1336,9 @@ async def test_the_people_a_record_states_are_read_for_each_record_the_caller_re
     }
 
     async def active_decision_records(
-        org: str, namespace: str, keys: list[str], *, own_rows: bool = False
+        org: str, namespace: str, keys: list[str], *, stored: bool = False
     ) -> list:
-        assert own_rows, "the namespace's own records alone"
+        assert stored, "the records stored under the namespace alone"
         asked.append((namespace, keys))
         at = datetime(2027, 1, 5)
         mined = (EXTRACTOR_AGENT, "-", "-")
@@ -1380,9 +1380,9 @@ async def test_a_report_counts_no_mined_decision_whose_record_the_caller_cannot_
         ]
 
     async def active_decision_records(
-        org: str, namespace: str, keys: list[str], *, own_rows: bool = False
+        org: str, namespace: str, keys: list[str], *, stored: bool = False
     ) -> list:
-        assert own_rows, "the namespace's own records alone"
+        assert stored, "the records stored under the namespace alone"
         mined = (EXTRACTOR_AGENT, "-", "-")
         at = datetime(2027, 1, 5)
         return [DecisionRecord("decision:adopt", "{}", at, False, "r1", mined)]
@@ -1513,9 +1513,9 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
         return {t for t in targets if t[0] == "doc://p1" or t[0].startswith("doc://issues/")}
 
     async def active_decision_records(
-        org: str, namespace: str, keys: list[str], *, own_rows: bool = False
+        org: str, namespace: str, keys: list[str], *, stored: bool = False
     ) -> list:
-        assert own_rows, "the namespace's own records alone"
+        assert stored, "the records stored under the namespace alone"
         seen.setdefault("records", []).append((namespace, keys))
         at = datetime(2027, 1, 5)
         return [DecisionRecord(k, "{}", at, False, k, seen["writer"].get(k, MINED)) for k in keys]

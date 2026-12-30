@@ -12063,11 +12063,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Ten FINAL-scoped aggregates plus two identity joins; namespace-sized,
     # not cluster-sized.
     "namespace.validate": 1500,
-    # Three FINAL reads of the namespace's rows without their values (the waiting rows,
-    # the served copies, the rows the served total sums) joined to the window's served
-    # rows, the read receipts of the listed keys in the window with at most 50 run rows
-    # a key, and the stewardship derivation over at most 500 items (their heads and their
-    # stewards' grants); namespace-sized.
+    # FINAL reads of the namespace's rows without their values (the waiting rows, the
+    # served copies, and the rows the served total sums when the caller's scope leaves
+    # rows out) joined to the window's served rows, the read receipts of the listed keys
+    # in the window with at most 50 run rows a key, and the stewardship derivation over at
+    # most 500 items (their heads and their stewards' grants); namespace-sized.
     "namespace.worklist": 3000,
     "observe.crystallize": 2000,
     # Hot path: single insert, no LLM/embedding.

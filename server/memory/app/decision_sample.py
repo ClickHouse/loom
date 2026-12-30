@@ -117,7 +117,7 @@ async def _active(org: str, refs: Iterable[_Ref]) -> dict[_Ref, records.Decision
         by_namespace[namespace].append(key)
     out: dict[_Ref, records.DecisionRecord] = {}
     for namespace, keys in by_namespace.items():
-        for r in await records.active_decision_records(org, namespace, keys, own_rows=True):
+        for r in await records.active_decision_records(org, namespace, keys, stored=True):
             ref = (namespace, r.memory_key)
             if ref not in out or _preferred(r) < _preferred(out[ref]):
                 out[ref] = r

@@ -1853,7 +1853,8 @@ read failed or took more than 2 seconds; the rest of the answer is whole and the
 response's `degraded` list says so).
 Unless it is `recorded`, the five run numbers of every item are `null`, never 0 or
 `false`. `graded_covers` repeats on every answer what a grade covers, as `served_covers`
-does for the served count. `served_recorded` is true when `served_total` is above 0 or could not be read. Nothing but the served reads orders the list.
+does for the served count. `served_recorded` is true when `served_total` is above 0 or
+could not be read. Nothing but the served reads orders the list.
 
 #### Reviews in the worklist
 
@@ -2819,10 +2820,14 @@ an agent nor a consumer; the answer says so in `served_covers`. A read returns a
 only when it asks for proposals (`include_proposed`), so a proposal's count is 0 until
 such a read returns it, or a read returns a fact another identity wrote under its key.
 `served_recorded: false` says no served read of a row the caller may read is recorded in
-the window: every count is 0 and the order is by last write. `served_total` is read apart
-from the ranking, within 2 seconds; when it cannot be read it is null, the response's
-`degraded` list names `namespace.worklist: served_total_unread`, and `served_recorded` is
-true, since whether a read is recorded is not known; each item's count is still its own.
+the window, or that the answer is `count_only`, which reads none: every count is 0 and the
+order is by last write. `served_total` is read apart from the ranking, within 2 seconds;
+when it cannot be read it is null, the response's `degraded` list names
+`namespace.worklist: served_total_unread`, and `served_recorded` is true, since whether a
+read is recorded is not known; each item's count is still its own. For a caller who may
+read every row of the namespace and none of its derived shadow, `served_total` also counts
+the reads of rows since erased or purged; for any other caller, only those of rows still
+stored.
 `used_count` and `harm_count` are the row's own all-time totals.
 
 ```bash

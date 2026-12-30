@@ -14,16 +14,16 @@ lets the caller read, which a review kind lists, takes no kind state or trust fi
 failed ranking or usage read fails the call: a list ordered without its counts would be a
 wrong answer. The served sum is read apart, within its own 2 seconds: one that fails
 answers no total and names `served_total_unread` in `degraded`, never a zero that would
-say no read was recorded. The rows of the
-changed-evidence kind are those the curator's citing rule names (`stale_citing`), read
-before the ranking statement on every call that counts the kind; that read failing makes
-its own kind unavailable and the other kinds answer. The runs the
-listed keys were served to are read next, from the read receipts, where the deployment
-records them; that read failing leaves the run numbers unread and the list whole. A kind
-that is not a memory row is read by its lister, after the statements and one lister
-after another; a lister that fails makes its own kind unavailable and the others answer.
-A kind above the caller's role is not read at all. Nothing is written, except that listing
-change requests closes the ones their memories settled, after the response.
+say no read was recorded. The rows of the changed-evidence kind are those the curator's
+citing rule names (`stale_citing`), read before the ranking statement on every call that
+counts the kind; that read failing makes its own kind unavailable and the other kinds
+answer. The runs the listed keys were served to are read next, from the read receipts,
+where the deployment records them; that read failing leaves the run numbers unread and
+the list whole. A kind that is not a memory row is read by its lister, after the
+statements and one lister after another; a lister that fails makes its own kind
+unavailable and the others answer. A kind above the caller's role is not read at all.
+Nothing is written, except that listing change requests closes the ones their memories
+settled, after the response.
 
 A count-only call, as a badge makes, answers for the kinds it names alone and lists none:
 it reads the citing rule and the ranking statement only when it counts their kinds, each

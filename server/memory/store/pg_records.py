@@ -570,7 +570,9 @@ async def _hidden(org: str, namespace: str, args: list[Any], *, stored: bool = F
     leaves out (`label_scope.pg_namespaces`), whatever label it was published with. ''
     when the scope leaves out no row of the namespace. With `stored`, `namespace` is the
     name the rows a read serves are stored under, and a derived shadow's heads are judged
-    under its target's scope (`label_scope.scope_of_stored`); without it a scope built
+    under its target's scope (`label_scope.scope_of_stored`) as a read of the live heads
+    judges their memory heads, which also lets in a version an open publication request
+    names and the reader's own row of a set read on those alone; without it a scope built
     for a shadow's own name leaves out none of its heads."""
     scope = await (
         label_scope.scope_of_stored(org, namespace)
@@ -579,7 +581,9 @@ async def _hidden(org: str, namespace: str, args: list[Any], *, stored: bool = F
     )
     if not scope.narrows:
         return ""
-    admits = label_scope.pg_namespaces(scope, label_scope.binder(args), alias="m")
+    admits = label_scope.pg_namespaces(
+        scope, label_scope.binder(args), alias="m", table="loom.memory" if stored else ""
+    )
     return _WRITER_HIDDEN.format(admits=admits)
 
 

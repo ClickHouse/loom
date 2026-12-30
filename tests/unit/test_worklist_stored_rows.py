@@ -73,31 +73,34 @@ def _row(
     tags: list[str] | None = None,
     removed: tuple[str, ...] = (),
     status: str = "active",
+    actor: str = "",
 ) -> str:
     """A live row of `key` with the id `_id(n)`, stored in `namespace` under the label set
-    `label`, whose verification names content it no longer holds: a stale verification
-    while it is active."""
+    `label` by `actor`, whose verification names content it no longer holds: a stale
+    verification while it is active."""
     entries = "['r1#0']" if label else "[]"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_id, memory_type, value, version, status, content_sha256, verified_by, "
-        "verified_sha256, label_set_id, input_namespaces, reach_removed, tags, updated_at) "
-        f"VALUES ('o', '{namespace}', '{agent}', '-', '-', '{key}', '{_id(n)}', "
+        "verified_sha256, label_set_id, input_namespaces, reach_removed, tags, updated_at, "
+        f"actor) VALUES ('o', '{namespace}', '{agent}', '-', '-', '{key}', '{_id(n)}', "
         f"'{memory_type}', 'v', 1, '{status}', '{_SHA}', 'human:ben', '{_OLD}', {label}, "
-        f"{entries}, {list(removed)!r}, {tags or []!r}, '2026-01-01 00:00:00')"
+        f"{entries}, {list(removed)!r}, {tags or []!r}, '2026-01-01 00:00:00', '{actor}')"
     )
 
 
-def _record(n: int, key: str, maker: str, *, namespace: str = "n", label: int = 0) -> str:
-    """The active decision record `_id(n)` of `key` by `bot`, the writer of every row,
-    naming `maker` as the decision maker, stored in `namespace` under the label set
-    `label`."""
+def _record(
+    n: int, key: str, maker: str, *, namespace: str = "n", label: int = 0, agent: str = "bot"
+) -> str:
+    """The active decision record `_id(n)` of `key` by `agent` (`bot`, the writer of every
+    row, by default), naming `maker` as the decision maker, stored in `namespace` under the
+    label set `label`."""
     entries = "['r1#0']" if label else "[]"
     people = json.dumps({"decision_maker": maker, "decision_maker_basis": "asserted"})
     return (
         "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name, "
         "memory_key, identity_agent, record_json, label_set_id, input_namespaces) VALUES "
-        f"('{_id(n)}', 'o', '{namespace}', '{_id(0)}', 'decision', '{key}', 'bot', "
+        f"('{_id(n)}', 'o', '{namespace}', '{_id(0)}', 'decision', '{key}', '{agent}', "
         f"'{people}', {label}, {entries})"
     )
 
@@ -382,6 +385,108 @@ def test_a_postgres_record_read_of_a_shadow_judges_its_heads_under_the_targets_s
     assert "label_set_id" in judged and [7] in judged_args
     # The other admits every head of the shadow by its name.
     assert "label_set_id" not in every and [_SHADOW] in every_args
+
+
+def test_a_requested_version_takes_its_own_record_in_a_read_that_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that serves the version of `d2` an open publication request lets the caller
+    read (`memory.get`, a search) asks its trust fields as for any row it serves. The
+    shadow's records read takes in that version's own record, of set 9, which the caller
+    reads through the request alone, with its proposed flag, and the trust read serves its
+    decision maker. Another writer's record of set 9 at the key, beside a row of set 9 the
+    request does not name, stays out. Fails when the read admits the shadow's readable
+    sets alone, which leave set 9 out, so the version serves no people."""
+    from server.memory.store import records
+
+    ch = RecordedCH(
+        ddl("memory"),
+        ddl("memory_records"),
+        _row("d2", 4, namespace=_SHADOW, label=9, status="proposed", tags=["decision:proposed"]),
+        _record(24, "d2", "lee", namespace=_SHADOW, label=9),
+        _row("d2", 8, namespace=_SHADOW, label=9, agent="other"),
+        _record(28, "d2", "mallory", namespace=_SHADOW, label=9, agent="other"),
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    found = asyncio.run(records.active_decision_records("o", _SHADOW, ["d2"], stored=True))
+    assert [(r.record_id, r.identity, r.proposed) for r in found] == [
+        (_id(24), ("bot", "-", "-"), True)
+    ]
+    row = {
+        "memory_id": _id(4),
+        "namespace": _SHADOW,
+        "memory_type": "decision",
+        "agent": "bot",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "d2",
+        "source_resource_id": None,
+    }
+    trust = asyncio.run(decision_trust.trust_fields("o", [row], want=frozenset({"decision_maker"})))
+    maker = trust[_id(4)].people.decision_maker
+    assert maker is not None and maker.name == "lee"
+
+
+def test_a_record_of_the_callers_own_row_of_a_set_read_on_its_own_rows_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads set 10 of the shadow on the rows it wrote alone (`own_only`). The
+    shadow's records read takes in the record of the caller's own row of set 10 at `d5`,
+    as a read of the live heads lets that row in, and not the record of another writer's
+    row of set 10 beside it. Fails when the read admits the shadow's readable sets alone,
+    which leave set 10 out."""
+    from server.memory.store import records
+
+    scope = LabelScope(
+        targets=("n",),
+        shadows={_SHADOW: (7,)},
+        own_only={_SHADOW: frozenset({10})},
+        own_actor="ann",
+        loaded={_SHADOW: frozenset({7, 10})},
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordedCH(
+        ddl("memory"),
+        ddl("memory_records"),
+        _row("d5", 9, namespace=_SHADOW, label=10, actor="ann"),
+        _record(29, "d5", "lee", namespace=_SHADOW, label=10),
+        _row("d5", 10, namespace=_SHADOW, label=10, agent="other", actor="zed"),
+        _record(30, "d5", "mallory", namespace=_SHADOW, label=10, agent="other"),
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    found = asyncio.run(records.active_decision_records("o", _SHADOW, ["d5"], stored=True))
+    assert [(r.record_id, r.identity) for r in found] == [(_id(29), ("bot", "-", "-"))]
+
+
+def test_a_postgres_record_read_of_a_shadow_admits_its_requested_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the shadow's records read judges a head by its
+    writer's memory head, and admits one whose memory head is a version an open
+    publication request lets the caller read, by its memory id, set and content hash, as
+    the ClickHouse read does. Fails when the read admits the shadow's readable sets alone,
+    so the requested version's record is left out."""
+    from uuid import UUID
+
+    from server.core import pg
+    from server.memory.store import records
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    asyncio.run(records.active_decision_records("o", _SHADOW, ["d2"], stored=True))
+    ((judged, args),) = sent
+    assert "(m.memory_id, (m.row->>'label_set_id')::numeric, m.content_sha256) IN" in judged
+    assert [UUID(_id(3)), UUID(_id(4))] in args and [_SHA, _SHA] in args
 
 
 def test_a_requested_decision_takes_no_trust_field_and_no_degraded_note(

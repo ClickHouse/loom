@@ -1079,7 +1079,7 @@ async def _require_label_state(org: str, namespace: str) -> None:
     as missed: a count it did not take. A report reads the namespace's own rows alone,
     never its derived shadow's: documents and memory heads by the namespace's name, and
     decision records with the shadows left out of the condition
-    (`records.active_decision_records` with `own_rows`). The condition judges those rows by
+    (`records.active_decision_records` with `stored`). The condition judges those rows by
     their removals, so the shadows' label sets and their items' lists decide nothing it
     reads. The per-item check reads its mirror's records under the mirror's condition, as
     private work whose failure refuses the report; a record is stored in its namespace,

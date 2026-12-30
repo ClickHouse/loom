@@ -1409,19 +1409,18 @@ class _Records(NamedTuple):
 async def _records_round(
     org: str, decisions: Sequence[Row], *, with_addresses: bool, timeout_s: float | None
 ) -> _Records:
-    """The active record of each decision, its writer's: its id, the version a mined
-    decision's sources speak by (`own_edge`), and its people fields as `read_people` serves
-    them, with `with_addresses` their addresses for the reader (one lookup for the page,
+    """The active record of each decision, its writer's: its id, the version a mined decision's
+    sources speak by (`own_edge`), and its people fields as `read_people` serves them, with
+    `with_addresses` their addresses for the reader (one lookup for the page,
     `served_addresses`): one record read per name the decisions are stored under, side by
     side, then the address lookup, all within `timeout_s`: each read takes the records
     stored under its name alone, a derived shadow's under its target's label scope
-    (`active_decision_records` with `stored`), so a person's kept version and the shared
-    row beside it, with one identity, each take their own record. A decision whose record
-    was not found is absent. A
-    record read that fails, or runs past its bound, finds none and names `decision_trust:
-    people_unread` in `degraded`; an address lookup that does serves no address
-    (`decision_people: person_unread`). A per-item decision, read in a mirror, serves as
-    a name alone an owner the list of its item no longer admits
+    (`active_decision_records` with `stored`), so a person's kept version and the shared row
+    beside it, with one identity, each take their own record. A decision whose record was
+    not found is absent. A record read that fails, or runs past its bound, finds none and
+    names `decision_trust: people_unread` in `degraded`; an address lookup that does serves
+    no address (`decision_people: person_unread`). A per-item decision, read in a mirror,
+    serves as a name alone an owner the list of its item no longer admits
     (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     by_ns: dict[str, dict[tuple[str, str, str, str], str]] = {}

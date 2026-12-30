@@ -2354,11 +2354,17 @@ people fields come from the active decision records stored under that name alone
 (`records.active_decision_records` with `stored`, `label_scope.scope_of_stored`): a
 target's own records, or a shadow's under the condition of its target, so a record of a
 set the request does not read lends a row nothing, and a person's kept version and the
-shared row beside it, with one identity, each take their own. Search reads its guidance, review and taken-up
-checks and its date window this way too, and a fresh search drops a hit whose head it
-cannot read, as it drops one whose head is gone. The other readers of those heads read them
-under the condition as well: the marker check of `memory.instructions_sync` and the
-decisions a links read resolves as ends.
+shared row beside it, with one identity, each take their own. A record is a typed copy of
+its writer's row, so the shadow's read also takes in the record of each row a read of the
+live heads lets in that no record's own set does: the version an open publication request
+names, by its content, and the reader's own row of a set read on those alone, by its
+writer, each matched to its record by writer and set. Under the Postgres authority a
+record is judged by its writer's memory head under the same rendering, and no record is
+stored in a shadow. Search reads its guidance, review and taken-up checks and its date
+window this way too, and a fresh search drops a hit whose head it cannot read, as it drops
+one whose head is gone. The other readers of those heads read them under the condition as
+well: the marker check of `memory.instructions_sync` and the decisions a links read
+resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority
@@ -4046,7 +4052,10 @@ function under `server/` that calls `pair_of` without either.
   evidence (the curator's citing rows by name and id). `served_total` sums the reads of
   the rows of the namespace and its shadow the caller may read (`served.read_sum`), so a
   row under a removal the caller lacks adds nothing; a sum not read within its two
-  seconds answers null, named in `degraded`.
+  seconds answers null, named in `degraded`. A caller who may read every row of the
+  namespace and none of the shadow (`LabelScope.plain`) is summed from the ledger alone,
+  with no read of the rows, so the reads of rows since erased or purged count too; any
+  other caller's sum matches each read to a stored row.
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.

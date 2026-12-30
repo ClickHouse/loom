@@ -210,12 +210,45 @@ KIND_RECORD_HISTORY_PER_WRITER = 200
 # The active decision records of several keys, each with its version's id and whether
 # its writer's live row records it as proposed: the stage is on the row, not the record.
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
+_ACTIVE_RECORD_COLUMNS = """memory_key, toString(record_id) AS rid, record_json, valid_at,
+  created_at, identity_agent, user_id, session_id, source_class, version"""
 _ACTIVE_DECISION_RECORDS = f"""
-SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id, source_class, version,
+SELECT {_ACTIVE_RECORD_COLUMNS},
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
+  AND memory_key IN {{keys:Array(String)}}"""
+
+# A record is a typed copy of its writer's row at the key, under that row's label set. A
+# read of the live heads lets in rows of a derived shadow that no record's own label set
+# can: the versions open publication requests name, by content hash
+# (`label_scope.REQUESTED_TABLES`), and the reader's own rows of the sets read on those
+# alone, by writer (`label_scope.OWN_ACTOR_COLUMNS`). `/*heads*/` is the label condition
+# rendered for `loom.memory`, so a read of the shadow takes in the record of each such
+# row, by its writer and set, and the row's proposed stage.
+_HEAD_ROWS = """
+    FROM loom.memory FINAL
+    WHERE org = {org:String}
+      AND memory_key IN {keys:Array(String)}
+      AND memory_type = {schema:String}
+      AND tombstoned_at IS NULL
+      AND /*heads*/"""
+_PROPOSED_HEAD_WRITERS = f"""
+    SELECT memory_key, agent, user_id, session_id{_HEAD_ROWS}
+      AND has(tags, {{proposed:String}})
+  """
+_ACTIVE_SERVED_BY_HEAD = f"""org = {{org:String}}
+  AND (/*label*/
+       OR (namespace, identity_agent, user_id, session_id, memory_key, label_set_id) IN (
+    SELECT namespace, agent, user_id, session_id, memory_key, label_set_id{_HEAD_ROWS}))
+  AND schema_name = {{schema:String}}
+  AND status = 'active'
+  AND tombstoned_at IS NULL"""
+_ACTIVE_HEAD_DECISION_RECORDS = f"""
+SELECT {_ACTIVE_RECORD_COLUMNS},
+  (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_HEAD_WRITERS}) AS proposed
+FROM loom.memory_records FINAL
+WHERE {_ACTIVE_SERVED_BY_HEAD}
   AND memory_key IN {{keys:Array(String)}}"""
 
 # The active record each key is judged by, its id and label columns alone and no content,
@@ -1014,18 +1047,17 @@ async def active_decision_records(
     namespace: str,
     keys: list[str],
     *,
-    own_rows: bool = False,
     stored: bool = False,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
     """The active decision records under `keys`, each with its stored version, the keys
     bound a slice at a time; under Postgres the keys' heads, which the namespace itself
-    holds. With `own_rows`, the namespace's own records
-    alone, none of its derived shadow's (`label_scope.without_shadows`), as
-    `scoped_record_rows` reads them. With `stored`, `namespace` is the name the rows a
-    read serves are stored under, and the records are those stored under it alone that
-    the request may read: a target's own, or a derived shadow's under its target's label
-    scope (`label_scope.scope_of_stored`). Without it a shadow's own name reads every
+    holds. With `stored`, `namespace` is the name the rows a read serves are stored
+    under, and the records are those stored under it alone that the request may read
+    (`label_scope.scope_of_stored`): a target's own, none of its derived shadow's, as
+    `scoped_record_rows` reads them; or a derived shadow's under its target's label scope,
+    with the record of each row a read of the live heads lets in by its version or its
+    writer (`_ACTIVE_HEAD_DECISION_RECORDS`). Without it a shadow's own name reads every
     record of the shadow, which a scope built for a reserved name holds no label set of."""
     if pg.enabled():
         rows = await pg_records.kind_heads(
@@ -1043,9 +1075,11 @@ async def active_decision_records(
             if stored
             else label_scope.scope(org, [namespace])
         )
-        if own_rows:
-            scope = label_scope.without_shadows(scope)
-        sql = label_scope.fill(_ACTIVE_DECISION_RECORDS, scope, params)
+        sql = _ACTIVE_DECISION_RECORDS
+        if stored and _heads_admit_more(scope, namespace):
+            heads = label_scope.namespaces_sql(scope, params, prefix="lh", table="loom.memory")
+            sql = _ACTIVE_HEAD_DECISION_RECORDS.replace("/*heads*/", heads)
+        sql = label_scope.fill(sql, scope, params)
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [
         DecisionRecord(
@@ -1061,6 +1095,16 @@ async def active_decision_records(
         )
         for r in rows
     ]
+
+
+def _heads_admit_more(scope: label_scope.LabelScope, name: str) -> bool:
+    """Whether a read of the live heads stored under `name` lets in rows that no record's
+    own label set does: a version an open publication request names, or the reader's own
+    row of a set read on those alone (`_ACTIVE_HEAD_DECISION_RECORDS`)."""
+    return bool(
+        label_scope.requested_versions(scope, name)
+        or (scope.own_actor and scope.own_only.get(name))
+    )
 
 
 class JudgedRecord(NamedTuple):
