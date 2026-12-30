@@ -11323,6 +11323,7 @@ type GrantsInviteOutput struct {
 	URL              *string                       `json:"url,omitempty"`
 	ExpiresAt        Optional[string]              `json:"expires_at,omitempty"`
 	Emailed          *bool                         `json:"emailed,omitempty"`
+	SignsUp          *bool                         `json:"signs_up,omitempty"`
 }
 
 // GrantsListInput is the request to grants.list.
