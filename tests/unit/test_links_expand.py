@@ -19,7 +19,7 @@ from pydantic import create_model
 
 from server.auth import fanout as auth_fanout
 from server.auth.fanout import Fanout, Split
-from server.core import diagnostics
+from server.core import diagnostics, request_work
 from server.core.ch import current_query_tag, query_tag
 from server.core.errors import PastTimeUnsupportedError, ValidationError
 from server.core.field_classes import EVERY, MASKED, Declaration
@@ -829,6 +829,56 @@ async def test_a_hit_drawn_from_a_shadow_expands_its_item_under_the_reader_s_lab
 
     assert [(i["edge"]["from"], i["edge"]["to"]) for i in linked] == [(X, Q)]
     assert [i["node"]["namespace"] for i in linked] == ["pub"]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_hit_drawn_from_a_shadow_follows_its_target_s_relations(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A labelled document's hit follows the relations its target registers, where its
+    fetch reads it, and its cut's `next` reads it there. Fails when the hit is placed and
+    followed under the shadow it names, which registers no relation: the hit carries no
+    linked item, or a `next` addressed to the shadow, which the gate refuses every
+    caller."""
+    world.shadows[SHADOW] = (OPEN,)
+    world.registries["pub"] = relations.index((relations.RelationDef("tracks"),))
+    world.doc(Q)
+    world.doc(R)
+    world.doc(X, ns=SHADOW, label_set_id=OPEN)
+    world.link(X, X, Q, ns=SHADOW, relation="tracks")
+    world.link(X, X, R, ns=SHADOW, relation="tracks")
+    expand = {"links": {"limit": 1, "relations": ["tracks"]}}
+
+    if op == "knowledge.search":
+        [served] = (await _knowledge(monkeypatch, [_hit(X, ns=SHADOW)], expand=expand))["results"]
+    else:
+        dumped = [{**DUMPED, "namespace": SHADOW, "source_uri": X}]
+        [served] = (await _query(monkeypatch, dumped, expand=expand))["knowledge"]["results"]
+
+    assert len(served["linked"]) == 1
+    assert served["linked_cut"]["next"]["arguments"]["namespace"] == "pub"
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_an_expansion_notes_the_labelled_rows_it_serves_on_the_run_s_record(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an expansion notes no row it serves: the hit's linked item is a labelled
+    document's title, and the link it asserts carries its attributes, but the run's record
+    holds only what the search noted of its hits, so a write drawn from the answer carries
+    no label. A document of a set the reader lacks is served nothing and noted nowhere."""
+    world.shadows[SHADOW] = (OPEN,)
+    world.doc(X, ns=SHADOW, label_set_id=OPEN)
+    world.doc(H, ns=SHADOW, label_set_id=HIDDEN)
+    world.link(X, X, P, ns=SHADOW, attributes={"note": "from X"})
+    world.link(H, H, P, ns=SHADOW, relation="mentions")
+
+    with request_work.collect_served() as served:
+        linked = await _linked(monkeypatch, op)
+
+    assert [(i["edge"]["from"], i["edge"]["to"]) for i in linked] == [(X, P)]
+    assert served.label_sets == {(SHADOW, OPEN)}
+    assert "pub" in served.namespaces
 
 
 # --- a field class hidden from the request ------------------------------------------------

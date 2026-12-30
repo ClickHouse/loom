@@ -166,6 +166,7 @@ class FilterWorld(LinkWorld):
                     "namespace": ns,
                     "source_uri": uri,
                     "tags": list(head.tags),
+                    "input_namespaces": list(head.input_namespaces),
                     "label_set_id": head.label_set_id,
                     "reach_removed": list(head.reach_removed),
                 }
@@ -643,6 +644,37 @@ async def test_labelled_documents_count_for_both_filters_under_the_reader_s_labe
         (SHADOW, LABELLED),
     )
     assert await linked(address=FIX) == ((SHADOW, HIDDEN_DOC),)
+
+
+async def test_a_capped_shadow_s_documents_count_for_both_filters_by_their_entries(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capped shadow, whose sets the loader did not all read, admits a row by the
+    entries it carries, as its statements do. Fails when its link rows are not read, or
+    a candidate's entries are not judged: `not_linked` keeps a labelled document whose
+    link it never judged, and serves the document that link ends at."""
+    entries = ("r1#0",)
+    label = label_scope.label_identity(entries, 0)
+    for uri in (ISSUE, NOTE):
+        world.doc(uri)
+    world.doc(LABELLED, ns=SHADOW, label_set_id=label, input_namespaces=entries)
+    world.doc(HIDDEN_DOC, ns=SHADOW, label_set_id=label, input_namespaces=("r1#0", "r2#0"))
+    world.link(LABELLED, LABELLED, ISSUE, ns=SHADOW, relation="fixes")
+    world.link(HIDDEN_DOC, HIDDEN_DOC, NOTE, ns=SHADOW, relation="fixes")
+
+    def capped(targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=tuple(sorted(set(targets or ()))),
+            capped=frozenset({SHADOW}),
+            org=ORG,
+            admit=label_scope.AdmitContext(frozenset(entries)),
+        )
+
+    monkeypatch.setattr(world, "label_scope", capped)
+
+    assert await unlinked(not_linked=EVERY_FIX) == (("pub", ISSUE), (SHADOW, LABELLED))
+    assert await linked(address=ISSUE) == ((SHADOW, LABELLED),)
+    assert await linked(address=NOTE) == ()
 
 
 async def test_a_link_counts_while_the_reader_reads_its_asserter(world: FilterWorld) -> None:

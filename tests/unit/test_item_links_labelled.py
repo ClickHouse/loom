@@ -10,8 +10,12 @@ from typing import Any
 
 import pytest
 
-from server.core import naming
+from server.auth.namespace_labels import ShadowSet, ShadowSets
+from server.core import label_scope, naming, request_work
+from server.core.label_scope import LabelScope
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import item_links_read, link_targets
+from server.memory.app import run_reads
 from tests.fixtures.links.link_world import ORG, LinkWorld
 
 SHADOW = naming.shadow_of("pub")
@@ -131,5 +135,105 @@ async def test_the_document_link_reads_reach_no_shadow_address() -> None:
     """`link_targets.readable` answers the document link reads, which serve what it keeps
     with no label check: it refuses a shadow's address as the gate refuses every caller a
     shadow, so no labelled document's address, state or title reaches them, and a read
-    that judges a labelled row by its label scope asks for its target's address."""
-    assert await link_targets.readable(ORG, [(SHADOW, X)]) == set()
+    that judges a labelled row by its label scope asks for its target's address. The
+    caller reads `pub`, whose address it keeps."""
+    assert await link_targets.readable(ORG, [("pub", X), (SHADOW, X)]) == {("pub", X)}
+
+
+# --- the run's record of the rows a links answer serves ------------------------------------
+
+# The entries of each label set, as the label sets' store holds them.
+ENTRIES = {OPEN: ("vault#2",), HIDDEN: ("vault#2", "hr#1")}
+
+
+@pytest.fixture
+def label_sets(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def shadow_sets(org: str, wanted: Any) -> dict[str, ShadowSets]:
+        return {
+            s: ShadowSets(tuple(ShadowSet(i, ENTRIES[i]) for i in ids)) for s, ids in wanted.items()
+        }
+
+    monkeypatch.setattr(run_reads.namespace_labels, "shadow_sets", shadow_sets)
+
+
+async def _recorded(served: request_work.Served) -> set[str]:
+    """What the run's record of `served` adds to a write's label beside its namespaces."""
+    entries, _ = await run_reads.label_entries(ORG, served)
+    return {f"{e.namespace}#{e.incarnation}" for e in entries}
+
+
+@pytest.mark.usefixtures("label_sets")
+async def test_a_links_answer_notes_the_labelled_rows_it_serves_for_the_next_write(
+    world: LinkWorld,
+) -> None:
+    """Fails when a links answer notes no row it serves: a bot's `knowledge.get` of SEED
+    with `links` is served X's title and the attributes of the link X asserts, the run's
+    record holds only `pub`, which the read's own document noted, and the bot's next write
+    into `pub` carries no label. Each row is noted with the label columns its head read
+    selected: X's set, which the write then carries, and no set of a row it was not
+    served."""
+    world.link(X, X, SEED, ns=SHADOW, attributes={"note": "from X"})
+    world.link(SEED, SEED, Q)
+    world.link(H, H, SEED, ns=SHADOW)
+
+    with request_work.collect_served() as served:
+        graph = await world.get(SEED)
+
+    assert edges(graph) == [(SEED, Q), (X, SEED)]
+    assert served.label_sets == {(SHADOW, OPEN)}
+    assert served.namespaces == {"pub"}
+    assert not served.fallback_shadows and not served.fallback_targets
+    assert await _recorded(served) == {"vault#2"}
+
+
+@pytest.mark.usefixtures("label_sets")
+async def test_a_links_answer_notes_only_the_rows_its_fitted_graph_serves(
+    world: LinkWorld,
+) -> None:
+    """A graph the reply budget cuts to the items read notes none of the links it leaves
+    out, and a read of a labelled document's address alone, which reads no document, notes
+    that document's row as it serves its node."""
+    world.link(SEED, SEED, X)
+    world.link(X, X, Q, ns=SHADOW)
+    cut = item_links_read.Room(0, lambda g: len(g.edges), "reply_budget")
+
+    with request_work.collect_served() as served:
+        graph = await world.get(SEED, room=cut)
+
+    assert edges(graph) == [] and graph["cut"] is not None
+    assert served.label_sets == set() and served.namespaces == set()
+
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=X, links={})
+    with request_work.collect_served() as served:
+        walk = await item_links_read.read_links(inp, call={})
+        graph = item_links_read.answer_graph(walk, None).model_dump(mode="json")
+
+    assert edges(graph) == [(SEED, X), (X, Q)]
+    assert served.label_sets == {(SHADOW, OPEN)}
+    assert await _recorded(served) == {"vault#2"}
+
+
+async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capped shadow, whose sets the loader did not all read, judges a row by the entries
+    its `input_namespaces` hold. Fails when the head read does not select them: a link
+    toward a labelled document the reader may read resolves to nothing."""
+    entries = ("r1#0",)
+    label = label_scope.label_identity(entries, 0)
+    world.doc("docs/c.md", ns=SHADOW, label_set_id=label, input_namespaces=entries)
+    world.doc("docs/d.md", ns=SHADOW, label_set_id=label, input_namespaces=("r1#0", "r2#0"))
+    world.link(SEED, SEED, "docs/c.md")
+    world.link(SEED, SEED, "docs/d.md", relation="mentions")
+
+    def capped(targets: Any) -> LabelScope:
+        return LabelScope(
+            targets=tuple(sorted(set(targets or ()))),
+            capped=frozenset({SHADOW}),
+            org=ORG,
+            admit=label_scope.AdmitContext(frozenset(entries)),
+        )
+
+    monkeypatch.setattr(world, "label_scope", capped)
+
+    assert edges(await world.get(SEED)) == [(SEED, "docs/c.md")]

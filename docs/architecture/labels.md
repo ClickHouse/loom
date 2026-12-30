@@ -2465,7 +2465,10 @@ or `memory.suggestions`, whose counts and keys serve no row. A `memory.get` miss
 names the user who holds the key records that row as served, since its hint is read from
 it. An evidence export notes each chunk it serves with the label columns of its row, and a
 digest or a typed link as a row of its namespace, a link with the rows read at its ends
-(`link_ends.judged_ends`), whose writer may have drawn its explanation from them.
+(`link_ends.judged_ends`), whose writer may have drawn its explanation from them. A
+links answer notes each document it serves with the label columns of its head, and a
+link with the rows of the node that lists it, of its other end and of each item that
+asserts it ([links](links.md#resolution-and-visibility)).
 `session.brief_get` notes the head of the brief it finds, whose fields every answer of it
 carries, a deleted brief's and a missing revision's too, and the revision it serves, and
 `profile.render` each section it serves, with their label columns: a profile reads every

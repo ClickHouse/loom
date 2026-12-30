@@ -18,7 +18,8 @@ budget the links read left: each wave splits what is left evenly and takes back 
 rules did not use, so the node cap holds and the answer does not depend on which read
 returns first. The derived links join the read's graph whole (`LinkWalk.derived`): a
 graph the reply budget cuts leaves out stored links, and its answer retains the proof of
-each mirrored copy a derived path rests on. A paged links read walks the rules on its
+each mirrored copy a derived path rests on and notes each row it draws on for the run's
+record of its reads (`LinkWalk.note`). A paged links read walks the rules on its
 first page alone: a page read with `links.cursor` carries no derived link.
 """
 
@@ -43,10 +44,12 @@ from server.knowledge.app.item_links_read import (
     Resolved,
     Seeded,
     SeedRef,
+    ServedRow,
     authority_terms,
     disjoint,
     link_proofs,
     node_links,
+    served_rows,
     with_keys,
     with_kinds,
 )
@@ -146,14 +149,16 @@ async def add(input: KnowledgeGetInput, walk: LinkWalk) -> LinkWalk:
 @dataclass(slots=True)
 class DerivedGraph:
     """What derived rules computed, in rule order: their edges, the nodes they reached
-    (each once), why a rule answered fewer links, whether a bound cut one, and the
-    admissions of the mirrored copies their paths rest on (`item_links_read.link_proofs`)."""
+    (each once), why a rule answered fewer links, whether a bound cut one, the
+    admissions of the mirrored copies their paths rest on (`item_links_read.link_proofs`)
+    and the rows their paths draw on (`item_links_read.served_rows`)."""
 
     edges: list[GraphEdge] = field(default_factory=list)
     nodes: list[GraphNode] = field(default_factory=list)
     warnings: list[DerivedWarning] = field(default_factory=list)
     cut: bool = False
     proofs: tuple[Admitted, ...] = ()
+    rows: tuple[ServedRow, ...] = ()
 
 
 async def evaluate(
@@ -180,6 +185,7 @@ async def evaluate(
             out.warnings += r.warnings
             out.cut = out.cut or r.cut
             out.proofs += r.proofs
+            out.rows += r.rows
             nodes_left -= used
     return out
 
@@ -187,12 +193,13 @@ async def evaluate(
 @dataclass(frozen=True, slots=True)
 class _Path:
     """How a walk reached an item: the items it passed through after the item read,
-    whether a link on the way is a lead, and the admissions of the mirrored copies its
-    links rest on."""
+    whether a link on the way is a lead, the admissions of the mirrored copies its links
+    rest on and the rows they draw on."""
 
     via: tuple[Resolved, ...]
     lead: bool
     proofs: tuple[Admitted, ...] = ()
+    rows: tuple[ServedRow, ...] = ()
 
 
 @dataclass(slots=True)
@@ -332,7 +339,8 @@ async def _step(
             held = reached.get(stored)
             if held is None or (held[1].lead and not lead):
                 proofs = (*path.proofs, *link_proofs(nl, link))
-                reached[stored] = (end, _Path(via, lead, proofs))
+                rows = (*path.rows, *served_rows(ref, nl, link))
+                reached[stored] = (end, _Path(via, lead, proofs, rows))
     return reached
 
 
@@ -347,7 +355,7 @@ async def _refs(org: str, frontier: dict[Address, tuple[Resolved, _Path]]) -> li
     in one alias read (`item_links_read.with_keys`); an item at an address no link can
     name has none and is left out."""
     items = [
-        SeedRef(r.namespace, r.source_uri, r.address, r.shown_namespace, ())
+        SeedRef(r.namespace, r.source_uri, r.address, r.shown_namespace, (), row=r.row)
         for r, _ in frontier.values()
     ]
     return [ref for ref in await with_keys(org, items) if ref.keys]
@@ -417,4 +425,5 @@ async def _answer(
             node._stored_at = (namespace, source_uri)
     await with_kinds(org, located)
     proofs = tuple(p for _, path in ends.values() for p in path.proofs)
-    return DerivedGraph(edges, [node for node, _, _ in located], proofs=proofs)
+    rows = tuple(r for _, path in ends.values() for r in path.rows)
+    return DerivedGraph(edges, [node for node, _, _ in located], proofs=proofs, rows=rows)

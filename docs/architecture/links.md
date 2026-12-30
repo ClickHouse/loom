@@ -1420,7 +1420,8 @@ as it answers, and never more than one batch past what its count takes, so a cal
 what it answers, and samples the caller cannot read, which another admin may label, cost
 it at most that batch. An answer that serves a span records a read receipt for the owner,
 and it retains the proof of each mirrored copy its samples rest on, their owners and ends,
-so access to one that ends before the answer is sent refuses it. Only the samples
+so access to one that ends before the answer is sent refuses it, and notes each end's row
+on the run's record of its reads (`item_links_read.note_served`). Only the samples
 answered are built, so neither a receipt nor a proof names an owner the answer leaves
 out. An owner is checked on the head a links read reads, with the label columns its
 check reads (`item_links_read.head_rows`, `visible`).
@@ -1481,9 +1482,11 @@ names, each authorized already. To these it adds the mirrors of the sources the 
 is admitted to (`source_access.prepare`) and its label scope (`label_scope.scope`). A
 derived shadow handed to the scope, as a search hit or a served record names the shadow
 that stores a labelled item until the reply presents its target, is read as that target,
-so the label scope judges each of the shadow's rows. A link row is read only when its
-owner namespace is one of them. `prepare` binds no mirror when the request's per-item
-scope serves no item (`include_per_item` `false` or `"own"`,
+so the label scope judges each of the shadow's rows. The label scope adds each derived
+shadow it may admit a row of: one with a label set the reader may read, and a capped one,
+whose rows the entries they carry are judged by (`_label_shadows`). A link row is read
+only when its owner namespace is one of them. `prepare` binds no mirror when the
+request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
 [which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content))
 or the request names an audience that narrows it
 ([reading for an audience](sharing.md#reading-for-an-audience)), so such a read reads no
@@ -1589,11 +1592,13 @@ withheld from reads (`link_targets.readable`) and its label scope admits the row
 the gate refuses every caller a derived shadow, and the label scope alone judges its
 label set: a link that ends at a document of a set the reader lacks resolves to nothing
 for that reader, as one that names nothing, and a link such a document asserts is
-dropped with its owner. A mirrored copy needs its access list to admit the caller now
-(`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
-copy is never read. A mirrored copy the caller did not name is readable, as the other end
-of a link or as the item that asserts a link or an alias, only where search and listing
-also show it to the caller (`ReadPlan.discoverable`,
+dropped with its owner. A row of a capped shadow, or of a shadow past
+`SHADOW_IDS_BOUND_MAX` label sets, is judged by the entries its `input_namespaces`
+hold, which every head read selects (`_HEAD_COLUMNS`). A mirrored copy needs its access
+list to admit the caller now (`ReadPlan.check`), which admits nothing when the plan
+could not be read, and a deleted copy is never read. A mirrored copy the caller did not
+name is readable, as the other end of a link or as the item that asserts a link or an
+alias, only where search and listing also show it to the caller (`ReadPlan.discoverable`,
 [who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
 is found by its address, by the read check alone. A row is kept only when its owner is
 live and readable and its other end resolved, and only then is it joined into a link and
@@ -1610,6 +1615,18 @@ that serves a copy's links without the link that reached the copy still holds it
 proof. The answer retains their proof (`source_publication`), which checks each copy
 again before the answer is sent, so access that ends between the read and the answer
 refuses it, as for every other read that serves a copy.
+
+An answer also notes each row it serves on the run's record of its reads
+([labels](labels.md#recording-the-labelled-rows-a-run-read)), with the label columns
+its head read selected (`ServedRow`, `note_served`): each item read that its op did not
+note itself, and for each link it serves, the row of the node that lists it, of its
+other end and of each item asserting it, whose row stored its attributes
+(`served_rows`). A labelled row adds its label set, every row its removals, and a
+mirrored copy is noted as an item read. A finding's record and a decision are noted by
+their namespace with no label columns, which records what any row of it could carry. So
+a write drawn from a links answer carries the label of each labelled document the
+answer served. `knowledge.get` notes the rows of the links its fitted graph keeps
+(`LinkWalk.note`), and a search with `expand` those of each hit's served links.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one
@@ -1921,7 +1938,7 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   nodes at the first hop they are reached, their kinds read in one read per rule. The
   derived links join the graph whole (`LinkWalk.derived`): a graph the reply budget cuts
   leaves out stored links, and the answer retains the proof of each mirrored copy a path
-  rests on, as it does for the links it serves.
+  rests on and notes each row a path draws on, as it does for the links it serves.
 - **Warnings.** `graph.derived_warnings` says why a rule answered fewer links:
   `relation_retired` (a relation of its path is no longer an accepted stored relation,
   and nothing is read), `nodes`, `seeds`, `hub`, `rules_capped`, `rule_unreadable` (a
@@ -2020,7 +2037,11 @@ either filter only as a links read serves it: a link that a document of a set th
 lacks asserts, or one that ends at such a document, counts for neither, as a link that
 names nothing. `not_linked` keeps the document that holds it and `linked_to` reaches
 nothing by it, so what either filter leaves out or keeps names no document the reader
-cannot read.
+cannot read. The candidate read and the head reads select the same label columns,
+`input_namespaces` among them, so a row of a capped shadow that the candidate read's
+label condition admits is admitted by the reader's check too, and `not_linked` judges
+its links rather than keeping it unread. A filter serves no row of a witness and notes
+none on the run's record.
 
 A filter reads mirrored copies under the plan of its own links read (`scope_for`), and a
 `linked_to` item in a namespace outside that scope under a second one, not under the

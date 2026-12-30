@@ -75,6 +75,8 @@ class Head:
     actor: str = ""
     # A labelled document's set, stored in its target's derived shadow; 0 for none.
     label_set_id: int = 0
+    # the entries of that set, which a capped shadow's rows are judged by
+    input_namespaces: tuple[str, ...] = ()
 
     def row(self) -> dict[str, Any]:
         return {
@@ -90,6 +92,7 @@ class Head:
             "actor": self.actor,
             "access_json": "",
             "label_set_id": self.label_set_id,
+            "input_namespaces": list(self.input_namespaces),
             "reach_removed": list(self.reach_removed),
         }
 
@@ -331,9 +334,16 @@ class LinkWorld:
     async def head_columns(
         self, org: str, namespace: str, uris: Sequence[str], columns: Any, *, deleted: bool
     ) -> dict[str, dict[str, Any]]:
+        """Each head's address, version and deletion, then the `columns` the read selects,
+        as `documents.head_columns` answers them."""
         self.head_reads.append((namespace, list(uris)))
         found = {u: self.heads[(namespace, u)] for u in uris if (namespace, u) in self.heads}
-        return {u: h.row() for u, h in found.items() if deleted or not h.deleted}
+        selected = {"source_uri", "version", "superseded_at", *columns}
+        return {
+            u: {k: v for k, v in h.row().items() if k in selected}
+            for u, h in found.items()
+            if deleted or not h.deleted
+        }
 
     async def readable(self, org: str, targets: Iterable[tuple[str, str]], **_: Any) -> set:
         """`link_targets.readable`: the gate refuses a reserved name, a shadow's among them,

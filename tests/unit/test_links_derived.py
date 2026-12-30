@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming, request_work
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.domain import relations
@@ -193,6 +194,29 @@ async def test_an_item_the_reader_may_not_read_is_never_passed_or_named(
 
     assert edges(graph) == {} and ISSUE_1 not in repr(graph)
     assert graph["derived_warnings"] == []
+
+
+async def test_a_labelled_end_is_noted_on_the_run_s_record_with_its_label_set(
+    world: LinkWorld, derived: Derived
+) -> None:
+    """A derived path may end at, or pass, a labelled document no stored link of the graph
+    reaches. Fails when the answer notes only the rows its stored links draw on: a write
+    drawn from it carries no label of that document. A document of a set the reader lacks
+    ends no path and is noted nowhere."""
+    shadow = naming.shadow_of("pub")
+    labelled, hidden = "teams/labelled.md", "teams/hidden.md"
+    world.shadows[shadow] = (7,)
+    world.doc(labelled, ns=shadow, label_set_id=7)
+    world.doc(hidden, ns=shadow, label_set_id=8)
+    world.link(ISSUE_2, ISSUE_2, labelled, relation="member_of")
+    world.link(ISSUE_2, ISSUE_2, hidden, relation="member_of")
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+
+    with request_work.collect_served() as served:
+        graph = await derived.get()
+
+    assert set(edges(graph)) == {("owned_by", TEAM), ("owned_by", labelled)}
+    assert served.label_sets == {(shadow, 7)}
 
 
 async def test_a_lead_is_followed_with_authority_all_and_a_strong_path_preferred(

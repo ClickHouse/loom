@@ -1606,7 +1606,8 @@ async def witness_candidates(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The next `n` candidates of `f` in key order after `after`, `(namespace,
-    source_uri)`, with the columns a reader's check reads: one key range of
+    source_uri)`, with the columns a reader's check reads (`input_namespaces` judges a
+    capped shadow's row, as the label condition here does): one key range of
     `loom.documents` under the request's label scope over `f.namespaces`, less the
     copies `exclude` leaves out (`copy_freshness.Withheld.sql`). Over mirrors, `f` names
     the sources whose copies the read keeps, the stored keys that may admit the reader and
@@ -1624,7 +1625,7 @@ async def witness_candidates(
     if exclude is not None and (withheld := exclude(params)):
         where.append(withheld)
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, source_uri, tags, label_set_id, reach_removed "
+        "SELECT namespace, source_uri, tags, input_namespaces, label_set_id, reach_removed "
         f"FROM loom.documents FINAL WHERE {' AND '.join(where)} "
         "ORDER BY namespace, source_uri LIMIT {n:UInt32}",
         params=params,
