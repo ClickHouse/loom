@@ -244,6 +244,7 @@ def test_the_record_write_reads_the_schema_with_its_fields_in_one_statement(
     [
         pytest.param("ticket", "'ticket'", id="ordinary"),
         pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+        pytest.param("", "(name not shown)", id="empty"),
         pytest.param("t" * 2_047, "(name not shown)", id="past-the-bound"),
     ],
 )
@@ -252,7 +253,7 @@ def test_a_record_write_naming_no_active_schema_answers_schema_not_found(
 ) -> None:
     """Fails too when the refusal writes the schema's name outside `quoted_name`: the
     message holds it whole between single quotes with a quote mark written as its
-    escape, or says the name is not shown."""
+    escape, or says the name is not shown, for an empty name too."""
     body = {"org": ORG, "namespace": NS, "schema_name": name, "agent": "a"}
     with pytest.raises(HTTPException) as refused:
         asyncio.run(h.handle_memory_record_write(MemoryRecordWriteInput(**body, fields={})))
