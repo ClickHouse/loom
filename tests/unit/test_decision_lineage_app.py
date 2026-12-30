@@ -746,7 +746,7 @@ async def test_mark_source_asks_for_the_holds_once_a_page_with_the_addresses_it_
     """The reader of the holds is asked once a page, beside its writes, with the sorted
     distinct addresses of the edges the page would write, and not at all for a page with
     no edge to write."""
-    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 3)
     _Marks(
         monkeypatch,
         [
@@ -755,6 +755,8 @@ async def test_mark_source_asks_for_the_holds_once_a_page_with_the_addresses_it_
             _cited("decision:3", "a.md"),
             _cited("decision:4", "c.md", cause="source_removed"),  # a privacy cause stands
             _cited("decision:5", "d.md", state="kept"),  # a kept edge is not markable
+            _cited("decision:6", "a.md"),
+            _cited("decision:7", "e.md", state="kept"),
         ],
     )
     asked: list[list[str]] = []
@@ -762,7 +764,7 @@ async def test_mark_source_asks_for_the_holds_once_a_page_with_the_addresses_it_
         "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=_holding(asked=asked)
     )
     assert asked == [["a.md", "b.md"], ["a.md"]]
-    assert (out.marked, out.held, out.complete) == (3, [], True)
+    assert (out.marked, out.held, out.complete) == (4, [], True)
 
 
 async def test_mark_source_leaves_a_page_whose_reader_answers_none(
@@ -839,6 +841,39 @@ async def test_mark_source_answers_no_address_of_a_page_whose_reader_answers_non
         due=lambda e: True,
     )
     assert (out.marked, out.pending, out.complete) == (1, ["marked.md"], True)
+
+
+async def test_mark_source_keeps_what_the_pages_before_a_left_page_answered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The addresses the pages written whole answered, as held or as left to the cascade,
+    stay answered when the reader of the holds leaves a later page."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    marks = _Marks(
+        monkeypatch,
+        [
+            _cited("decision:1", "held.md"),
+            _cited("decision:2", "marked.md", cause="optout", kept_by="pinned"),
+            _cited("decision:3"),
+        ],
+    )
+    answers: list[list[str] | None] = [["held.md"], None]
+
+    async def reader(uris: Sequence[str]) -> list[str] | None:
+        return answers.pop(0)
+
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=reader,
+        due=lambda e: True,
+    )
+    assert (out.held, out.pending) == (["held.md"], ["marked.md"])
+    assert (out.complete, out.after) == (False, ("decision:2", "marked.md"))
+    assert marks.sets == []
 
 
 async def test_mark_source_in_a_mirror_takes_the_copies_its_suffix_ends(
