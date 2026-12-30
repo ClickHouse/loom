@@ -669,7 +669,12 @@ nearest whatever the reader may see in them, and is named `filtered`, the reason
 withheld copy takes. The status of an index plans without the reader's removals
 and names neither. Every other candidate is re-read on `chunks` under the condition, and so
 is each chunk a page of a search parked: one hidden since the first call counts as
-`changed_since_page`. A keyed read of a document head applies `admits` to the row it
+`changed_since_page`. A labelled document's parked chunk names the shadow that stores it,
+which the gate refuses every caller and which holds no capture consent: the page asks the
+reach and the consent of its target and reads the chunk under the target's scope, so a
+reader who holds its set is served it, and one who lost the set since is answered as for a
+chunk gone since, with the same reads (`parked_reads._target`).
+A keyed read of a document head applies `admits` to the row it
 returns, and a read of heads without text (`documents.revision_heads`, `admitted_heads`,
 `document_reads.document_heads`) leaves out a head the condition hides, so a hidden document
 answers as missing, at every time, and none of its drafts is served or counted. A count or

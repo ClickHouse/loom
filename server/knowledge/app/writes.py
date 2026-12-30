@@ -3630,7 +3630,7 @@ async def _edit_under_claim(
     actor = document_rules.review_actor()
     channel = client_channel.resolve(input.client_channel, actor=actor)
     shield = await protection.protection_fields(
-        input, live, actor=actor, channel=channel, at=naive_utc_now_ms()
+        input, live, actor=actor, channel=channel, at=naive_utc_now_ms(), missing=_not_found(input)
     )
     if source_name_of(live.tags) != source_name_of(existing.tags):  # other allow patterns
         masked_heads = await _masked_heads(input, live)

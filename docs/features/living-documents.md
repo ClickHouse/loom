@@ -1525,6 +1525,7 @@ tools.
 | Case                                                                     | Answer                                                                                              |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | `protected: false` from neither protector nor admin, both checks read    | 403, `reason: "protection_owner"`, with `can_remove`                                                |
+| `protected: false` on a labelled document the caller's labels hide       | 404 `NOT_FOUND`, as for no document, whoever set the protection; nothing is written                 |
 | `protected: false` when a check cannot be read and none allows it        | 503 `BACKEND_UNAVAILABLE`, `retry_after_s: 1`; nothing is written                                   |
 | `protected: true` on a repository's document                             | 409 `PRECONDITION_FAILED`, `reason: "mirrored_from_repository"`: protect the file in the repository |
 | Turning protection on where the server does not require sign-in          | 422, `reason: "signed_out"`; on a single-user server, the user's own call is accepted               |
