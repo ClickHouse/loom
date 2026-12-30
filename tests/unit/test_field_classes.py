@@ -422,32 +422,49 @@ async def test_a_read_masks_as_one_the_values_of_an_item_that_overlap_and_counts
     assert [items for items, _, _ in world.reads] == [[item]]
 
 
+@pytest.mark.parametrize(
+    ("value_type", "typed"),
+    [
+        pytest.param("person", "entity:person/ACME\u00a0Corp", id="a person's handle"),
+        pytest.param("address", "entity:customer/ACME\u00a0Corp", id="an address's key"),
+    ],
+)
 async def test_a_read_looks_for_a_value_as_stored_with_single_spaces_and_in_its_compared_form(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, value_type: str, typed: str
 ) -> None:
     """Fails when a text that spells a value as stored, with each run of whitespace one
     space, and in the form quotes are compared in does not read `masked` at each of the
     three or is counted more than once; when a form shorter than MIN_TERM_CHARS is looked
-    for; or when a request that reads the class is served a changed text or reads the
-    item's values."""
+    for; when the form of another value of the item, a form of MIN_TERM_CHARS characters
+    or, on a second item, the form of a person's handle or an address's key is not; or
+    when a request that reads the class is served a changed text or reads the item's
+    values."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
     )
-    item = ("a", "doc://made-up/one")
+    item, other = ("a", "doc://made-up/one"), ("a", "doc://made-up/two")
     stored, short = "Socie\u0301te\u0301\u00a0Corp", "a\u0301b"
     spaced, compared = " ".join(stored.split()), compared_text(stored)
     assert len({stored, spaced, compared}) == 3
     # The compared form of the second value has two characters.
     assert (len(short), compared_text(short)) == (MIN_TERM_CHARS, "\u00e1b")
-    world.value(item[1], stored, ns="a")
-    world.value(item[1], short, ns="a")
+    # The single-space form of the fourth value has MIN_TERM_CHARS characters.
+    region, least = "North\u00a0Region", "A\u00a0\u00a0B"
+    assert len(" ".join(least.split())) == MIN_TERM_CHARS < len(least)
+    for value in (stored, short, region, least):
+        world.value(item[1], value, ns="a")
+    world.value(other[1], typed, ns="a", value_type=value_type)
     text = f"{stored}, {spaced} and {compared}; {short} is not \u00e1b"
 
     (m,) = await field_masking.masked_texts("org-a", [(item, text)], "search")
 
     assert m.text == f"{MASKED}, {MASKED} and {MASKED}; {MASKED} is not \u00e1b"
     assert world.counted == [("customer_id", "search", 1)]
+    texts = [(item, "in the North Region"), (item, "tier A B is next"), (other, "ACME Corp called")]
+    served = [m.text for m in await field_masking.masked_texts("org-a", texts, "search")]
+    assert served == [f"in the {MASKED}", f"tier {MASKED} is next", f"{MASKED} called"]
+    assert world.counted[1:] == [("customer_id", "search", 3)]
     world.held["a"] = Held(False, frozenset({"customer_id"}))
     world.reads.clear()
     (m,) = await field_masking.masked_texts("org-a", [(item, text)], "search")

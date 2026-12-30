@@ -166,6 +166,7 @@ async def test_a_corrections_passage_masks_a_value_in_the_form_quotes_are_compar
     at = len(form[2:]) + 2
     assert await served(begins, [[at, at + len(quote)]]) == (f"{MASKED}: {quote}.", quote)
     assert await served(ends, [[0, len(quote)]]) == (f"{quote} for {MASKED}", quote)
+    assert world.counted == [("customer_id", "corrections", 1)] * 3
 
 
 @pytest.mark.parametrize(
