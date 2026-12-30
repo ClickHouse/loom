@@ -353,7 +353,7 @@ def test_an_import_reads_the_holds_once_for_a_thread_its_cut_off_leaves_a_part_o
 ) -> None:
     """The judge reads the holds by address once for each thread the cut-off would leave a
     part of, in a preview and in an import alike; a thread wholly before the cut-off and
-    one that started at or after it cost no read."""
+    one wholly at or after it cost no read."""
     src, uri = _cut_thread(world)
     now = world.now[0]
     second = _thread(world, DESIGN, now - timedelta(days=35), [now - timedelta(days=9)])

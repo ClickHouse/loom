@@ -632,7 +632,7 @@ class Judged:
     runs after the entries, so an item it refuses keeps its `kept_out`. `cutoff` is the
     retention cut-off a written thread's `kept` and `dropped` were taken by, which its
     write renders from; None for a channel-day, for a thread kept out whole and for one no
-    cut applies to."""
+    cut-off applies to."""
 
     reason: SkipReason | None
     kept: tuple[Mapping[str, Any], ...] = ()
