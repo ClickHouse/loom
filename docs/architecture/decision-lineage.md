@@ -3050,16 +3050,21 @@ matches its statement or outcome (a deletion's or an erasure's content refusal) 
 expiry anonymized it (its memory versions at or below the key's newest anonymized one). A
 version with no text has a sentence that quotes none. The walk's nodes count against
 `MAX_CHAIN_NODES` (200) a direction; the leg's room on each side is 200 less the nodes
-both walks placed, and the leg sets `cut` when it stops at it or a node holds more links
-than one read takes. The answer notes every row it serves for the run's record under the
-namespace it is stored in, with its label columns: the walk's rows, a decision end's, the
-decision row a version is shown on, each version a row's facts are read from, the older
-version of a row's id under the other name that cuts it, each writer record a
-hypothesis's stated status is served from, each experiment an assessment counts and the
-ends of each suggestion. The seed's decision and a version's statement and stamp, read
-without them, record their namespace's removal summary ([recording the labelled rows a
-run read](labels.md#recording-the-labelled-rows-a-run-read)). A failed read of the leg
-serves the walk alone and is named `memory.chain: decision_links_unread`.
+both walks placed, and the leg sets `cut` when it stops at it or a node holds a decision
+link past those its read kept, read past them together (`holds_more`), never for a read
+that held every link of its node. The answer notes every row it serves for the run's
+record under the namespace it is stored in, with its label columns: the walk's rows, a
+decision end's, the decision row a version is shown on, each version a row's facts are
+read from, the older version of a row's id under the other name that cuts it, each writer
+record a hypothesis's stated status is served from, each experiment an assessment counts
+and the ends of each suggestion. The seed's decision and a version's statement and stamp,
+read without them, record their namespace's removal summary ([recording the labelled rows
+a run read](labels.md#recording-the-labelled-rows-a-run-read)). Each link a side keeps
+notes the row of each item asserting it that is no decision, so a write drawn from the
+chain carries a labelled document's label set. A cut side tells that links exist past
+those it serves, so it notes those rows of every link it read and of each link found past
+a node's read, with the row of each such link's other end that is no decision. A failed
+read of the leg serves the walk alone and is named `memory.chain: decision_links_unread`.
 `decision_history.current_across` names the version said latest among the ends a reader
 reads, reading each decision end's active record for its current version's stamp.
 

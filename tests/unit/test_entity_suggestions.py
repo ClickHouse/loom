@@ -33,7 +33,7 @@ import pydantic
 import pytest
 
 from server.auth import reach as auth_reach
-from server.core import cursor_envelope
+from server.core import cursor_envelope, label_scope
 from server.core.errors import CursorFiltersChangedError, ValidationError
 from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, item_links_read
@@ -250,7 +250,7 @@ async def test_an_audience_narrows_the_example_item_and_is_echoed(
     desk.mention(PAY, "kb://docs/a.md")
     desk.mention(PAY, "kb://hr/b.md", ns="hr")
     monkeypatch.setattr(desk.scope, "labels", LabelScope(targets=None), raising=False)
-    monkeypatch.setattr(desk.scope, "owner_namespaces", lambda: ["docs", NS, "hr"])
+    monkeypatch.setattr(desk.scope, "label_targets", lambda: ["docs", NS, "hr"])
     monkeypatch.setattr(item_links_read, "visible", VISIBLE)
     reads = {NS, "hr"}
 
@@ -455,11 +455,14 @@ async def test_the_mention_read_reads_in_key_order_and_stops_at_its_limit(tmp_pa
         "now64(3), 'human:ana', 'derived', 1 FROM numbers(5000)",
         {"org": ORG, "k": key(ORG, PAY), "pay": PAY},
     )
-    params = {"org": ORG, "keys": [key(ORG, PAY)], "readable": ["docs"], "limit": 1001}
-    plan = await kept.query_all(f"EXPLAIN actions = 1 {link_store.MENTION_ENDS}", params)
+    params: dict[str, Any] = {"org": ORG, "keys": [key(ORG, PAY)], "limit": 1001}
+    # under a label condition that reads a shadow's sets beside the namespace
+    labels = LabelScope(targets=("docs",), shadows={"docs~derived": (7,)})
+    sql = label_scope.fill(link_store.MENTION_ENDS, labels, params)
+    plan = await kept.query_all(f"EXPLAIN actions = 1 {sql}", params)
     assert "Read type: InOrder" in "\n".join(str(*r.values()) for r in plan)
     # It stops after the granule holding its 1,001st row: at most two of 1,024 rows.
-    assert kept.rows_read(link_store.MENTION_ENDS, params) <= 2 * 1024
+    assert kept.rows_read(sql, params) <= 2 * 1024
 
 
 async def test_the_example_read_stops_each_key_at_its_own_bound(tmp_path: Path) -> None:
@@ -488,6 +491,9 @@ async def test_the_example_read_stops_each_key_at_its_own_bound(tmp_path: Path) 
     got = await link_store.mention_examples(ORG, keys, ["docs"], per_key=3, ch=Sent())  # type: ignore[arg-type]
     assert sorted(k for _, _, k in got) == sorted(keys * 3)
     [(sql, params)] = sent
+    # The chDB driver appends a SETTINGS clause of its own to each statement.
+    appended = await kept.query_all(f"{sql}\n SETTINGS max_execution_time = '30'", params)
+    assert len(appended) == len(got)
     # Each arm stops after the granule holding its third row, never reading on through
     # the busy key's rows to reach the next key: at most two granules an arm.
     assert kept.rows_read(sql, params) <= 2 * 2 * 1024

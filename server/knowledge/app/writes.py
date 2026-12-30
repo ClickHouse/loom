@@ -1969,7 +1969,7 @@ async def commit_text(
     (`document_effects.end_left_behind`); a store known not to have landed, and whose head
     did not move, takes its derived_from edges back (`EndedLineage.take_back`), as a
     failed end does, so a restore of that document observes them again. Once the row is
-    in, that document's held rows of the values the new text drops go (`_after_stored`),
+    in, that document's held rows of the values the new text drops go (`_record_row_in`),
     and the write anchors as over no parse record (`WriteContext.unserved_record`). The
     head's whole-row read under the claim (`heads_under_claim`'s `unserved`), the
     removal, the end and that retirement run as private work: none of their statements
@@ -2064,8 +2064,59 @@ async def commit_text(
             at=p.now,
         )
     )
-    # Decided over as none: the row takes none of the edges or marks a deleted document
-    # there left. Ended last before the store, so a write refused before it ends nothing.
+    try:
+        await _store_without_hidden_lineage(
+            p,
+            p.admission,
+            doc_row,
+            chunk_rows,
+            head,
+            hidden,
+            commit_guard,
+            built_from=_live_id(replaced or seen),
+            held=held,
+        )
+    except HeadMoved:  # `_store_text` dropped its chunks; another version holds the address
+        if body.expected_revision is None:
+            raise
+        return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
+    except (PublicationPending, documents_repo.OlderNotRetired):  # the row is in
+        await _record_row_in(p, p.text, doc_row, turn_map, seen, hidden)
+        raise
+    await _record_row_in(p, p.text, doc_row, turn_map, seen, hidden)
+    if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
+        hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
+    anchors = await document_effects.after_publish(
+        _stored_context(p, doc_row, seen, unserved_record=hidden is not None)
+    )
+    return CommitResult(
+        revision=plan.revision,
+        version=int(doc_row["version"]),
+        doc_id=str(doc_row["doc_id"]),
+        chunk_hashes=[str(r["content_sha256"]) for r in chunk_rows],
+        anchors=anchors,
+    )
+
+
+async def _store_without_hidden_lineage(
+    p: PreparedText,
+    admission: DocumentAdmission,
+    doc_row: DocumentInsertRow,
+    chunk_rows: list[ChunkInsertRow],
+    head: DocumentRow | None,
+    hidden: DocumentRow | None,
+    commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None,
+    *,
+    built_from: str,
+    held: screening.HeldWrite,
+) -> None:
+    """`_store_text` over `head`, the row taking none of what `hidden`, a deleted document
+    there the write decided over as none, left: that ends just before the store, so a
+    write refused before it ends nothing (`document_effects.end_left_behind`, which leaves
+    the draft the write publishes alone), and a store known not to have landed
+    (`_RowSent.none_landed`) takes its derived_from edges back (`EndedLineage.take_back`).
+    A store a moved head refused (HeadMoved), or whose row is in (PublicationPending,
+    OlderNotRetired), leaves them ended. Each failure raises as `_store_text` raised it."""
     ended = (
         await document_effects.end_left_behind(
             hidden,
@@ -2079,44 +2130,44 @@ async def commit_text(
     try:
         await _store_text(
             p,
-            p.admission,
+            admission,
             doc_row,
             chunk_rows,
             head,
             commit_guard,
-            built_from=_live_id(replaced or seen),
+            built_from=built_from,
             held=held,
             row=row,
         )
-    except HeadMoved:  # `_store_text` dropped its chunks; another version holds the address
-        if body.expected_revision is None:
-            raise
-        return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
-    except (PublicationPending, documents_repo.OlderNotRetired):  # the row is in
-        metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
-        await discussion_writes.record_turn_map(doc_row, turn_map)
-        await _after_stored(p, seen, hidden)
-        raise
+    except (HeadMoved, PublicationPending, documents_repo.OlderNotRetired):
+        raise  # another version holds the address, or the row is in: they stay ended
     except BaseException as e:  # re-raised: a row known not to have landed gives the edges back
         if ended.edges and row.none_landed(e):
             # Holding the claim until they are back, however often the request is cancelled.
             await finish_cleanup(ended.take_back(), name="knowledge.write.ended_lineage")
         raise
-    metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
+
+
+async def _record_row_in(
+    p: PreparedText,
+    text: _Embedded,
+    doc_row: DocumentInsertRow,
+    turn_map: TurnMap | None,
+    seen: DocumentRow | None,
+    hidden: DocumentRow | None,
+) -> None:
+    """What a text write records once its row is in, whether its publication finished or
+    is still to: its windows, its turn map at the revision it landed as, and the screen's
+    held values over `seen`, the head it decided over (`screening.after_stored`).
+    `hidden`, the document at the address the write was not served, has its held rows of
+    the values the new text drops retired as private work when it is deleted
+    (`screening.retire_unserved`); a live one, which a hold kept, keeps them."""
+    org, ns, uri = p.body.org, p.body.namespace, p.body.source_uri
+    metrics.record_knowledge_windows(text.chunks[0].content_class, len(text.chunks))
     await discussion_writes.record_turn_map(doc_row, turn_map)
-    await _after_stored(p, seen, hidden)
-    if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
-        hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
-    anchors = await document_effects.after_publish(
-        _stored_context(p, doc_row, seen, unserved_record=hidden is not None)
-    )
-    return CommitResult(
-        revision=plan.revision,
-        version=int(doc_row["version"]),
-        doc_id=str(doc_row["doc_id"]),
-        chunk_hashes=[str(r["content_sha256"]) for r in chunk_rows],
-        anchors=anchors,
-    )
+    await screening.after_stored(org, ns, {uri: (p.screened, seen)})
+    if hidden is not None and not _live_id(hidden):
+        await screening.retire_unserved(org, ns, p.screened, hidden)
 
 
 def _stored_context(
@@ -2155,20 +2206,6 @@ def _stored_context(
         keys_digest=keys,
         unserved_record=unserved_record,
     )
-
-
-async def _after_stored(
-    p: PreparedText, seen: DocumentRow | None, hidden: DocumentRow | None
-) -> None:
-    """What follows a text write's row once it is in, on the values its screen held
-    (`screening.after_stored`), over `seen`, the head the write decided over. `hidden`,
-    the document at the address the write was not served, has its held rows of the
-    values the new text drops retired as private work when it is deleted
-    (`screening.retire_unserved`); a live one, which a hold kept, keeps them."""
-    org, ns, uri = p.body.org, p.body.namespace, p.body.source_uri
-    await screening.after_stored(org, ns, {uri: (p.screened, seen)})
-    if hidden is not None and not _live_id(hidden):
-        await screening.retire_unserved(org, ns, p.screened, hidden)
 
 
 async def publish_links(head: DocumentRow, links: LinkPlan, pub: DraftPublish) -> AnchorOutcome:

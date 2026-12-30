@@ -686,27 +686,33 @@ names its two ends only: no read joins A and C from decisions on (A, B) and (B, 
 
 The dry run reads the `mentions` links of the affected addresses (the mention's, or both records'
 and the live aliases they own) from `item_link_ends` in its sort-key order, in blocks of one
-granule, bound to the namespaces the caller's links read reads, at most 1,001 rows. The owners'
-heads and the links read's visibility rule (`item_links_read.visible`) leave out what the caller
-may not read. The readable links resolve twice (`entity_read.preview_links`), now and with the
+granule, at most 1,001 rows, under the caller's label condition over the namespaces its links read
+reads: each link carries its owner head's label columns, so a row of a namespace, a label set or a
+removal the caller does not read never takes a place in the read. The owners' heads and the links
+read's visibility rule (`item_links_read.visible`) leave out what else the caller may not read.
+The readable links resolve twice (`entity_read.preview_links`), now and with the
 decision assumed, its pair's suggestion row as the commit leaves it, settled or open again, so the
 preview and the read after the commit are one code path. The preview lists the first 50 whose
-resolution changes, named as a links read names its item, and counts them, a lower bound when the
-read reached its limit. `re_resolved_capped` is set only when that read reached its limit and
-every row it read is one the caller may read: a flag set from the raw count would tell the caller
-that links it cannot read exist. The preview counts nothing in `loom.entity.resolution`, which
-counts served links. A revoke opens the pair's suggestion again only while no other decision
-holds the pair, so a stale revoke of a decision another one replaced leaves the suggestion settled.
+resolution changes, named as a links read names its item (a labelled document under its target,
+for a reader of its label set), and counts them, a lower bound when the read reached its limit.
+Each mentioning item it read that the caller may read is noted on the run's record of the caller's
+reads with its label columns, as is the item `entity.suggestions` shows a name-only end by
+([labels](labels.md#recording-the-labelled-rows-a-run-read)). `re_resolved_capped` is set
+only when that read reached its limit and every row it read is one the caller may read: a flag set
+from the raw count would tell the caller that links it cannot read exist. The preview counts
+nothing in `loom.entity.resolution`, which counts served links. A revoke opens the pair's
+suggestion again only while no other decision holds the pair, so a stale revoke of a decision
+another one replaced leaves the suggestion settled.
 
 `entity.suggestions` lists a namespace's suggestion rows by when they opened, with an anti-join
 against the decisions in force; its counts and the worklist's `entity_suggestion` kind read the
 same anti-join, so a decision whose suggestion row was not settled neither lists nor counts the
 pair. Each reads with sequential consistency while the namespace's identity key is within the
 read-your-writes window. What each end of a page is takes one record read per kind, one read of
-the first three mentioning items of each name-only end (one `UNION ALL` arm per end, so an end many
-items mention is read only to its own limit), and one head read per namespace those items sit in,
-filtered by the same visibility rule. An admin read under the caller's access, it keeps no replay
-of its answer.
+the first three mentioning items of each name-only end under the same label condition (one
+`UNION ALL` arm per end, so an end many items mention is read only to its own limit), and one
+head read per namespace those items sit in, filtered by the same visibility rule. An admin read
+under the caller's access, it keeps no replay of its answer.
 `entity.history` with an address pages the decision rows that name it, newest first, in the read
 (`entity_pairs.history_rows`: the left end on the sort key, the right on `idx_right`, ordered and
 cut there), and to an admin, on the first page, at most `limit` of the suggestion rows naming it,

@@ -1846,7 +1846,7 @@ async def _backfill(run: _Run, d: NsDecision, rows: list[dict[str, Any]]) -> Non
                 "loom.memory_versions", missing, settings=committed_insert_settings()
             )
     await _verify_history(run.ch, rows, retry=False)
-    run.count(d, "memory_revisions", len(missing))
+    run.count(d, "revisions", len(missing))
 
 
 async def _merged_history(run: _Run) -> None:

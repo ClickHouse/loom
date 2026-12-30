@@ -71,13 +71,18 @@ class Thread:
         got = await self.call(
             who,
             "conversation.get",
-            {"agent": "*", "thread_id": self.id, "include_messages": True},
+            {
+                "agent": "*",
+                "thread_id": self.id,
+                "include_messages": True,
+                "include_per_item": True,
+            },
         )
         return [str(m["content"]) for m in got["messages"]], int(got["msg_count"])
 
     async def listed_to(self, who: str) -> dict[str, int]:
         """thread -> its count, for the threads `who` lists in `eng`."""
-        out = await self.call(who, "conversation.threads", {"agent": "*"})
+        out = await self.call(who, "conversation.threads", {"agent": "*", "include_per_item": True})
         return {str(t["thread_id"]): int(t["msg_count"]) for t in out["threads"]}
 
     async def stored(self) -> dict[str, int]:
@@ -202,7 +207,8 @@ async def test_each_reader_numbers_the_turns_it_reads(thread: Thread) -> None:
     for who, turn, window in (("xw", 3, [PLAIN, NOTE, LATER]), ("l", 2, [PLAIN, LATER])):
         [hit] = (await thread.call(who, "conversation.search", search))["hits"]
         assert hit["ref"] == format_ref(thread.id, turn), (who, hit)
-        around = await thread.call(who, "conversation.get", {"agent": "*", "ref": hit["ref"]})
+        at = {"agent": "*", "ref": hit["ref"], "include_per_item": True}
+        around = await thread.call(who, "conversation.get", at)
         assert [t["content"] for t in around["turns"]] == window, (who, around)
 
 
