@@ -810,8 +810,9 @@ def _last_run(rule: Mapping[str, Any], *, due: bool = True) -> str:
         by = " by hand" if last.get("trigger") == "manual" else ""
         words = (
             f"; last run{by} {_line(last.get('started_at'))} {_line(last.get('outcome'))}{why}: "
-            f"proposed {_line(last.get('applied', 0))}, failed {_line(last.get('failed', 0))}, "
-            f"{_line(last.get('pending', 0))} undecided"
+            f"proposed {_line(last.get('applied', 0))} that every reader sees, "
+            f"failed {_line(last.get('failed', 0))}, "
+            f"{_line(last.get('pending', 0))} undecided that every reader sees"
         )
     next_due = rule.get("next_due")
     return words + (f"; next due {_line(next_due)}" if due and next_due is not None else "")

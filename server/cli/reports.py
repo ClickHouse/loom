@@ -126,7 +126,7 @@ def _add_audit_namespace_parser(sub: Any) -> None:
         "reads vs searches, hash keys, double-encoded and oversized "
         "values, hand-rolled index rows, leases stored as memories, version churn. "
         "Read-only; prints a table (code, severity, kind, count, share, first sample) or "
-        "--json. Exit 1 on a critical finding.",
+        "--json. Exit 1 on a critical finding, or when a rule that could find one did not run.",
     )
     p_an.add_argument("--org", required=True, help="Org the report reads")
     p_an.add_argument("--namespace", required=True, help="Namespace the report reads")
