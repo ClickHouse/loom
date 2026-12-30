@@ -144,9 +144,9 @@ marker reads the row's history under the other name only when the version there 
 deleted by the write that stored the row under its own name (`labels.SUPERSEDED_TRACE`,
 `move._moved_across`). That deleted version is the row's own and keeps no edge, though a
 replica whose history lacks the deletion, or under the Postgres authority a head the
-history lacks yet, still reads it live (`move._own_rows`). The move's answer
-(`old_edges_kept`, and `rows_sharing_edges`, counted once per writer identity as a
-listing of the key counts its rows) counts only the rows the caller reads, by its label
+history lacks yet, still reads it live (`move._OwnRows`). The move's answer
+(`old_edges_kept`, and `rows_sharing_edges`, counted once per writer identity, as
+`memory.list` counts a key's rows) counts only the rows the caller reads, by its label
 scope and its read scope, so it names no hidden row: it answers `old_edges_kept: false`
 when only such a row keeps the edges. The edges kept stay readable at the old key beside
 its redirect (`memory.backlinks` lists its links out), so a caller that reads
