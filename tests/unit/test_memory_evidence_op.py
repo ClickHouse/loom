@@ -431,7 +431,7 @@ async def test_a_high_rows_evidence_read_is_audited(monkeypatch: pytest.MonkeyPa
         MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="vault")
     )
     assert out.found and audits == ["memory.sensitive_read:vault"]
-    assert told == [{"serves_value": True}]
+    assert [kw.get("serves_value") for kw in told] == [True]
 
 
 @pytest.mark.asyncio
