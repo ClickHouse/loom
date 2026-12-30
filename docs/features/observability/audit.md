@@ -344,8 +344,8 @@ id such as a sign-in, has an empty `request_id`.
 `erasure.abandoned` row's subject with its failure reason (`error`, `last_error`) cut to
 the forms the saga writes, and every subject without the labels of the rows it names
 (`row_labels`), so a hash recomputed from those rows can differ from the stored one. So
-does one from a `mirror` row of `audit.list`, whose stored namespace is the mirror's
-name. `loom compliance verify-chain` checks the stored rows.
+does one from a `mirror` row of `audit.mirror_purges`, whose stored namespace is the
+mirror's name. `loom compliance verify-chain` checks the stored rows.
 
 `shown_reason` in `server/erasure/domain/failure_reason.py` makes the cut. A step's
 failure reads as the step, then a Loom error's code and message, a residue failure's
@@ -355,7 +355,8 @@ the kind, with no step. A namespace erasure whose only residue is the earlier ve
 versioned document bucket keeps of its erased originals reads as its whole reason, a
 sentence that says so ([the receipt](../memory/retention-and-erasure.md#the-receipt)). A
 stored reason in none of these forms reads as
-`the saga failed; the error is in the server log`.
+`the saga failed; the error is in the server log`. An `erasure.abandoned` row whose saga
+recorded no reason holds an empty `last_error`, which reads as empty.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, a copy's

@@ -21,7 +21,7 @@ from server.core.naming import shadow_of
 from server.knowledge.app import near_duplicates as app
 from server.knowledge.domain import near_duplicates as nd
 from server.knowledge.domain.section_split import SEPARATOR
-from server.knowledge.domain.sections import DocSection
+from server.knowledge.domain.sections import DocSection, SectionCol
 from server.knowledge.store import document_parses
 from server.knowledge.store.near_duplicates import SectionCount, SectionSpan, page_widths
 
@@ -115,12 +115,12 @@ def test_page_rows_hold_about_the_page_bytes() -> None:
     assert nd.page_rows(8) == 8_192 and nd.page_rows(10**6) == 256
 
 
-def _widths(uri: str, version: int) -> tuple[int, int]:
+def _widths(namespace: str, uri: str, version: int) -> tuple[int, int]:
     return len(uri) + 4, len(f"{uri}{version}") + 8
 
 
 def test_vector_pages_hold_whole_documents_or_ranges_of_one() -> None:
-    docs = [("a.md", 1, 3), ("b.md", 2, 4), ("c.md", 3, 9), ("d.md", 4, 2)]
+    docs = [("ns", "a.md", 1, 3), ("ns", "b.md", 2, 4), ("ns", "c.md", 3, 9), ("ns", "d.md", 4, 2)]
     pages = nd.vector_pages(docs, 5, widths=_widths, field_bytes=1_000)
     assert [(p.uris, p.doc_ords, p.rows, p.from_idx, p.to_idx) for p in pages] == [
         (("a.md",), (0,), 3, 0, nd.IDX_END),
@@ -130,13 +130,19 @@ def test_vector_pages_hold_whole_documents_or_ranges_of_one() -> None:
         (("c.md",), (2,), 5, 5, 10),
         (("d.md",), (3,), 2, 0, nd.IDX_END),
     ]
-    two = nd.vector_pages([("a.md", 1, 1), ("b.md", 2, 1)], 5, widths=_widths, field_bytes=1_000)
-    assert two[0].versions == (1, 2)
+    # A kept document in the shadow beside the shared one at an address: two documents.
+    shadow = shadow_of("ns")
+    two = nd.vector_pages(
+        [("ns", "a.md", 1, 1), (shadow, "a.md", 2, 1)], 5, widths=_widths, field_bytes=1_000
+    )
+    assert [(p.namespaces, p.uris, p.versions, p.doc_ords) for p in two] == [
+        (("ns", shadow), ("a.md", "a.md"), (1, 2), (0, 1))
+    ]
     assert nd.vector_pages([], 5, widths=_widths, field_bytes=1_000) == []
 
 
 def test_a_page_closes_before_a_list_it_binds_passes_a_form_field() -> None:
-    docs = [(f"d{i}.md", 1, 1) for i in range(5)]
+    docs = [("ns", f"d{i}.md", 1, 1) for i in range(5)]
     # the versions list: brackets 2, then 14 bytes a document: two fit in 30, not three
     pages = nd.vector_pages(docs, 100, widths=_widths, field_bytes=30)
     assert [p.uris for p in pages] == [
@@ -148,13 +154,13 @@ def test_a_page_closes_before_a_list_it_binds_passes_a_form_field() -> None:
 
 
 def test_vector_pages_cut_the_lists_they_bind_as_chunks_multi_does() -> None:
-    docs = [(f"{'d' * (i % 9)}{i}.md", i, 1) for i in range(60)]
-    docs[30] = ("w" * 300 + ".md", 30, 1)  # wider than the field: alone in either
+    docs = [("ns", f"{'d' * (i % 9)}{i}.md", i, 1) for i in range(60)]
+    docs[30] = ("ns", "w" * 300 + ".md", 30, 1)  # wider than the field: alone in either
     pages = nd.vector_pages(docs, 10**6, widths=page_widths, field_bytes=200)
-    cut = chunks_multi(docs, widths=lambda d: page_widths(d[0], d[1]), limit=200)
-    lists = [[uri for uri, _, _ in c] for c in cut]
+    cut = chunks_multi(docs, widths=lambda d: page_widths(d[0], d[1], d[2]), limit=200)
+    lists = [[uri for _, uri, _, _ in c] for c in cut]
     assert [list(p.uris) for p in pages] == lists
-    assert len(lists) > 3 and [docs[30][0]] in lists
+    assert len(lists) > 3 and [docs[30][1]] in lists
 
 
 def _rows(dim: int, rows: list[tuple[int, int, list[float]]]) -> bytes:
@@ -227,7 +233,7 @@ def test_a_page_is_projected_outside_the_lock_and_summed_inside_it(
     monkeypatch.setattr(nd, "page_projections", projecting)
     monkeypatch.setattr(nd, "add_projections", summing)
     sums: dict[tuple[int, int], nd.Floats] = {}
-    page = nd.VectorPage(("a.md",), (1,), (4,), 1)
+    page = nd.VectorPage(("ns",), ("a.md",), (1,), (4,), 1)
     app._add_page(sums, adding, page, _rows(DIM, [(0, 2, E1.tolist())]), DIM)
     assert held == [("project", False), ("add", True)] and sorted(sums) == [(4, 2)]
 
@@ -270,7 +276,12 @@ def test_same_text_pairs_give_each_place_one_of_another_document() -> None:
 
 def _span(idx: int, start: int, path: str = '["Guide", "Setup"]') -> SectionSpan:
     return SectionSpan(
-        source_uri="a.md", section_idx=idx, path_raw=path, char_start=start, chars=500
+        namespace="docs",
+        source_uri="a.md",
+        section_idx=idx,
+        path_raw=path,
+        char_start=start,
+        chars=500,
     )
 
 
@@ -303,10 +314,16 @@ def _section_rows(rows: list[tuple[int, nd.Floats]]) -> bytes:
 
 class FakeStore:
     """The statements `app.find` sends, over documents held in memory: each document's
-    sections in order, one chunk a section, each with its vector."""
+    sections in order, one chunk a section, each with its vector. `docs` are the target's
+    and `kept` those a person keeps in its derived shadow."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.docs: dict[str, list[nd.Floats]] = {}
+        self.kept: dict[str, list[nd.Floats]] = {}
+        self.held: dict[tuple[str, str], list[nd.Floats]] = {}
+        # each document's parse record by (namespace, source_uri); none names a section
+        # by its heading path
+        self.records: dict[tuple[str, str], list[SectionCol]] = {}
         self.same: list[document_parses.IdenticalBody] = []
         self.more = False
         self.other = 0
@@ -333,26 +350,49 @@ class FakeStore:
         self._call("threshold", default=default)
         return default if self.calibrated is None else self.calibrated
 
+    def _doc(self, namespace: str, uri: str) -> list[nd.Floats]:
+        return self.held[(namespace, uri)]
+
     async def section_counts(self, org: str, namespace: str, *, model: str) -> list[SectionCount]:
         assert model == "m-1"
+        self.held = {(namespace, uri): v for uri, v in self.docs.items()}
+        self.held |= {(shadow_of(namespace), uri): v for uri, v in self.kept.items()}
         return [
-            SectionCount(source_uri=uri, doc_version=1, sections=len(v), idx_end=len(v), dim=DIM)
-            for uri, v in sorted(self.docs.items())
+            SectionCount(
+                namespace=ns,
+                source_uri=uri,
+                doc_version=1,
+                sections=len(v),
+                idx_end=len(v),
+                dim=DIM,
+            )
+            for (ns, uri), v in sorted(self.held.items(), key=lambda d: (d[0][1], d[0][0]))
         ]
 
     async def other_model_documents(self, org: str, namespace: str, *, model: str) -> int:
         return self.other
 
     async def section_spans(
-        self, org: str, namespace: str, *, model: str, versions: list[tuple[str, int]], **kw: int
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        versions: list[tuple[str, str, int]],
+        **kw: int,
     ) -> list[SectionSpan]:
         self._call("section_spans", versions=list(versions))
         return [
             SectionSpan(
-                source_uri=uri, section_idx=i, path_raw=f'["S{i}"]', char_start=i * 600, chars=500
+                namespace=ns,
+                source_uri=uri,
+                section_idx=i,
+                path_raw=f'["S{i}"]',
+                char_start=i * 600,
+                chars=500,
             )
-            for uri, _ in versions
-            for i in range(len(self.docs[uri]))
+            for ns, uri, _ in versions
+            for i in range(len(self._doc(ns, uri)))
         ]
 
     async def section_vectors_page(
@@ -361,8 +401,8 @@ class FakeStore:
         self._call("section_vectors_page", copy=copy)
         rows = [
             (d, i, v.tolist())
-            for d, uri in enumerate(page.uris)
-            for i, v in enumerate(self.docs[uri])
+            for d, (ns, uri) in enumerate(zip(page.namespaces, page.uris, strict=True))
+            for i, v in enumerate(self._doc(ns, uri))
         ]
         return _rows(dim, rows)
 
@@ -373,12 +413,14 @@ class FakeStore:
         *,
         model: str,
         dim: int,
-        sections: list[tuple[str, int, str]],
-        versions: dict[str, int],
+        sections: list[tuple[str, str, int, str]],
+        versions: dict[tuple[str, str], int],
         copy: bool,
     ) -> bytes:
         self._call("section_vectors", sections=list(sections), copy=copy)
-        return _section_rows([(o, self.docs[uri][i]) for o, (uri, i, _) in enumerate(sections)])
+        return _section_rows(
+            [(o, self._doc(ns, uri)[i]) for o, (ns, uri, i, _) in enumerate(sections)]
+        )
 
     async def identical_bodies(
         self, org: str, namespace: str, *, min_chars: int, source_uri: str
@@ -388,8 +430,9 @@ class FakeStore:
 
     async def sections_of_many(
         self, org: str, keys: list[tuple[str, str]]
-    ) -> dict[tuple[str, str], list[object]]:
-        return {}  # no record: each section is named by its heading path
+    ) -> dict[tuple[str, str], list[SectionCol]]:
+        self._call("sections_of_many", keys=list(keys))
+        return {k: self.records[k] for k in keys if k in self.records}
 
 
 @pytest.fixture
@@ -402,7 +445,7 @@ def _found(out: app.NearDuplicates) -> list[list[tuple[str, str]]]:
 
 
 def _twin(uri: str, *others: str) -> document_parses.IdenticalBody:
-    places = [(u, "k") for u in (uri, *others)]
+    places = [(u, "k", "docs") for u in (uri, *others)]
     return document_parses.IdenticalBody(body_sha256="h", documents=len(places), places=places)
 
 
@@ -469,7 +512,7 @@ async def test_past_twenty_thousand_sections_the_finding_is_partial(
     monkeypatch.setattr(nd, "SECTIONS_MAX", 3)
     fake.docs = {"a.md": [E1], "b.md": [E1, E2], "c.md": [E1]}
     out = await _find(full=True)
-    assert fake.calls["section_spans"] == [{"versions": [("a.md", 1), ("b.md", 1)]}]
+    assert fake.calls["section_spans"] == [{"versions": [("docs", "a.md", 1), ("docs", "b.md", 1)]}]
     assert _found(out) == [[("a.md", '#0:["S0"]'), ("b.md", '#0:["S0"]')]]
     assert out.partial and out.notes == [
         "compared the first 2 documents (3 sections); 1 documents were not compared"
@@ -483,7 +526,7 @@ async def test_a_report_of_one_document_past_the_bound_compares_it(
     monkeypatch.setattr(nd, "SECTIONS_MAX", 2)
     fake.docs = {"a.md": [E1, E2], "b.md": [E1], "c.md": [E1], "d.md": [E3]}
     out = await _find("c.md")
-    assert fake.calls["section_spans"] == [{"versions": [("a.md", 1), ("c.md", 1)]}]
+    assert fake.calls["section_spans"] == [{"versions": [("docs", "a.md", 1), ("docs", "c.md", 1)]}]
     assert _found(out) == [[("a.md", '#0:["S0"]'), ("c.md", '#0:["S0"]')]]
     # b.md and d.md were left; c.md, past the bound, was compared
     assert out.partial and out.notes == [
@@ -501,8 +544,86 @@ async def test_a_report_of_one_document_keeps_its_groups_only(fake: FakeStore) -
         [("a.md", "k"), ("e.md", "k")],
     ]
     # c.md and d.md repeat each other, not a.md: never verified
-    assert {s[0] for s in fake.calls["section_vectors"][0]["sections"]} == {"a.md", "b.md"}
+    assert {s[1] for s in fake.calls["section_vectors"][0]["sections"]} == {"a.md", "b.md"}
     assert fake.calls["identical_bodies"] == [{"source_uri": "a.md"}]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_document_and_the_shared_one_at_one_address_are_compared_apart(
+    fake: FakeStore,
+) -> None:
+    """A person's kept document in the derived shadow and the shared one in the target at
+    a.md are two documents, each compared with its own sections and version: the kept one
+    repeats b.md's section, which the shared one does not. Fails when the two are read as
+    one document of the address. Being two versions of one address, they are never a
+    candidate pair of each other, so the same text in both is no finding and no vector
+    is verified for it. A report names a section by its address."""
+    shadow = shadow_of("docs")
+    fake.docs = {"a.md": [E1], "b.md": [E2], "c.md": [E3]}
+    fake.kept = {"a.md": [E2]}
+    out = await _find()
+    assert fake.calls["section_spans"] == [
+        {
+            "versions": [
+                ("docs", "a.md", 1),
+                (shadow, "a.md", 1),
+                ("docs", "b.md", 1),
+                ("docs", "c.md", 1),
+            ]
+        }
+    ]
+    assert _found(out) == [[("a.md", '#0:["S0"]'), ("b.md", '#0:["S0"]')]]
+    (verified,) = fake.calls["section_vectors"]
+    assert sorted(s[:2] for s in verified["sections"]) == [("docs", "b.md"), (shadow, "a.md")]
+
+    fake.calls.clear()
+    fake.docs, fake.kept = {"a.md": [E1], "c.md": [E3]}, {"a.md": [E1]}
+    assert (await _find()).groups == []
+    assert "section_vectors" not in fake.calls
+
+
+@pytest.mark.asyncio
+async def test_a_verified_section_is_named_by_its_own_documents_record(fake: FakeStore) -> None:
+    """A section of a person's kept document is named by that document's parse record,
+    stored under the derived shadow, and a same text's place by the record that holds it,
+    here the target's. Fails when every verified section is named from the target's
+    record, which names the kept section by the shared document's."""
+    shadow = shadow_of("docs")
+    fake.docs = {"a.md": [E1], "b.md": [E2]}
+    fake.kept = {"a.md": [E2]}
+    fake.records = {
+        ("docs", "a.md"): [SectionCol("k-shared", ["S0"], 0, 1, 0, 500, "h", "", "", "")],
+        (shadow, "a.md"): [SectionCol("k-kept", ["S0"], 0, 1, 0, 500, "h", "", "", "")],
+    }
+    places = [("a.md", "k-shared", "docs"), ("c.md", "k-shared", "docs")]
+    fake.same = [document_parses.IdenticalBody(body_sha256="h", documents=2, places=places)]
+    out = await _find()
+    assert _found(out) == [
+        [("a.md", "k-kept"), ("b.md", '#0:["S0"]')],
+        [("a.md", "k-shared"), ("c.md", "k-shared")],
+    ]
+    assert out.addresses[("a.md", "k-shared")] == out.addresses[("a.md", "k-kept")] == "S0"
+    assert fake.calls["sections_of_many"] == [
+        {"keys": [("docs", "a.md"), ("docs", "b.md"), ("docs", "c.md"), (shadow, "a.md")]}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_same_text_place_is_named_by_the_record_that_holds_it(fake: FakeStore) -> None:
+    """A same text's place in a person's kept document, stored only in the derived shadow,
+    is named by the shadow's parse record. Fails when every place is named from the
+    target's record, which holds none at that address and names the place ''."""
+    shadow = shadow_of("docs")
+    fake.records = {
+        ("docs", "a.md"): [SectionCol("k-a", ["Shared"], 0, 1, 0, 500, "h", "", "", "")],
+        (shadow, "k.md"): [SectionCol("k-k", ["Kept"], 0, 1, 0, 500, "h", "", "", "")],
+    }
+    places = [("a.md", "k-a", "docs"), ("k.md", "k-k", shadow)]
+    fake.same = [document_parses.IdenticalBody(body_sha256="h", documents=2, places=places)]
+    out = await _find()
+    assert _found(out) == [[("a.md", "k-a"), ("k.md", "k-k")]]
+    assert [out.addresses[(uri, key)] for uri, key, _ in places] == ["Shared", "Kept"]
+    assert fake.calls["sections_of_many"] == [{"keys": [("docs", "a.md"), (shadow, "k.md")]}]
 
 
 @pytest.mark.asyncio
