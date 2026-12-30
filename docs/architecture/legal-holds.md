@@ -201,7 +201,12 @@ under that document's claims or when the erasures waiting on its address or on t
 would take can't be read: that document stays, and the call keeps the other documents it
 moved (`detail.moved`). A `knowledge.source.held` purge that meets it at its second read
 is an exception too: its decision and the rewritten head stand, and no version of the
-document is deleted ([held values](../features/knowledge.md#held-values)). A source
+document is deleted ([held values](../features/knowledge.md#held-values)). So is a
+`knowledge.bulk_add` call's batch that meets it while it removes the heads its caller is
+not served one at a time, after the store refused their one removal for a single head: it
+stores no row or draft, and the heads it removed alone before stay removed, as after a
+single write that removed them
+([one current version per key](labels.md#one-current-version-per-key)). A source
 worker's commit is another exception: it also answers the code when a hold placed since
 its read kept a copy it reports gone, and for either cause the copies past retention it
 already removed for good stay removed
@@ -212,8 +217,10 @@ holds might cover. The funnel refuses the tombstone with the same 503; the inter
 callers keep the document. A namespace with more than 200 active holds, which the server
 never writes, also reads as unreadable. A `knowledge.upsert` over the wire, and each
 `knowledge.bulk_add` entry written alone, reads the target's holds before its claim
-whatever its address holds, and again under the claim once it reaches its commit, so that
-a hold on a document its caller isn't served is decided after the statements of a write at
+whatever its address holds, and again under the claim once it reaches its commit; a
+`knowledge.bulk_add` call's batch, when the caller's label scope leaves out rows of the
+target, reads them before its claims and under them whatever its addresses hold. So a
+hold on a document the caller isn't served is decided after the statements of a write at
 an empty address ([one current version per key](labels.md#one-current-version-per-key)):
 while the holds can't be read, more than 200 of them included, every such write answers
 503 and stores nothing.
