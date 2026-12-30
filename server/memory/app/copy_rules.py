@@ -1221,13 +1221,12 @@ def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -
     from its caller. Of the destination it holds what the caller was told
     (`Evaluated.told`): an outcome a copy the caller does not read decided is a collision
     with no id, as in the answer, so the row names no such copy and no such copy
-    withholds it from its caller's `audit.list`. The label of each labelled copy
-    it counts rides the row (`_labelled_subject`), so `audit.list` serves it only to a
+    withholds it from its caller's `audit.list`. The label of each labelled copy it
+    counts rides the row (`_labelled_subject`), so `audit.list` serves it only to a
     reader whose label scope admits every one. Its count of copies that stopped matching
-    is the caller's, as the answer's is, and a scheduled run's counts the ones every
-    reader of the destination reads. With none kept the subject is built from the
+    is the caller's, as the answer's is. With none kept the subject is built from the
     answer, and from an answer that withheld them it holds the fields every reader of the
-    destination reads."""
+    destination reads. A scheduled run's row is not built here (`run_unattended`)."""
     kept = _RUN_SUBJECT.get()
     if kept is not None:
         return kept

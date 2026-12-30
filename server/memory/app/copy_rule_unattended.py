@@ -95,7 +95,8 @@ async def run_unattended(
     row stays, the rule is due again, and the next run finds this run's proposals in
     the destination and writes none of them twice. A scheduled run then writes its
     `RUN_EVENT` audit row under `requester`, from the whole answer: no caller was told
-    of it."""
+    of it, and its count of copies that stopped matching is the one every reader of the
+    destination reads."""
     from server.observability import audit
 
     if trigger not in UNATTENDED_TRIGGERS:

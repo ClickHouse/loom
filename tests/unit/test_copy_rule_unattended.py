@@ -756,9 +756,9 @@ async def test_a_requested_runs_audit_row_holds_what_the_requester_was_answered(
     """A service account's run beside `b`'s undecided copy of label set 8. When the
     request reads that set, the row the transport stores for it counts the copy as
     `pending` and carries its label. When it does not, the row counts a collision, as
-    the requester's answer of the destination does, and carries no label. Fails when the row of a requested run leaves
-    out the label of a copy it counts, or names the state of a copy the requester does
-    not read."""
+    the requester's answer of the destination does, and carries no label. Fails when the
+    row of a requested run leaves out the label of a copy it counts, or names the state
+    of a copy the requester does not read."""
     world.read = [_memory("a"), _memory("b")]
     world.held = [_pending_copy_of_set_8("b", served=served)]
     sent = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
