@@ -25,6 +25,7 @@ _SUPPORT = re.compile(
     r"(?:^|/)(?:fixtures?|samples?|examples?|bench(?:marks?)?|node_modules|dist|build)/"
 )
 Row = dict[str, Any]
+_MODULE_CANDIDATES = 10
 
 
 def source(path: str) -> bool:
@@ -136,19 +137,40 @@ def definitions(
         called = counts.get(row["symbol_id"], {}).get("call_sites", 0)
         return -usage[row["name"].lstrip("_")], -called, row["start_line"], row["name"]
 
-    selected = []
+    # Share the edge read across files. After the likely public symbols,
+    # give larger bodies a chance to show which other modules they reach.
+    candidates: list[tuple[int, Row]] = []
     for path in paths:
-        rows = sorted(outlines.get(path, []), key=priority)
         seen: set[tuple[str, int]] = set()
-        for row in rows:
+        rows = []
+        for row in sorted(outlines.get(path, []), key=priority):
             key = (row["name"], row["start_line"])
-            if key in seen or _span(row) <= 0:
-                continue
-            seen.add(key)
-            selected.append(row)
-            if len(seen) == 10:
-                break
-    return selected
+            if key not in seen and _span(row) > 0:
+                seen.add(key)
+                rows.append(row)
+        rows[_MODULE_CANDIDATES:] = sorted(rows[_MODULE_CANDIDATES:], key=_span, reverse=True)
+        candidates.extend(enumerate(rows))
+    candidates.sort(key=lambda pair: pair[0])
+    return [row for _, row in candidates[:500]]
+
+
+def _members(
+    rows: list[Row], calls: dict[str, list[Row]], targets: dict[str, Row], source: dict[int, str]
+) -> list[Row]:
+    """Keep the leading examples and reserve room for distinct downstream work."""
+    if len(rows) <= 5:
+        return rows
+
+    def reach(row: Row) -> tuple[bool, int, int]:
+        caller = row["symbol_id"]
+        direct = {s["to_symbol_id"] for s in calls.get(caller, [])}
+        reached = direct | {s["to_symbol_id"] for mid in direct for s in calls.get(mid, [])}
+        reached.discard(caller)
+        files = {targets[sid]["path"] for sid in reached} - {row["path"]}
+        exported = source.get(row["start_line"], "").lstrip().startswith("export ")
+        return exported and bool(direct), len(files), len(reached)
+
+    return rows[:3] + sorted(rows[3:], key=reach, reverse=True)[:2]
 
 
 def _label(value: str) -> str:
@@ -157,6 +179,15 @@ def _label(value: str) -> str:
 
 
 _DELEGATION = ("return ", "await ")
+
+
+def _receiver_call(site: Row, target: Row, excerpts: Excerpts) -> bool:
+    """A parser name match to a local function cannot resolve a factory's method."""
+    if site.get("tier") != "treesitter" or target["path"] != site["path"]:
+        return False
+    name = _name(target)
+    line = excerpts.get(site["path"], {}).get(site["line"], "")
+    return "::" not in name and f").{name}(" in line and line.count(f"{name}(") == 1
 
 
 def _calls(rows: list[Row], targets: dict[str, Row], excerpts: Excerpts) -> dict[str, list[Row]]:
@@ -172,6 +203,7 @@ def _calls(rows: list[Row], targets: dict[str, Row], excerpts: Excerpts) -> dict
             and dest != site["from_symbol_id"]
             and site["path"] == caller["path"]
             and caller["start_line"] <= site["line"] <= caller["end_line"]
+            and not _receiver_call(site, targets[dest], excerpts)
         ):
             outgoing[site["from_symbol_id"]].append(site)
 
@@ -228,17 +260,24 @@ def _route(
     if not route:
         return "", 0
     direct = calls[caller]
-    if len(route) == 1 and current not in expanded:
-        return ", ".join(step(r) for r in direct[:2]), 1
-    # Show an earlier initializer alongside the path. A call edge
-    # establishes neither data flow nor the runtime receiver.
+    # A nested path can be one optional branch of a longer sequence.
+    # Keep the other handoffs at the same level, in source order.
     first = min(direct, key=lambda r: r["line"])
-    path = " then ".join(route)
+    siblings = [direct[0]]
     if first["line"] < direct[0]["line"] and source.get(first["line"], "").lstrip().startswith(
         ("const ", "let ", "var ")
     ):
-        return f"{step(first)}, {path}", len(route)
-    return path, len(route)
+        siblings.append(first)
+    for other in direct[1:]:
+        if other["to_symbol_id"] in seen or other in siblings:
+            continue
+        if source.get(other["line"], "").lstrip().startswith(_DELEGATION):
+            siblings.append(other)
+    if len(route) == 1 and len(siblings) == 1 and current not in expanded:
+        siblings = direct[:2]
+    ordered = sorted(siblings[:5], key=lambda r: r["line"])
+    chain = " then ".join(route)
+    return ", ".join(chain if r is direct[0] else step(r) for r in ordered), len(route)
 
 
 def _stem(path: str) -> str:
@@ -404,9 +443,16 @@ def _modules(
         r["to_qualified_name"] for r in imports if r["confidence"] >= 1 and r["path"] == root
     }
     delegates: set[str] = set()
-    for caller_id, sites in calls.items():
-        caller = targets[caller_id]
+    # The extra implementation candidates help trace calls, but should
+    # not give a large module more votes than a small public interface.
+    considered: Counter[str] = Counter()
+    for caller in symbols:
         path = caller["path"]
+        considered[path] += 1
+        if considered[path] > _MODULE_CANDIDATES:
+            continue
+        score[path] += 4 * usage[caller["name"].lstrip("_")]
+        sites = calls.get(caller["symbol_id"], [])
         if path not in primary:
             continue
         public = re.fullmatch(ENTRY_FILES, path) or usage[caller["name"]]
@@ -421,8 +467,6 @@ def _modules(
                 and (site["to_symbol_id"] in calls or _stem(dest) == target["name"].casefold())
             ):
                 delegates.update((path, dest))
-    for row in symbols:
-        score[row["path"]] += 4 * usage[row["name"].lstrip("_")]
 
     for path in paths:
         names = {
@@ -532,13 +576,20 @@ def _snippets(
             score += 2
         # A receiver may be dynamically dispatched. Retain the handoff
         # even when the index cannot identify its destination.
-        if calls and line.startswith("return "):
+        if calls and (line.startswith("return ") or (")." in line and " = " in line)):
             score += 5
         if any(row["start_line"] <= n <= row["end_line"] for row in focus):
             score += 5
         if _TEST.match(line):
             score += 2
         choices.append((-score, n, line, calls[0] if calls else ""))
+    return _select_snippets(source, choices, limit)
+
+
+def _select_snippets(
+    source: dict[int, str], choices: list[tuple[int, int, str, str]], limit: int
+) -> list[str]:
+    """Keep the highest ranked lines and their continuations in source order."""
     chosen: dict[int, str] = {}
     repeats: Counter[str] = Counter()
     for _, n, line, call in sorted(choices):
@@ -605,7 +656,7 @@ def render(
     lines = [
         "## Runtime tour",
         "Numbered excerpts come from indexed source. Imports include re-exports. "
-        "Static paths show call line → target (definition line or file:line). "
+        "Static calls show line → target (definition line or file:line). Calls may be conditional. "
         "Tests illustrate usage without proving coverage.",
     ]
     first_module = len(lines)
@@ -632,7 +683,7 @@ def render(
         lines.append(line)
         members = [r for r in symbols if r["path"] == path]
         source = excerpts.get(path, {})
-        for row in members[:5]:
+        for row in _members(members, calls, targets, source):
             text = f"{_name(row)}:{row['start_line']}-{row['end_line']}"
             line = _label(text)
             caller = row["symbol_id"]

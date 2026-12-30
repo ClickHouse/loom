@@ -176,18 +176,7 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             out._searched = searched
             return out
 
-    # Leave room for the revision. Clipping a full map again after adding
-    # its header drops a second set of lines and repeats the cut notice.
-    budget = input.token_budget
-    if budget:
-        budget = max(1, budget - estimate_tokens(f"Indexed commit {'0' * 40}\n"))
-    with code_span("context_pack.orientation"):
-        artifact = await _render_map(repo, org, ns, "", budget)
-    text = artifact.text
-    if artifact.commit_sha:
-        text = f"Indexed commit {artifact.commit_sha}\n{text}"
-    map_text = await _with_repo_docs(org, ns, text, input.token_budget)
-    map_text, _ = fit_pack_budget(map_text, input.token_budget)
+    map_text = await _orientation_text(repo, org, ns, input.token_budget)
     tokens = estimate_tokens(map_text)
     out = CodeContextPackOutput(
         context=map_text,
@@ -202,6 +191,24 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
     # so its replays serve the map with no search.
     out._searched = searched
     return out
+
+
+async def _orientation_text(repo: CodeRepo, org: str, ns: str, token_budget: int) -> str:
+    from server.code.app.index.packs import estimate_tokens, fit_pack_budget
+
+    # Leave room for the revision. Clipping a full map again after adding
+    # its header drops a second set of lines and repeats the cut notice.
+    budget = token_budget
+    if budget:
+        budget = max(1, budget - estimate_tokens(f"Indexed commit {'0' * 40}\n"))
+    with code_span("context_pack.orientation"):
+        artifact = await _render_map(repo, org, ns, "", budget)
+    text = artifact.text
+    if artifact.commit_sha:
+        text = f"Indexed commit {artifact.commit_sha}\n{text}"
+    map_text = await _with_repo_docs(org, ns, text, token_budget)
+    map_text, _ = fit_pack_budget(map_text, token_budget)
+    return map_text
 
 
 async def _task_hits(org: str, ns: str, input: CodeContextPackInput) -> list[dict[str, Any]]:

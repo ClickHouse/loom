@@ -596,3 +596,169 @@ def test_a_tested_method_keeps_its_place_when_call_targets_are_known() -> None:
         Counter(save=5, inner0=1, inner1=1, inner2=1, inner3=1, inner4=1),
     )
     assert any("save:6-10" in line for line in lines)
+
+
+def test_tour_keeps_awaited_siblings_in_source_order_across_a_deeper_branch() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    path = "src/start.ts"
+    rows = [
+        dict(
+            path=path,
+            name=name,
+            symbol_id=name,
+            qualified_name=name,
+            start_line=10 * n,
+            end_line=10 * n + 9,
+        )
+        for n, name in enumerate(("run", "open", "prepare", "sync", "apply"), 1)
+    ]
+    source = {12: "await open()", 13: "await prepare()", 16: "await sync()", 42: "apply()"}
+    sites = [
+        dict(path=path, from_symbol_id=caller, to_symbol_id=callee, line=line)
+        for caller, callee, line in (
+            ("run", "open", 12),
+            ("run", "prepare", 13),
+            ("run", "sync", 16),
+            ("sync", "apply", 42),
+        )
+    ]
+    lines = tour.render(
+        [path],
+        (),
+        [path],
+        [],
+        rows,
+        sites[::-1],
+        {r["name"]: r for r in rows},
+        [],
+        {path: source},
+        Counter(),
+    )
+    run = next(line for line in lines if "run:10-19" in line)
+    assert run.index("12→open") < run.index("13→prepare") < run.index("16→sync")
+    assert "then `42→apply" in run
+    assert run.count("then ") == 1
+
+
+def test_tour_keeps_a_busy_function_below_the_per_file_cutoff() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    path = "src/query.ts"
+    rows = [
+        dict(
+            path=path,
+            name=name,
+            symbol_id=name,
+            qualified_name=name,
+            kind="function",
+            start_line=n * 10,
+            end_line=n * 10 + 9,
+        )
+        for n, name in enumerate(
+            [*(f"option{i}" for i in range(12)), "execute", "send", "read", "close"], 1
+        )
+    ]
+    usage = Counter(option0=4)
+    symbols = tour.definitions({path: rows}, [path], {}, usage)
+    sites = [
+        dict(path=path, from_symbol_id="execute", to_symbol_id=name, line=n)
+        for n, name in enumerate(("send", "read", "close"), 131)
+    ]
+    lines = tour.render(
+        [path], (), [path], [], symbols, sites, {s["name"]: s for s in symbols}, [], {}, usage
+    )
+    assert any("execute:130-139" in line and "→send" in line for line in lines)
+    assert any("option0:10-19" in line for line in lines)
+    assert sum(line.startswith("  * ") for line in lines) == 5
+
+
+def test_factory_method_does_not_link_to_a_local_function_by_name_alone() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    path = "src/app.ts"
+    wrapper = dict(
+        path=path, name="run", symbol_id="run", qualified_name="app::run", start_line=1, end_line=40
+    )
+    start = dict(
+        path=path,
+        name="start",
+        symbol_id="start",
+        qualified_name="app::start",
+        start_line=42,
+        end_line=50,
+    )
+    rows = [wrapper, start]
+    site = dict(from_symbol_id="run", to_symbol_id="start", path=path, line=35)
+    source = {n: f"await prepare{n}()" for n in range(2, 30)}
+    source[35] = "const job = makeWorker().start()"
+    targets = {s["symbol_id"]: s for s in rows}
+
+    def render(tier: str) -> str:
+        return "\n".join(
+            tour.render(
+                [path],
+                (),
+                [path],
+                [],
+                rows,
+                [dict(site, tier=tier)],
+                targets,
+                [],
+                {path: source},
+                Counter(),
+            )
+        )
+
+    text = render("treesitter")
+    assert "35→start" not in text
+    assert source[35] in text
+    assert "35→start" in render("scip")
+    source[35] = "const job = makeWorker().start(start())"
+    assert "35→start" in render("treesitter")
+
+
+async def test_tour_follows_external_implementations_once_in_edge_order() -> None:
+    from server.code.app.orientation import _call_sites
+
+    class Graph:
+        def __init__(self) -> None:
+            self.reads: list[list[str]] = []
+
+        async def edges_for_symbols(
+            self, org: str, ns: str, ids: list[str], **kw: Any
+        ) -> list[dict[str, Any]]:
+            assert (org, ns) == ("o", "code-test")
+            self.reads.append(ids)
+            assert kw["min_confidence"] == 0.8
+            assert kw["limit"] == (2048 if len(self.reads) == 1 else 2044)
+            names = ["writer", "stub", "test", "queue"] if ids == ["entry"] else ["sink"]
+            return [dict(from_symbol_id=ids[0], to_symbol_id=n) for n in names]
+
+        async def symbol_spans_by_ids(
+            self, org: str, ns: str, ids: list[str]
+        ) -> list[dict[str, Any]]:
+            assert (org, ns) == ("o", "code-test")
+            return [
+                dict(
+                    symbol_id=n,
+                    path="tests/run.test.ts" if n == "test" else f"src/{n}.ts",
+                    start_line=1,
+                    end_line=1 if n == "stub" else 10,
+                )
+                for n in reversed(ids)
+            ]
+
+    repo = Graph()
+    targets: dict[str, dict[str, Any]] = {"entry": {}}
+    sites = await _call_sites(repo, "o", "code-test", targets)  # type: ignore[arg-type]
+    assert repo.reads == [["entry"], ["writer", "queue"]]
+    assert "test" not in targets
+    assert "stub" in targets and "sink" in targets
+    assert len(sites) == 5

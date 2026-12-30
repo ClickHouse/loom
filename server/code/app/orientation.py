@@ -111,6 +111,43 @@ async def _source(repo: CodeRepo, org: str, ns: str, model: str, paths: list[str
     return result
 
 
+async def _call_sites(
+    repo: CodeRepo, org: str, ns: str, targets: dict[str, tour.Row]
+) -> list[tour.Row]:
+    """Follow one more layer beyond the import walk within a shared edge budget."""
+    sites: list[tour.Row] = []
+    frontier = list(targets)
+    for _ in range(2):
+        if not frontier or len(sites) >= 2048:
+            break
+        batch = await repo.edges_for_symbols(
+            org,
+            ns,
+            frontier,
+            direction="callees",
+            edge_kinds=["calls"],
+            min_confidence=0.8,
+            own_first=True,
+            per_match=16,
+            limit=2048 - len(sites),
+        )
+        sites.extend(batch)
+        missing = list(
+            dict.fromkeys(s["to_symbol_id"] for s in batch if s["to_symbol_id"] not in targets)
+        )[:500]
+        if not missing:
+            break
+        spans = await repo.symbol_spans_by_ids(org, ns, missing)
+        targets.update((s["symbol_id"], s) for s in spans if tour.source(s["path"]))
+        # Span reads are unordered. Keep the edge ranking for the next read.
+        frontier = [
+            sid
+            for sid in missing
+            if sid in targets and targets[sid]["end_line"] > targets[sid]["start_line"]
+        ]
+    return sites
+
+
 async def reading_list(
     repo: CodeRepo, org: str, ns: str, model: str, token_budget: int
 ) -> list[str]:
@@ -129,27 +166,16 @@ async def reading_list(
     tests = await _examples(repo, org, ns, paths, outlines)
     excerpts = await _source(repo, org, ns, model, paths + [t["path"] for t in tests[:6]])
     usage = tour.test_calls(tests, excerpts)
-    ids = [s["symbol_id"] for path in paths for s in outlines.get(path, [])]
+    ids = [
+        s["symbol_id"]
+        for path in paths
+        for s in outlines.get(path, [])
+        if s["end_line"] > s["start_line"]
+    ]
     counts = await repo.caller_counts(org, ns, {sid: sid for sid in ids[:800]})
     symbols = tour.definitions(outlines, paths, counts, usage)
-    sites = await repo.edges_for_symbols(
-        org,
-        ns,
-        [s["symbol_id"] for s in symbols],
-        direction="callees",
-        edge_kinds=["calls"],
-        min_confidence=0.8,
-        own_first=True,
-        per_match=16,
-        limit=2048,
-    )
     targets = {s["symbol_id"]: s for s in symbols}
-    missing = list(
-        dict.fromkeys(s["to_symbol_id"] for s in sites if s["to_symbol_id"] not in targets)
-    )
-    if missing:
-        spans = await repo.symbol_spans_by_ids(org, ns, missing)
-        targets.update((s["symbol_id"], s) for s in spans if tour.source(s["path"]))
+    sites = await _call_sites(repo, org, ns, targets)
     return tour.render(
         entries,
         declared,
