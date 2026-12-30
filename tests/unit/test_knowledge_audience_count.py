@@ -1069,8 +1069,15 @@ async def test_the_cut_read_keeps_to_the_slots_it_reserved(
 
     monkeypatch.setattr(vector_index_read, "plan", plan)
     monkeypatch.setattr(search, "_merged", merged)
-    assert await search._cut_nearest(_query(audience_withheld=("s",)), Counted()) == [sent]
+    client = Counted()
+    query = _query(audience_withheld=("s",))
+    assert await search._cut_nearest(query, client) == [sent]
     assert most == search._CUT_AT_ONCE
+
+    # Two counts on the same client each have their own reservation.
+    both = await asyncio.gather(*(search._cut_nearest(query, client) for _ in range(2)))
+    assert both == [[sent], [sent]]
+    assert most == 2 * search._CUT_AT_ONCE
 
 
 async def test_a_label_count_that_fails_leaves_the_page_and_its_shadow_uncounted(
