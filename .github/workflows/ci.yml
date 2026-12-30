@@ -2056,8 +2056,9 @@ jobs:
     runs-on: ubuntu-latest
     # tests/unit/test_test_shards.py holds a storage part's files to the minutes of the
     # seconds in tests/shard_weights_postgres.json that end inside this limit (`_FIT`, with
-    # its arithmetic). The isolation profile shares the job and its limit.
-    timeout-minutes: 120
+    # its arithmetic). A storage part can take 88 minutes before the reconcile
+    # drills, which take about 55 minutes against the rows that part left.
+    timeout-minutes: ${{ matrix.profile == 'isolation' && 120 || 150 }}
     strategy:
       fail-fast: false
       matrix:
