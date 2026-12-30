@@ -443,8 +443,9 @@ async def pending_for_keys(org: str, namespace: str, keys: Sequence[str]) -> lis
     """The live pending suggestions naming one of `keys` at either end that the caller may
     be shown, newest first, as the store's key read answers them. Any other is left out
     uncounted: the chain read counts the rows the caller cannot read itself. A suggestion
-    is drawn from its ends' text, so each end of one answered is noted for the run's record
-    with the label columns it was read with (`request_work.note_served_row`)."""
+    is drawn from its ends' text, so once the answer is built each end of one answered is
+    noted for the run's record with the label columns it was read with
+    (`request_work.note_served_row`): a read that fails notes none."""
     now = naive_utc_now()
     rows = await store.pending_for_keys(org, namespace, keys, now=now)
     if not rows:
@@ -452,11 +453,12 @@ async def pending_for_keys(org: str, namespace: str, keys: Sequence[str]) -> lis
     held_seen = await capture_review.visible_to(org, namespace)
     ends = await heads_in_scope(org, namespace, _end_ids(rows), request_scope())
     shown = _visible(rows, ends, held_seen)[0]
+    found = await _listed(org, namespace, shown, _me(), now)
     for s in shown:
         for end in (s.memory, s.target):
             if end is not None:
                 request_work.note_served_row(end.namespace, **row_label(end))
-    return await _listed(org, namespace, shown, _me(), now)
+    return found
 
 
 def _label(r: Mapping[str, Any]) -> str:

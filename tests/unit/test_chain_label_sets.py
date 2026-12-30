@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -29,11 +29,11 @@ from server.memory.app.decision_history import ChainEnd, ChainLink, DecisionChai
 from server.memory.domain.decision_versions import VersionStamp
 from server.memory.domain.labels import token_run_key
 from server.memory.domain.lineage import EXTRACTOR_WRITER
-from server.memory.domain.record_kinds import KindHead
 from server.memory.domain.upstream import Edge
 from server.memory.store import operator_edges, reads
 from server.memory.store import run_reads as run_reads_store
 from server.memory.store.operator_edges import ChainEdgeRead
+from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.test_label_for_write import LABEL_READS, STABLE, World
 from tests.unit.test_label_for_write import world as world  # the fixture
@@ -49,6 +49,8 @@ _AT = datetime(2026, 12, 14, tzinfo=UTC)
 
 # The real statement, answered by a fake that trims a stored row to its SELECT list.
 KIND_HEADS = reads.kind_heads
+# The real facts read, which a case runs over fake history and edge reads.
+FACTS = chain._facts
 
 
 def _selected(sql: str, row: dict[str, Any]) -> dict[str, Any]:
@@ -81,6 +83,7 @@ def _stored(
     label_set_id: int = 0,
     removed: Sequence[str] = (),
     mined: bool = False,
+    kind: str = "",
 ) -> dict[str, Any]:
     agent, user_id, session_id = EXTRACTOR_WRITER if mined else ("writer", "-", "-")
     return {
@@ -90,7 +93,7 @@ def _stored(
         "memory_key": key,
         # No namespace in the id: the answer serves it.
         "memory_id": f"id-{key}-{label_set_id}",
-        "memory_type": "decision" if key.startswith("decision:") else "note",
+        "memory_type": kind or ("decision" if key.startswith("decision:") else "note"),
         "tags": [],
         "actor": "w",
         "created_at": _AT,
@@ -152,8 +155,31 @@ class _Chain:
         monkeypatch.setattr(chain, "seed_decision", no_decision)
 
 
-def _input() -> MemoryChainInput:
-    return MemoryChainInput(org=ORG, namespace=TEAM, memory_key=SEED)
+def _input(key: str = SEED) -> MemoryChainInput:
+    return MemoryChainInput(org=ORG, namespace=TEAM, memory_key=key)
+
+
+def _real_facts(monkeypatch: pytest.MonkeyPatch, evidence: dict[str, list[Edge]]) -> None:
+    """The chain's facts as `chain._facts` reads them, over a history with no versions or
+    states and no writer statements, and the evidence edges of each namespace."""
+
+    async def ladder(*_: Any, **__: Any) -> tuple[dict[str, Any], set[Any]]:
+        return {}, set()
+
+    async def states(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    async def evidence_into(org: str, namespace: str, keys: Sequence[str]) -> list[Edge]:
+        return [e for e in evidence.get(namespace, []) if e.to_key in keys]
+
+    async def history(*_: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(chain, "_facts", FACTS)
+    monkeypatch.setattr(chain, "ladder_versions", ladder)
+    monkeypatch.setattr(chain, "version_states", states)
+    monkeypatch.setattr(operator_edges, "evidence_into", evidence_into)
+    monkeypatch.setattr(chain, "kind_record_history", history)
 
 
 # The seed, a mined decision of the team that revises the company's, rests on a note the
@@ -350,57 +376,98 @@ async def test_a_version_end_notes_its_decision_row_and_falls_back_for_its_state
     assert served.fallback_shadows == set()
 
 
-def _kind_head(key: str, kind: str, namespace: str, *, set_id: int = 0, removed: Any = ()) -> Any:
-    return KindHead(
-        namespace=namespace,
-        agent="writer",
-        user_id="-",
-        session_id="-",
-        memory_key=key,
-        memory_id=f"id-{namespace}-{key}",
-        memory_type=kind,
-        tags=(),
-        actor="w",
-        created_at=_AT,
-        version=1,
-        sensitivity="",
-        text=key,
-        source_class="asserted",
-        reach_removed=tuple(removed),
-        label_set_id=set_id,
-    )
-
-
-async def test_an_assessment_notes_each_experiment_row_it_counts(
+async def test_an_assessment_notes_each_experiment_row_it_counts_with_its_node(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an assessment of a hypothesis served from an experiment row of the
-    shadow does not note that row with its set: the answer says the experiment is done
-    and what it found. An experiment row that does not count for the hypothesis (it
-    carries a removal the hypothesis does not) adds no assessment and is not noted."""
-    hypothesis = _kind_head("hyp:queue", "hypothesis", TEAM)
-    experiments = [
-        _kind_head("exp:load", "experiment", SHADOW, set_id=41),
-        _kind_head("exp:soak", "experiment", TEAM, removed=["e9#1:everyone"]),
-    ]
-
-    async def evidence_into(org: str, namespace: str, keys: Sequence[str]) -> list[Edge]:
-        return [
-            Edge(x.memory_key, hypothesis.memory_key, "supports", _AT, declared=_AT)
-            for x in experiments
-        ]
-
-    async def history(*_: Any) -> list[Any]:
-        return []
-
-    async def heads(org: str, namespace: str, keys: Sequence[str], **_: Any) -> list[KindHead]:
-        return [x for x in experiments if x.memory_key in keys]
-
-    monkeypatch.setattr(operator_edges, "evidence_into", evidence_into)
-    monkeypatch.setattr(chain, "kind_record_history", history)
-    monkeypatch.setattr(chain, "kind_heads", heads)
+    shadow does not note that row with its set where the node is built: the answer says
+    the experiment is done and what it found. An experiment row that does not count for
+    the hypothesis (it carries a removal the hypothesis does not) adds no assessment and is
+    not noted."""
+    hyp = "hyp:queue"
+    _Chain(
+        [
+            _stored(TEAM, hyp, "Exports back up the queue", kind="hypothesis"),
+            _stored(SHADOW, "exp:load", "Load test", kind="experiment", label_set_id=41),
+            _stored(TEAM, "exp:soak", "Soak test", kind="experiment", removed=["e9#1:everyone"]),
+        ],
+        [],
+    ).install(monkeypatch)
+    edges = [Edge(k, hyp, "supports", _AT, declared=_AT) for k in ("exp:load", "exp:soak")]
+    _real_facts(monkeypatch, {TEAM: edges})
     with request_work.collect_served() as served:
-        found = await chain._assessments(ORG, TEAM, [hypothesis], WHOLE_NAMESPACE)
-    assert [a.memory_key for a in found[hypothesis.memory_id]] == ["exp:load"]
+        out = await chain.handle_memory_chain(_input(hyp))
+    (node,) = out.nodes
+    assert [a.memory_key for r in node.rows for a in r.assessments] == ["exp:load"]
     assert served.label_sets == {(SHADOW, 41)}
     assert served.removals == set() and served.namespaces == {TEAM}
+
+
+async def test_a_key_with_more_rows_than_a_node_shows_notes_the_shown_rows_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A node shows at most `ROWS_SHOWN` rows of its key, its mined decision among them, and
+    serves nothing of the others. Fails when a row the node does not show is noted, which
+    records a set no served row carries."""
+    newer = [
+        {
+            **_stored(SHADOW, SEED, f"Note {n}", label_set_id=n),
+            "agent": f"writer-{n}",
+            "created_at": _AT + timedelta(hours=n),
+        }
+        for n in range(1, chain.ROWS_SHOWN + 1)
+    ]
+    _Chain([_stored(TEAM, SEED, "Use the table", mined=True), *newer], []).install(monkeypatch)
+    with request_work.collect_served() as served:
+        out = await chain.handle_memory_chain(_input())
+    (seed,) = out.nodes
+    # The mined row takes the place of the oldest of the newer rows.
+    shown = [f"Note {n}" for n in range(chain.ROWS_SHOWN, 1, -1)]
+    assert [r.excerpt for r in seed.rows] == [*shown, "Use the table"]
+    assert served.label_sets == {(SHADOW, n) for n in range(2, chain.ROWS_SHOWN + 1)}
+
+
+async def test_a_leg_that_fails_after_its_reads_notes_none_of_its_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The decision leg reads a decision end's rows in another namespace and an experiment
+    one of their assessments counts, then fails building a version's node: the chain serves
+    the walk alone (`_read_leg`). Fails when the leg noted a row, or that experiment, before
+    every node was built, so the record keeps rows the answer never served."""
+    stamp = VersionStamp("v1", _AT, _AT)
+    decided = DecisionChain(
+        [
+            ChainEnd(COMPANY, SEED, "", 1, "why", "Use the stream", "derived"),
+            ChainEnd(COMPANY, SEED, "v1", 2, "why", "Use cron", "derived", stamp),
+        ],
+        [],
+        False,
+    )
+    _Chain(
+        [
+            _stored(TEAM, SEED, "Use the table", mined=True),
+            _stored(COMPANY, SEED, "Use the stream", mined=True, removed=["e2#3:everyone"]),
+            {
+                **_stored(COMPANY, SEED, "Streams back up", kind="hypothesis"),
+                "agent": "writer-2",
+                "memory_id": "id-hypothesis",
+            },
+            _stored(f"{COMPANY}~derived", "exp:load", "Load", kind="experiment", label_set_id=5),
+        ],
+        [],
+        decided,
+    ).install(monkeypatch)
+    _real_facts(monkeypatch, {COMPANY: [Edge("exp:load", SEED, "supports", _AT, declared=_AT)]})
+
+    def unbuilt(*_: Any) -> Any:
+        raise RuntimeError("version row not built")
+
+    monkeypatch.setattr(chain, "_version_row", unbuilt)
+    with degradations.scoped(), request_work.collect_served() as served:
+        out = await chain.handle_memory_chain(_input())
+        noted = degradations.current()
+    assert any("decision_links_unread" in n for n in noted), noted
+    assert [(n.memory_key, n.namespace) for n in out.nodes] == [(SEED, "")]
+    assert served.namespaces == {TEAM}
+    assert served.label_sets == set() and served.removals == set()
+    assert served.fallback_targets == set() and served.fallback_shadows == set()

@@ -362,6 +362,29 @@ async def test_the_chain_read_notes_each_end_it_serves_with_its_label_columns(
     assert served.fallback_targets == set() and served.fallback_shadows == set()
 
 
+async def test_a_chain_read_that_fails_notes_none_of_its_ends(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kind suggestions a listed link's ends lack are read after the ends; when that
+    read fails, the chain read answers no suggestion. Fails when an end was noted before
+    the answer was built, so the record keeps the removals of rows nothing served."""
+    run = head("m-1", "bench/run-3", reach_removed=["e1#4:everyone"], label_set_id=0)
+    claim = head("m-2", "cache/claim", reach_removed=["k#0:default_label"], label_set_id=0)
+    world.add(run, claim)
+    world.rows = [stored(run, claim, 0, relation="supports")]
+    read = world.pending_for_keys
+
+    async def kinds_fail(*a: Any, kinds_only: bool = False, **kw: Any) -> list[dict[str, Any]]:
+        if kinds_only:
+            raise RuntimeError("kind suggestions not read")
+        return await read(*a, **kw)
+
+    monkeypatch.setattr(store, "pending_for_keys", kinds_fail)
+    with request_work.collect_served() as served, pytest.raises(RuntimeError):
+        await link_suggestions.pending_for_keys(ORG, NS, ["bench/run-3"])
+    assert served.removals == set() and served.namespaces == set()
+
+
 async def test_high_row_has_no_excerpt(world: World) -> None:
     secret = head("m-1", "ops/keys", sensitivity="high")
     b = head("m-2", "auth/tokens", value={"text": "a value that is JSON"})

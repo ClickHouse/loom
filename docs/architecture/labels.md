@@ -2473,8 +2473,8 @@ section the caller's check admits under a wider scope than the request's rows, w
 the record would otherwise take. `memory.chain` notes each row it serves under the
 namespace it is stored in, with its label columns: a node's rows, a decision end's, the
 decision row a version is shown on, each experiment an assessment counts and the ends of
-each pending suggestion. A node in the derived shadow so records its set whatever other
-namespace the chain's decision links reach. The seed's decision and a version's own
+each pending suggestion. A node's row in the derived shadow thus records its set whatever
+other namespace the chain's decision links reach. The seed's decision and a version's own
 statement and stamp are read without those columns from a decision's records and its
 writer's row, which are kept in the namespace itself and carry removals alone
 ([decisions](#decisions-and-user-corrections)), so each records that target's removal

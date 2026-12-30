@@ -237,7 +237,8 @@ class State:
 class KindHead:
     """One row at a key, as `store.reads.kind_heads` returns it: live and served, or one
     that holds its value when read with `held`. `namespace` is the one it is stored under,
-    its target's derived shadow for a labelled row, whose `label_set_id` names its set."""
+    its target's derived shadow for a row stored under a label set, which `label_set_id`
+    names."""
 
     namespace: str
     agent: str
