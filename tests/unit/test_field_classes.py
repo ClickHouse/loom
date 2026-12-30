@@ -247,7 +247,7 @@ def test_a_spelling_is_found_beside_a_character_of_a_script_written_without_spac
         pytest.param(0x20000, 0x3FFFF, id="Han ideographs outside the basic plane"),
     ],
 )
-def test_a_spelling_is_found_beside_the_first_and_the_last_letter_or_digit_of_each_such_script(
+def test_a_spelling_is_found_beside_the_first_and_the_last_letter_or_digit_of_each_range(
     first: int, last: int
 ) -> None:
     """Each range of code points of the scripts written without spaces between words is
@@ -379,8 +379,8 @@ def test_a_text_with_more_such_characters_than_can_be_set_aside_reads_masked_who
     to reads `masked` whole, one range counted under the class of the longest spelling it
     holds. A text with one such character fewer is masked by its occurrences, and a text
     that holds no spelling is returned as given. A private-use character the text holds
-    is one fewer to set aside to: the text with one such character fewer reads `masked`
-    whole where it holds one."""
+    is one fewer to set aside to: the text with one character of such a script fewer
+    reads `masked` whole where it also holds a private-use character."""
     han = [chr(point) for point in (*range(0x4E00, 0xA000), *range(0x20000, 0x20000 + 116_477))]
     assert len(han) == 137_469
     customer = frozenset({"customer_id"})
@@ -607,12 +607,10 @@ _PART_CHARS = "ab7-\u00e9\u67b6\u306f"
 
 @st.composite
 def _a_part_on_a_cut_side(draw: st.DrawFn) -> tuple[str, Cut, str]:
-    """A value that is its own compared form, a cut side and a text cut inside the value
-    there: it begins with the last characters of the value, or ends with its first ones,
-    at least MIN_TERM_CHARS of them and not all, with up to four more characters beside
-    them."""
+    """A value, a cut side and a text cut inside the value there: it begins with the
+    last characters of the value, or ends with its first ones, at least MIN_TERM_CHARS
+    of them and not all, with up to four more characters beside them."""
     value = draw(st.text(_PART_CHARS, min_size=MIN_TERM_CHARS + 1, max_size=6))
-    assume(value == compared_text(value))
     side = draw(st.sampled_from([Cut.START, Cut.END]))
     n = draw(st.integers(MIN_TERM_CHARS, len(value) - 1))
     beside = draw(st.text(_PART_CHARS, max_size=4))
@@ -627,33 +625,29 @@ def test_a_part_on_a_cut_side_is_masked_unless_it_meets_the_text_inside_a_word(
 ) -> None:
     """On a cut side the longest part of a value the text begins or ends with there is
     replaced, of the parts that meet the rest of the text at a place not inside a word
-    (`word_edges.INSIDE_A_WORD`). With no such part, nothing is replaced on that side but
-    a whole-word occurrence of the value."""
+    (`_inside_a_word`). With no such part, nothing is replaced on that side but a
+    whole-word occurrence of the value."""
     value, side, text = drawn
     n = len(text)
     m = Terms.of([("customer_id", value)]).mask(text, cut=side)
     whole = list(_whole_words(value, text))
     lengths = range(MIN_TERM_CHARS, len(value))
     if side is Cut.START:
-        ends = [
-            q
-            for q in lengths
-            if text.startswith(value[-q:]) and not word_edges.INSIDE_A_WORD.match(text, q)
-        ]
+        ends = [q for q in lengths if text.startswith(value[-q:]) and not _inside_a_word(text, q)]
         if ends:
-            assert any(a == 0 and b >= max(ends) for a, b in m.cuts), (value, text, m)
+            reached = {max(ends), *(stop for _, stop in whole if stop > max(ends))}
+            assert any(a == 0 and b in reached for a, b in m.cuts), (value, text, m)
         else:
             assert all(a > 0 for a, _ in m.cuts) or any(a == 0 for a, _ in whole), (value, text, m)
     else:
         starts = [
             p
             for p in range(n)
-            if n - p in lengths
-            and text.endswith(value[: n - p])
-            and not word_edges.INSIDE_A_WORD.match(text, p)
+            if n - p in lengths and text.endswith(value[: n - p]) and not _inside_a_word(text, p)
         ]
         if starts:
-            assert any(a <= min(starts) and b == n for a, b in m.cuts), (value, text, m)
+            reached = {min(starts), *(start for start, _ in whole if start < min(starts))}
+            assert any(a in reached and b == n for a, b in m.cuts), (value, text, m)
         else:
             assert all(b < n for _, b in m.cuts) or any(b == n for _, b in whole), (value, text, m)
 
@@ -767,7 +761,7 @@ async def test_a_read_finds_a_value_beside_a_character_of_a_script_written_witho
 async def test_a_read_finds_a_value_in_a_passage_whose_compared_form_put_letters_beside_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a passage whose stored words hold, beside a value, a sign that the
+    """Fails when a passage whose stored words hold, after a value, a sign that the
     compared form spells as letters, or as characters of a script written without spaces
     between words, does not read `masked` in place of the value with the rest of the
     passage as it is, counted once."""
