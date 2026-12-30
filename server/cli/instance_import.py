@@ -2379,6 +2379,11 @@ def _content_lines(bundle: Bundle) -> list[str]:
 def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> list[str]:
     """The plan as the dry run prints it, and the transfer worker stores it."""
     lines = _content_lines(bundle)
+    for (org, ns), turns in sorted(p.deferred.items()):
+        lines.append(
+            f"  {org}/{ns}: defer {len(turns)} restricted turn(s) with wider access. "
+            "Keep the bundle and retry after correcting the destination grants."
+        )
     content = carried(bundle)
     owners = {
         (r["org"], r["namespace"]): str(r.get("owner_email") or "")
@@ -2614,7 +2619,9 @@ def check_source_version(source: Mapping[str, Any]) -> None:
         raise TransferRefused(why)
 
 
-async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
+async def plan_import(
+    ch: Any, bundle: Bundle, rules: MapFile, *, defer_wider_access: bool = False
+) -> Planned:
     """The plan of importing `bundle` by `rules`, checked against the target: the CLI's
     and the transfer worker's, which write it with `apply`."""
     check_source_version(bundle.manifest["source"])
@@ -2627,6 +2634,7 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     targets, signs_in = await load_target(ch, orgs)
     # A scan of the bundle's sections, which holds no await: off the event loop.
     p = await in_thread(build_plan, bundle, rules, targets, signs_in)
+    p.defer_wider_access = defer_wider_access
     await check(ch, bundle, p, targets)
     if carries_activity(bundle.manifest):
         from server.cli import instance_activity
@@ -2708,7 +2716,7 @@ async def _apply(
         await instance_activity.transfer(run, dry=False)
     await _deletion_refusals(run)
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
-        if (d.source_org, d.source) in content:
+        if (d.source_org, d.source) in content and (d.source_org, d.source) not in p.deferred:
             await run.audit(DONE, d.target_org, d.target, run.key(d.source_org, d.source))
     await _reindex(sorted({d.target_org for d in todo}))
     return {
