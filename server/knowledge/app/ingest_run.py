@@ -1598,9 +1598,7 @@ async def _publish(
             lease.let_expire()
         raise
     except Exception as e:
-        if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
-            lease.let_expire()
-            raise _InsertUncertain(e) from e
+        _raise_if_uncertain(e, in_flight, lease)
         if published:  # whatever failed after the row, the publish stands
             raise _AfterRow(revision, OlderNotRetired.unwrap(e)) from e
         if isinstance(e, ErasureUnfinished):  # the row was not sent: the job waits
@@ -1792,6 +1790,15 @@ def _served_original(job: dict[str, Any]) -> tuple[str, str, str]:
     if sha := job.get("transcript_sha256"):
         return str(sha), "application/json", media.transcript_name(job["filename"])
     return job["sha256"], job["content_type"], job["filename"]
+
+
+def _raise_if_uncertain(e: Exception, in_flight: bool, lease: Any) -> None:
+    """Raise `_InsertUncertain` when the document row's insert was in flight and failed
+    in a way that may still land it, the lease left to expire: the row may be in, so the
+    job is neither failed nor retried by this run."""
+    if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
+        lease.let_expire()
+        raise _InsertUncertain(e) from e
 
 
 def _may_have_landed(e: Exception) -> bool:
@@ -3046,9 +3053,7 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
             lease.let_expire()
         raise
     except Exception as e:
-        if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
-            lease.let_expire()
-            raise _InsertUncertain(e) from e
+        _raise_if_uncertain(e, in_flight, lease)
         if published:
             raise _AfterRow(live.revision, OlderNotRetired.unwrap(e)) from e
         if rechunked and isinstance(e, ErasureUnfinished):  # its chunks and tables go
