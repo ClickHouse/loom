@@ -340,10 +340,13 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(
     waits only for its target namespace's deliveries. Once the kept head's own revision is
     owed too, the history need hold no version at or above it (`answer.heads` binds 0).
     `kept_heads_at_keys` reads the same revisions beside a kept head at the asked keys, each
-    with its memory id, and with no kept head among them it reads no delivery. Fails when
-    either statement does not run on Postgres, reads parked revisions alone, reads a
-    revision the history holds, reads a revision's fields wrong, or reads the deliveries
-    with no kept head to read them for."""
+    with its memory id. Neither returns a head outside the read scope. With a kept set the
+    reader does not read, the ladder's statement reads the same deliveries and journal rows
+    whether the asked keys hold a kept head or not, and with none it reads no delivery.
+    Fails when either statement does not run on Postgres, reads parked revisions alone,
+    reads a revision the history holds, reads a revision's fields wrong, returns a head
+    outside the read scope, or reads the deliveries by whether the asked keys hold a kept
+    head rather than by the reader's kept sets."""
     org = unique_org("past-time-undelivered-pg")
     await _write(
         heads,
@@ -366,10 +369,16 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(
     expected = [(5, READ_SET, True), (7, UNREAD_SET, True), (8, READ_SET, True)]
     found = {
         r["memory_key"]: r
-        for r in await pg_memory.heads_with_undelivered(org, SHADOW, [kept, other], [UNREAD_SET])
+        for r in await pg_memory.heads_with_undelivered(
+            org, SHADOW, [kept, other], [UNREAD_SET], scope=WHOLE_NAMESPACE
+        )
     }
     assert list(found) == ["kept"] and lacking(found["kept"]) == expected
     assert {"input_namespaces", "reach_removed"} <= found["kept"]["undelivered"][0].keys()
+    elsewhere = ReadFilters(scope="own_user", user_id="u2", session_id=None)
+    assert not await pg_memory.heads_with_undelivered(
+        org, SHADOW, [kept, other], [UNREAD_SET], scope=elsewhere
+    )
 
     label = LabelScope(
         targets=(NS,), shadows={SHADOW: (READ_SET,)}, kept={SHADOW: frozenset({UNREAD_SET})}
@@ -395,7 +404,8 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(
     assert lacking(row) == [*expected, (9, UNREAD_SET, True)]
     assert all(uuid.UUID(r["memory_id"]) for r in [row, *row["undelivered"]])
 
-    # With no kept head among the asked keys, each leg's `EXISTS` keeps its index unread.
+    # The ladder's statement reads the deliveries and their journal rows by the reader's
+    # kept sets alone: the same scans, with the same rows, whether a kept head is asked.
     sent: list[tuple[str, tuple[Any, ...]]] = []
     fetch = pg.fetch
 
@@ -403,19 +413,23 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(
         sent.append((sql, args))
         return await fetch(sql, *args)
 
+    async def backlog_scans(keys: list[str], kept_sets: list[int]) -> list[str]:
+        """The plan's scans of the deliveries and the journal for the ladder's statement."""
+        sent.clear()
+        await pg_memory.kept_heads_at_keys(org, SHADOW, keys, kept_sets, scope=WHOLE_NAMESPACE)
+        ((sql, args),) = sent
+        explain = f"EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) {sql}"
+        plan = [r[0] for r in await heads.fetch(explain, *args)]
+        return [
+            line.strip()
+            for line in plan
+            if " on memory_deliveries " in line or " on memory_journal" in line
+        ]
+
     monkeypatch.setattr(pg, "fetch", recorded)
-    assert (
-        await pg_memory.kept_heads_at_keys(
-            org, SHADOW, ["other"], [UNREAD_SET], scope=WHOLE_NAMESPACE
-        )
-        == []
-    )
-    ((sql, args),) = sent
-    plan = [
-        r[0]
-        for r in await heads.fetch(
-            f"EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) {sql}", *args
-        )
-    ]
-    scans = [line for line in plan if " on memory_deliveries " in line]
-    assert scans and all("never executed" in line for line in scans), plan
+    asked = await backlog_scans(["kept"], [UNREAD_SET])
+    read = [line for line in asked if " on memory_deliveries " in line]
+    assert read and not any("never executed" in line for line in read), asked
+    assert await backlog_scans(["other"], [UNREAD_SET]) == asked
+    unkept = await backlog_scans(["kept"], [])
+    assert all("never executed" in line for line in unkept if " on memory_deliveries " in line)

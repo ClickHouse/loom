@@ -572,9 +572,9 @@ async def pg_kept_heads(
     """Under the Postgres authority, by identity, each head of the shadow at `keys` inside
     `scope` under a kept set the request does not read, with the revisions of its row key
     the history lacks, owed or parked (`pg_memory.kept_heads_at_keys`): one statement,
-    sent whatever the shadow holds, which reads the deliveries only while such a head is
-    among `keys`. Of those revisions, the newest under no such set stands beside the head,
-    judged by `label`."""
+    sent whatever the shadow holds, which reads the shadow's whole undelivered backlog
+    whenever the request has such a set, whatever `keys` hold. Of those revisions, the
+    newest under no such set stands beside the head, judged by `label`."""
     shadow = naming.shadow_of(namespace)
     unread = label_scope.kept_unread(label, namespace)
     found: dict[KeyId, KeptHead] = {}

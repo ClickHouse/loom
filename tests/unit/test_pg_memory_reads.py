@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib
 import re
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
@@ -347,6 +347,65 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
     # tombstoned heads kept, expired ones left out
     assert "AND row->>'tombstoned_at' IS NULL" not in sql and "AND NOT" in sql
     assert await pg_memory.head_by_key(("o", "n", "a", "u", "s", NUL), scope=OWN_USER) is None
+
+
+# The kept heads statements of the ladder and of a read at a past time, each asked once
+# for a key whose shadow head is under the kept set 8 and once for one whose head is not,
+# with the placeholder of their kept sets.
+_KEPT_READS: dict[str, tuple[Callable[[str], Awaitable[Any]], str]] = {
+    "ladder": (
+        lambda key: pg_memory.kept_heads_at_keys(
+            "o", "n~derived", [key], [8], scope=WHOLE_NAMESPACE
+        ),
+        "$4",
+    ),
+    "past time": (
+        lambda key: pg_memory.heads_with_undelivered(
+            "o", "n~derived", [("a", "-", "-", key)], [8], scope=WHOLE_NAMESPACE
+        ),
+        "$7",
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", list(_KEPT_READS))
+async def test_a_kept_heads_statement_reads_the_backlog_by_the_scope_alone(
+    fake: _PG, read: str
+) -> None:
+    """A request with a kept set of the shadow it does not read sends the same statement
+    whether or not a head under that set is among the asked keys, and the statement reads
+    the shadow's undelivered backlog by that list of sets alone: each delivery leg tests
+    the parameter and names no row the statement reads, the backlog joins no head, and a
+    branch that returns no row counts it whole, so it is read for every asked key alike.
+    Fails when a leg is gated on a kept head among the asked keys (`EXISTS (SELECT 1 FROM
+    kept)`): the backlog is then read, and its time spent, only for a key that holds one,
+    which a read that runs past its time limit tells apart."""
+    send, kept_sets = _KEPT_READS[read]
+    await send("kept")
+    await send("other")
+    (kept_sql, kept_args), (other_sql, other_args) = fake.calls
+    assert kept_sql == other_sql
+    assert [a for a in kept_args if a != ["kept"]] == [a for a in other_args if a != ["other"]]
+    (legs,) = [line for line in kept_sql.splitlines() if "loom.memory_deliveries" in line]
+    for leg in legs.split("UNION ALL"):
+        assert f"cardinality({kept_sets}::numeric[]) > 0" in leg and "kept" not in leg
+    backlog = kept_sql.split("backlog AS MATERIALIZED (", 1)[1].split("), undelivered AS", 1)[0]
+    assert "kept" not in backlog
+    assert kept_sql.endswith("WHERE (SELECT count(*) FROM backlog) < 0")
+
+
+@pytest.mark.asyncio
+async def test_a_past_time_kept_heads_statement_reads_inside_the_read_scope(fake: _PG) -> None:
+    """Fails when the past-time kept heads statement reads the shadow's heads outside the
+    request's read scope and leaves the scope to its caller: a head outside it would join
+    its row key's revisions in a statement the request sends."""
+    ids = [("a", "u", "s", "k")]
+    await pg_memory.heads_with_undelivered("o", "n~derived", ids, [8], scope=OWN_SESSION)
+    sql, args = fake.only()
+    kept = sql.split("), backlog AS MATERIALIZED (", 1)[0]
+    assert "AND user_id = $8 AND session_id = $9" in kept
+    assert args[6:] == ([8], "u", "s")
 
 
 @pytest.mark.asyncio

@@ -24,8 +24,8 @@ two heads of a key are, a served one first. The upstream rule's ladder leaves th
 version out too, before it judges the identity's list under the shadow; under the Postgres
 authority a kept head is no head of it, the newer of the newest revision below it that the
 history lacks and the history's newest version below it standing in its place, each head
-checked under its own name, and the kept heads of a reader of the shadow are read before
-the ladder.
+checked under its own name, and a request that reads a set of the shadow reads the kept
+heads before the ladder.
 
 A defect these fail on: a heads statement that reads the stored head under the whole label
 condition alone, so another person's kept version leaves the row key with no head and the
@@ -53,7 +53,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
 from server.memory.app import past_time, upstream
 from server.memory.app.past_time import ReadRule, head_verdict
 from server.memory.domain.temporal_sql import served_statuses
@@ -352,14 +352,15 @@ def _authority(
         return picked
 
     async def heads_with_undelivered(
-        org: str, namespace: str, ids: Sequence[Any], kept_sets: Sequence[int]
+        org: str, namespace: str, ids: Sequence[Any], kept_sets: Sequence[int], *, scope: Any
     ) -> list[dict[str, Any]]:
         calls.append("heads_with_undelivered")
         out = []
         for r in await heads():
             key = (r["agent"], r["user_id"], r["session_id"], r["memory_key"])
             kept = int(r["label_set_id"] or 0) in kept_sets
-            if (r["org"], r["namespace"]) == (org, namespace) and key in ids and kept:
+            inside = row_in_read_scope(scope, r["user_id"], r["session_id"])
+            if (r["org"], r["namespace"]) == (org, namespace) and key in ids and kept and inside:
                 out.append(r | {"undelivered": list(undelivered) if key == KEY_ID else []})
         return out
 
@@ -861,17 +862,34 @@ async def test_a_revision_delivered_as_the_kept_heads_are_read_is_in_the_ladder(
     assert read.heads == stood and read.cut == set() and lagging == set()
 
 
-@pytest.mark.parametrize("shadow", [True, False], ids=["shadow reader", "plain reader"])
+# The readers of the order case: one that reads a set of the shadow, one that reads none,
+# and one that reads a set of it only on its own rows, which a read that names no writer
+# does not read, so it is no reader of a set of the shadow there.
+ORDER_READERS = {
+    "shadow reader": READER,
+    "plain reader": LabelScope(targets=(NS,)),
+    "own-rows reader": LabelScope(
+        targets=(NS,),
+        own_only={SHADOW: frozenset({LABELLED})},
+        own_actor="human:holder",
+        kept={SHADOW: frozenset({KEPT})},
+    ),
+}
+
+
+@pytest.mark.parametrize("reader", list(ORDER_READERS))
 async def test_the_ladder_reads_the_kept_heads_first_for_a_reader_of_the_shadow(
-    shadow: bool, served_by: Any, monkeypatch: pytest.MonkeyPatch
+    reader: str, served_by: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under the Postgres authority, a reader of a set of the shadow reads the shadow's kept
-    heads, with the revisions of their row keys the history lacks, before the ladder
-    starts, so a revision delivered between the two reads is in the ladder, and reads the
-    other heads beside the ladder; a reader of no set of the shadow reads no kept heads.
-    Fails when the kept heads are read beside the ladder, where a revision owed below a kept
-    head when the ladder was read and delivered before the kept heads were read is in
-    neither, or when the other heads wait for the ladder."""
+    """Under the Postgres authority, a request that reads a set of the shadow reads the
+    shadow's kept heads, with the revisions of their row keys the history lacks, before the
+    ladder starts, so a revision delivered between the two reads is in the ladder, and
+    reads the other heads beside the ladder. A request that reads no set of the shadow, or
+    one only on its own rows, reads no kept heads, and each answers as the others. Fails
+    when the kept heads are read beside the ladder, where a revision owed below a kept head
+    when the ladder was read and delivered before the kept heads were read is in neither,
+    when the other heads wait for the ladder, or when a reader of the shadow's rows on its
+    own rows alone sends the kept heads statement, which can find nothing for it."""
     events: list[str] = []
 
     def step(name: str, answer: Any) -> Any:
@@ -889,8 +907,10 @@ async def test_the_ladder_reads_the_kept_heads_first_for_a_reader_of_the_shadow(
     monkeypatch.setattr(upstream_reads, "ladder_versions", step("ladder", ladder))
     heads = upstream_reads.PgHeads({}, set(), {})
     monkeypatch.setattr(upstream_reads, "pg_head_versions", step("heads", heads))
-    served_by(_store((), ()), READER if shadow else LabelScope(targets=(NS,)))
-    await upstream.read_ladder(ORG, NS, [KEY], [KEY], WHOLE_NAMESPACE)
+    served_by(_store((), ()), ORDER_READERS[reader])
+    read = await upstream.read_ladder(ORG, NS, [KEY], [KEY], WHOLE_NAMESPACE)
+    shadow = reader == "shadow reader"
     assert events[:2] == (["kept", "kept done"] if shadow else ["ladder", "heads"])
     assert ("kept" in events) == shadow
     assert events.index("heads") < events.index("ladder done")
+    assert read == upstream.KeysRead({KEY: []}, set(), {})

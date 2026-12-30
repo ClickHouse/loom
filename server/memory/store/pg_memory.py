@@ -3361,8 +3361,9 @@ async def kept_heads_at_keys(
     statement, so one snapshot of the heads and the deliveries, sent for every request
     that reads a set of the shadow, whatever the shadow holds. It names the journal, which
     alone holds those revisions' rows, so Postgres plans, and locks, every journal
-    partition for it whatever it finds; with no such head it executes no read of the
-    deliveries or the journal, only of the asked keys' heads."""
+    partition for it whatever it finds. It reads the shadow's whole undelivered backlog
+    whenever `kept_sets` is not empty, whatever heads the asked keys hold, and nothing of
+    the deliveries or the journal otherwise."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(shadow):
         return []
@@ -3670,20 +3671,21 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
     `tombstoned_at` and `expires_at` as the stored row's text), read from the journal by
     primary key.
 
-    The deliveries are read only when such a head is found: each leg tests that with an
-    `EXISTS` over the heads that names no column of the leg, which runs once, before the
-    leg's index is read. Then the namespace's owed and parked deliveries are read, each
-    joined to its journal row, and only the revisions of those heads' row keys are kept:
-    no index of the deliveries or the journal reads by key, so what the statement costs
-    past its heads is the namespace's undelivered revisions, while it holds a kept head
-    among the asked keys."""
+    The backlog, the namespace's owed and parked deliveries each joined to its journal
+    row, is read whole whenever `kept_sets` is not empty, which the request's label scope
+    alone decides, and never otherwise: each leg tests the parameter, which names no row.
+    Only then are the revisions of the heads' row keys kept, so what the statement reads
+    never depends on whether a head under one of `kept_sets` is among the asked keys. No
+    index of the deliveries or the journal reads by key, so the backlog cannot be bounded
+    by those heads. The last branch counts the backlog under a filter no count meets: it
+    returns no row, and the backlog is read whole even where no head joins it."""
 
     def leg(state: str) -> str:
         return (
             "SELECT d.org, d.namespace, d.seq, d.committed_at FROM loom.memory_deliveries d "
             f"WHERE d.org = $1 AND d.namespace = $2 AND {state} "
             f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}' "
-            "AND EXISTS (SELECT 1 FROM kept)"
+            f"AND cardinality({kept_sets}::numeric[]) > 0"
         )
 
     row = "j.payload->'row'"
@@ -3692,33 +3694,42 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
     SELECT c.agent, c.user_id, c.session_id, c.memory_key, c.memory_id::text AS memory_id,
         c.version, (c.row->>'label_set_id')::numeric AS label_set_id
     {heads} AND (c.row->>'label_set_id')::numeric = ANY({kept_sets}::numeric[])
-), undelivered AS MATERIALIZED (
-    SELECT j.agent, j.user_id, j.session_id, j.memory_key, jsonb_agg(jsonb_build_object(
+), backlog AS MATERIALIZED (
+    SELECT j.agent, j.user_id, j.session_id, j.memory_key, jsonb_build_object(
             'label_set_id', coalesce(({row}->>'label_set_id')::numeric, 0),
             'input_namespaces', {row}->'input_namespaces',
             'reach_removed', {row}->'reach_removed',
             'memory_id', j.memory_id::text, 'version', j.version,
             'status', coalesce({row}->>'status', 'active'),
             'created_at', {row}->>'created_at', 'tombstoned_at', {row}->>'tombstoned_at',
-            'expires_at', {row}->>'expires_at')) AS revisions
+            'expires_at', {row}->>'expires_at') AS revision
     FROM (({leg(_OWED_DELIVERY)}) UNION ALL ({leg(_PARKED_DELIVERY)})) d
     JOIN loom.memory_journal j ON {_POINTED}
-    JOIN kept k USING (agent, user_id, session_id, memory_key)
-    GROUP BY j.agent, j.user_id, j.session_id, j.memory_key
+), undelivered AS MATERIALIZED (
+    SELECT b.agent, b.user_id, b.session_id, b.memory_key, jsonb_agg(b.revision) AS revisions
+    FROM backlog b JOIN kept k USING (agent, user_id, session_id, memory_key)
+    GROUP BY b.agent, b.user_id, b.session_id, b.memory_key
 )
 SELECT k.*, coalesce(u.revisions, '[]'::jsonb) AS undelivered
-FROM kept k LEFT JOIN undelivered u USING (agent, user_id, session_id, memory_key)""",
+FROM kept k LEFT JOIN undelivered u USING (agent, user_id, session_id, memory_key)
+UNION ALL
+SELECT k.*, NULL::jsonb FROM kept k WHERE (SELECT count(*) FROM backlog) < 0""",
         *args,
     )
 
 
 async def heads_with_undelivered(
-    org: str, namespace: str, ids: Sequence[tuple[str, str, str, str]], kept_sets: Sequence[int]
+    org: str,
+    namespace: str,
+    ids: Sequence[tuple[str, str, str, str]],
+    kept_sets: Sequence[int],
+    *,
+    scope: ReadFilters,
 ) -> list[dict[str, Any]]:
-    """The heads of `namespace` at the identities `ids` (agent, user, session, key) under
-    one of `kept_sets`, deleted ones included, each with its version, its label set and
-    `undelivered`: the revisions of its row key whose memory row ClickHouse's history
-    lacks (`_kept_with_undelivered`)."""
+    """The heads of `namespace` at the identities `ids` (agent, user, session, key) inside
+    `scope` under one of `kept_sets`, deleted ones included, each with its version, its
+    label set and `undelivered`: the revisions of its row key whose memory row ClickHouse's
+    history lacks (`_kept_with_undelivered`)."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return []
     held = [i for i in ids if not pg.unstorable(i)]
@@ -3729,6 +3740,7 @@ async def heads_with_undelivered(
         "FROM loom.memory_current c JOIN unnest($3::text[], $4::text[], $5::text[], "
         "$6::text[]) AS i(agent, user_id, session_id, memory_key) "
         "USING (agent, user_id, session_id, memory_key) WHERE c.org = $1 AND c.namespace = $2"
+        f"{pg_scope_and(scope, args)}"
     )
     return [dict(r) for r in await _kept_with_undelivered(heads, "$7", args)]
 

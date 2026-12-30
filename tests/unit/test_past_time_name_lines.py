@@ -392,7 +392,7 @@ async def test_under_the_postgres_authority_a_key_answers_as_on_clickhouse(
         assert (org, list(keys)) == (ORG, ids)
         return {KEY_ID: held[0]}
 
-    async def shadow_heads(org: str, namespace: str, ids: Any, *_: Any) -> list[Any]:
+    async def shadow_heads(org: str, namespace: str, ids: Any, *_: Any, **__: Any) -> list[Any]:
         # The authority holds the heads ClickHouse holds, each by its namespace and key,
         # with no revision the history lacks.
         rows = await ch.query_all("SELECT * FROM loom.memory FINAL")

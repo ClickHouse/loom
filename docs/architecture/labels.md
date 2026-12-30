@@ -1241,23 +1241,29 @@ The other labelled tables follow the same placement:
   delivered between the two reads is in the ladder, and reads the other heads beside the
   ladder: a kept head among them that the statement did not see, or saw at another
   version, was written between the two and cuts the identity. The statement reads the
-  deliveries only while a kept head is among the asked keys. So under the Postgres
-  authority its time depends on whether another person's kept version is among the asked
-  keys, and grows with the shadow's undelivered backlog, which it then reads whole; its
-  answer and the statements sent do not. A statement that only names keys or versions, or
-  reads a fact of a key's whole history (its newest version, whether any version is
-  `high`), reads the names alone, and the text of a version is read again under the whole
-  condition. The upstream notes and the marks of a replaced decision read a served shadow
-  row under the shadow's target (`upstream.RowRef.under_target`): a condition whose target
-  is the shadow holds none of its label sets and reads every row of it, and the row's
-  edges are stored under the target. Each row is still answered under the name it was
-  served from, with the marks of its own text, so a kept version and the shared one at its
-  key are marked apart. They are dated together: a kept version stored under the identity
-  of the shared one keeps its `memory_id`, so the confirmation reads both as one memory's
-  versions, and a mark is dated by the newest of them the caller may read. One it may not
-  read answers as missing, as in the ladder above: the shared one is dated by its own
-  versions. The list of replaced decisions a process keeps for every reader of a namespace
-  holds the target's decisions alone, so a decision stored in the shadow marks no memory.
+  shadow's whole owed and parked delivery backlog, each delivery with its journal row,
+  whenever the request has a kept set of the shadow it does not read, whatever the asked
+  keys hold, and keeps the revisions of the kept heads' row keys alone: no index of the
+  deliveries or the journal reads by key. So under the Postgres authority its time, in the
+  `pg` part of `Server-Timing`, grows with that backlog for such a request on every read,
+  for every key alike, and a large backlog can run the upstream notes past their slice
+  (`upstream.SLICE_S`), which answers them `unknown` with `upstream_unavailable`, or a
+  read past the Postgres statement timeout, for every key alike. That backlog is the one
+  thing the statement's work depends on beyond the request's scope and the asked keys. A
+  statement that only names keys or versions, or reads a fact of a key's whole history
+  (its newest version, whether any version is `high`), reads the names alone, and the text
+  of a version is read again under the whole condition. The upstream notes and the marks
+  of a replaced decision read a served shadow row under the shadow's target
+  (`upstream.RowRef.under_target`): a condition whose target is the shadow holds none of
+  its label sets and reads every row of it, and the row's edges are stored under the
+  target. Each row is still answered under the name it was served from, with the marks of
+  its own text, so a kept version and the shared one at its key are marked apart. They are
+  dated together: a kept version stored under the identity of the shared one keeps its
+  `memory_id`, so the confirmation reads both as one memory's versions, and a mark is
+  dated by the newest of them the caller may read. One it may not read answers as missing,
+  as in the ladder above: the shared one is dated by its own versions. The list of
+  replaced decisions a process keeps for every reader of a namespace holds the target's
+  decisions alone, so a decision stored in the shadow marks no memory.
 - At a past time, `memory.get`, `memory.list`, `memory.history`, `memory.search`,
   `memory.changes` and `namespace.history_coverage` leave out the rows of the shadow's
   kept sets the request does not read (`label_scope.unkept_and`) before they group a key's
@@ -1281,10 +1287,15 @@ The other labelled tables follow the same placement:
   it, as where it was never written, and the kept version's holder reads the kept version.
   History is read only for the row keys whose stored head the request leaves out, inside
   the statement that reads the heads. Under the Postgres authority, where the stored heads
-  are in Postgres, one statement reads the shadow's heads of the asked keys, whatever sets
-  they hold, with each revision of theirs whose memory row an unsettled delivery still
-  owes, owed or parked, for a request that reads a set of the shadow, and the bounds
-  statement takes the history's head of each kept one. A past-time read waits only for its
+  are in Postgres, one statement, sent for a request that reads a set of the shadow, reads
+  the shadow's heads of the asked keys inside the read scope under the kept sets the
+  request does not read, with each revision of their row keys whose memory row an
+  unsettled delivery still owes, owed or parked (`pg_memory.heads_with_undelivered`), and
+  the bounds statement takes the history's head of each kept one. Like the ladder's
+  statement, it reads the shadow's whole delivery backlog whenever the request has such a
+  set, whatever the asked keys hold, so its time, in the `pg` part of `Server-Timing`,
+  grows with that backlog for every key alike, and a large backlog can run the read past
+  the Postgres statement timeout for every key alike. A past-time read waits only for its
   target namespace's deliveries, so a shadow revision can still be owed when the kept
   version over it has landed. Of the revisions of a kept row key that the history lacks
   and the request does not leave out, the newest is the row key's head where it is newer

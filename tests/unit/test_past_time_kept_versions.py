@@ -303,7 +303,7 @@ async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_pending_un
     async def heads(*_: Any, **__: Any) -> dict[Any, Any]:
         return {KEY_ID: kept_head}
 
-    async def shadow_heads(*_: Any) -> list[dict[str, Any]]:
+    async def shadow_heads(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return [kept_head | {"undelivered": []}]
 
     async def verdict() -> tuple[int, int, str]:
@@ -835,7 +835,7 @@ async def test_the_bounds_under_the_postgres_authority_leave_out_the_kept_versio
     async def no_heads(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
-    async def no_shadow_heads(*_: Any) -> list[dict[str, Any]]:
+    async def no_shadow_heads(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return []
 
     monkeypatch.setattr("server.memory.store.pg_memory.served_key_heads", no_heads)
