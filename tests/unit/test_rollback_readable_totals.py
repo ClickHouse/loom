@@ -304,6 +304,11 @@ class _World:
             self.marks[name] = holder
             return object()
 
+        async def _holder_row(name: str, **_k: object) -> leases.HolderRow | None:
+            # A mark as the store holds it: stale once taken.
+            held = self.marks.get(name)
+            return None if held is None else leases.HolderRow(held, datetime.now(UTC), True)
+
         def summary(rows: Iterable[Any]) -> None:
             # As the client folds a statement's summary: the bytes of the values it read.
             sizes = [len(str(r.value)) for r in rows]
@@ -391,6 +396,7 @@ class _World:
         monkeypatch.setattr(key_slices, "slice_end", _slice_end)
         monkeypatch.setattr(leases, "cluster_lease", _lease)
         monkeypatch.setattr(leases, "take", _take)
+        monkeypatch.setattr(leases, "holder_row", _holder_row)
         monkeypatch.setattr(memory_rollback.protection_gate, "of", _guarded)
         monkeypatch.setattr(store, "fetch_version_rows", _versions)
         monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
@@ -1174,6 +1180,39 @@ async def test_a_named_key_that_comes_into_the_callers_reads_past_the_bound_labe
     assert [(e["namespace"], e["label_set_id"]) for e in stored[1]] == [(_SHADOW, 1), (_SHADOW, 3)]
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["dry-run", "no-names", "none-past-the-bound"],
+)
+async def test_the_labels_of_named_keys_are_read_only_on_an_apply_that_leaves_some_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """`a/x` is the caller's, created since, and `c/z` comes into its reads from a version
+    of a third set it reads. Fails when the labels of named keys that come into the
+    caller's reads are read on a dry run, on a call that names no key, or on one whose
+    bound leaves no such key past it, or when an applied call with names and a bound of
+    one, which leaves `c/z` past it, does not read them."""
+    keys = ["a/x", "c/z"]
+    world = _World(monkeypatch, _READS_MINE_AND_OTHER)
+    world.changed(_SHADOW, "a/x", _MINE, born=True)
+    world.changed(_SHADOW, "c/z", _OTHER, now=_THEIRS)
+    over: dict[str, Any] = {
+        "dry-run": {"dry_run": True, "memory_keys": keys, "max_keys": 1},
+        "no-names": {"dry_run": False, "max_keys": 1},
+        "none-past-the-bound": {"dry_run": False, "memory_keys": keys},
+    }[case]
+    out = await _rollback(**over)
+    assert (out.reinstate, out.remove) == (1, 1)
+    assert [what for what, _, _ in world.reads if what == "labels"] == []
+    bounded = _World(monkeypatch, _READS_MINE_AND_OTHER)
+    bounded.changed(_SHADOW, "a/x", _MINE, born=True)
+    bounded.changed(_SHADOW, "c/z", _OTHER, now=_THEIRS)
+    await _rollback(dry_run=False, memory_keys=keys, max_keys=1)
+    assert [(what, ns) for what, ns, _ in bounded.reads if what == "labels"] == [
+        ("labels", _SHADOW)
+    ]
+
+
 async def test_the_callers_apply_logs_nothing_of_its_own(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1290,10 +1329,11 @@ async def test_two_rollbacks_whose_passes_meet(monkeypatch: pytest.MonkeyPatch, 
     When the later call's pass runs first, fails when either key is not left at its
     version as of the later instant: the earlier one's pass, run second, writes its own
     instant back over a key the later one's left as it was. When the earlier call's pass
-    runs first, it writes both keys after the later call was made, and the later one's
-    pass leaves them as it leaves every head written since its call: fails when that pass
-    writes over them, or when the later rollback sent again does not return them to the
-    later instant."""
+    runs first, both keys are in the page it was writing when the later call's pass was
+    spawned, so it writes them after the later call was made, and the later one's pass
+    leaves them as it leaves every head written since its call: fails when that pass
+    writes over them, or when the later rollback sent again once the earlier pass ended
+    does not return them to the later instant."""
     world = _World(monkeypatch, _READS_MINE)
     # A key of the namespace, so the history holds a version the caller reads.
     world.changed(_NS, "e/plain")
@@ -1349,6 +1389,98 @@ async def test_two_rollbacks_whose_passes_meet(monkeypatch: pytest.MonkeyPatch, 
     clock.append(made + timedelta(seconds=10))
     await _rollback(as_of=t2, dry_run=False)
     assert stand() == ["both t2", "kept t2"]
+
+
+class _Calls:
+    """Rollbacks of the namespace to two instants, `t1` and the later `t2`, each made at the
+    instant `send` is given, over three keys kept for another person that changed after
+    both, which the pass reads one key a page; the first pass is held in its first page's
+    read until `release`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.world = world = _World(monkeypatch, _READS_MINE)
+        # A key of the namespace, so the history holds a version the caller reads.
+        world.changed(_NS, "e/plain")
+        start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+        self.t1, self.t2 = start, start + timedelta(minutes=10)
+        self.made = start + timedelta(minutes=30)
+        self.keys = ["h/1", "h/2", "h/3"]
+        for key in self.keys:
+            world.history[_SHADOW, key] = [
+                _row(_SHADOW, key, record_bound_ns(t - timedelta(minutes=1)), f"{key} {i}", _THEIRS)
+                for i, t in (("t1", self.t1), ("t2", self.t2))
+            ]
+            world.heads[_SHADOW, key] = _row(
+                _SHADOW, key, record_bound_ns(self.t2 + timedelta(minutes=2)), "now", _THEIRS
+            )
+        self.clock: list[datetime] = []
+        clock = self.clock
+
+        class _Now(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> Any:
+                return clock[-1]
+
+        monkeypatch.setattr(handler, "datetime", _Now)
+        monkeypatch.setattr(memory_rollback, "_PAGE", 1)
+        self.release, self.started = _hold_first_pass(monkeypatch)
+
+    async def send(self, as_of: datetime, at: datetime) -> None:
+        """A rollback to `as_of` made at `at`, answered, its pass spawned."""
+        self.clock.append(at)
+        await handler.handle_namespace_rollback(
+            NamespaceRollbackInput(org="o", namespace=_NS, as_of=as_of, dry_run=False)
+        )
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    def stand(self) -> list[str]:
+        return [str(self.world.heads[_SHADOW, k].value) for k in self.keys]
+
+
+async def test_an_earlier_pass_stops_at_the_next_page_once_a_later_pass_is_spawned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rollback to `t1`, its pass held in its first page, then one to `t2`, whose pass
+    takes the mark as it is spawned. Fails when the earlier pass writes past the page it
+    was writing, so the keys of its later pages stay at `t1` after the later pass left
+    them as written since its call, or when the later pass writes over the key of that
+    page, or the later rollback sent again once the passes ended does not return it."""
+    calls = _Calls(monkeypatch)
+    await calls.send(calls.t1, calls.made)
+    await calls.send(calls.t2, calls.made + timedelta(seconds=2))
+    assert calls.started == [0]
+    # The held pass writes once both calls answered.
+    calls.world.clock = calls.made + timedelta(seconds=3)
+    calls.release.set()
+    await _pass_done()
+    assert calls.stand() == ["h/1 t1", "h/2 t2", "h/3 t2"]
+    await calls.send(calls.t2, calls.made + timedelta(seconds=10))
+    await _pass_done()
+    assert calls.stand() == ["h/1 t2", "h/2 t2", "h/3 t2"]
+
+
+async def test_a_rollback_sent_again_while_an_earlier_pass_runs_is_left_one_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rollback to `t1`, its pass held in its first page, then one to `t2`, sent again
+    while that pass still runs. Fails when the earlier pass writes past the page it was
+    writing when the rollback was sent again, so a resend made while it runs leaves more
+    than that page at `t1`, when the first pass of the rollback to `t2`, which the resend's
+    pass took the mark from, writes anything, or when the resend's pass writes over the key
+    of that page."""
+    calls = _Calls(monkeypatch)
+    await calls.send(calls.t1, calls.made)
+    await calls.send(calls.t2, calls.made + timedelta(seconds=2))
+    await calls.send(calls.t2, calls.made + timedelta(seconds=3))
+    assert calls.started == [0]
+    calls.world.clock = calls.made + timedelta(seconds=4)
+    calls.release.set()
+    await _pass_done()
+    assert calls.stand() == ["h/1 t1", "h/2 t2", "h/3 t2"]
+    # Each page one key: the earlier pass's one page, and the resend's two.
+    written = [keys for ns, keys, counted in calls.world.applied if ns == _SHADOW and not counted]
+    assert written == [["h/1"], ["h/2"], ["h/3"]]
 
 
 async def test_a_pass_the_lease_store_does_not_answer_asks_again(

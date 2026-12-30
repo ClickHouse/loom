@@ -33,8 +33,8 @@ def no_retention_window(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def passes_take_no_store_lease(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The pass an applied rollback leaves after its answer takes its lease, its mark and
-    the end of each page from these, never from a store."""
+    """The pass an applied rollback leaves after its answer takes its lease, takes and reads
+    its mark and reads the end of each page from these, never from a store."""
     from server.core import leases
     from server.memory.store import key_slices
 
@@ -50,6 +50,7 @@ def passes_take_no_store_lease(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(leases, "cluster_lease", _lease)
     monkeypatch.setattr(leases, "take", _taken)
+    monkeypatch.setattr(leases, "holder_row", _no_end)
     monkeypatch.setattr(key_slices, "slice_end", _no_end)
 
 

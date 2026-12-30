@@ -28715,21 +28715,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the answer, without the bound of `max_keys`, a range of 5,000 heads at a time to the
       last key, as their heads stood when the call was made, and one such task of a
       namespace at a time under a lease named for the org and the namespace. A task whose
-      call is older than that of a task already started writes nothing, which it reads from
-      a mark of its own, a lease row the keeper sweep deletes an hour after it was taken,
-      and a task leaves every head written since its call. It writes a key that goes out of
-      the caller's reads only when the call counted it, and leaves one that a required
-      suite holds, a blacklist pattern or a deletion refuses, or the protection keeps. The task audits what it wrote, the keys its checks left (`left`)
+      call is older than that of a task already spawned writes nothing, and a running task
+      stops at its next page once a later call's task is spawned, which each reads from a
+      mark of its own, taken as a task is spawned, a lease row the keeper sweep deletes an
+      hour after it was taken, and a task leaves every head written since its call. It
+      writes a key that goes out of the caller's reads only when the call counted it, and
+      leaves one that a required suite holds, a blacklist pattern or a deletion refuses, or
+      the protection keeps. The task audits what it wrote, the keys its checks left (`left`)
       and those whose heads turned protected since its read (`skipped_protected`) on a
       `namespace.rollback` row of its own (`apart: true`) that carries the label of every
       row it wrote, left or kept and every head under them, so only a reader who reads all
       of them is served it. An applied rollback on N leaves the `ch` and `pg` parts out of
       `Server-Timing` and the statement figures out of its ledger row, notes for its ledger
       and audit rows the row the caller reads of each key it counts that the task writes,
-      the version then of a named key that comes into its reads past the bound too, and
-      logs one line with the counts it answers. N leaves out of the plan a key whose head
-      holds what its version then held, compared as a reinstatement writes each column, so
-      a rollback sent again goes on past the keys an earlier one returned, where N-1 plans
+      the version then of a named key that comes into its reads past the bound too, and logs
+      one line with the counts it answers. N leaves out of the plan a key whose head holds
+      what its version then held, compared as a reinstatement writes each column, so a
+      rollback sent again goes on past the keys an earlier one returned, where N-1 plans
       them again. N-1 counts every key of the shadow, refuses the whole rollback 409
       `CHECKS_REQUIRED` or 422 for one of them, and writes them in the caller's batches. N-1
       takes no lease, so its rollback can write keys of a namespace while N's task writes
