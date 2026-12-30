@@ -1317,7 +1317,7 @@ async def _dispatch(
         await store.insert_records([_stored_row(head, record)])
         after = await _write_reject(head, [*records, record], record, sha, undo=True)
         return record, after, None
-    active: ActiveRecord | None = None
+    active = None
     leads: tuple[str, ...] = ()
     if input.action == "confirm" and actor.startswith(HUMAN_PREFIX):
         active, leads = await _people_leads(head)
