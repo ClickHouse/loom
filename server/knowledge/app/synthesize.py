@@ -149,7 +149,7 @@ async def _synthesize(
         corpus = await source_corpus.load(
             plan,
             input.namespace,
-            input.source_uris,
+            _named(input),
             ordinary_chunks=functools.partial(served_chunks, include_hidden=input.include_hidden),
             model=get_embedder().model_name,
             include_hidden=input.include_hidden,
@@ -167,11 +167,15 @@ async def _synthesize(
     chunks, code_states = await _marked(
         input.org, input.namespace, await _unclassed(input.org, input.namespace, chunks)
     )
-    wins = cs.map_windows(chunks, window_chars=input.window_chars)
+    # The windows and the chunks a citation can name walk every chunk of the call, and
+    # grounding walks the answer, so each of the three runs in a thread, off the event
+    # loop.
+    wins = await asyncio.to_thread(cs.map_windows, chunks, window_chars=input.window_chars)
     truncated = len(wins) > input.max_windows
     # Which chunks a citation can name is decided over every document of the call, as the
     # windows were, so a read that `max_windows` cuts leaves it as it was.
-    nameable_chunks = cs.printed_chunks([c for w in wins for c in w.chunks])
+    every = [c for w in wins for c in w.chunks]
+    nameable_chunks = await asyncio.to_thread(cs.printed_chunks, every)
     wins = wins[: input.max_windows]
     note_tokens = max(256, min(2000, input.window_chars // 12))
 
@@ -191,7 +195,9 @@ async def _synthesize(
     }
     if calculation is not None:
         read[(ap.CALCULATION_SOURCE, 1)] = None
-    answer, cited, unsupported, named = _grounded(answer, read, input.max_answer_chars)
+    answer, cited, unsupported, named = await asyncio.to_thread(
+        _grounded, answer, read, _sources(input, every), input.max_answer_chars
+    )
     located = await _discussed(input, _located(input.namespace, by_key, named, code_states))
     from server.knowledge.app import source_publication
 
@@ -214,22 +220,41 @@ async def _synthesize(
     )
 
 
+def _named(input: KnowledgeSynthesizeInput) -> list[str]:
+    """The addresses the call names, each once, in the order first named: an address
+    named again is read once, so its chunks stand in one place of the windows and
+    `documents` and `chunks_read` count it once."""
+    return list(dict.fromkeys(input.source_uris))
+
+
+def _sources(input: KnowledgeSynthesizeInput, chunks: list[CorpusChunk]) -> set[str]:
+    """The sources a bracket of the answer can name a document of the call by, read by
+    the kept windows or not: each address the call names (`_named`), which is the stored
+    address of every chunk of `chunks` and of a document that served none, and each
+    chunk's address as its prompt printed it. The calculation's source too, run or not:
+    a bracket that reads as its citation is no more prose than one that reads as a
+    document's."""
+    return {ap.CALCULATION_SOURCE, *_named(input), *(c.printed for c in chunks)}
+
+
 def _grounded(
-    answer: str, read: ReadChunks, max_chars: int
+    answer: str, read: ReadChunks, sources: set[str], max_chars: int
 ) -> tuple[str, list[str], list[str], list[tuple[str, int]]]:
-    """`answer` less its citations of what was not read, each citation it keeps written
-    by its document's address as stored (`corpus_synthesis.stored_citations`), cut to
-    `max_chars`; the citations it keeps, in that form; the ones removed, as the model
-    wrote them; and the chunks the kept ones name. Grounded before the cut, so removed
-    citations take no room, and written by the stored addresses before it too, so the
-    bound holds for what is returned; a kept citation the cut halves is no longer one,
-    so the kept ones are read again from what is returned. Punctuation or list markers
-    left by the removed citations are no answer, and neither is one that still changes on
-    the last pass that grounds it (`corpus_synthesis.ground_citations` returns it
-    empty)."""
+    """`answer` grounded (`corpus_synthesis.ground_citations`, with the sources of the
+    call, `_sources`, beside those of `read`), each kept citation then written by its
+    document's address as stored (`corpus_synthesis.stored_citations`) and the answer
+    cut to `max_chars`. Returned with the citations it keeps, in that form; what was
+    removed, as the model wrote it; and the chunks the kept ones name. Grounded before
+    the cut, so what is removed takes no room, and written by the stored addresses
+    before it too, so the bound holds for what is returned; a kept citation the cut
+    halves is no longer one, so the kept ones are read again from what is returned.
+    That read takes no `sources`: the cut adds no bracket, and every bracket it leaves
+    was judged with them. Punctuation or list markers left by what was removed are no
+    answer, and neither is one that still changes on the last pass that grounds it
+    (`corpus_synthesis.ground_citations` returns it empty)."""
     from server.memory.domain import corpus_synthesis as cs
 
-    answer, cited, unsupported = cs.ground_citations(answer, read)
+    answer, cited, unsupported = cs.ground_citations(answer, read, sources)
     answer, cited, stored = cs.stored_citations(answer, cited, read)
     if len(answer) > max_chars:
         answer = answer[:max_chars].rstrip() + "…"
@@ -590,11 +615,11 @@ async def _marked(
 async def _corpus_chunks(
     input: KnowledgeSynthesizeInput,
 ) -> tuple[list[CorpusChunk], int, int]:
-    """Every served chunk of the named documents, in document order, how many of the
-    documents had any, and how many chunks the original hid were left out."""
+    """Every served chunk of the named documents (`_named`), in document order, how many
+    of the documents had any, and how many chunks the original hid were left out."""
     chunks: list[CorpusChunk] = []
     docs = omitted = 0
-    for uri in input.source_uris:
+    for uri in _named(input):
         doc_chunks, left_out = await served_chunks(
             input.org, input.namespace, uri, include_hidden=input.include_hidden
         )

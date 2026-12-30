@@ -1871,7 +1871,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--sender-exclusion",
         action="append",
         default=None,
-        metavar="ADDRESS_OR_@DOMAIN",
+        metavar="EMAIL_OR_@DOMAIN",
         help="A sender whose messages are left out, an address or an @domain; repeatable. "
         "The exclusions given replace the stored list",
     )
@@ -3311,7 +3311,7 @@ def _print_presentable(out: dict[str, Any]) -> None:
 
 
 # What an admin below platform admin is told of a source whose every item is private.
-PRIVATE_ONLY = "platform admins only: every item of the source is private"
+PRIVATE_ONLY = "not shown: every item of the source is private"
 
 
 def unread_counts(unread: dict[str, Any]) -> str:

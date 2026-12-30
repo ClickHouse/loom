@@ -467,7 +467,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | Operation                                                            | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `grants.create`                                                      | admin              | Grant a role. A create below the subject's current role is refused with 409 `GRANT_WOULD_DOWNGRADE` unless `replace=true`. A grant of a collection to `public` takes a dry run, then its confirm ([public grants](#public-grants)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `grants.invite`                                                      | admin              | Give a person a role by login handle or email. A handle that owns an active namespace or holds a live grant, or an email verified for an account, is granted at once; any other email gets a single-use invitation link, emailed only to an address an account of the org signs in with, or, under single sign-on only, a grant as typed. Any other handle is refused. A request with no token, which only auth off serves, grants any other handle or email as typed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `grants.invite`                                                      | admin              | Give a person a role by login handle or email. A handle that owns an active namespace or holds a live grant, or an email verified for an account, is granted at once; any other email gets a single-use invitation link that an account accepts and an org admin's also signs a new account up with, or, under single sign-on only, a grant as typed. Any other handle is refused. A request with no token, which only auth off serves, grants any other handle or email as typed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `grants.list_invites`, `grants.cancel_invite`                        | admin              | The open invitations, and withdraw one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `grants.accept_invite`                                               | a signed-in person | Accept an invitation link: its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `grants.list`                                                        | viewer             | Who has access, at which role, and any `pending_role`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -523,32 +523,46 @@ A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so
 `grants.list` does not show it and `insights.sql_access` does.
 
-A password account's email is never verified, so a grant by email reaches such an
-account only through an invitation. The link is `/spaces#invite=…` on the dashboard,
-works once, within seven days by default (`LOOM_INVITE_TTL_SECONDS`), and gives its role
-to whoever opens it signed in, under their own login handle, as granted by the admin who
-made it, while they still stand behind it: their grants make them admin there, their
-account is active, and neither their subject nor their tokens as old as the link are
-revoked. An admin only by token (a platform admin, or an operator's token) makes no
-link: on a password server, `grants.invite` refuses them an email no account has
-verified.
+A password account's email is never verified, so a grant by email reaches such an account
+only through an invitation. The link is `/spaces#invite=…` on the dashboard, works once,
+within seven days by default (`LOOM_INVITE_TTL_SECONDS`), and gives its role to whoever
+opens it signed in, under their own login handle, as granted by the admin who made it, while
+they still stand behind it: their grants or their org admin row make them admin there (a row
+does not on a personal collection), their account is active, and neither their subject nor
+their tokens as old as the link are revoked. An admin only by token (a platform admin, an
+operator's token, or an org admin where no org admin rows are kept) makes no link: on a
+password server, `grants.invite` refuses them an email no account has verified. A Postgres
+deployment with no router keeps no org admin rows, so there an org admin grants themselves
+admin on the namespace first.
 
-The server emails only an address an account of the org signs in with, whatever its
-domain: the link goes to a password account's address, a person granted at once by a
-verified email is told where the role is, and a namespace's admins (at most four, the
-first in address order) are told of a new request to join it, or a member's request for a
-higher role, at their accounts' addresses. Anyone else gets no email, and the dashboard
-shows the link for the admin to send. A password account's address is not checked, so
-where sign-up is open, anyone can make an address count by signing up under it; the mail
-limits then bound what it gets. To send mail, set `LOOM_SMTP_URL`
-(`smtps://user:password@host:465`, or `smtp://…:587` with STARTTLS), `LOOM_MAIL_FROM`,
-the sender's address, and `LOOM_PUBLIC_BASE_URL`, the address people open the dashboard
-at (such as `https://loom.example.com`), which every emailed link starts with. Without
-them, or when a send fails, the dashboard shows the link to copy, and a join request
-waits in its admins' pending approvals. A request on a namespace with no admin emails no
-one and waits in the pending approvals of the org's admins and of a flat admin token whose claim covers it
-([tokens and grants](../guides/tokens-and-grants.md#let-people-join-a-namespace)). The design is in
-[sharing](../architecture/sharing.md#invitations).
+A person with no account opens an org admin's link and signs up through it: the dashboard's
+Sign up tab asks for a handle and a password, makes the account in the link's org under the
+invited email and gives it the role, even where `LOOM_SELF_SIGNUP` is off or names another
+org. A link from an admin of the namespace who is no org admin signs a person up only where
+`LOOM_SELF_SIGNUP` is open and `LOOM_SELF_SIGNUP_ORG` is the link's org, since an account is
+a member of the whole org; otherwise an account accepts it. A Postgres deployment with no
+router keeps no org admin rows, so there every link follows those settings. Single sign-on
+admits no sign-up, and there an email no account holds is granted as typed instead.
+`grants.invite` answers `signs_up: true` for a link that admits a sign-up, and the
+dashboard's add says which a link is. A sign-up through any other link is refused
+(`SELF_SIGNUP_DISABLED`), and the dashboard's gate turns to Sign in, keeping the link to
+accept, with the link's org in its Org field.
+
+The server emails a link that admits a sign-up to the invited address, whoever holds it, and
+any other link only to an address a password account of the org signs in with; a person
+granted at once by a verified email is told where the role is, and a namespace's admins (at
+most four, the first in address order) are told of a new request to join it, or a member's
+request for a higher role, at their accounts' addresses. Neither an invited address nor a
+password account's address is checked; the mail limits bound what an address gets. To send
+mail, set `LOOM_SMTP_URL` (`smtps://user:password@host:465`, or `smtp://…:587` with
+STARTTLS), `LOOM_MAIL_FROM`, the sender's address, and `LOOM_PUBLIC_BASE_URL`, the address
+people open the dashboard at (such as `https://loom.example.com`), which every emailed link
+starts with. Without them, or when a send fails, the dashboard shows the link to copy, and a
+join request waits in its admins' pending approvals. A request on a namespace with no admin
+emails no one and waits in the pending approvals of the org's admins and of a flat admin
+token whose claim covers it
+([tokens and grants](../guides/tokens-and-grants.md#let-people-join-a-namespace)). The
+design is in [sharing](../architecture/sharing.md#invitations).
 
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).
@@ -588,7 +602,7 @@ or not: `collections`, the collections that hold a live grant to `public`, and
 `repositories`, the repositories whose stored audience grants name it, a restricted
 repository's too though it serves none; either is null when it could not be counted. An
 org admin reads and turns off the switch; turning it on takes an org admin on a token
-their principal uses themselves, or a platform admin, as a public grant does.
+their principal uses themselves, as a public grant does.
 
 ```bash
 loom call org.public_grants org=acme
@@ -650,29 +664,28 @@ before it with `preview_required`.
 
 On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) shows
 **Grant readable outside the org…** while the org's public grants are on, to whoever reads
-that switch, an org admin or a platform admin. It is offered to an admin of the collection
-who is also an org admin, and to a platform admin; an org admin who is not the collection's
-admin sees it disabled, with the reason. While the switch is off the control is not shown,
-and `public` typed in the add field says that public grants are off for the org and that
-an org admin turns them on in Guardrails. While the switch is read, or when its read
-failed, the control is not shown either, and `public` typed after a failed read says the
-switch could not be read. While the dialog has read only part of a long grants list, it
-is disabled for everyone, saying so, since a grant to the public among the unread ones
-would be granted again. It runs the dry run and shows its counts: the items with no
-removal entry and the rows that become readable outside the org, the other items you
-read, whose removal entries can withhold them, the sources that write into it, and the
-places whose rows stay withheld, each place's rows split by whether they were written
-from places shared with everyone in the org or from code everyone in the org reads.
-**Confirm** sends the dry run's hash. A confirm refused with `preview_changed` reads
-"Access changed since the dry run. Run it again.", one refused with `preview_required`
-"The dry run expired. Run it again.", and **Dry run** takes it again. The dialog reads
-the members again after each dry run and confirm, answered or refused: a
-dry run answers its counts even when another admin granted the collection to the public
-before it, and that grant then shows in the list in place of the control. A server a
-release behind refuses the dry run and grants nothing, and the dialog says the grant was not
-applied. The members list shows the grant as **Public: readable outside the org** once it
-read the switch on, and otherwise as "Public: readable outside the org while the org's
-public grants are on", with no role or field classes to change.
+that switch, an org admin. It is offered to an admin of the collection who is also an org
+admin; an org admin who is not the collection's admin sees it disabled, with the reason.
+While the switch is off the control is not shown, and `public` typed in the add field says
+that public grants are off for the org and that an org admin turns them on in Guardrails.
+While the switch is read, or when its read failed, the control is not shown either, and
+`public` typed after a failed read says the switch could not be read. While the dialog has
+read only part of a long grants list, it is disabled for everyone, saying so, since a
+grant to the public among the unread ones would be granted again. It runs the dry run and
+shows its counts: the items with no removal entry and the rows that become readable
+outside the org, the other items you read, whose removal entries can withhold them, the
+sources that write into it, and the places whose rows stay withheld, each place's rows
+split by whether they were written from places shared with everyone in the org or from
+code everyone in the org reads. **Confirm** sends the dry run's hash. A confirm refused
+with `preview_changed` reads "Access changed since the dry run. Run it again.", one
+refused with `preview_required` "The dry run expired. Run it again.", and **Dry run**
+takes it again. The dialog reads the members again after each dry run and confirm,
+answered or refused: a dry run answers its counts even when another admin granted the
+collection to the public before it, and that grant then shows in the list in place of the
+control. A server a release behind refuses the dry run and grants nothing, and the dialog
+says the grant was not applied. The members list shows the grant as **Public: readable
+outside the org** once it read the switch on, and otherwise as "Public: readable outside
+the org while the org's public grants are on", with no role or field classes to change.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
 `OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A

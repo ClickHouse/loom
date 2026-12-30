@@ -56,14 +56,14 @@ async def handle_get(input: OrgOwnerGetInput) -> OrgOwner:
 
 def _setter(org: str) -> str:
     """The caller's actor, where it may change the owner address of `org`: an org admin of
-    `org` on a token its principal uses itself, with org_admin among its own roles
-    (`authz.holds_org_admin`), never a platform admin's token of the org, a token of another
-    org, of `*`, a scoped or delegated token, or a third-party client's session."""
+    `org` on a token its principal uses itself (`authz.org_reach`), never a platform admin's
+    token of the org, a token of another org, of `*`, a scoped or delegated token, or a
+    third-party client's session."""
     one_org(org)
     auth = current_auth()
     if not settings.auth_actually_required() or auth is None:
         raise AuthInsufficientError("an org's owner address needs a server with sign-in on")
-    if not authz.holds_org_admin(auth, org):
+    if not authz.org_reach(auth, org):
         raise AuthInsufficientError(
             f"changing the owner address of org {quoted_name(org)} needs an org admin of it "
             "signed in itself"

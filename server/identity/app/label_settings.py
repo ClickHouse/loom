@@ -139,7 +139,7 @@ async def plan(
 
 def _require_org_admin(org: str) -> None:
     auth = current_auth()
-    if auth is not None and not authz.org_wide_admin(auth, org):
+    if auth is not None and not authz.org_reach(auth, org):
         raise AuthInsufficientError(_ORG_ADMIN)
 
 

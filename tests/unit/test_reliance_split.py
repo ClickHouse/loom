@@ -62,7 +62,13 @@ async def test_ask_credits_its_citations_as_used_cited(monkeypatch: pytest.Monke
     seen: list[str] = []
 
     async def fake(
-        org: str, ns_keys: dict[str, list[str]], *, event_type: str, agent: str = "", ch: Any = None
+        org: str,
+        ns_keys: dict[str, list[str]],
+        *,
+        event_type: str,
+        agent: str = "",
+        label: Any = None,
+        ch: Any = None,
     ) -> int:
         seen.append(event_type)
         return 1

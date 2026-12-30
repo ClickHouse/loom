@@ -2045,8 +2045,8 @@ and the `advice` of `memory.proposals` does not read it.
 
 ```console
 $ loom curator status --namespace support
-curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3
+curator: ok, mode assist; the next run is due 2027-01-16T07:59:00.000Z
+last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3
 model: ok; the model answered; 3 calls, $0.0006
 proposals: 3 pending, oldest 3 days; 3 filed and 0 decided in the last 7 days
 opinions: 2
