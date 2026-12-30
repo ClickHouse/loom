@@ -1237,15 +1237,14 @@ For the next page of `conflicts.list`, pass its decimal `next_version_cursor` as
 its `next_row_cursor` as `row_cursor`. One write can stamp several memories with one
 version: the entity pass rewrites the memories it extracted entities from at one
 version, and a speaker's erasure rewrites every writer's memory of a decision key at one
-too. The rows of a version are listed by namespace, writer, user, session and key: with
-the row cursor the page starts after the last row listed, so each row of a version cut
-by a page boundary is listed once. Sent alone, `before_version` starts the page below
-that version, past the rest of its rows. The row cursor is sealed: its text tells you
-nothing of the position it holds. A `row_cursor` this server did not answer, one that
-does not decode to a row position, one of another cursor version, or one sent with
-another namespace or version than the answer that gave it, is refused with 422
-(`CURSOR_INVALID`, `CURSOR_VERSION_UNKNOWN`, `CURSOR_FILTERS_CHANGED`); any position
-reads only the rows you can read.
+too. The rows of a version are listed by writer, user, session and key: with the row
+cursor the page starts after the last row listed, so each row of a version cut by a page
+boundary is listed once. Sent alone, `before_version` starts the page below that
+version, past the rest of its rows. The row cursor is sealed: its text tells you nothing
+of the position it holds. A `row_cursor` this server did not answer, one of another
+cursor version, or one sent with another namespace or version than the answer that gave
+it, is refused with 422 (`CURSOR_INVALID`, `CURSOR_VERSION_UNKNOWN`,
+`CURSOR_FILTERS_CHANGED`); any position reads only the rows you can read.
 
 ### Automatic retirements
 

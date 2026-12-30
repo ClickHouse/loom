@@ -60,7 +60,7 @@ async def list_conflicted(
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace that its label
     scope admits, newest first and within a version in the order of the rest of the
-    table's sort key (`conflict_page.ROW_ORDER`, the namespace's own first), so the order
+    table's sort key (`conflict_page.ROW_ORDER`, the namespace last), so the order
     is total. Each row carries the class it stores (`source_class`) and the `namespace` it
     is stored in, a labelled row's derived shadow, where a person's kept version shares the
     shared row's identity and id. The page starts below `before_version`, or, with `after`
