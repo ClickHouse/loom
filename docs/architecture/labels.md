@@ -5239,12 +5239,15 @@ that is not kept, and so does a disclosure's copy that replaced the kept row. Th
 own disclosure of a kept row whose label names no namespace keeps the row and stores its
 copy in the row's target under its id. A declined request whose row's id is live in a second
 namespace its person reaches, as `namespace.restore` leaves it, is listed, though the op
-answers `found: false`: the list reads one namespace. Under the Postgres authority a close
-updates only a request still open; in ClickHouse it stores a new version of each request it
-reads open just before. The person's drawer shows the request's state from one dry run of
-the row's own target, with beside it one naming no target, whose request it shows too when
-that names another target; a row kept in a personal collection, which has no target of its
-own, reads the second alone. The worklist of a request's target lists it as
+answers `found: false`: the list reads one namespace. The list reads one head of an id in
+each name, the newest: where a restore under another agent left an id under two keys of one
+name, and the newest of them is a head the person's label scope leaves out or one not kept
+for them, the op reads on to the older head, which the list does not. Under the Postgres
+authority a close updates only a request still open; in ClickHouse it stores a new version
+of each request it reads open just before. The person's drawer shows the request's state
+from one dry run of the row's own target, with beside it one naming no target, whose request
+it shows too when that names another target; a row kept in a personal collection, which has
+no target of its own, reads the second alone. The worklist of a request's target lists it as
 `publication_requested` to its holders. The worklist of the namespace that keeps the row
 lists it, once declined, as `publication_declined` to its person, whichever target it names
 (`publish_requests.declined_waiting`). Asking again for the same row and target takes a
