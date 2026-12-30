@@ -28921,7 +28921,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_usage_copies.py` and `tests/unit/test_negative_escalation.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1120. **An evidence import labels the chunks it stores from its runs' reads**
+1123. **An evidence import labels the chunks it stores from its runs' reads**
       (`533_import_chunks_apart_gate.sql`, a migration with no statement;
       `label_scope.IMPORT_CHUNKS_MIGRATION`; no wire field added or removed;
       `memory.import_evidence` answers 422 `derived_from_mirror`, `person_entry_user` and
