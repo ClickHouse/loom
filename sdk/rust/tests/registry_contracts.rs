@@ -11839,6 +11839,11 @@ fn conflicts_list() {
         "conflicts.list:next_version_cursor"
     );
     assert_eq!(
+        encoded["next_row_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:next_row_cursor"
+    );
+    assert_eq!(
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:total"

@@ -7,6 +7,7 @@ value, its people and its check flags."""
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -16,10 +17,12 @@ import pytest
 
 from server.core import label_scope
 from server.core.ch import sequential_reads_active
+from server.core.errors import ValidationError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops
 from server.memory.app.decision_trust import PEOPLE_WIRE
+from server.memory.domain import conflict_page
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store.reads import LiveHead
@@ -33,6 +36,9 @@ def _located(version: int, value: str | None, sensitivity: str = "") -> dict[str
     high row and for a row its fetch did not return."""
     return {
         "namespace": "n",
+        "agent": "bot",
+        "user_id": "-",
+        "session_id": "-",
         "memory_id": f"m{version}",
         "memory_key": f"decision/{version}",
         "memory_type": "fact",
@@ -265,6 +271,63 @@ async def test_the_cursor_is_the_last_located_version_whichever_rows_are_served(
     assert [r.version for r in out.rows] == served
     assert out.next_before_version == 20
     assert out.next_version_cursor == "20"
+    assert out.next_row_cursor is not None
+    assert conflict_page.row_position(out.next_row_cursor) == ("n", "bot", "-", "-", "decision/20")
+
+
+@pytest.mark.asyncio
+async def test_a_row_cursor_reaches_the_store_as_its_position_beside_its_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next page is asked with the version and the row cursor a page answered: the
+    store reads both. A version sent alone, as a build that answers no row cursor pages,
+    reaches it with no position."""
+    monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
+    asked: list[tuple[int | None, tuple[str, ...] | None]] = []
+
+    async def list_conflicted(*_args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        asked.append((kwargs["before_version"], kwargs["after"]))
+        return []
+
+    monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
+    position = {"namespace": "n~derived", "agent": "bot", "user_id": "u", "session_id": "s"}
+    cursor = conflict_page.row_cursor({**position, "memory_key": "décision/1"})
+    for sent in ({"before_version": "20", "row_cursor": cursor}, {"before_version": 20}):
+        await conflicts_ops.handle_conflicts_list(
+            ConflictsListInput.model_validate({"org": "o", "namespace": "n", **sent})
+        )
+    assert asked == [(20, ("n~derived", "bot", "u", "s", "décision/1")), (20, None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"row_cursor": conflict_page.row_cursor(dict.fromkeys(conflict_page.ROW_ORDER, "x"))},
+        {"before_version": 20, "row_cursor": "not base64!"},
+        {"before_version": 20, "row_cursor": base64.urlsafe_b64encode(b"{}").decode()},
+        {"before_version": 20, "row_cursor": base64.urlsafe_b64encode(b'["n", "a"]').decode()},
+        {
+            "before_version": 20,
+            "row_cursor": base64.urlsafe_b64encode(b'["n", "a", "u", "s", 1]').decode(),
+        },
+    ],
+)
+async def test_a_row_cursor_without_its_version_or_not_one_answered_is_refused(
+    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any]
+) -> None:
+    """A row cursor sent without the version it goes with, or one no page answered, is
+    the caller's error (422) and reads nothing."""
+    monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
+
+    async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        raise AssertionError("read with a refused cursor")
+
+    monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
+    with pytest.raises(ValidationError):
+        await conflicts_ops.handle_conflicts_list(
+            ConflictsListInput.model_validate({"org": "o", "namespace": "n", **sent})
+        )
 
 
 @pytest.mark.asyncio

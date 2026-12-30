@@ -5260,6 +5260,7 @@ export interface ConflictsListInput {
   namespace: string;
   limit?: number;
   before_version?: number | string | null;
+  row_cursor?: string | null;
   count_only?: boolean;
   fresh?: boolean;
   keys_only?: boolean;
@@ -5319,6 +5320,7 @@ export interface ConflictsListOutput {
   rows: ConflictRow[];
   next_before_version?: number | null;
   next_version_cursor?: string | null;
+  next_row_cursor?: string | null;
   total?: number | null;
   open_conflicts?: number | null;
   proposals?: number | null;

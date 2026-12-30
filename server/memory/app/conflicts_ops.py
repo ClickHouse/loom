@@ -43,8 +43,8 @@ from server.memory.api.models_conflicts import (
 from server.memory.app import capture_review, definition_allow, webhooks
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.review_routes import refuse_non_person
+from server.memory.domain import conflict_page, protection, review_policy
 from server.memory.domain import conflict_resolution as cr
-from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.proposal_review import pending_review, row_field
 from server.memory.domain.provenance import copied_of
@@ -292,20 +292,28 @@ async def handle_conflicts_list(
             proposals=proposals,
             backlog=None if backlog is None else ConflictBacklog.model_validate(backlog),
         )
+    after = None
+    if input.row_cursor is not None:
+        if input.before_version is None:
+            raise ValidationError("row_cursor goes with the before_version it was answered with")
+        after = conflict_page.row_position(input.row_cursor)
     # A decision can settle peers on a page the reviewer has yet to read.
     with sequential_reads() if input.fresh else nullcontext():
         rows = await conflicts_repo.list_conflicted(
             input.org,
             input.namespace,
             before_version=input.before_version,
+            after=after,
             limit=input.limit + 1,
             scope=scope,
         )
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]
-    # The cursor is the located page's, whichever of its rows are served.
+    # The cursor is the located page's, whichever of its rows are served: the last located
+    # row's version and its place among the rows of that version.
     next_before = int(rows[-1]["version"]) if has_next else None
+    next_row = conflict_page.row_cursor(rows[-1]) if has_next else None
     # A row that is not high and has no value: its located version was gone before its
     # value was read. The next read lists it at its head.
     served = [r for r in rows if r["sensitivity"] == HIGH or r["value"] is not None]
@@ -346,6 +354,7 @@ async def handle_conflicts_list(
         rows=out_rows,
         next_before_version=next_before,
         next_version_cursor=str(next_before) if next_before is not None else None,
+        next_row_cursor=next_row,
     )
 
 
