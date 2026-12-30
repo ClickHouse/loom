@@ -90250,7 +90250,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT to embed in the client config. Defaults to LOOM_API_KEY, then ~/.loom/token. Use `loom mint-token` to generate one.",
+       "help": "JWT to embed in the client config. Defaults to LOOM_API_KEY, then ~/.loom/token. Use `loom mint-token` to generate one. Not needed for a server on this machine that runs without sign-in.",
        "metavar": null
       },
       {
