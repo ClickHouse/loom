@@ -20,19 +20,22 @@ links stay live; a frontmatter link an older build's edit dropped that no later 
 ends; a bulk write that claims again a replaced document it holds (in the replacer's wave
 or an earlier one), or leaves its marks open; a write of a document a live document
 replaces (a restore, an older source revision) that opens a source mark on it; a rests_on
-edge built while the decision links gate is closed."""
+edge built while the decision links gate is closed; a write whose counted work or memos
+take anything from the pages built from it that its caller cannot read."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 import pytest
 
-from server.core import ch, label_scope, leases, naming
+from server.auth import context, fail_closed, namespace_labels
+from server.core import ch, label_scope, leases, naming, request_work
 from server.core.ch import sequential_reads_active
 from server.core.diagnostics import codes_only
 from server.knowledge.api.models_anchors import MarkRef
@@ -58,6 +61,7 @@ from server.knowledge.domain.document_links import TargetHead
 from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.sections import DOCUMENT_KEY
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import (
     DocIdentity,
@@ -69,6 +73,9 @@ from server.knowledge.store.document_marks import (
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState, Resolution
+from server.observability import event_args
+from server.transport.http import server_timing_header
+from tests.unit.principals import acting_as, principal
 from tests.unit.source_claims_fake import FakeLeases
 
 ORG, NS = "acme", "docs"
@@ -949,6 +956,154 @@ async def test_bulk_delete_of_150_with_a_cross_wave_dependant(
     assert store.leases.taken()[1:] == [[_claim(live)]]
     assert (store.edge("e1")["state"], store.edge("e2")["state"]) == ("live", "live")
     assert store.source_parts(live) == [("e3", "deleted")]
+
+
+# A page built from A that a caller of `docs` alone cannot read: one stored in the derived
+# shadow under label set 9, which the caller does not hold, and one in a namespace it holds
+# no grant on.
+_HIDDEN_PAGES = {"shadow": SHADOW_PAGE, "namespace": ("ops", PAGE[1])}
+# Every read and insert of `_Store`, and the label read of a shadow page's head.
+_STORE_CALLS: tuple[tuple[object, str], ...] = (
+    (document_links, "of_documents"),
+    (document_links, "naming"),
+    (document_links, "insert"),
+    (document_marks, "open_of_documents"),
+    (document_marks, "open_rows_of_documents"),
+    (document_marks, "open_key_versions"),
+    (document_marks, "episode_labels"),
+    (document_marks, "insert"),
+    (document_parses, "records"),
+    (document_parses, "text_stamps"),
+    (document_parses, "insert"),
+    (document_anchors, "insert"),
+    (link_targets, "document_heads"),
+    (link_targets, "heads"),
+    (anchor_reconcile, "focus"),
+    (documents_repo, "mark_label_heads"),
+)
+
+
+def _hidden_world(monkeypatch: pytest.MonkeyPatch, page: tuple[str, str]) -> None:
+    """The `store` fixture's world with no anchoring, `page`'s head of set 9 as a shadow
+    wave's label read finds it, and each of `_STORE_CALLS` noting one statement on the
+    bound work as the client notes its summary (`ch_request_cost.note_result_summary`):
+    the rows it answers, 100 bytes a row."""
+    _no_anchoring(monkeypatch)
+
+    async def label_heads(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
+        head: dict[str, Any] = {
+            "version": 2,
+            "superseded_at": None,
+            "content_sha256": "p2",
+            "label_set_id": 9,
+            "reach_removed": [],
+        }
+        return {u: {"source_uri": u, **head} for u in uris if (ns, u) == page}
+
+    monkeypatch.setattr(documents_repo, "mark_label_heads", label_heads)
+    for owner, name in _STORE_CALLS:
+        monkeypatch.setattr(owner, name, _noting(getattr(owner, name)))
+
+
+def _noting(call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    async def noted(*args: Any, **kwargs: Any) -> Any:
+        out = await call(*args, **kwargs)
+        rows = len(out) if isinstance(out, list | dict | set) else 0
+        request_work.note_ch_summary(
+            {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+        )
+        return out
+
+    return noted
+
+
+def _source_write() -> WriteContext:
+    """A person's write of A's revision 4 over its revision 3, which changed its text."""
+    prior, row = _doc(A, revision=3, sha="h3"), _doc(A, revision=4, sha="h4")
+    return WriteContext(ORG, NS, A, "knowledge.upsert", "human:ada", prior, row)
+
+
+@contextmanager
+def _in_request(bag: request_work.RequestWork) -> Iterator[None]:
+    """An HTTP request of a writer of `docs` alone, counted on `bag`."""
+    with (
+        request_work.http_owner({}),
+        request_work.bind(bag),
+        ch.query_tag("knowledge.upsert req-1"),
+        acting_as(principal("writer", namespaces=(NS,))),
+    ):
+        yield
+
+
+@pytest.mark.document_anchors
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hidden", list(_HIDDEN_PAGES))
+async def test_a_writes_counted_work_is_the_same_whatever_pages_it_cannot_read_are_built_from_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, hidden: str
+) -> None:
+    """A writer of `docs` alone writes A's revision 4 in an HTTP request, once with no page
+    built from A and once with a page it cannot read built from A through edge e1
+    (`hidden`), which the write marks (its part `revised`). Both writes answer the same
+    and count the same work: the statements, rows and bytes of the request in its
+    `Server-Timing` and the figures of its ledger row. Fails when the reverse read
+    of the pages built from A, or the claim wave that marks a page, counts on the
+    request."""
+    page = _HIDDEN_PAGES[hidden]
+    _hidden_world(monkeypatch, page)
+    runs: list[tuple[Any, ...]] = []
+    for built in (False, True):
+        store.edges = [_edge("e1", A, page)] if built else []
+        store.marks = {}
+        bag = request_work.RequestWork()
+        with _in_request(bag):
+            (out,) = await document_effects.after_publish_many([_source_write()])
+            timing = server_timing_header(5, narrowed=False)
+        assert store.source_parts(page) == ([("e1", "revised")] if built else [])
+        ledger = {
+            k: v
+            for k, v in event_args.request_work_columns(bag).items()
+            if k.startswith(("out_ch_", "out_pg_"))
+        }
+        runs.append((out, timing, ledger))
+    assert runs[0] == runs[1]
+
+
+@pytest.mark.document_anchors
+@pytest.mark.asyncio
+async def test_the_effects_on_pages_leave_no_fact_in_the_requests_memos_and_mark_what_they_could_not_verify(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writer of `docs` writes A in an HTTP request, and the effect on the shadow page
+    built from A learns a fact into a memo of the request and into one bound to its
+    principal, and meets a check it could not verify. After the write neither memo holds
+    the fact, so no later read of the request skips a statement for what a page the caller
+    cannot read decided, and the request is marked as answered unverified. Fails when the
+    effects fill the request's memos or its principal's, or hide the unverified check from
+    the request."""
+    _hidden_world(monkeypatch, SHADOW_PAGE)
+    store.edges = [_edge("e1", A, SHADOW_PAGE)]
+    document_heads = link_targets.document_heads
+
+    async def learning(org: str, docs: Any, **kwargs: Any) -> Any:
+        request_work.memo("probe")["fact"] = True
+        namespace_labels.principal_memo("probe")["fact"] = True
+        fail_closed.note_answered_unverified()
+        return await document_heads(org, docs, **kwargs)
+
+    monkeypatch.setattr(link_targets, "document_heads", learning)
+    bag = request_work.RequestWork()
+
+    async def write() -> tuple[Any, ...]:
+        # in this task's copy of the context, with the memos a request binds its caller
+        context.set_current_auth(principal("writer", namespaces=(NS,)))
+        (out,) = await document_effects.after_publish_many([_source_write()])
+        return out, request_work.memo("probe"), namespace_labels.principal_memo("probe")
+
+    with request_work.http_owner({}), request_work.bind(bag), ch.query_tag("knowledge.upsert r"):
+        out, *learned = await asyncio.create_task(write())
+    assert store.source_parts(SHADOW_PAGE) == [("e1", "revised")]
+    assert not out.deferred
+    assert (learned, bag.answered_unverified) == ([{}, {}], True)
 
 
 @pytest.mark.document_anchors
