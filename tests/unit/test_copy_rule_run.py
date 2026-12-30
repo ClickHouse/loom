@@ -85,7 +85,7 @@ def writes(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         stubbed.named.append({k: named[k] for k in ("scope", "actor", "audit_actor", "trigger")})
         if row.memory_key in stubbed.raises:
             raise stubbed.raises[row.memory_key]
-        return Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"))
+        return Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"), everyone=True)
 
     @asynccontextmanager
     async def holding(name: str, **named: Any) -> Any:

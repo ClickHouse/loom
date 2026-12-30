@@ -1132,9 +1132,14 @@ class LabelScope:
     reads: a read serves fewer rows, while a caller that keeps the readable sets past the
     request (an erasure's plan) refuses instead. `items_unchecked` says a set that carries
     items was refused without a check of every item because it was unread or an item's check
-    unverified, and `items_past_bound` because it was past a bound (the request's item rows,
-    a shadow's ids), which refuses it again. Either way a read serves fewer rows, while a
-    count that must be whole (the kept count) refuses. `withhold` maps a shadow to the label
+    unverified, and `items_past_bound` because a bound on what the request checks left it
+    out: a shadow's ids, counted over the sets the scope checks, or the request's item rows,
+    which the sets its earlier reads loaded spent too. Either way a read serves fewer rows,
+    while a count or a citation that must be whole (the kept count,
+    `namespace_labels.citing`) refuses. `removals_unverified` says the removals could not
+    be read (a failed read, not `label_removals_max`) or the gate check that holds a lapsed
+    entry could not verify, so a row this scope hides may be one the caller reads, and a
+    citation refuses it too. `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one
@@ -1156,13 +1161,12 @@ class LabelScope:
     its items' checks, which each read that takes the scope notes for the call
     (`request_work.note_platform_access`), so a request whose first read of the scope kept
     them off notes them where a later one takes it. The condition reads none of
-    `shadows_unread`, `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`,
-    `loaded`, `kept`, `left_out`, `clamped` and `platform_access`, so `cache_key` leaves
-    them out. `kept_person_entries` maps a
-    shadow to the kept person entries its readable sets carry, those read on the reader's
-    own rows alone included, which those sets' ids fix: a read takes the caller's own kept
-    rows only from a shadow whose sets hold its entry, or a capped one
-    (`memory.store.sql.own_kept_read`)."""
+    `shadows_unread`, `items_unchecked`, `items_past_bound`, `removals_unverified`,
+    `withhold`, `uncounted`, `loaded`, `kept`, `left_out`, `clamped` and `platform_access`,
+    so `cache_key` leaves them out. `kept_person_entries` maps a shadow to the kept person
+    entries its readable sets carry, those read on the reader's own rows alone included,
+    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
+    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -1176,6 +1180,7 @@ class LabelScope:
     per_item: Mapping[str, frozenset[int]] = field(default_factory=dict)
     items_unchecked: bool = False
     items_past_bound: bool = False
+    removals_unverified: bool = False
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
@@ -1336,19 +1341,25 @@ def without_requested(scope: LabelScope) -> LabelScope:
 
 def with_removals_of(scope: LabelScope, other: LabelScope) -> LabelScope:
     """`scope` that also leaves out each row `other` leaves out by the removal entries it
-    carries: an entry either leaves unheld is unheld, and while either reads the removals
-    unread so does the result, holding only the entries each unread one holds
-    (`allowed`). For a read in one principal's scope of rows taken on another's authority,
-    such as the source of a copy rule's run with nobody present, which reads as the rule's
-    owner reads too (`copy_rules._evaluate`). Of `other` only the removal part is read: the
-    shadows `scope` reads stay as they are."""
+    carries: an entry either leaves unheld is unheld, while either reads the removals unread
+    so does the result, holding only the entries each unread one holds (`allowed`), and the
+    result is `removals_unverified` where either is. For a read in one principal's scope of
+    rows taken on another's authority, such as the source of a copy rule's run with nobody
+    present, which reads as the rule's owner reads too (`copy_rules._evaluate`). Of `other`
+    only the removal part is read: the shadows `scope` reads stay as they are."""
     unheld = {
         target: tuple(sorted({*scope.unheld.get(target, ()), *other.unheld.get(target, ())}))
         for target in {*scope.unheld, *other.unheld}
     }
     unread = [s for s in (scope, other) if s.summary_unread]
     allowed = frozenset.intersection(*(s.allowed for s in unread)) if unread else scope.allowed
-    return replace(scope, unheld=unheld, summary_unread=bool(unread), allowed=allowed)
+    return replace(
+        scope,
+        unheld=unheld,
+        summary_unread=bool(unread),
+        allowed=allowed,
+        removals_unverified=scope.removals_unverified or other.removals_unverified,
+    )
 
 
 def withheld_scope(scope: LabelScope) -> LabelScope:

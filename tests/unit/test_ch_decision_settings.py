@@ -327,6 +327,7 @@ from server.memory.store import (
     label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
+    label_rows_by_keys,
     label_sets,
     publication_requests,
     record_query,
@@ -4793,6 +4794,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The label sets the cited memories' heads carry pick the sets a write's label checks.
+    "label columns of cited memories": lambda c: label_rows_by_keys(
+        "acme",
+        "team~derived",
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which active records a record read leaves out by their writer's memory row.
     "writers of the records a record read judges": _record_writers,
     # The heads a write revises pick the version it keeps the label of.
@@ -4900,6 +4909,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The label sets of a key's heads a capped shadow's load did not reach: whether a head
     # is a person's kept version, which no write removes in passing.
     "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
+    "live label sets by id": lambda c: namespace_labels.live_sets_by_id("acme", "c~derived", [7]),
     "label sets holding own rows": _label_sets_holding_own_rows,
     # The org's open publication requests by holder, which count a holder's requests, and
     # those naming one holder, whose versions its reads admit.

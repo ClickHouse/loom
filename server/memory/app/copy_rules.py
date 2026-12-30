@@ -104,7 +104,6 @@ from server.memory.domain.copy_rules import (
     next_due,
     rules_claim,
     schedule_live,
-    scoped_run_subject,
     served_since,
     served_to_enough,
     stored_conditions,
@@ -199,13 +198,14 @@ async def store_run(
             finished_at=naive_utc_now(),
             outcome=outcome,
             reason=reason,
-            applied=output.applied,
+            # The proposals every reader of the destination reads, whoever ran it or
+            # reads the row: a labelled one is counted for none.
+            applied=made.applied_shared,
             failed=output.failed,
-            # After the run: the undecided proposals it found that every reader of the
-            # destination reads, whoever ran it (`output` is the whole answer), and the
-            # ones it wrote, each once: a proposal written over one it found is not counted
-            # twice.
-            pending=output.pending + output.applied - made.replaced,
+            # After the run: the undecided proposals it found that every reader reads
+            # (`output` is the whole answer), and the ones it wrote that every reader
+            # reads, each once: a proposal written over one it found is not counted twice.
+            pending=output.pending + made.applied_shared - made.replaced,
             version=await run_repo.next_run_version(org, namespace, rule_id),
         )
     )
@@ -622,11 +622,11 @@ async def _run_on_request(
         raise PreconditionFailedError(
             f"copy rule {input.rule_id!r} is not due before {due}", next_due=due
         )
-    if run.output is None or run.served is None or run.told is None or run.rule is None:
+    if run.output is None or run.made is None or run.rule is None:
         raise _run_busy()
-    whole = run.output
+    whole, made = run.output, run.made
     # The rule read under the claim: the one that ran, whatever `stored` held.
-    _RUN_SUBJECT.set(_run_subject(run.told, run.rule, "request", run.told_labels))
+    _RUN_SUBJECT.set(_run_subject(made.told, run.rule, "request", made.told_labels))
     # The run is made and recorded: this check decides what the answer shows, not
     # whether it is given, and one that cannot be made withholds.
     source = whole.from_namespace
@@ -634,7 +634,15 @@ async def _run_on_request(
         input.org, [source], op="memory.copy_rule.run", transport="op"
     ):
         return _withheld(whole)
-    return run.served.model_copy(update={"rows": _listed_rows(run.served.rows, input.limit)})
+    # The requester is answered the destination as its label scope reads it, with the
+    # outcome and reason the run was recorded with.
+    return made.served.model_copy(
+        update={
+            "outcome": run.outcome,
+            "reason": run.reason,
+            "rows": _listed_rows(made.served.rows, input.limit),
+        }
+    )
 
 
 def _listed_rows(rows: Sequence[CopyRuleRow], limit: int) -> list[CopyRuleRow]:
@@ -740,7 +748,8 @@ async def evaluated(
     shown: list[Outcome] = []
     counted: list[Mapping[str, Any]] = []
     read: list[Mapping[str, Any]] = []
-    for (outcome, decider), first in zip(made, judged.deciding, strict=True):
+    for m, first in zip(made, judged.deciding, strict=True):
+        outcome, decider = m.outcome, m.decider
         # The caller is told nothing of the copy that answered for the candidate when it
         # does not read it, nor of one a write found in its place, written since the
         # evaluation, which it is not known to read.
@@ -767,6 +776,7 @@ async def evaluated(
         told=served.model_copy(update={"pending": judged.shared}),
         labels=audit_label.subject_field(*sources, *counted, *judged.stopped_labels)[field],
         told_labels=audit_label.subject_field(*sources, *read, *judged.stopped_labels)[field],
+        applied_shared=sum(1 for m in made if m.outcome.status == "applied" and m.everyone),
         replaced=sum(
             1
             for outcome in outcomes
@@ -778,10 +788,12 @@ async def evaluated(
 class _Made(NamedTuple):
     """What a call did with one candidate: its outcome, and the source's copy the outcome
     was judged beside, which decided it unless the outcome is a collision; None for an
-    outcome no copy decided."""
+    outcome no copy decided. `everyone`: a proposal written that every reader of the
+    destination reads (`copy_ops.Proposed.everyone`)."""
 
     outcome: Outcome
     decider: Mapping[str, Any] | None
+    everyone: bool = False
 
 
 def _same_row(row: Mapping[str, Any], other: Mapping[str, Any] | None) -> bool:
@@ -804,14 +816,17 @@ class Evaluated(NamedTuple):
 
     `labels` and `told_labels` hold the label entry of each labelled copy whose state
     `whole` and `told` count, a copy that decided an outcome other than a collision or a
-    stopped copy, which the audit row carries (`_labelled_subject`). `replaced` counts the
-    proposals written over an undecided one `whole.pending` counts."""
+    stopped copy, which the audit row carries (`_labelled_subject`). `applied_shared` counts
+    the proposals written that every reader of the destination reads, which the run record
+    keeps, and `replaced` the proposals written over an undecided one `whole.pending`
+    counts."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput
     told: MemoryCopyRuleRunOutput
     labels: list[dict[str, Any]]
     told_labels: list[dict[str, Any]]
+    applied_shared: int
     replaced: int
 
 
@@ -1084,7 +1099,7 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> _Made:
         done = await copy_one(row, **write)
         outcome = done.outcome
         target = outcome.target_memory_id or judged.target_memory_id
-        return _Made(outcome._replace(target_memory_id=target), done.decided_by)
+        return _Made(outcome._replace(target_memory_id=target), done.decided_by, done.everyone)
     except HTTPException as e:
         detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
         status, code, why = e.status_code, str(detail.get("code") or ""), ""
@@ -1260,16 +1275,14 @@ def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -
     withholds it from its caller's `audit.list`. The label of each labelled copy it
     counts rides the row (`_labelled_subject`), so `audit.list` serves it only to a
     reader whose label scope admits every one. Its count of copies that stopped matching
-    is the caller's, as the answer's is. With none kept the subject is built from the
-    answer, and from an answer that withheld them it holds the fields every reader of the
-    destination reads. A scheduled run's row is not built here (`run_unattended`)."""
+    is the caller's, as the answer's is. Every call that answers keeps its subject; with
+    none kept this raises, and the row is stored with an empty subject
+    (`audit.op_subject`), never one built from the answer. A scheduled run's row is not
+    built here (`run_unattended`)."""
     kept = _RUN_SUBJECT.get()
-    if kept is not None:
-        return kept
-    subject = _answer_subject(response)
-    if response.get("source_counts") == "withheld":
-        return {k: v for k, v in scoped_run_subject(subject).items() if k != "source_counts"}
-    return subject
+    if kept is None:
+        raise RuntimeError("memory.copy_rule.run answered with no audit subject kept")
+    return kept
 
 
 def _view(row: dict[str, Any]) -> CopyRule:

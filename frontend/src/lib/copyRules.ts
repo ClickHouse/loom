@@ -468,17 +468,21 @@ export function scheduleUnavailable(answer: Pick<CopyRuleRun, "truncated">): str
   return answer.truncated === false ? null : "Narrow the rule first.";
 }
 
-/** What the last run proposed, with the writes that failed when there were any. */
+/** What the last run proposed that every reader of the namespace reads, with the writes
+ *  that failed when there were any: a labelled proposal is counted for no one. */
 export function lastRunCounts(run: Pick<CopyRuleLastRun, "applied" | "failed">): string {
   const failed = whole(run.failed);
-  return `proposed ${fmtInt(whole(run.applied))}` + (failed > 0 ? `, ${fmtInt(failed)} could not be written` : "");
+  return (
+    `proposed ${fmtInt(whole(run.applied))} that every reader here sees` +
+    (failed > 0 ? `, ${fmtInt(failed)} could not be written` : "")
+  );
 }
 
-/** The rule's undecided proposals the last run found that every reader of the namespace
- *  reads, and the ones it wrote: a count that does not depend on who ran it or who reads
- *  it. */
+/** The rule's undecided proposals that every reader of the namespace reads, those the
+ *  last run found and those it wrote: a count that does not depend on who ran it or who
+ *  reads it. */
 export const undecidedWords = (run: Pick<CopyRuleLastRun, "pending">) =>
-  `Undecided proposals every reader here sees, with the ones it proposed: ${fmtInt(whole(run.pending))}`;
+  `Undecided proposals every reader here sees: ${fmtInt(whole(run.pending))}`;
 
 /** Why a run was refused, by its code (`RUN_REASONS` in
  *  `server/memory/domain/copy_rules.py`; `copyRules.test.ts` reads the codes there). */

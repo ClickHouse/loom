@@ -130,7 +130,7 @@ def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     async def copy_one(row: Any, **named: Any) -> copy_ops.Proposed:
         stubbed.written.append(row.memory_key)
         stubbed.named.append({k: named[k] for k in ("scope", "actor", "audit_actor", "trigger")})
-        return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"))
+        return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"), everyone=True)
 
     async def every_replica(*_: Any) -> bool:
         return True
@@ -972,12 +972,11 @@ async def test_a_recorded_refusal_answers_200_with_zeros(world: Any) -> None:
     assert (await requested()).truncated is None
 
 
-async def test_run_audit_subject_prefers_the_whole_subject_and_falls_back_to_the_answer(
+async def test_run_audit_subject_keeps_the_source_counts_the_answer_withheld(
     world: Any,
 ) -> None:
     """The stored row holds the source's counts when the answer withheld them: it is
-    built from the subject the handler kept, never from the scoped answer. With none
-    kept, a withheld answer stores only what every reader of the destination reads."""
+    built from the subject the handler kept, never from the scoped answer."""
     world.read = [_memory("a"), _memory("b", sensitivity="high")]
     sent = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
 
@@ -1009,11 +1008,6 @@ async def test_run_audit_subject_prefers_the_whole_subject_and_falls_back_to_the
         )
         preview_subject = op.audit_subject(sent, seen.model_dump(mode="json"))
     assert (preview_subject["dry_run"], "trigger" in preview_subject) == (True, False)
-    # With no subject kept, the withheld answer stores no null count.
-    copy_rules._RUN_SUBJECT.set(None)
-    fallback = copy_rules.run_audit_subject(sent, answer)
-    assert set(fallback) <= set(RUN_SUBJECT_KEPT)
-    assert (fallback["applied"], fallback["applied_rows"]) == (1, subject["applied_rows"])
 
 
 async def test_a_reach_that_cannot_be_checked_withholds_and_the_run_is_still_audited(
@@ -1093,6 +1087,50 @@ async def test_the_list_says_whether_unattended_runs_are_on(
     assert (await copy_rules.handle_copy_rule_list(asked)).unattended_runs_enabled is True
     monkeypatch.setattr(settings, "copy_rule_runs_enabled", False)
     assert (await copy_rules.handle_copy_rule_list(asked)).unattended_runs_enabled is False
+
+
+@pytest.mark.parametrize("trigger", ["manual", "schedule"])
+async def test_a_labelled_proposal_is_in_neither_count_of_the_record_every_viewer_reads(
+    world: Any, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    """A run writes `a`'s copy under a label set, in the destination's shadow, and `b`'s
+    under the destination's own name with no label. The run record, which
+    `memory.copy_rule.list` serves to every viewer of the destination, counts `b`'s
+    proposal alone, in `applied` and in `pending`, so a viewer that does not read the set
+    reads no count of `a`'s. Fails when the record counts a labelled proposal."""
+    from server.memory.api.models_copy_rules import MemoryCopyRuleListInput
+
+    async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
+        outcome = Outcome("applied", "", f"copy-of-{row.memory_key}")
+        return copy_ops.Proposed(outcome, everyone=row.memory_key != "a")
+
+    async def stored_runs(org: str, namespace: str, rule_ids: Any) -> list[dict[str, Any]]:
+        return [max(world.runs, key=lambda r: r["version"])]
+
+    async def emit(event: str, **named: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(copy_rules, "copy_one", copy_one)
+    monkeypatch.setattr(copy_rules.run_repo, "for_namespace", stored_runs)
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    world.read = [_memory("a"), _memory("b")]
+    if trigger == "manual":
+        assert (await run(ALICE, dry_run=False, revision=3)).applied == 2
+    else:
+        done = await run_unattended(
+            world.rules["runbooks"], trigger="schedule", requester="process:x", now=NOW
+        )
+        assert done.output is not None and done.output.applied == 2
+    (row,) = world.runs
+    assert (row["trigger"], row["applied"], row["pending"]) == (trigger, 1, 1)
+    viewer = principal("viewer", subject="carol", namespaces=(TEAM,), service_account=False)
+    with acting_as(viewer):
+        listed = await copy_rules.handle_copy_rule_list(
+            MemoryCopyRuleListInput(org=ORG, namespace=TEAM, rule_id="runbooks")
+        )
+    (rule,) = listed.rules
+    assert rule.last_run is not None
+    assert (rule.last_run.applied, rule.last_run.pending) == (1, 1)
 
 
 async def test_the_owners_run_of_a_scheduled_rule_is_its_last_run(
