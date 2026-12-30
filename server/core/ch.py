@@ -1043,6 +1043,25 @@ def _sent_once(resent: int) -> bool:
     return not resent and _DRIVER_RELEASE in _RESEND_COVERED_DRIVERS
 
 
+def _note_answered(
+    query_id: str, handed: Sequence[_GuardedBatch], e: BaseException | None = None
+) -> None:
+    """A guarded send `query_id` answered with its rows, or with `e`: ended
+    (`rmt_carry.note_ended`) unless `e` proves no end (no code, or `_NOT_ENDED_CODES`),
+    resent when the driver may have sent a batch of `handed` twice, and unsettled for
+    `_UNKNOWN_STATUS_OF_INSERT`."""
+    from server.core import rmt_carry
+
+    code = None if e is None else error_code(e)
+    if e is not None and code in (None, *_NOT_ENDED_CODES):
+        return
+    rmt_carry.note_ended(
+        query_id,
+        resent=not all(_sent_once(b.resent) for b in handed),
+        unsettled=code == _UNKNOWN_STATUS_OF_INSERT,
+    )
+
+
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     """One attempt of a guarded insert into `table` failed with `answer` to its batch,
     which the driver had sent again `resent` times: counted as having written nothing
@@ -3103,20 +3122,9 @@ class CHClient:
                     res = await self._fenced_insert(
                         table, data, columns, type_names, stored, fenced, deadline, handed
                     )
-                    rmt_carry.note_ended(
-                        str(fenced["query_id"]),
-                        resent=not all(_sent_once(b.resent) for b in handed),
-                    )
+                    _note_answered(str(fenced["query_id"]), handed)
                 except Exception as e:
-                    code = error_code(e)
-                    if code not in (None, *_NOT_ENDED_CODES):
-                        # The server's own error for this query: it is over.
-                        rmt_carry.note_ended(
-                            str(fenced["query_id"]),
-                            resent=not all(_sent_once(b.resent) for b in handed),
-                            unsettled=code == _UNKNOWN_STATUS_OF_INSERT,
-                        )
-
+                    _note_answered(str(fenced["query_id"]), handed, e)
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
                         raise late from None  # a fresh send gets a new deadline

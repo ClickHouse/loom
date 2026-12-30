@@ -406,8 +406,6 @@ class _RowSent:
         own: list[tuple[str, int]],
         e: BaseException,
         at: float,
-        *,
-        ch: _CHClient | None = None,
     ) -> list[tuple[str, int]]:
         """Of `own` (each source and version the store wrote), those whose rows did not
         land: every one when they are known not to have (`none_landed`). Else those that no
@@ -416,12 +414,15 @@ class _RowSent:
         run (`rmt_carry.unanswered_over`: in no replica's `system.processes`, or past the
         send's own bound). Under a lease that verdict must come by `_settle_by`: when it
         cannot, the rows are kept at once, and so they are when the read fails. A row kept
-        so keeps its chunks, and the result is empty."""
+        so keeps its chunks, and the result is empty. The deployment's listing is read
+        first, before the wait, so the read after the verdict is one statement."""
         if self.none_landed(e):
             return own
-        client = ch or get_client()
+        client = get_client()
         by = _settle_by()
         try:
+            with decision_reads():
+                listing = await unconfirmed.listing(client)
             ids = sorted(self.unanswered)
             over: bool | None = not ids
             while over is False:
@@ -437,7 +438,8 @@ class _RowSent:
                 )
                 return []
             with decision_reads():
-                live = await _live_versions(org, namespace, [uri for uri, _ in own], client)
+                uris = [uri for uri, _ in own]
+                live = await _live_versions(org, namespace, uris, listing, client)
         except Exception as err:  # noqa: BLE001 — a row that may be live keeps its chunks
             log.warning(
                 "knowledge write: the rows of %d sources may have landed, and keep their "
@@ -452,16 +454,19 @@ class _RowSent:
 
 
 async def _live_versions(
-    org: str, namespace: str, source_uris: list[str], client: _CHClient
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    listing: unconfirmed.Listing | None,
+    client: _CHClient,
 ) -> list[dict[str, int]]:
     """The live version of each of `source_uris` that each server asked holds, one dict
-    per server. On one server or on SharedMergeTree, one read with sequential consistency,
-    which sees every insert acknowledged before it. On a self-hosted replicated cluster
-    (`unconfirmed.listing`), each replica's own read (`live_versions_on_replicas`): a
-    sequentially consistent read there waits only for quorum inserts, so one replica may
-    lack a row another acknowledged. A replica that does not answer fails the read, and
-    so does a replicated one whose cluster lists too few replicas (`ListingMissing`)."""
-    listing = await unconfirmed.listing(client)
+    per server, in one statement. On one server or on SharedMergeTree (`listing` None or
+    `shared`), a read with sequential consistency, which sees every insert acknowledged
+    before it. On a self-hosted replicated cluster, each replica's own read
+    (`live_versions_on_replicas`): a sequentially consistent read there waits only for
+    quorum inserts, so one replica may lack a row another acknowledged. A replica that
+    does not answer fails the read."""
     if listing is None or listing.shared:
         with sequential_reads():
             return [await documents_repo.live_versions(org, namespace, source_uris, ch=client)]

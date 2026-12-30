@@ -12524,8 +12524,8 @@ version, and cleans up when no server holds it:
 - On a self-hosted ReplicatedMergeTree cluster, each replica that `LOOM_CH_CLUSTER`
   lists, through `clusterAllReplicas`: a sequentially consistent read there can miss a
   row another replica acknowledged. A replica that does not answer fails the read, and
-  so does an unset `LOOM_CH_CLUSTER` or one that lists fewer replicas than Loom's tables
-  have.
+  so does a `LOOM_CH_CLUSTER` (default `default`) the server does not know, one of more
+  than one shard, or one that lists fewer replicas than Loom's tables have.
 
 That verdict must come by the latest a send under the claim can start, less one
 statement's bound for the read and the cleanup's first sends: the cleanup's own inserts
@@ -12542,8 +12542,10 @@ A row that is in, or may be, keeps both: one the read finds on any server, a com
 answer was lost under the Postgres authority, a row still to publish, or a row in whose
 older chunks were not retired. A row that may not have landed keeps them too when the
 settle cannot read, or cannot have its verdict within the claim: search can then serve
-its chunks until the source is written again. Sending the write again stores a new
-version and retires the older chunks.
+its chunks until the source is written again. So can a row whose insert was answered
+with code 319 and whose part the read found, when ClickHouse later removes that part
+because Keeper never recorded it: the chunks are kept for a document that is gone.
+Sending the write again stores a new version and retires the older chunks.
 
 Every answer says what the call did:
 

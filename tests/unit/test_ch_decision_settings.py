@@ -94,6 +94,7 @@ from server.core import (
     per_item_scope,
     pg,
     public_grants,
+    unconfirmed,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -3028,20 +3029,18 @@ async def _reader_check(client: _SettingsRecorder) -> None:
     assert got is not None and len(client.sent) == 2, client.sent
 
 
-async def _settle_on_every_replica(client: _SettingsRecorder) -> None:
-    """A failed text write's settle on a self-hosted replicated cluster, which asks every
-    replica the cluster lists whether it holds the row (`live_versions_on_replicas`)."""
-    from server.core import unconfirmed
-
-    unconfirmed._listing = unconfirmed.Listing("loom", False, {})  # reset after each test
-    await knowledge_writes._RowSent(attempts=ch.WriteAttempts(started=1)).unlanded(
-        "acme",
-        "team",
-        [("docs/a.md", 5)],
-        RuntimeError(),
-        0.0,
-        ch=client,  # type: ignore[arg-type]
-    )
+async def _text_write_settle(
+    client: _SettingsRecorder, listing: unconfirmed.Listing | None
+) -> None:
+    """A failed text write's settle, on the deployment `listing` names (None: one server),
+    which reads whether the write's row landed: on every replica the cluster lists on a
+    self-hosted replicated one (`live_versions_on_replicas`)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(knowledge_writes, "get_client", lambda: client)
+        patch.setattr(unconfirmed, "_listing", listing)
+        await knowledge_writes._RowSent(attempts=ch.WriteAttempts(started=1)).unlanded(
+            "acme", "team", [("docs/a.md", 5)], RuntimeError(), 0.0
+        )
 
 
 async def _source_cover(client: _SettingsRecorder) -> None:
@@ -5222,10 +5221,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "connected source cover": _source_cover,
     # The read of a failed text write's row at its version, which decides whether its
     # chunks are dropped: on one server, and on every replica of a replicated cluster.
-    "text write settle": lambda c: knowledge_writes._RowSent(
-        attempts=ch.WriteAttempts(started=1)
-    ).unlanded("acme", "team", [("docs/a.md", 5)], RuntimeError(), 0.0, ch=c),  # type: ignore[arg-type]
-    "text write settle on every replica": _settle_on_every_replica,
+    "text write settle": lambda c: _text_write_settle(c, None),
+    "text write settle on every replica": lambda c: _text_write_settle(
+        c, unconfirmed.Listing("loom", False, {})
+    ),
 }
 
 

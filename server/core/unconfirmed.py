@@ -17,6 +17,11 @@ markers of what it erases (storage-authority.md, "Confirmed publication").
 On one server there is no listing: an insert is visible at its acknowledgement, and no
 marker is written. Boot refuses a replicated `loom.memory` with no cluster listing its
 replicas (`require_listing`): a confirm through it would ask too few.
+
+Under the ClickHouse authority the listing tells a failed knowledge write's settle how
+to read whether its document row landed (`server.knowledge.app.writes._live_versions`):
+on a self-hosted replicated ClickHouse it asks every replica the cluster lists
+(`server.core.replica_versions`), and with no such cluster it keeps the write's chunks.
 """
 
 from __future__ import annotations
@@ -99,9 +104,10 @@ def marker(table: str, row: Mapping[str, Any]) -> Marker | None:
 
 @dataclass(frozen=True)
 class Listing:
-    """A replicated ClickHouse: `cluster` lists the replicas a confirm asks. `shared`:
-    SharedMergeTree, where a sequential read sees every acknowledged insert. `partitions`:
-    each marked table's partition, from its live partition key."""
+    """A replicated ClickHouse: `cluster` lists the replicas a confirm, or a failed
+    knowledge write's settle, asks. `shared`: SharedMergeTree, where a sequential read
+    sees every acknowledged insert. `partitions`: each marked table's partition, from its
+    live partition key."""
 
     cluster: str
     shared: bool
@@ -109,7 +115,8 @@ class Listing:
 
 
 class ListingMissing(RuntimeError):
-    """A replicated `loom.memory` with no cluster listing its replicas: boot refuses."""
+    """A replicated `loom.memory` with no cluster listing its replicas: boot refuses under
+    the Postgres authority, and a failed knowledge write's settle keeps its chunks."""
 
 
 class _Unread:
@@ -164,8 +171,10 @@ async def read_listing(ch: Any) -> Listing | None | _Unread:
         return Listing(cluster, engine.startswith("Shared"), partitions)
     raise ListingMissing(
         f"loom.memory is {engine}, and LOOM_CH_CLUSTER ({cluster or 'unset'}) {why}: under "
-        "the Postgres authority a write is published once every replica shows it, so set "
-        f"LOOM_CH_CLUSTER to a cluster of one shard listing each of them{await _hint(ch)}"
+        "the Postgres authority a write is published once every replica shows it, and "
+        "under the ClickHouse authority a failed knowledge write keeps its chunks unless "
+        "every replica is read, so set LOOM_CH_CLUSTER to a cluster of one shard listing "
+        f"each of them{await _hint(ch)}"
     )
 
 

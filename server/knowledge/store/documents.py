@@ -19,8 +19,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import audit_label, ch_params, governance_journal, label_scope
-from server.core.cell_ch import CLUSTER_SQL
+from server.core import audit_label, ch_params, governance_journal, label_scope, replica_versions
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -1221,20 +1220,12 @@ async def live_versions(
     return {str(r["source_uri"]): int(r["version"]) for r in rows}
 
 
-# `live_versions` on every replica of a cluster (bound as `cluster`): first how many
-# servers the cluster lists now, read on the server the statement runs on, then each
-# replica's own read, aggregated inside `view()` so a replica that holds none of the rows
-# answers too, with an empty list.
-_LIVE_ON_REPLICAS_SQL = (
-    "SELECT '' AS h, toUInt16(0) AS p, toUInt64(count()) AS listed, "
-    "CAST([], 'Array(Tuple(String, UInt64))') AS live FROM (SELECT DISTINCT host_name, port "
-    "FROM system.clusters WHERE cluster = {cluster:String}) UNION ALL "
-    "SELECT h, p, toUInt64(0) AS listed, live FROM clusterAllReplicas({cluster:String}, "
-    "view(SELECT hostName() AS h, tcpPort() AS p, groupArray((source_uri, version)) AS live "
-    "FROM (SELECT source_uri, version FROM loom.documents FINAL WHERE org = {org:String} "
-    "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} "
-    "AND superseded_at IS NULL LIMIT {n:UInt32})))"
-    f" {CLUSTER_SQL}, select_sequential_consistency = 0"
+# `live_versions` as one replica holds it: each source's index in the list asked, and the
+# version of its live document.
+_LIVE_ON_REPLICA_SQL = (
+    "SELECT indexOf({uris:Array(String)}, source_uri) AS i, version AS v "
+    "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL LIMIT {n:UInt32}"
 )
 
 
@@ -1247,32 +1238,20 @@ async def live_versions_on_replicas(
     ch: _CHClient | None = None,
 ) -> list[dict[str, int]] | None:
     """`live_versions` as each replica of `cluster` holds them, one dict per replica, in
-    one statement through `clusterAllReplicas`: on a self-hosted ReplicatedMergeTree a
+    one statement (`replica_versions.held`): on a self-hosted ReplicatedMergeTree a
     replica may not hold yet a row another acknowledged, and no read on one replica, a
     sequentially consistent one included, rules that out. Each replica reads its own
-    parts (no sequential consistency), and one that does not answer fails the statement
-    (`skip_unavailable_shards = 0`). None when fewer distinct servers (host name and TCP
-    port) answered than the cluster lists."""
+    parts, and one that does not answer fails the statement. None when fewer distinct
+    servers answered than the cluster lists."""
     if not source_uris:
         return []
-    rows = await (ch or _default_client()).query_all(
-        _LIVE_ON_REPLICAS_SQL,
-        params={
-            "cluster": cluster,
-            "org": org,
-            "ns": namespace,
-            "uris": source_uris,
-            "n": len(source_uris),
-        },
+    params = {"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)}
+    held = await replica_versions.held(
+        ch or _default_client(), cluster, [("documents", _LIVE_ON_REPLICA_SQL)], params
     )
-    listed = 1
-    answers: dict[tuple[str, int], dict[str, int]] = {}
-    for r in rows:
-        if not r["h"]:  # the cluster's count of servers
-            listed = max(listed, int(r["listed"]))
-            continue
-        answers[(str(r["h"]), int(r["p"]))] = {str(uri): int(v) for uri, v in r["live"]}
-    return list(answers.values()) if len(answers) >= listed else None
+    if held is None:
+        return None
+    return [{source_uris[i - 1]: v for i, v in replica.items()} for replica in held["documents"]]
 
 
 class PageDocument(TypedDict):

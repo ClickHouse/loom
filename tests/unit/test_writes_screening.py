@@ -545,7 +545,8 @@ def _attempt(refusal: BaseException, how: str) -> None:
     `none` before its first attempt (the regression suites' refusal), `wrote-nothing`
     after an attempt the tally counts as having written nothing, `refused` after an
     attempt whose answer the tally reads (`ch._count_refusal`), `sent` after a send the
-    server left unanswered, which may have landed, or `cancelled` as that send is cut by
+    server left unanswered, which may have landed, `answered` after a send the server
+    answered with `refusal` (`ch._note_answered`), or `cancelled` as that send is cut by
     a cancel, which the store marks in flight as `documents.insert_many` does."""
     if how != "none":
         ch._count_attempt("write")
@@ -553,8 +554,10 @@ def _attempt(refusal: BaseException, how: str) -> None:
         ch._count_nothing_written()
     elif how == "refused":
         ch._count_refusal(refusal, "loom.documents", resent=0)
-    elif how in ("sent", "cancelled"):
+    elif how in ("sent", "answered", "cancelled"):
         rmt_carry.note_send("loom-carry/a-send")
+    if how == "answered":
+        ch._note_answered("loom-carry/a-send", [], refusal)
     if how == "cancelled":
         assert isinstance(refusal, asyncio.CancelledError)
         pg.mark_commit_in_flight(refusal)
@@ -740,6 +743,33 @@ async def test_a_row_that_may_have_landed_is_settled_by_a_read_of_its_version(
     assert seen == [*_STORED, *settled, *([] if kept else [_DROPPED, _TAKEN_BACK])]
     unread = [r for r in caplog.records if "keep their chunks unread" in r.getMessage()]
     assert len(unread) == (1 if isinstance(live, Exception) else 0)
+
+
+@pytest.mark.parametrize("how", ["single", "bulk"])
+@pytest.mark.parametrize(
+    ("live", "kept"), [({_URI: 5}, True), ({_URI: 3}, False)], ids=["found", "absent"]
+)
+async def test_a_store_answered_unknown_status_of_insert_waits_then_reads(
+    monkeypatch: pytest.MonkeyPatch, how: str, live: dict[str, int], kept: bool
+) -> None:
+    """Fails when a store whose insert ClickHouse answered 319 (UNKNOWN_STATUS_OF_INSERT:
+    Keeper was lost as the part was committed, and the part may still be served) takes
+    that answer for the end of its write and reads at once, or keeps or drops its chunks
+    unread. The send stays among those the server left unanswered (`ch._note_answered`
+    notes it `unsettled`, which the settle's claim keeps), so the settle waits for it and
+    then reads the row at its version: a row found keeps its chunks and held rows, one
+    found absent loses both. Another answered error is read at once, with no wait."""
+    unknown = server_error("Unknown status, client must retry. Reason: Connection loss", 319)
+    seen, store = _storing(monkeypatch, unknown, attempt="answered", live=live)
+    with pytest.raises(type(unknown)):
+        await store(how)
+    settled = [("wait", ["loom-carry/a-send"]), ("read", ([_URI], True, True))]
+    assert seen == [*_STORED, *settled, *([] if kept else [_DROPPED, _TAKEN_BACK])]
+    other = server_error("Memory limit (for query) exceeded", 241)
+    seen, store = _storing(monkeypatch, other, attempt="answered", live=live)
+    with pytest.raises(type(other)):
+        await store(how)
+    assert seen[: len(_STORED) + 1] == [*_STORED, ("read", ([_URI], True, True))]
 
 
 @pytest.mark.parametrize("how", ["single", "bulk"])
@@ -979,8 +1009,9 @@ async def test_a_cleanup_past_its_blocks_end_still_sends_before_the_claims_last_
 
 
 class _Replicas:
-    """A replicated cluster as `documents.live_versions_on_replicas` reads it: how many
-    servers the cluster lists, and the live versions each replica that answers holds."""
+    """A replicated cluster as `replica_versions.held` reads it: the row of how many
+    servers the cluster lists, then a row per replica that answers with the (index,
+    version) of each source asked whose live version it holds."""
 
     def __init__(self, listed: int, held: list[dict[str, int]]) -> None:
         self.listed, self.held = listed, held
@@ -988,11 +1019,12 @@ class _Replicas:
 
     async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
         self.sent.append((sql, params, ch.sequential_reads_active(), ch.decision_reads_var.get()))
-        listed = {"h": "", "p": 0, "listed": self.listed, "live": []}
-        return [listed] + [
-            {"h": f"replica-{n}", "p": 9000, "listed": 0, "live": list(held.items())}
-            for n, held in enumerate(self.held)
-        ]
+        uris = list(params["uris"])
+        out = [{"t": "", "h": "", "p": 0, "seen": [(self.listed, 0)]}]
+        for n, held in enumerate(self.held):
+            seen = [(uris.index(uri) + 1, v) for uri, v in held.items() if uri in uris]
+            out.append({"t": params["t0"], "h": f"replica-{n}", "p": 9000, "seen": seen})
+        return out
 
 
 @pytest.mark.parametrize("how", ["single", "bulk"])
@@ -1021,9 +1053,9 @@ async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
     held rows of a document that landed. There every replica the cluster lists is asked,
     in one decision statement through `clusterAllReplicas` with no sequential
     consistency, and the row is absent only when no replica holds it; a replica that does
-    not answer, or a cluster that lists too few replicas, keeps both, logged. On one
-    server and on SharedMergeTree a read with sequential consistency sees every
-    acknowledged insert, and settles it."""
+    not answer keeps both, logged, and so does a cluster that lists too few replicas, at
+    once, since the listing is read before the wait. On one server and on SharedMergeTree
+    a read with sequential consistency sees every acknowledged insert, and settles it."""
     from server.core import unconfirmed
 
     seen, store = _storing(
@@ -1044,7 +1076,9 @@ async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
         await store(how)
     one_read = [("read", ([_URI], True, True))] if deployment in ("one server", "shared") else []
     dropped = [_DROPPED, _TAKEN_BACK] if verdict == "dropped" else []
-    assert seen == [*_STORED, ("wait", ["loom-carry/a-send"]), *one_read, *dropped]
+    # The listing is read before the wait: one that refuses keeps the rows at once.
+    waited = [] if deployment == "too few listed" else [("wait", ["loom-carry/a-send"])]
+    assert seen == [*_STORED, *waited, *one_read, *dropped]
     asked = [(p["cluster"], p["uris"], seq, decision) for _, p, seq, decision in servers.sent]
     if deployment == "replicated":
         [(sql, *_)] = servers.sent
