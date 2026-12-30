@@ -36,8 +36,9 @@ from server.core import label_scope, pg, pg_code_repos, pg_grants, pg_namespace_
 from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
-from server.core.naming import SHADOW_SUFFIX, shadow_of
+from server.core.naming import SHADOW_SUFFIX, is_reserved_name, shadow_of, validate_namespace_name
 from server.core.shielded import in_thread
+from server.erasure.domain import scopes
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.store import outside_rows
 from server.identity.domain.deployment_shapes import shape_of
@@ -134,7 +135,8 @@ async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
     saga's for 6 days (`LIVE_SESSION_ROWS`: an older checkpoint its TTL left is not one)."""
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
-        SELECT toString(id) AS id, org, scope_type, toString(status) AS state
+        SELECT toString(id) AS id, org, scope_type, toString(status) AS state,
+            if(scope_type IN ('namespace', 'namespace_list', 'session'), scope_value, '') AS scope
         FROM loom.erasure_requests FINAL
         WHERE org IN {{orgs:Array(String)}} AND {LIVE_SESSION_ROWS}
         """,
@@ -148,16 +150,45 @@ def _listed(rows: list[dict[str, Any]]) -> str:
     return ", ".join(f"{r['id']} ({r['org']} {r['scope_type']}, {r['state']})" for r in rows)
 
 
-async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str], *, wait: int = 0) -> set[str]:
+def _reaches_export(row: dict[str, Any], selected: Mapping[str, Collection[str]] | None) -> bool:
+    """Only an explicitly disjoint namespace scope can be set aside. Reserved
+    names can be mirrors or shadows that belong to a selected namespace."""
+    kind = row["scope_type"]
+    if not selected or kind not in {"namespace", "namespace_list", "session"}:
+        return True
+    value = row.get("scope")
+    if not isinstance(value, str):
+        return True
+    try:
+        names = scopes.scope_namespaces(kind, value)
+        if not names or any(is_reserved_name(n) or validate_namespace_name(n) != n for n in names):
+            return True
+    except (ValueError, RecursionError):
+        return True
+    included = selected.get(row["org"])
+    return not included or not set(names).isdisjoint(included)
+
+
+class _DependentErasure(TransferRefused):
+    """A pending request reaches an account or label discovered while copying."""
+
+
+async def refuse_unfinished_erasures(
+    ch: Any,
+    orgs: Sequence[str],
+    *,
+    wait: float = 0,
+    selected: Mapping[str, Collection[str]] | None = None,
+) -> dict[str, dict[str, Any] | None]:
     """An export reads rows an unfinished erasure may still delete, and the target would
-    keep them: finish or settle every erasure of the selected orgs first. Returns the ids
-    of all their erasures, for `refuse_new_erasures`."""
+    keep them. Remember pending scopes even if their rows expire or complete
+    before we learn which accounts and labels the export carries."""
     until = time.monotonic() + wait
     while True:
         rows = await _erasures(ch, orgs)
-        unfinished = [r for r in rows if r["state"] != "completed"]
+        unfinished = [r for r in rows if r["state"] != "completed" and _reaches_export(r, selected)]
         if not unfinished:
-            return {r["id"] for r in rows}
+            return {r["id"]: None if r["state"] == "completed" else r for r in rows}
         if (left := until - time.monotonic()) > 0:
             await asyncio.sleep(min(1.0, left))
             continue
@@ -168,10 +199,23 @@ async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str], *, wait: int 
         )
 
 
-async def refuse_new_erasures(ch: Any, orgs: Sequence[str], seen: set[str]) -> None:
+async def refuse_new_erasures(
+    ch: Any,
+    orgs: Sequence[str],
+    seen: Mapping[str, dict[str, Any] | None],
+    *,
+    selected: Mapping[str, Collection[str]] | None = None,
+) -> None:
     """An erasure of the selected orgs that is not in `seen`, whatever its status and
     whenever it was stamped, may have deleted rows the export read after the first check."""
-    if new := [r for r in await _erasures(ch, orgs) if r["id"] not in seen]:
+    if prior := [r for r in seen.values() if r is not None and _reaches_export(r, selected)]:
+        raise _DependentErasure(
+            f"erasures reach additional accounts or label dependencies: {_listed(prior)}. "
+            "Retry after they finish or use --wait-for-erasures"
+        )
+    if new := [
+        r for r in await _erasures(ch, orgs) if r["id"] not in seen and _reaches_export(r, selected)
+    ]:
         raise TransferRefused(
             f"erasures requested while the export read reach the selected orgs: {_listed(new)}. "
             "The bundle may hold what they delete: export again once each completes."
@@ -698,7 +742,11 @@ async def _holds_refusal(ch: Any, org: str, namespace: str) -> bool:
 
 
 async def _memories(
-    w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
+    w: BundleWriter,
+    ch: Any,
+    selected: dict[str, list[str]],
+    counts: Counts,
+    fenced: dict[str, set[str]] | None = None,
 ) -> tuple[set[tuple[str, str]], set[tuple[str, str]], list[dict[str, Any]]]:
     """Every live head of each namespace and of its derived shadow, as the snapshot
     payload's rows (a labelled row with its entries, which place it on import) plus their
@@ -749,6 +797,10 @@ async def _memories(
                     left_out.append(
                         {"kind": "memories_with_items", "org": org, "namespace": ns, "n": behind}
                     )
+    if fenced is not None:
+        # A shadow can depend on a namespace the operator did not select.
+        for org, by_name in named.items():
+            fenced[org].update(by_name)
     await _labels(w, named)
     return users, actors, left_out
 
@@ -1546,17 +1598,30 @@ async def export(
         pg.enabled() or settings.storage != "clickhouse"
     ):
         raise TransferRefused("--with-activity requires ClickHouse alone")
+    fenced = {org: set(namespaces) for org in orgs} if namespaces else None
+    until = time.monotonic() + wait_for_erasures
     with sequential_reads():
-        return await _export(
-            ch,
-            orgs=orgs,
-            namespaces=namespaces,
-            out=out,
-            with_memory_history=with_memory_history,
-            with_activity=with_activity or with_mirrored_turns,
-            with_mirrored_turns=with_mirrored_turns,
-            wait_for_erasures=wait_for_erasures,
-        )
+        while True:
+            erasures = await refuse_unfinished_erasures(
+                ch, orgs, wait=max(0.0, until - time.monotonic()), selected=fenced
+            )
+            try:
+                return await _export(
+                    ch,
+                    orgs=orgs,
+                    namespaces=namespaces,
+                    out=out,
+                    with_memory_history=with_memory_history,
+                    with_activity=with_activity or with_mirrored_turns,
+                    with_mirrored_turns=with_mirrored_turns,
+                    fenced=fenced,
+                    erasures=erasures,
+                )
+            except _DependentErasure:
+                # The writer discarded the partial bundle. Wait for the expanded
+                # selection, then reread even the grants from the beginning.
+                if time.monotonic() >= until:
+                    raise
 
 
 async def _export(
@@ -1568,11 +1633,11 @@ async def _export(
     with_memory_history: bool = False,
     with_activity: bool = False,
     with_mirrored_turns: bool = False,
-    wait_for_erasures: int = 0,
+    fenced: dict[str, set[str]] | None,
+    erasures: Mapping[str, dict[str, Any] | None],
 ) -> dict[str, Any]:
     from server.core import pg
 
-    erasures = await refuse_unfinished_erasures(ch, orgs, wait=wait_for_erasures)
     source = await _deployment_id(ch)
     p = {"orgs": orgs}
     in_orgs = "WHERE org IN {orgs:Array(String)}"
@@ -1607,6 +1672,12 @@ async def _export(
     missing = sorted(set(orgs) - set(content)) + sorted(set(namespaces or ()) - found)
     if missing:
         raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
+    # Grants can bring in accounts outside the operator's selection. Check
+    # those as well, before opening the bundle and again after the last read.
+    if fenced:
+        for org, names in selected.items():
+            fenced[org].update(names)
+        await refuse_new_erasures(ch, orgs, erasures, selected=fenced)
     await refuse_label_settings(selected, content, rows, grants)
     await refuse_shadow_refusals(ch, content)
     await refuse_unpublished_documents(content)
@@ -1623,7 +1694,7 @@ async def _export(
         _write(w, "grants", grants)
         writers = await _identity_sections(w, ch, orgs, selected, content)
         counts: Counts = {}
-        users, actors, with_items = await _memories(w, ch, content, counts)
+        users, actors, with_items = await _memories(w, ch, content, counts, fenced)
         await _documents(w, ch, content, counts)
         await _deletion_refusals(w, ch, content)
         left = await _left_behind(ch, orgs, None if namespaces is None else content)
@@ -1641,7 +1712,7 @@ async def _export(
             )
         # After the last read: one requested while the export read may have deleted rows
         # the bundle holds, and a deletion a legal hold kept back meanwhile owes one.
-        await refuse_new_erasures(ch, orgs, erasures)
+        await refuse_new_erasures(ch, orgs, erasures, selected=fenced)
         await _refuse_owed_deletions(ch, content)
         # It hashes every section the export wrote: off the event loop.
         return await in_thread(

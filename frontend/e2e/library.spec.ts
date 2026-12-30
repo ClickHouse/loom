@@ -124,9 +124,15 @@ test.describe("phone header", () => {
     await page.goto("/documents");
     const row = page.locator("main [data-doc-row]").first();
     await expect(row.getByText(/Source date/)).toBeVisible();
-    const file = row.getByText("guide.md", { exact: true });
+    // The name is the line's first text, and what passes the line's edge is cut off.
+    const line = row.locator("span.truncate").filter({ hasText: /^guide\.md/ });
     const fits = () =>
-      file.evaluate((el) => el.getBoundingClientRect().right <= el.parentElement!.getBoundingClientRect().right);
+      line.evaluate((el) => {
+        const name = document.createRange();
+        name.selectNode(el.firstChild!);
+        const { width, right } = name.getBoundingClientRect();
+        return width > 0 && right <= el.getBoundingClientRect().right;
+      });
     expect(await fits()).toBe(true);
     await page.setViewportSize({ width: 390, height: 812 });
     await page.getByRole("button", { name: "View", exact: true }).click();
