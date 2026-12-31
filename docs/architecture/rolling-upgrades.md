@@ -29802,7 +29802,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1141. **The other reads at keys, ids or a block's identity that can take a row their caller
+1142. **The other reads at keys, ids or a block's identity that can take a row their caller
       is not served hold the request's store figures back too** (no migration, no setting,
       no stored form, no wire field; `request_work.withhold_store_parts_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
