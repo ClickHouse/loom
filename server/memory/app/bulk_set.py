@@ -201,7 +201,12 @@ async def _kept_scope_holders(
         if fact_scope.is_scoped(row.tags) and not states_scope:
             kept.add((e.memory_key, fact_scope.scope_id(row.tags, row.session_id)))
     return await conflict_candidates.pinned_key_holders(
-        ch, writer, {key for key, _ in kept}, {scope for _, scope in kept}, others=True
+        ch,
+        writer,
+        {key for key, _ in kept},
+        {scope for _, scope in kept},
+        others=True,
+        held_now=pin_guard.entries_held,
     )
 
 
@@ -219,7 +224,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     key under its other name too: one whose place there a memory a person stands behind
     holds (`protection.held_apart`) is skipped as one held here is. An append reads each
     key under both names, the target's and its derived shadow's, since a head under either
-    refuses it (`_require_whole_append`)."""
+    refuses it (`_require_whole_append`). The pinned rows are the target's alone, those of
+    an unlabelled row (`conflict_candidates.pinned_key_holders`): the batch stores no
+    labelled row, which `bulk_labels.write_labelled` writes alone as memory.set does."""
     import server.memory.store as memory_repo
 
     writer = identity_of(input)
@@ -246,6 +253,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
                 {e.memory_key for e in input.entries if judged or not e.pinned},
                 {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
                 others=True,
+                held_now=pin_guard.entries_held,
             ),
         )
         held, state.pinned_holders = reads
@@ -2607,10 +2615,12 @@ async def _audit_bulk_write(
     operation: str = "memory.bulk_set",
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
-    a `high` row; never text — set_from_messages carries raw conversation), the writer,
-    the verdict counts, the label fields of the stored entries a labelled write computed a
-    label for (`_entry_labels`) and the label of each stored row it names that is labelled
-    (`audit_label.subject_field`). Best-effort; never fails the write."""
+    a `high` row; never text — set_from_messages carries raw conversation) of the first
+    `labels.AUDITED_ENTRIES` stored rows, the writer, the verdict counts, the label fields
+    of those rows' entries a labelled write computed a label for (`_entry_labels`) and the
+    label of each stored row it counts that is labelled (`audit_label.subject_field`), so
+    the row is served only to a reader of every row its `count` counts. Best-effort; never
+    fails the write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
@@ -2637,8 +2647,8 @@ async def _audit_bulk_write(
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
-                # The stored rows' labels, of the rows the subject names.
-                **audit_label.subject_field(*named),
+                # The labels of every stored row `count` counts, named or not.
+                **audit_label.subject_field(*memory_rows),
             },
         )
     except Exception as e:  # noqa: BLE001 — the write stands; logged

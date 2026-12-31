@@ -226,12 +226,25 @@ class Reader:
         return self._scopes[target]
 
     async def _labels_admit(self, row: store.Selected | store.Head) -> bool:
+        """Whether the caller's label scope of the row's target admits `row`, judged by its
+        label set, its entries (a capped shadow's sets are judged by them) and its
+        removals. A memory row, listed or a declared write's head, is judged with its writer
+        on the memory rows' terms, so the caller reads a row it wrote under a set it reads
+        on its own rows alone (`LabelScope.own_only`), and no version an open publication
+        request lets in, as the cited memories' heads are read
+        (`labelled_list._memory_heads`); a document names no writer."""
         scope = await self.scope(naming.target_of(row.namespace))
         cols = {
             "namespace": row.namespace,
             "label_set_id": row.label_set_id,
+            "input_namespaces": row.input_namespaces,
             "reach_removed": row.reach_removed,
         }
+        if row.table == "loom.memory":
+            cols["actor"] = row.writer
+            return label_scope.admits(
+                cols, label_scope.without_requested(scope), table="loom.memory"
+            )
         return label_scope.admits(cols, scope)
 
     async def served(self, rows: Iterable[store.Selected | store.Head]) -> None:
@@ -698,6 +711,13 @@ async def _rewrite(
         )
 
 
+def drop_items_label(row: MemoryRow) -> label_rules.LabelSet:
+    """The label `drop_items` stores `row` with: the row's label, written by a person, as a
+    disclosure stores it, with the row's run (`label_rules.disclosed_by_person`)."""
+    entries, removed = label_rules.row_label(row)
+    return label_rules.disclosed_by_person(entries, removed, derived_from_run=row.derived_from_run)
+
+
 async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.LabelSet | None:
     """A labelled memory row of `target`'s shadow disclosed in place: rewritten through
     this op's writer (`declassify_places.place`) with its label's namespace entries and
@@ -720,16 +740,7 @@ async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.Label
         written_at=row.updated_at or row.created_at,
         first_written_at=row.created_at,
     )
-    entries, removed = label_rules.declassified(
-        selected.input_namespaces, selected.reach_removed, (), drop_items=True
-    )
-    label = label_rules.LabelSet(
-        entries=entries,
-        reach_removed=removed,
-        writer_rule="person",
-        writer_kind="person",
-        derived_from_run=selected.run,
-    )
+    label = drop_items_label(row)
     await labels.record_write(org, target, label, actor=writer_actor() or "")
     landed: list[bool] = []
     moved = await declassify_places.place(org, target, selected, label, lambda: landed.append(True))

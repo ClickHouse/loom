@@ -1566,8 +1566,9 @@ tables onto content shards, one namespace at a time, and verifies each. No path 
 yet. For a namespace it:
 
 1. makes its directory row, which names the served embedder's vectors cut to the content
-   width (`settings.content_provider_model()`), whatever `content_embedding_model` names,
-   and its `placement` row;
+   width (`settings.content_provider_model()`), whatever `content_embedding_model` names, or
+   sets a row a stopped copy made to that model alone when it names anything else (another
+   model, a switch, or a retired model), and inserts its `placement` row;
 2. copies its documents in address order, `content_cutover_page_documents` at a time. A
    document's head becomes a head at epoch 0 at main's version, `live`, or `deleted` for a
    deleted document, written at its commit's time. It holds the chunks it serves: those of
@@ -1616,9 +1617,13 @@ yet. For a namespace it:
    later run skips it.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
-on the shard are deleted first. An org's cutover (`cutover_org`) copies its namespaces in
-name order. A namespace whose copy raises `CutoverMismatch` does not stop the others: its
-refusal is logged as a warning when it is found, and after the last namespace one
+on the shard are deleted first, and a row that names anything but the run's model alone
+(another model, a switch, or a retired model) is set to the run's model alone
+(`content_directory.set_models`), so a namespace refused under one served model copies under
+the next. That write compares the row it read, and a row another writer changed meanwhile
+ends the run. An org's cutover (`cutover_org`) copies its namespaces in name order. A
+namespace whose copy raises `CutoverMismatch` does not stop the others: its refusal is
+logged as a warning when it is found, and once every namespace is tried, one
 `CutoverMismatch` counts the namespaces that did not verify and names the leading ones,
 within the bound on listed names, so a single run finds every namespace to fix. Any other
 failure ends the run at once. ClickHouse-only and Loom Lite never run it.
@@ -1907,11 +1912,12 @@ namespace's writer then runs, ahead of its queued batches:
   as `document_people.scrub` rewrites a document's people in the cell.
 
 A version whose newest head is `erased` or scrubbed is not read again, so a run that
-completes leaves none to find. A writer's refusal fails the step, which runs again. The
-earlier head rows that still name the user, among them the batch's row below a user's
-`withdrawn` version that the erasure stripped, and an erased version's segments, vectors and
-code rows, stay on the shard, refused by the head check, until the masking pass deletes them
-([the masking pass](#the-masking-pass)).
+completes leaves none to find. A writer's refusal fails the step, which runs again, and so
+does a namespace of the org being restored when the step starts, or when a page that read it
+is about to write (`namespace_restoring`). The earlier head rows that still name the user,
+among them the batch's row below a user's `withdrawn` version that the erasure stripped, and
+an erased version's segments, vectors and code rows, stay on the shard, refused by the head
+check, until the masking pass deletes them ([the masking pass](#the-masking-pass)).
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:
@@ -3266,11 +3272,13 @@ namespace, a restore on each shard as on any, and the residue census reads every
 directory row names. A user erasure, and the hold release leg's run of its waits, read on
 each shard only the documents of its buckets there, so from the flip they read the moved
 documents' heads and holds on the target alone, and the writer copies the step's heads to
-the source copy (`content_writer._send_to_source_copies`). Each page reads the directory row
-again after its reads and before its writes: a flip since fails the step, or the run, which
-runs again on the row as it is then. A target lost before the split's drop is claimed sets
-the moved buckets back on the source (`content_restore.set_back`), which stays `active` for
-the rest.
+the source copy (`content_writer._send_to_source_copies`). A namespace erasure under a
+document hold reads the versions that lack a kept key on the shard of each document's bucket
+alone, and the writer copies a moved document's kept keys to the source copy too. Each page
+of a user erasure reads the directory row again after its reads and before its writes: a
+flip or a restore since fails the step, or the run, which runs again on the row as it is
+then. A target lost before the split's drop is claimed sets the moved buckets back on the
+source (`content_restore.set_back`), which stays `active` for the rest.
 
 Between the flip and the source's drop and recount:
 

@@ -390,8 +390,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         params, org=input.org, targets=[input.namespace], table="loom.memory"
     )
     # The pick orders by the score as last folded, from this writer's rows of the fold's
-    # table (by `ns`: a row of its shadow takes none and orders by its own count); the rows
-    # served are raised to their usage totals.
+    # table, each row's own memory's under the name it is stored in; the rows served are
+    # raised to their usage totals.
     usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
     where = f"""
         WHERE org = {{org:String}}
