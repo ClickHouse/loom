@@ -34749,7 +34749,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_narrowed_request_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1296. **`curator.status` serves the figures of the newest pass only to a caller whose
+1319. **`curator.status` serves the figures of the newest pass only to a caller whose
       labels hide no row of the namespace, and those of the newest request only to such
       a caller in an org that may hold no labelled row** (no migration, no setting, no
       stored form; one wire field added, `counts_withheld` on `last_pass` and on
