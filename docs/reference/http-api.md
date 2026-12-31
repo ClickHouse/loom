@@ -595,7 +595,8 @@ Loom omits the database details from `Server-Timing` if the request:
   under such a label scope;
 - or, in an org that may hold a labelled row, reads memory by key, id or block, or such a
   document or head, at all, a write's read of a key's head or versions, a write's read of
-  the documents it cites and a links read's head read included
+  the documents it cites and a links read's head read included, or makes a knowledge write
+  by address
   ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a

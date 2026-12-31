@@ -8,11 +8,12 @@ its store figures back (`request_work.withhold_store_parts`), decided by the sco
 never by what the read found. A read under the plain filter or a shadow's own name holds
 them back in an org that may hold a labelled row: a table sorts by namespace name, so once
 the parts merge, a granule at the edge of a namespace's rows can hold rows of a derived
-shadow sorted beside it, which a read at any key there reads too. A read of a key's or an id's heads whatever its caller reads
-(a write's head read, its own-writer read, the pair read under both names, a Postgres
-record write's head) holds them back in an org that may hold a labelled row, and an id's
-org-wide holder lookup and the reach checks of the holders it finds run apart from the
-request: uncounted, on copies of its memos, noting nothing on it.
+shadow sorted beside it, which a read at any key there reads too. A read of a key's or an
+id's heads whatever its caller reads (a write's head read, its own-writer read, the pair
+read under both names, a Postgres record write's head) holds them back in an org that may
+hold a labelled row, and an id's org-wide holder lookup and the reach checks of the
+holders it finds run apart from the request: uncounted, on copies of its memos, noting
+nothing on it.
 
 A defect these fail on: a read at keys or ids under a scope that reads a label set of the
 shadow or that leaves rows of the namespace out by their removals, or, in an org that may
@@ -282,8 +283,13 @@ async def test_the_scope_decides_never_the_row_found(
 
 @pytest.mark.parametrize(
     ("scope", "possible"),
-    [(READS_A_SET, True), (PLAIN, True), (PLAIN, False)],
-    ids=["reads a set", "plain, org may hold labels", "plain, org holds none"],
+    [(READS_A_SET, True), (READS_A_SET, False), (PLAIN, True), (PLAIN, False)],
+    ids=[
+        "reads a set, org may hold labels",
+        "reads a set, org holds none",
+        "plain, org may hold labels",
+        "plain, org holds none",
+    ],
 )
 async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
     scope: LabelScope,
@@ -556,8 +562,9 @@ async def test_a_read_by_id_tells_no_kept_version_or_unreachable_copy_on_clickho
 ) -> None:
     """The lookup of the id's holders reads every namespace's heads of it: a kept version
     in the shadow adds a row and a second statement that reads the shadow's id under its
-    target, and a restored copy a row. A caller under the plain filter in an org with no
-    label state keeps its figures, the same with and without either."""
+    target, and a restored copy a row. The caller keeps its figures, the same with and
+    without either: the fixture stubs the row's own read (`memory_repo.get_by_id`), and
+    the lookup runs as private work, which holds nothing back."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     got = {}
     for case, heads in HOLDERS.items():
