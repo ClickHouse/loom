@@ -269,7 +269,9 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     starts, which leaves out the versions of the active records those rows hide, and the
     record conflicts, whose rows quote only records the request reads, of the namespace
     and of a schema's key, then with the records of a user an erasure's fence holds left
-    out, under the scope and under one that leaves out no row."""
+    out, under the scope and under one that leaves out no row, and with the decision
+    extractor's records left out, as a person erasure's fence leaves them out, under each
+    scope, alone and beside a user's."""
     from server.memory.api.models_records import MemoryRecordConflictsInput
     from server.memory.store import record_query
 
@@ -286,6 +288,14 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     fenced = ["erased-user"]
     await record_query.record_conflicts(conflicts, label, fenced, ch=ch)
     await record_query.record_conflicts(conflicts, LabelScope(targets=(NS,)), fenced, ch=ch)
+    await record_query.record_conflicts(
+        conflicts, LabelScope(targets=(NS,)), fenced_extractor=True, ch=ch
+    )
+    await record_query.record_conflicts(conflicts, label, fenced_extractor=True, ch=ch)
+    await record_query.record_conflicts(conflicts, label, fenced, fenced_extractor=True, ch=ch)
+    await record_query.record_conflicts(
+        conflicts, LabelScope(targets=(NS,)), fenced, fenced_extractor=True, ch=ch
+    )
 
 
 async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:

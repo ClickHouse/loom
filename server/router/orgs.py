@@ -108,6 +108,15 @@ def _exists(name: str, why: str) -> OrgRefused:
     return OrgRefused(f"org {quoted_name(name)} exists: {why}", status=409, code="ORG_EXISTS")
 
 
+def _stale(name: str, at: int, wanted: int) -> OrgRefused:
+    return OrgRefused(
+        f"org {quoted_name(name)} is at version {at}, not {wanted}: read it again",
+        status=409,
+        code="PRECONDITION_FAILED",
+        extra={"reason": "version"},
+    )
+
+
 def _retired(name: str) -> OrgRefused:
     return OrgRefused(
         f"org {quoted_name(name)} was deleted, and its name is retired",
@@ -492,12 +501,7 @@ async def update(
         if row is None:
             raise _not_found(name)
         if row["version"] != version:
-            raise OrgRefused(
-                f"org {quoted_name(name)} is at version {row['version']}, not {version}: "
-                "read it again",
-                status=409,
-                code="PRECONDITION_FAILED",
-            )
+            raise _stale(name, row["version"], version)
         if row["state"] not in (ACTIVE, SUSPENDED):
             raise OrgRefused(
                 f"org {quoted_name(name)} is {row['state']}: "
@@ -564,13 +568,15 @@ async def delete(
     receipt_sha256: bytes | None,
     due: bool,
     reissue: bool,
+    version: int | None = None,
 ) -> dict[str, Any]:
     """Delete org `name` for the first cell, or for the cell it is placed on, in one
     transaction under the name lock and the row's lock, with an audit row: the first call
     schedules the deletion, or with `immediate`, the first cell's alone, starts it; a call
     past `delete_after` starts it; a resend answers the row as it is; `due`, the
     org_delete job's call, only starts a due one; `reissue` writes only a new receipt's
-    hash, for an org whose deletion is scheduled, under way or ended
+    hash, for an org whose deletion is scheduled, under way or ended. With `version`, a
+    call that would write a row at another version is refused with 409
     (docs/architecture/cells.md, "Deleting an org")."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
@@ -597,6 +603,8 @@ async def delete(
             row["state"] in org_names.RETIRED or due or (after is not None and not immediate)
         ):
             return answer(row)
+        if version is not None and row["version"] != version:
+            raise _stale(name, row["version"], version)
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
         if moving := await moves.unfinished(conn, name):

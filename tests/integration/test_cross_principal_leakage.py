@@ -75,6 +75,7 @@ from tests.integration import (
     _proven,
     _public_client,
 )
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration import test_proposal_checks_requirement as memory_suites
 from tests.integration._answer_fixtures import (
     finished_answer,
@@ -19966,12 +19967,13 @@ def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
-    """An erasure's hold fields (`held_skipped`, `waiting_on_holds`, `holds_partial`) count
-    the documents a legal hold kept from it. An org admin reads them (the positive
-    control). A viewer and a writer of the held namespaces, and a writer and an admin of
-    another, read none of them on `erasure.status` or `erasure.list`, nor a count that
-    confirms a hold exists. A reader of both held namespaces a list erasure reached who
-    administers one reads that namespace's count only, with `holds_partial` set."""
+    """An erasure's hold fields (`held_skipped`, `waiting_on_holds`, `holds_partial`) name
+    the legal holds that kept documents from it, their counts withheld from a signed-in
+    caller (`counts_withheld`) and kept in its waiting rows. An org admin reads them (the
+    positive control). A viewer and a writer of the held namespaces, and a writer and an
+    admin of another, read none of them on `erasure.status` or `erasure.list`, nor a hold
+    that confirms one exists. A reader of both held namespaces a list erasure reached who
+    administers one reads that namespace's hold only, with `holds_partial` set."""
     org = unique_org("leak-erasure-holds")
     tag = uuid.uuid4().hex[:6]
     a, b, c = f"a-{tag}", f"b-{tag}", f"c-{tag}"
@@ -20032,11 +20034,19 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
         assert r.status_code == 200, r.text[:300]
         return r.json()
 
-    waits_a = {"hold_id": "H-1", "namespace": a, "documents": 1, "turns": 0}
-    waits_c = {"hold_id": "H-1", "namespace": c, "documents": 1, "turns": 0}
+    # Each answer names the holds a reader of their namespaces is shown and withholds the
+    # counts (`counts_withheld`); the erasure's waiting rows keep them.
+    waits_a = {"hold_id": "H-1", "namespace": a, "documents": 0, "turns": 0}
+    waits_c = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
+    assert erasure_counts.held_documents(None, org, erasures["one"]) == (1, {(a, "H-1"): 1})
+    assert erasure_counts.held_documents(None, org, erasures["both"]) == (
+        2,
+        {(a, "H-1"): 1, (c, "H-1"): 1},
+    )
     one, both = status(boss, "one"), status(boss, "both")
-    assert (one["held_skipped"], one["waiting_on_holds"]) == (1, [waits_a]), one
-    assert (both["held_skipped"], both["waiting_on_holds"]) == (2, [waits_a, waits_c]), both
+    assert one["counts_withheld"] is True and both["counts_withheld"] is True
+    assert (one.get("held_skipped"), one["waiting_on_holds"]) == (None, [waits_a]), one
+    assert (both.get("held_skipped"), both["waiting_on_holds"]) == (None, [waits_a, waits_c])
     assert one["holds_partial"] is False and both["holds_partial"] is False
 
     outsiders = {
@@ -20061,20 +20071,21 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
 
     admin_a = person("ada", [a, c], ["admin", "writer"])
     one, both = status(admin_a, "one"), status(admin_a, "both")
-    assert (one["held_skipped"], one["waiting_on_holds"], one["holds_partial"]) == (
-        1,
+    assert (one.get("held_skipped"), one["waiting_on_holds"], one["holds_partial"]) == (
+        None,
         [waits_a],
         False,
     ), one
-    assert (both["held_skipped"], both["waiting_on_holds"], both["holds_partial"]) == (
-        1,
+    assert (both.get("held_skipped"), both["waiting_on_holds"], both["holds_partial"]) == (
+        None,
         [waits_a],
         True,
     ), both
     listed = call(admin_a, "erasure.list")
     assert listed.status_code == 200, listed.text[:300]
     (row,) = [r for r in listed.json()["rows"] if r["erasure_id"] == erasures["one"]]
-    assert (row["held_skipped"], row["waiting_on_holds"]) == (1, [waits_a]), row
+    assert row["counts_withheld"] is True, row
+    assert (row.get("held_skipped"), row["waiting_on_holds"]) == (None, [waits_a]), row
 
 
 def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
@@ -20082,9 +20093,10 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
 ) -> None:
     """A document of namespace C stored in C's derived shadow, labelled with namespace L,
     is kept by C's hold from an erasure of L. No token names the shadow: an org admin and
-    an admin of C and L read the document on `erasure.status` counted under C by C's hold,
-    and C's hold names the erasure among those waiting on it (the positive control); an
-    admin of L alone reads none of the hold fields, nor a count that confirms C's hold."""
+    an admin of C and L read C's hold on `erasure.status`, without the count, which the
+    erasure's waiting rows keep under C, and C's hold names the erasure among those
+    waiting on it (the positive control); an admin of L alone reads none of the hold
+    fields, nor a hold that confirms C's."""
     from tests.integration.test_erasure_legal_holds import _shadow_document
     from tests.integration.test_label_lapse_reads import _skip_under_postgres
 
@@ -20138,14 +20150,19 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     assert out["status"] == "completed", out
     erasure = out["erasure_id"]
 
-    waits = {"hold_id": "H-1", "namespace": c, "documents": 1, "turns": 0}
+    # The shadow's document waits under C, as the erasure's waiting rows keep it. Each
+    # answer names C's hold and withholds the count (`counts_withheld`): it takes the
+    # shadow's documents of every label set.
+    assert erasure_counts.held_documents(ch_client, org, erasure) == (1, {(c, "H-1"): 1})
+    waits = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
     for token in (boss, person("ada", [c, label], ["admin", "writer"])):
         status = ok(token, "erasure.status", erasure_id=erasure)
-        assert (status["held_skipped"], status["waiting_on_holds"], status["holds_partial"]) == (
-            1,
-            [waits],
-            False,
-        ), status
+        assert status["counts_withheld"] is True, status
+        assert (
+            status.get("held_skipped"),
+            status["waiting_on_holds"],
+            status["holds_partial"],
+        ) == (None, [waits], False), status
         hold = ok(token, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"]
         assert [(w["erasure_id"], w["documents"]) for w in hold["waiting_erasures"]] == [
             (erasure, 1)
@@ -20295,9 +20312,10 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
     """A user's erasure that waits on holds in restricted namespace R and in ordinary
     namespace N, read by an org admin who holds no grant and claim for R: on
     `erasure.status` and `erasure.list` alike, `waiting_on_holds` names N's hold only,
-    `held_skipped` counts N's rows only and `holds_partial` is set, and the fields read
-    the same as those of an erasure that waits in N alone, so they tell nothing of R. An
-    org admin with R's grant and claim reads both (the positive control)."""
+    without a document count, `held_skipped` is withheld and `holds_partial` is set, and
+    the fields read the same as those of an erasure that waits in N alone, so they tell
+    nothing of R. An org admin with R's grant and claim reads both holds (the positive
+    control); the stored waiting rows hold the documents of both namespaces."""
     org = unique_org("leak-erasure-restricted")
     tag = uuid.uuid4().hex[:6]
     n, r = f"n-{tag}", f"vault-{tag}"
@@ -20368,8 +20386,15 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
     def hold_fields(body: dict[str, Any]) -> dict[str, Any]:
         return {k: body.get(k) for k in ("held_skipped", "waiting_on_holds", "holds_partial")}
 
-    in_n = {"hold_id": "H-1", "namespace": n, "documents": 1, "turns": 0}
-    seen = {"held_skipped": 1, "waiting_on_holds": [in_n], "holds_partial": True}
+    # Each answer names the holds its reader is shown and withholds the counts
+    # (`counts_withheld`); the erasures' waiting rows keep them, R's included.
+    assert erasure_counts.held_documents(None, org, erasures[ulla]) == (
+        2,
+        {(n, "H-1"): 1, (r, "H-1"): 1},
+    )
+    assert erasure_counts.held_documents(None, org, erasures[ugo]) == (1, {(n, "H-1"): 1})
+    in_n = {"hold_id": "H-1", "namespace": n, "documents": 0, "turns": 0}
+    seen = {"held_skipped": None, "waiting_on_holds": [in_n], "holds_partial": True}
     listed = call(boss, "erasure.list")
     assert listed.status_code == 200 and r not in listed.text, listed.text[:500]
     rows = {row["erasure_id"]: row for row in listed.json()["rows"]}
@@ -20381,7 +20406,7 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
 
     both = ok(vera, "erasure.status", erasure_id=erasures[ulla])
     assert hold_fields(both) == {
-        "held_skipped": 2,
+        "held_skipped": None,
         "waiting_on_holds": [in_n, {**in_n, "namespace": r}],
         "holds_partial": False,
     }, both

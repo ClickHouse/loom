@@ -2030,22 +2030,46 @@ async def _records_by_ids(
     namespace: str,
     record_ids: list[str],
     *,
-    history: bool = False,
+    schema_name: str = "",
+    memory_keys: Sequence[str] = (),
+) -> list[MemoryRecordRow]:
+    """The active records of `record_ids` the request reads: their Postgres heads under
+    that authority (`_heads_by_ids`), else their rows in ClickHouse (`_record_rows`)."""
+    if not record_ids:
+        return []
+    if pg.enabled():
+        return await _heads_by_ids(org, namespace, record_ids, schema_name)
+    rows, states = await _record_rows(
+        org,
+        namespace,
+        record_ids,
+        history=False,
+        memory_keys=memory_keys,
+        schema_name=schema_name,
+    )
+    return [_record_out(row, states) for row in rows]
+
+
+async def _record_rows(
+    org: str,
+    namespace: str,
+    record_ids: list[str],
+    *,
+    history: bool,
     schema_name: str = "",
     memory_keys: Sequence[str] = (),
     shared: bool = False,
-) -> list[MemoryRecordRow]:
-    if not record_ids:
-        return []
-    if pg.enabled() and not history:
-        return await _heads_by_ids(org, namespace, record_ids, schema_name)
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
+    """The rows of `record_ids` the request reads, from ClickHouse, and their field states
+    by record id: each record's active row, or with `history` every version, which then
+    names its writer (`identity_agent`, `user_id`, `session_id`)."""
     # No version of the key's active record whose writer's row the request may not read.
     hidden = await record_query.hidden_records(
         org, namespace, record_ids, schema_name=schema_name, memory_keys=memory_keys
     )
     record_ids = [r for r in record_ids if r not in hidden]
     if not record_ids:
-        return []
+        return [], {}
     final = "" if history else "FINAL"
     # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
@@ -2058,10 +2082,12 @@ async def _records_by_ids(
         source = "loom.memory_record_versions FINAL"
         order = "ORDER BY updated_at DESC, version DESC"
         visible = f"AND {record_query.SERVED_VERSIONS}"
+        writer = ", identity_agent, user_id, session_id"
     else:
         # In no order: memory.record.query serves them in its page's (`_served_page`).
         source, order = "loom.memory_records FINAL", ""
         visible = "AND tombstoned_at IS NULL"
+        writer = ""
     if shared:
         # A read for an audience serves the rows written for no one user alone.
         visible += " AND user_id = '-'"
@@ -2078,7 +2104,7 @@ async def _records_by_ids(
         f"""
         SELECT toString(record_id) AS rid, schema_name, memory_key,
                toString(memory_id) AS mid, record_json, status, valid_at, valid_to,
-               toString(version) AS version, source_class
+               toString(version) AS version, source_class{writer}
         FROM {source}
         WHERE org = {{org:String}}
           AND {names}
@@ -2103,7 +2129,7 @@ async def _records_by_ids(
     for row in field_rows:
         rec_id = str(row["rid"])
         states.setdefault(rec_id, {})[str(row["field_name"])] = str(row["value_state"])
-    return [_record_out(row, states) for row in rec_rows]
+    return rec_rows, states
 
 
 # The records with no key among ids no head holds: one version each, which nothing
@@ -2268,27 +2294,51 @@ async def _served_page(
 async def handle_memory_record_history(
     input: MemoryRecordHistoryInput,
 ) -> MemoryRecordHistoryOutput:
+    """The versions of the record the request reads, newest first. The erasure fence is
+    read after the statements (`past_time._fence`), so an erasure that started while they
+    ran is seen. A record whose writer the fence holds answers as one never written, with
+    no version served or counted, as memory.history drops a fenced key. That covers the
+    erased user's records, the decision extractor's under a speaker erasure whose
+    decisions reach the namespace, and every record under an erasure of the namespace
+    (`past_time.Fence.drops_writer`). A ledger that fails fails the request."""
+    started_s = int(time.time())
+    ids = [input.record_id]
     if not reach.narrowed():
-        rows = await _records_by_ids(input.org, input.namespace, [input.record_id], history=True)
-        return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
+        rows, states = await _record_rows(input.org, input.namespace, ids, history=True)
+        fence = await past_time._fence(input.org, input.namespace, started_s)
+        served = [_record_out(r, states) for r in _unfenced_versions(rows, fence)]
+        return MemoryRecordHistoryOutput(rows=served, coverage=present_read_coverage(len(served)))
     # For an audience that narrows the read: the versions written for no one user that
     # the request's label scope admits, with what that cost the history counted beside them.
     with coverage_tally.collect() as tally:
         label = await label_scope.scope(input.org, [input.namespace])
-        rows, cost = await _beside_audience_cost(
+        (rows, states), cost = await _beside_audience_cost(
             label,
-            _records_by_ids(
-                input.org, input.namespace, [input.record_id], history=True, shared=True
-            ),
+            _record_rows(input.org, input.namespace, ids, history=True, shared=True),
             functools.partial(
                 record_query.history_audience_cost, input.org, input.record_id, label
             ),
             "memory.record.history",
         )
-        lost = cost is not None and _count_audience_cost(input.namespace, label, cost, "version")
+        fence = await past_time._fence(input.org, input.namespace, started_s)
+        served = [_record_out(r, states) for r in _unfenced_versions(rows, fence)]
+        lost = cost is not None and _count_audience_cost(
+            input.namespace, label, _unfenced_versions(cost, fence), "version"
+        )
     return MemoryRecordHistoryOutput(
-        rows=rows, coverage=present_read_coverage(len(rows), tally=tally, lost=lost)
+        rows=served, coverage=present_read_coverage(len(served), tally=tally, lost=lost)
     )
+
+
+def _unfenced_versions(
+    rows: Iterable[Mapping[str, Any]], fence: past_time.Fence
+) -> list[Mapping[str, Any]]:
+    """The record versions of `rows` whose writer `fence` does not hold."""
+    return [
+        r
+        for r in rows
+        if not fence.drops_writer(str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"]))
+    ]
 
 
 async def _beside_audience_cost[T](
@@ -2344,14 +2394,14 @@ async def handle_memory_record_conflicts(
     rows' records in its statement, reading records and writers' rows the request is not
     served, so the scope holds the request's store figures back before the first
     statement. Any other read takes the namespace's conflict rows alone, unless the
-    erasure ledger names a user, when it judges the records too, and keeps its figures: a
-    conflict row carries no label and none is stored in a derived shadow, since a record
-    write that carries a label, or folds over a record that does, records none, so every
-    viewer of the namespace reads every row the read takes, and the records it judges then
-    are records its scope admits. A scope that judges records by their writers' rows reads
-    ClickHouse's copy of those rows, which under the Postgres authority trails their
-    commits: the request first waits at the namespace's delivery barrier, as where a
-    record history starts is read."""
+    erasure ledger names a user or holds the decision extractor's records, when it judges
+    the records too, and keeps its figures: a conflict row carries no label and none is
+    stored in a derived shadow, since a record write that carries a label, or folds over a
+    record that does, records none, so every viewer of the namespace reads every row the
+    read takes, and the records it judges then are records its scope admits. A scope that
+    judges records by their writers' rows reads ClickHouse's copy of those rows, which
+    under the Postgres authority trails their commits: the request first waits at the
+    namespace's delivery barrier, as where a record history starts is read."""
     started_s = int(time.time())
     label = await label_scope.scope(input.org, [input.namespace])
     if label.narrows:
@@ -2393,24 +2443,32 @@ async def handle_memory_record_conflicts(
 async def _unfenced_conflicts(
     input: MemoryRecordConflictsInput, label: label_scope.LabelScope, started_s: int
 ) -> list[dict[str, Any]]:
-    """The conflict rows of the request (`record_query.record_conflicts`) with no record of
-    a user an erasure's fence holds, as memory.record.query at a past time drops one: the
-    erasures unfinished at `started_s`, the request's start, or finished since
-    (`past_time._fence`). The ledger is read after the statement, so an erasure that
-    started while it ran is seen; when it holds a user the statement did not leave out,
-    the statement runs again without that user's records, so the page and its `truncated`
-    are those of a namespace that never held them. A fence over the namespace answers as
-    an erased namespace, with no row. A ledger that fails fails the request, and one that
-    holds a new user at each of `_PAGE_READINGS_MAX` readings answers 503."""
+    """The conflict rows of the request (`record_query.record_conflicts`) with no record an
+    erasure's fence holds, as memory.record.query at a past time drops one
+    (`past_time.Fence.drops_writer`): a record of a user a user erasure names, and under
+    an erasure of a person's words whose decisions reach the namespace a record the
+    decision extractor wrote, which that erasure purges where its decision quotes the
+    person. The fence is that of the erasures unfinished at `started_s`, the request's
+    start, or finished since (`past_time._fence`). The ledger is read after the statement,
+    so an erasure that started while it ran is seen; when it holds a user or the extractor
+    the statement did not leave out, the statement runs again without their records, so
+    the page and its `truncated` are those of a namespace that never held them. A fence
+    over the namespace answers as an erased namespace, with no row. A ledger that fails
+    fails the request, and one that holds something new at each of `_PAGE_READINGS_MAX`
+    readings answers 503."""
     users: frozenset[str] = frozenset()
+    extractor = False
     for _ in range(past_time._PAGE_READINGS_MAX):
-        rows = await record_query.record_conflicts(input, label, sorted(users), ch=get_client())
+        rows = await record_query.record_conflicts(
+            input, label, sorted(users), fenced_extractor=extractor, ch=get_client()
+        )
         fence = await past_time._fence(input.org, input.namespace, started_s)
         if fence.whole:
             return []
-        if fence.users <= users:
+        if fence.users <= users and (extractor or not fence.extractor):
             return rows
         users |= fence.users
+        extractor |= fence.extractor
     raise BackendUnavailableError(
         f"the erasure ledger changed during each of {past_time._PAGE_READINGS_MAX} readings "
         "of the record conflicts; retry shortly",

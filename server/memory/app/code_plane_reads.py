@@ -20,6 +20,7 @@ from server.code.domain.extract import bounded_parse
 from server.code.domain.lesson import copied_class
 from server.core import label_scope, request_work
 from server.core.background import gather_or_cancel
+from server.core.ch import uncounted_in_request
 from server.core.hashing import hash_text
 from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
@@ -228,14 +229,19 @@ async def _lesson_links(
     org: str, trunk: str, paths: Sequence[str], namespaces: Sequence[str]
 ) -> list[LinkRow]:
     """The live links of `trunk` on `paths`, those there before a move or made there
-    included, of the memories the lesson read may serve (`lesson_names`)."""
-    return await links_store.for_paths(
-        org,
-        [trunk],
-        list(paths),
-        include_former=True,
-        namespaces=await lesson_names(org, namespaces),
-    )
+    included, of the memories the lesson read may serve (`lesson_names`). The link table
+    carries no label column and sorts by code path, then by symbol, before memory
+    namespace, so each of the three statements of `links_store.for_paths` reads the links
+    of every memory namespace linked to the files, those of namespaces the caller cannot
+    read among them: the names prune nothing inside a path's granules. So the statements
+    count in none of the request's figures (`ch.uncounted_in_request`), in any org. The
+    links they answer are the names' alone, and the reads of those links' memories after
+    them stay counted."""
+    names = await lesson_names(org, namespaces)
+    with uncounted_in_request():
+        return await links_store.for_paths(
+            org, [trunk], list(paths), include_former=True, namespaces=names
+        )
 
 
 def _note_lessons(served: Sequence[Mapping[str, Any]]) -> None:

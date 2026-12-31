@@ -797,7 +797,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:assigned_stored_at",
             "server.knowledge.store.sources:container_counts",
             "server.knowledge.store.sources:copies_at",
-            "server.knowledge.store.sources:copies_named",
             "server.knowledge.store.sources:count_assigned_copies",
             "server.knowledge.store.sources:count_assigned_documents_by_partition",
             "server.knowledge.store.sources:count_documents",
@@ -843,6 +842,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "who administers both collections: it names an address of a copy read per item only "
         "where the item check admits the caller, and of one read collection-wide only where "
         "the label condition keeps its row (`label_hidden`)"
+    ),
+    "server.knowledge.store.sources:_named_copy_rows": (
+        "a source's live copies at named addresses: `copies_named` applies the request's label "
+        "test (`label_scope.admits`) to its rows for a namespace source's exclusion, and keeps "
+        "every copy for a retention plan, which acts on each whatever a reader may see, and "
+        "for a mirrored source's exclusion, whose mirror copies carry no label column"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
