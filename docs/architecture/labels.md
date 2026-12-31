@@ -1363,7 +1363,7 @@ caller is not served too. So do the reads of a key's rows of one name under ever
 (`reads.served_key_rows`, which `memory.delete` reads to put back the chunks a key's rows
 share, `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`), the label
 judge of a link's ends under both names (`reads._judged`, for `memory.backlinks`,
-`memory.provenance` and `memory.export_evidence`) and the count of a key's sources under
+`memory.provenance` and `memory.export_evidence`), the count of a key's sources under
 both names (`reads.key_evidence_count`, for `memory.backlinks`), the heads a parked search
 page and a procedure's fields are judged by (`judged_heads`, `procedure_fields`), a
 working-memory block's rows under both names (`working_memory._block_rows`, and the block's
@@ -3929,25 +3929,24 @@ nothing and its retry starts clean; a close the server makes (an idle run's swee
 session's end) counts none. A client's close whose wait for Postgres fails is not refused,
 since a session's end sends it once: it is stored as with the trace log off, its `recalled`
 -1, and nothing it writes follows the count. The wait comes before any trace page is read,
-so that answer follows the lag alone, never the keys. The per-item decision check these reads add for a decision's
-key (`keys_held`, the rule's `live_only`) runs in the same private work and behind the same
-wait for Postgres.
-`run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace keys in key
-order, 10,000 a page (`key_holders.run_keys_served`), judge each page and read the next
-until the served keys fill the cut or the keys run out, so a key left out takes no place in
-the cut. The label scope is read first, on the request, then the wait for Postgres, once
-for the run before its first page, which each page's judgment finds taken: it runs for
-every run, and its refusal does not tell a run of one page from one whose keys left out
-took more. Each page and its judgment are private work: a page past the first is read only
-because keys left out made the cut short, and the first reads the bytes of hidden keys. The log is sorted by namespace and time,
-with no index on the run: `run.get` and `run.complete` read it from a minute before the
-run's start, which skips the rows logged earlier, so a search labelled with the run's id
+so that answer follows the lag alone, never the keys. The per-item decision check these
+reads add for a decision's key (`keys_held`, the rule's `live_only`) runs in the same
+private work and behind the same wait for Postgres. `run.get`, `run.complete` and
+`memory.outcome_run` read a run's distinct trace keys in key order, 10,000 a page
+(`key_holders.run_keys_served`), judge each page and read the next until the served keys
+fill the cut or the keys run out, so a key left out takes no place in the cut. The label
+scope is read first, on the request, then the wait for Postgres, once for the run before its
+first page, which each page's judgment finds taken: it runs for every run, and its refusal
+does not tell a run of one page from one whose keys left out took more. Each page and its
+judgment are private work: a page past the first is read only because keys left out made the
+cut short, and the first reads the bytes of hidden keys. The log is sorted by namespace and
+time, with no index on the run: `run.get` and `run.complete` read it from a minute before
+the run's start, which skips the rows logged earlier, so a search labelled with the run's id
 more than a minute before its `run.begin` is not counted; `memory.outcome_run` holds no run
-row, so each page it reads scans every row the namespace's log keeps. `memory.outcome_run` neither credits nor counts in
-`keys_matched` a key not served, and credits, and counts in `applied`, only the
-namespace's own rows at the run's keys the scope reads: it records the outcome under the
-namespace it names, where the usage fold finds no memory of the shadow, so a labelled row
-there takes no credit.
+row, so each page it reads scans every row the namespace's log keeps. `memory.outcome_run`
+neither credits nor counts in `keys_matched` a key not served, and credits, and counts in
+`applied`, only the namespace's own rows at the run's keys the scope reads; a labelled row,
+stored in the derived shadow, takes no credit.
 
 ### Audit rows of labelled rows
 
