@@ -154,6 +154,7 @@ from server.core.naming import (
     is_reserved_name,
     present,
 )
+from server.core.principals import subject_in
 from server.identity.app.namespace_membership import kept_from
 from server.memory.api.models_common import HoldsPrivateNotes
 from server.observability.metrics import record_auth_refusal
@@ -1413,12 +1414,15 @@ def rate_limit(
             if not org or caller_org(auth) or unnamed:
                 return None
             return get_limiter().check_caller(org, None, op.name, traffic_class=traffic)
+        actor = None
+        if auth is not None and target.org:
+            # A delegation token draws its bot's bucket; any other, as it is in the call's org.
+            actor = auth.act or subject_in(auth, target.org)
         return get_limiter().check(
             target.named_namespace,
             op.name,
             org=org,
-            # A delegation token's calls draw its bot's bucket, whoever it reads as.
-            actor=(auth.act or auth.subject or None) if auth is not None else None,
+            actor=actor,
             traffic_class=traffic,
             org_tier=not org_charged(),
             group=_trust_group(auth),
@@ -1642,6 +1646,7 @@ async def idempotency_check(
         pinned_user=pinned_user(auth),
         acting_parties=acting_parties(auth),
         filed_under=filed_under,
+        filed_as=subject_in(auth, filed_under) if auth is not None else "",
     )
     note = private_notes.addressed()
     body_hash = idempotency.request_hash(

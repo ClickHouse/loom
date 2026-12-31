@@ -75,6 +75,112 @@ def _stub_search_and_bulk(
     monkeypatch.setattr("server.memory.store.get_many_by_keys", _rows)
 
 
+def test_mined_candidate_requires_positive_evidence_to_promote() -> None:
+    from server.memory.app.procedure import _procedure_status
+
+    # Failed or thin runs never promote a machine-mined candidate.
+    assert _procedure_status(_value("m0", tags=["mined"], total=0, ok=0)) == "candidate"
+    assert _procedure_status(_value("m1f", tags=["mined"], total=1, ok=0)) == "candidate"
+    assert _procedure_status(_value("m2f", tags=["mined"], total=2, ok=0)) == "candidate"
+    assert _procedure_status(_value("m1ok", tags=["mined"], total=1, ok=1)) == "candidate"
+    # Mixed early outcomes with high failure LCB stay candidate.
+    assert _procedure_status(_value("m_mix", tags=["mined"], total=4, ok=2)) == "candidate"
+    assert _procedure_status(_value("m_bad", tags=["mined"], total=5, ok=2)) == "candidate"
+    # Positive run evidence promotes to exercised.
+    assert _procedure_status(_value("m_ok2", tags=["mined"], total=2, ok=2)) == "exercised"
+    assert _procedure_status(_value("m_ok3", tags=["mined"], total=3, ok=2)) == "exercised"
+    # Authored (non-mined) procedures still become exercised on any recorded run
+    # without inspecting `ok`.
+    assert _procedure_status(_value("a0", total=0, ok=0)) == "authored"
+    assert _procedure_status(_value("a1", total=1, ok=0)) == "exercised"
+    assert (
+        _procedure_status(
+            _value("a_bad_ok", total=1, ok=0) | {"run_stats": {"total": 1, "ok": "bad"}}
+        )
+        == "exercised"
+    )
+
+
+_STATUS_PARITY_CASES: list[tuple[dict[str, Any], str]] = [
+    ({"tags": ["mined"], "run_stats": {"total": 0, "ok": 0}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 1, "ok": 0}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 1, "ok": 1}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 4, "ok": 2}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 2, "ok": 2}}, "exercised"),
+    ({"tags": ["mined"], "run_stats": {"total": 3, "ok": 2}}, "exercised"),
+    ({"tags": ["mined"], "run_stats": {"total": 2, "ok": "2"}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 2, "ok": "0" * 130 + "2"}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": "2", "ok": 2}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": "0" * 130 + "2", "ok": 2}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": "bad", "ok": 2}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 2, "ok": True}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 2, "ok": 2.5}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 10**20, "ok": 10**20}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 10**200, "ok": 10**200}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 2, "ok": "x" * 1000}}, "candidate"),
+    ({"tags": ["mined"], "run_stats": {"total": 2, "ok": "-" + "0" * 130 + "2"}}, "candidate"),
+    ({"run_stats": {"total": 0, "ok": 0}}, "authored"),
+    ({"run_stats": {"total": 1, "ok": 0}}, "exercised"),
+    ({"run_stats": {"total": 1, "ok": "bad"}}, "exercised"),
+    ({"run_stats": {"total": 1, "ok": "x" * 3000}}, "exercised"),
+]
+
+
+def test_procedure_status_agrees_with_match_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.api.models_procedure import ProcedureMatchInput
+    from server.memory.app.procedure import handle_procedure_match
+    from server.memory.app.use_guidance import procedure_status_for_row
+
+    for i, (fields, expected) in enumerate(_STATUS_PARITY_CASES):
+        key = f"p:{i}"
+        full = _value(f"p{i}") | fields
+        _stub_search_and_bulk(monkeypatch, {key: full}, [key])
+        out = asyncio.run(
+            handle_procedure_match(ProcedureMatchInput(org="o", namespace="ns", situation="x"))
+        )
+        assert len(out.matches) == 1, key
+        match = out.matches[0]
+        full_status = procedure_status_for_row({"memory_type": "procedural", "value": full})
+        assert match.status == expected, key
+        assert full_status == match.status, key
+
+
+def test_procedure_guidance_projection_agrees_with_full_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    chdb = pytest.importorskip("chdb")
+
+    from server.memory.api.models_procedure import ProcedureMatchInput
+    from server.memory.app.procedure import handle_procedure_match
+    from server.memory.app.use_guidance import procedure_status_for_row
+    from server.memory.store.sql import PROCEDURE_GUIDANCE_FIELDS
+
+    for i, (fields, expected) in enumerate(_STATUS_PARITY_CASES):
+        key = f"p:{i}"
+        full = _value(f"p{i}") | fields
+        _stub_search_and_bulk(monkeypatch, {key: full}, [key])
+        out = asyncio.run(
+            handle_procedure_match(ProcedureMatchInput(org="o", namespace="ns", situation="x"))
+        )
+        assert len(out.matches) == 1, key
+        raw = json.dumps(full)
+        escaped = raw.replace("\\", "\\\\").replace("'", "\\'")
+        query = (
+            f"SELECT {PROCEDURE_GUIDANCE_FIELDS} "
+            f"FROM (SELECT 'procedural' AS memory_type, '{escaped}' AS value, '{{}}' AS value_json)"
+        )
+        projected = json.loads(chdb.query(query, "JSONCompact").data())["data"][0][0]
+        full_status = procedure_status_for_row({"memory_type": "procedural", "value": full})
+        guidance_status = procedure_status_for_row(
+            {"memory_type": "procedural", "procedure_fields": projected}
+        )
+        assert out.matches[0].status == expected, key
+        assert full_status == expected, key
+        assert guidance_status == full_status, key
+
+
 def test_match_labels_status_and_lists_candidates_last(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.api.models_procedure import ProcedureMatchInput
     from server.memory.app.procedure import handle_procedure_match

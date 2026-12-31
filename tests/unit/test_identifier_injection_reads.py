@@ -836,7 +836,8 @@ def test_memory_ask_names_the_class_of_each_injected_chunk() -> None:
 def test_memory_ask_names_the_class_of_each_mention_window_chunk(monkeypatch: Any) -> None:
     """A mention-window chunk names the copied class of its parent's rows and its trace,
     and carries whether it repeats an `external` row nobody attested, which memory.ask's
-    probation reads, from one parent read after the window read."""
+    probation reads, from one parent read after the window read. Its similarity is the
+    place the leg gives it, so the ask's cut and tier router do not measure it."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.ask import identifiers
 
@@ -890,6 +891,7 @@ def test_memory_ask_names_the_class_of_each_mention_window_chunk(monkeypatch: An
         "chunk:s:3": "external",
     }
     assert [h.memory_key for h in hits if h._repeats_unattested_external] == ["chunk:s:3"]
+    assert all(h._unmeasured for h in hits)
 
 
 def test_the_chunk_identities_are_found_by_the_names_alone_before_the_merge(

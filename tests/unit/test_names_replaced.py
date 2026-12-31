@@ -30,7 +30,7 @@ from server.memory.store import names_replaced as store
 from server.memory.store import operator_edges
 from server.memory.store.past_time import KeyId
 from server.memory.store.rows import MemoryRow
-from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 
 pytestmark = [pytest.mark.names_replaced, pytest.mark.upstream_edges]
 
@@ -198,13 +198,16 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
 
 
 @pytest.fixture
-async def idle_loop(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[Callable[..., Any]]]:
+async def idle_loop(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[list[Callable[..., Any]]]:
     """The loop of the test on a clock that moves only while every task waits
     (`clock_fake.idle_time`), with the comparison a build hands to a thread run on the
     loop: a wait for a thread is a wait of every task, which moves that clock. The wait
     for a first list (`COLD_WAIT_S`) and the slice of a confirmation (`SLICE_S`) then
     expire only where a case holds a read back (`Team.delay`), whatever the host's load.
     Yields the functions handed to a thread, in the order they were handed."""
+    needs_session_loop(request)
     handed: list[Callable[..., Any]] = []
 
     async def on_the_loop(work: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:

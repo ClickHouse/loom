@@ -1169,6 +1169,7 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
     _ch_connected: Any,
 ) -> None:
     from server.clients import gdrive
+    from server.core.logging_config import request_id_var
     from server.core.secrets_at_rest import seal
     from server.knowledge.app.source_sync import run_sync
 
@@ -1192,10 +1193,13 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
     try:
         result = await run_sync(org=org, namespace=ns, only=name)
         assert (result.changed, result.failed) == (1, 0), result.errors
-        # The namespace is shared, and the audit row names no document to find it by.
-        [clock] = _query(ch_client, "SELECT toString(now64(3, 'UTC')) AS now")
-        since = clock["now"]
-        mined = await mine(org, only=name)
+        # The audit row omits document citations. Identify this pass by its request ID.
+        request_id = uuid.uuid4().hex
+        token = request_id_var.set(request_id)
+        try:
+            mined = await mine(org, only=name)
+        finally:
+            request_id_var.reset(token)
         assert (mined.mined, mined.failed) == (1, 0), mined.errors
         rows = _query(
             ch_client,
@@ -1228,13 +1232,15 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
             ch_client,
             "SELECT actor, subject FROM loom.audit_log WHERE org = {org:String} "
             "AND namespace = {ns:String} AND event_type = 'decision.record' "
-            "AND ts >= parseDateTime64BestEffort({since:String}, 3, 'UTC')",
+            "AND request_id = {rid:String}",
             org=org,
             ns=ns,
-            since=since,
+            rid=request_id,
         )
-        assert [a["actor"] for a in audits] == ["worker:knowledge-source-sync"]
-        assert uri not in audits[0]["subject"]  # an audit row keeps no document citation
+        [audit] = audits
+        assert audit["actor"] == "worker:knowledge-source-sync"
+        assert "source_resource_id" not in json.loads(audit["subject"])
+        assert uri not in audit["subject"]
         body = {"org": org, "namespace": ns}
         listed = _post(control_plane_url, "knowledge.source.list", body)
         [entry] = [e for e in listed.json()["sources"] if e["name"] == name]

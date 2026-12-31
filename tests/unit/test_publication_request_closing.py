@@ -48,6 +48,7 @@ from server.core import ch, naming, per_item_scope, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    LabelTooWideError,
     OverloadedError,
     PreconditionFailedError,
 )
@@ -104,6 +105,8 @@ def _head(**more: Any) -> SimpleNamespace:
         "reach_removed": [],
         "user_id": "-",
         "session_id": "-",
+        "memory_type": "semantic",
+        "tags": [],
     }
     return SimpleNamespace(**{**fields, **more})
 
@@ -377,6 +380,48 @@ async def test_a_request_opens_once_every_replica_withdraws_on_a_revision(
     out = await publish_requests.handle_publish_request(sent)
     (opened,) = opening["inserted"]
     assert out.requested and (opened.label_set_id, opened.content_sha256) == (7, SHA)
+
+
+# Fails when a request opens, or its dry run answers, on the person's kept decision, or kept
+# row tagged a decision, whose copy would be stored apart, before the row's requests are
+# read, or is refused in words that do not say no request was opened: every holder's
+# disclosure of it is refused. One whose label names only its person, copied into the
+# target, is asked as any row.
+@pytest.mark.parametrize(
+    ("memory_type", "tags"), [("decision", []), ("semantic", ["decision"])], ids=["kind", "tagged"]
+)
+async def test_a_request_on_a_kind_row_stored_apart_is_refused(
+    opening: dict[str, Any],
+    requests: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    memory_type: str,
+    tags: list[str],
+) -> None:
+    opening["fleet"] = True
+    held = {"row": _head(memory_type=memory_type, tags=tags)}
+
+    async def own_kept_row(org: str, memory_id: str) -> Any:
+        return held["row"]
+
+    monkeypatch.setattr(publish_requests, "_own_kept_row", own_kept_row)
+    for dry_run in (True, False):
+        sent = MemoryPublishRequestInput(org="acme", memory_id=ROW, target="t", dry_run=dry_run)
+        with pytest.raises(LabelTooWideError) as refused:
+            await publish_requests.handle_publish_request(sent)
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["t"])
+        # The request's own words: no request was opened.
+        assert refused.value.message == publish_requests.labels.KIND_ROW_STORED + (
+            " Published, this row would be stored under its label, which names namespaces not "
+            "every reader of the target reads: t. No request was opened. Save the text with "
+            "memory.set under a type of no kind and without the `decision` tag to publish it."
+        )
+    assert opening["inserted"] == [] and requests["reads"] == 0
+    held["row"] = _head(memory_type=memory_type, tags=tags, input_namespaces=[f"user:{X}#kept"])
+    sent = MemoryPublishRequestInput(org="acme", memory_id=ROW, target="t")
+    assert (await publish_requests.handle_publish_request(sent)).requested
+    (opened,) = opening["inserted"]
+    assert (opened.memory_id, opened.target) == (ROW, "t")
 
 
 # Fails when an open request on the same label set but another content is kept in place of
@@ -887,6 +932,39 @@ async def test_a_declined_request_of_a_row_that_is_not_kept_leaves_the_worklist(
     monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
     n, _, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
     assert (n, [e.ref for e in entries]) == (1, ["r1"])
+
+
+# Fails when the worklist lists a declined request on a kept decision, or a kept row tagged a
+# decision, whose disclosure would store it apart: memory.publish_request refuses every new
+# request on it, so none can settle it, and the drawer shows it no more. One whose label names
+# only its person is listed, and the target's heads are read for the listed rows alone.
+async def test_a_declined_request_on_a_kind_row_stored_apart_leaves_the_worklist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kind, tagged, alone = (f"00000000-0000-4000-8000-{n:012d}" for n in (3, 4, 5))
+    declined = [
+        replace(_request("r1", "t", store.DECLINED), closed_at=OPENED),
+        replace(_request("r2", "t", store.DECLINED), memory_id=kind, closed_at=OPENED),
+        replace(_request("r3", "t", store.DECLINED), memory_id=tagged, closed_at=OPENED),
+        replace(_request("r4", "t", store.DECLINED), memory_id=alone, closed_at=OPENED),
+    ]
+
+    async def declined_for(org: str, spellings: Any, limit: int) -> list[store.Request]:
+        return declined
+
+    heads = {
+        ROW: _head(),
+        kind: _head(memory_id=kind, memory_type="decision"),
+        tagged: _head(memory_id=tagged, tags=["decision"]),
+        alone: _head(memory_id=alone, memory_type="decision", input_namespaces=[f"user:{X}#kept"]),
+    }
+    seen = _serve(monkeypatch, heads)
+    monkeypatch.setattr(publish_requests.store, "declined_for", declined_for)
+    monkeypatch.setattr(publish_requests.labels, "request_person", lambda: X)
+    monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
+    n, _, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
+    assert (n, [e.ref for e in entries]) == (2, ["r1", "r4"])
+    assert seen["reads"] == [("t~derived", [ROW, kind, tagged, alone]), ("t", [ROW, alone])]
 
 
 # Fails when the worklist builds the namespace's label scope, or reads the target's heads, for
