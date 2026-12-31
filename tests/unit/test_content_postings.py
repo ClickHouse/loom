@@ -384,6 +384,59 @@ def test_the_recount_runs_on_its_interval_within_its_own_deadline(
     assert spec.deadline_seconds() == 900
 
 
+@pytest.mark.parametrize(
+    ("marked", "broken", "refused", "due", "read"),
+    [
+        ({}, set(), [], False, [1, 1, 2, 2, 3, 3]),
+        ({(2, store.UNEMBEDDED)}, set(), [], True, [1, 1, 2, 2]),
+        ({(2, store.RECOUNT)}, set(), [], True, [1, 1, 2]),
+        ({(2, store.RECOUNT), (2, store.UNEMBEDDED)}, set(), ["acme"], False, [1, 1, 2, 2, 3, 3]),
+        ({(2, store.RECOUNT)}, {1}, [], True, [1, 2]),
+    ],
+    ids=["none", "unembedded", "recount", "org-takes-no-work", "shard-down"],
+)
+async def test_the_recount_runs_at_start_only_when_a_namespace_is_marked(
+    monkeypatch: pytest.MonkeyPatch,
+    marked: set[tuple[int, str]],
+    broken: set[int],
+    refused: list[str],
+    due: bool,
+    read: list[int],
+) -> None:
+    """Fails when a start with no mark of an org that takes work on any serving shard still
+    runs a pass, ahead of the due time its last pass set, when a mark a writer left on
+    recovering waits for that due time, when the check reads past the first mark, or when a
+    shard that does not answer stops it."""
+    from server.knowledge.workers import content_recount as worker
+
+    sent: list[int] = []
+
+    async def marks(c: int, pass_name: str = store.RECOUNT) -> list[store.Mark]:
+        sent.append(c)
+        if c in broken:
+            raise ConnectionError("shard down")
+        return [_mark()] if (c, pass_name) in marked else []
+
+    async def serving_shards() -> list[int]:
+        return [1, 2, 3]
+
+    async def writer_client(shard: int) -> int:
+        return shard
+
+    async def work_refused() -> list[str]:
+        return refused
+
+    monkeypatch.setattr(store, "marks", marks)
+    monkeypatch.setattr(content_recount.content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(content_recount.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_recount.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(
+        content_recount.org_registry, "takes_work", lambda org, refused: org not in refused
+    )
+    assert await worker.first_pass_due() is due
+    assert sent == read
+
+
 def test_a_recount_steps_through_even_term_ranges_with_its_heavy_terms_in_slices() -> None:
     w = -(-(1 << 64) // 5)
     steps = postings.recount_steps(450, {}, 100, 0, postings.LAST_TERM)

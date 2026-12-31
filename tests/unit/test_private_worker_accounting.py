@@ -13,6 +13,7 @@ from server.knowledge.app import private_sync, source_sync
 from server.knowledge.workers import source_sync as worker
 from server.observability import cost_accumulator, events
 from server.workers import pass_context, status, status_store, supervisor
+from server.workers.registry import WorkerSpec
 from tests.unit.test_private_diagnostics import spans as spans  # real recording parent fixture
 
 
@@ -89,6 +90,10 @@ def test_private_pass_ledger_keeps_only_ordinary_spend_without_pass_details(
     assert "private" not in str(event)
 
 
+async def _no_pass() -> None:
+    return None
+
+
 def test_private_completed_pass_emits_no_count_or_streak_metrics_or_logs(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -101,12 +106,12 @@ def test_private_completed_pass_emits_no_count_or_streak_metrics_or_logs(
         ctx.count = 17
         ctx.failures = [("private address", "OSError", "private title")]
         supervisor._after_pass(
-            SimpleNamespace(name=worker.WORKER),
+            WorkerSpec(worker.WORKER, 900.0, _no_pass),
             None,
             ctx,
             supervisor.LoopState(),
             started=time.monotonic() - 17,
-            streak=1,
+            failures=supervisor._FailureStreaks(ordinary=1),
         )
     assert published == []
     assert not caplog.records
@@ -137,17 +142,17 @@ def test_private_failures_never_increase_a_later_ordinary_pass_streak(
     monkeypatch.setattr(supervisor, "_publish_partial", lambda *args: None)
     monkeypatch.setattr(supervisor, "_publish_streak", lambda *args: published.append(args))
     monkeypatch.setattr(supervisor, "_finish_pass", lambda *args, **kwargs: None)
-    # `needs_llm`: an ordinary pass's streak is published as 0 while the worker is held.
-    spec = SimpleNamespace(name=worker.WORKER, needs_llm=False)
+    spec = WorkerSpec(worker.WORKER, 900.0, _no_pass)
+    failures = supervisor._FailureStreaks()
     ctx = pass_context.PassContext(worker=worker.WORKER, private_work=True, count=17)
-    streak = supervisor._after_pass(
-        spec, None, ctx, supervisor.LoopState(), started=time.monotonic(), streak=0
+    supervisor._after_pass(
+        spec, None, ctx, supervisor.LoopState(), started=time.monotonic(), failures=failures
     )
     ordinary = pass_context.PassContext(worker=worker.WORKER, count=1)
-    streak = supervisor._after_pass(
-        spec, None, ordinary, supervisor.LoopState(), started=time.monotonic(), streak=streak
+    supervisor._after_pass(
+        spec, None, ordinary, supervisor.LoopState(), started=time.monotonic(), failures=failures
     )
-    assert streak == 1
+    assert failures.ordinary == 1
     assert published == [(worker.WORKER, 1)]
 
 

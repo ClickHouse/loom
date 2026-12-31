@@ -690,6 +690,26 @@ async def _count_unembedded(shards: Sequence[int], refused: Collection[str], res
     return marked
 
 
+async def marked_anywhere() -> bool:
+    """Whether a serving shard holds a mark of an org that takes work, for the recount or
+    for the count of chunks without a vector, read on each shard's writer service as
+    `recount` reads them. It stops at the first mark and skips a shard that does not
+    answer."""
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return False
+    for shard in await content_directory.serving_shards():
+        try:
+            c = await content_directory.writer_client(shard)
+            for pass_name in (store.RECOUNT, store.UNEMBEDDED):
+                marks = await store.marks(c, pass_name)
+                if any(org_registry.takes_work(m.org, refused) for m in marks):
+                    return True
+        except Exception:  # noqa: BLE001 — one unreachable shard must not hide the others' marks
+            continue
+    return False
+
+
 async def recount(shards: Sequence[int] | None = None) -> Result:
     """One pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
@@ -751,4 +771,4 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
-__all__ = ["Result", "recount", "recount_now"]
+__all__ = ["Result", "marked_anywhere", "recount", "recount_now"]
