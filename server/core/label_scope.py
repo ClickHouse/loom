@@ -2805,8 +2805,14 @@ _CAPTURE_TURNS = (
     "and an admin, and an erasure or the chunk repair finds them by session or id"
 )
 _DOCUMENT_PART = (
-    "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "
-    "values, tables), written with the document and read through it"
+    "part of a document's stored form (bytes, parses, anchors, links, marks, held values, "
+    "tables), written with the document and read through it"
+)
+_DRAFT = (
+    "an agent's held edit of a document, read through the document it is held over; each "
+    "version holds the label its author's write computed in the head columns "
+    "(`HEAD_COLUMNS`), with their names and types, which its publish stores on the "
+    "document and the label upkeep counts; no read condition or erasure step reads them"
 )
 _SOURCE_STATE = (
     "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "
@@ -3099,13 +3105,13 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.dataset_rows",
                 "loom.datasets",
                 "loom.document_blobs",
-                "loom.document_drafts",
                 "loom.document_open_marks",
                 "loom.document_parses",
                 "loom.knowledge_held_items",
             ),
             _DOCUMENT_PART,
         ),
+        "loom.document_drafts": _DRAFT,
         **dict.fromkeys(
             (
                 "loom.knowledge_group_members",

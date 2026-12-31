@@ -33,6 +33,7 @@ from pydantic import ValidationError
 
 from server.auth import reach
 from server.auth.directory import ClassificationUnavailable
+from server.auth.jwt import AuthInfo
 from server.core import audit_label, label_scope, naming, tenant_pool
 from server.core.errors import BackendUnavailableError
 from server.core.field_classes import MASKED, Declaration
@@ -1800,7 +1801,7 @@ async def test_one_org_computes_one_curator_status_at_a_time_and_another_org_the
     computing: list[str] = []
     leave = asyncio.Event()
 
-    async def computed(input: CuratorStatusInput) -> str:
+    async def computed(input: CuratorStatusInput, *, served: object) -> str:
         computing.append(input.org)
         await leave.wait()
         return input.org
@@ -1956,6 +1957,7 @@ async def test_the_last_pass_is_the_rows_columns_and_its_metadata(
             "mode": "findings",
             "counts": {"flagged": 2},
             **NO_MODEL_WORK,
+            "counts_withheld": False,
         }
     _store(monkeypatch, mode="findings")
     assert (await _status(sections=["proposals"])).last_pass is None
@@ -1992,6 +1994,7 @@ async def test_an_unparseable_pass_row_still_answers(
         "mode": "",
         "counts": counts,
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
 
 
@@ -4875,6 +4878,7 @@ async def test_the_state_is_read_from_the_registry_row_and_the_newest_pass(
         "mode": "findings",
         "counts": {"flagged": 2},
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     # The other namespace: off, with its own pass as the last one.
     other = await curator_status.handle_curator_status(
@@ -5752,6 +5756,7 @@ async def test_the_status_reports_the_newest_request_and_its_state(
         "usd": 0.004,
         "model": "over_cap",
         "model_title": "The curator's share of the namespace's daily cost cap is spent",
+        "counts_withheld": False,
     }
     # An open row answers its count and nothing of the model.
     said = await _served_request(monkeypatch, _request(10), mode="assist")
@@ -6742,6 +6747,202 @@ async def test_a_credit_counts_only_on_a_row_the_caller_is_served(
     harmed = await store.harmed(ORG, NS, limit=50, ch=ch)
     assert [(r["id"], int(r["harm"])) for r in harmed] == ([(_id(1), 3)] if counted else [])
     assert await store.usage_labelled(ORG, NS, ch=ch) is counted
+
+
+# ---------------------------------------------------------------- the worker's records
+
+# A scope that reads a set of the shadow and not the other set the loader found there, and
+# one that reads every set the loader found.
+_MISSES_SET = LabelScope(
+    targets=(NS,),
+    shadows={_SHADOW: (_READ_SET,)},
+    loaded={_SHADOW: frozenset({_READ_SET, _READ_SET + 1})},
+)
+_READS_EVERY_SET = LabelScope(
+    targets=(NS,), shadows={_SHADOW: (_READ_SET,)}, loaded={_SHADOW: frozenset({_READ_SET})}
+)
+
+
+def _worked(hidden: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The newest pass row and the newest request row of a namespace in assist mode,
+    with `hidden` one more pending proposal, one the caller may not be served. The worker
+    has no caller and reads every row of the namespace: a pass counts that proposal, asks
+    the model about it, pays for the call and runs longer, and a request that names it
+    counts it among those asked about."""
+    n = 1 + int(hidden)
+    metadata = {
+        "mode": "assist",
+        "outcome": "time_bound" if hidden else "ok",
+        "counts": {"proposals": n},
+        "unavailable": {},
+        "maintenance": {"preview": 1, "matched": n},
+        "prompt_version": 1,
+        "model": "ok" if hidden else "not_called",
+        "llm_calls": n - 1,
+        "spend_usd": 0.002 * (n - 1),
+        "opinions": [],
+        "unanswered": [],
+        "questions": {"counts": {"draftable": n}},
+        "corrections": {"counts": {codes.CORRECTION_NOT_NEEDED: n}},
+    }
+    newest = _pass(60, metadata=json.dumps(metadata)) | {"duration_ms": 1500 + 15_000 * (n - 1)}
+    closed = _closed("done", n, asked=n, model="over_cap" if hidden else "ok")
+    return newest, _request(900, "completed", json.dumps(closed))
+
+
+async def _with_work(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> CuratorStatusOutput:
+    newest, request = _worked(hidden)
+    _store(monkeypatch, mode="assist", newest=newest, request=request)
+    return await _status(sections=["opinions"])
+
+
+def _labels_possible(monkeypatch: pytest.MonkeyPatch, labelled: bool) -> None:
+    """`label_scope.may_hold_labelled_rows` answers `labelled` for the org."""
+
+    async def possible(org: str) -> bool:
+        assert org == ORG
+        return labelled
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+
+
+# The caller of the tests below, a namespace admin, as the op requires.
+_ADMIN = principal("admin", org=ORG, namespaces=(NS,))
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [_HIDES_REMOVAL, _UNREAD, _MISSES_SET],
+    ids=["removal unheld", "label state unread", "a shadow set unread"],
+)
+async def test_the_workers_figures_are_withheld_where_labels_may_hide_a_row(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """Two worlds, with and without a proposal the caller is not served: fails when the
+    last pass or the newest request tells the caller what the worker counted, asked
+    about, called a model for, spent, how long it ran or how it ended. The worker reads
+    every row of the namespace, so each of those differs between the two worlds, and a
+    caller whose label scope may hide a row reads the same answer in both: the row's
+    id, start, status and mode, the request's id, filing time and state, and
+    `counts_withheld`. A label state that cannot be read hides every row that carries a
+    removal, so it withholds too. The org may hold no labelled row, so the scope alone
+    withholds the request's figures."""
+    _scoped(monkeypatch, scope)
+    _labels_possible(monkeypatch, labelled=False)
+    with acting_as(_ADMIN):
+        with_hidden = await _with_work(monkeypatch, hidden=True)
+        without = await _with_work(monkeypatch, hidden=False)
+    assert with_hidden.model_dump() == without.model_dump()
+    assert with_hidden.last_pass is not None
+    assert with_hidden.last_pass.model_dump() == {
+        "run_id": pass_run_id(NOW - 60),
+        "started_at": _iso(NOW - 60),
+        "status": "completed",
+        "outcome": "",
+        "duration_ms": 0,
+        "mode": "assist",
+        "counts": {},
+        "model": "",
+        "llm_calls": 0,
+        "spend_usd": 0.0,
+        "questions": [],
+        "corrections": [],
+        "counts_withheld": True,
+    }
+    assert with_hidden.opinions is not None and with_hidden.opinions.request is not None
+    assert with_hidden.opinions.request.model_dump() == {
+        "request_id": request_run_id(NOW - 900),
+        "state": "done",
+        "filed_at": _iso(NOW - 900),
+        "asked": 0,
+        "answered": 0,
+        "calls": 0,
+        "usd": None,
+        "model": "",
+        "model_title": "",
+        "counts_withheld": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("scope", "caller"),
+    [(_READS_EVERY_SET, _ADMIN), (None, None)],
+    ids=["reads every set", "no caller"],
+)
+async def test_a_caller_whose_labels_hide_no_row_reads_the_workers_figures(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, caller: AuthInfo | None
+) -> None:
+    """Fails when the figures are withheld from a caller whose label scope keeps every row
+    of the namespace and of its shadow, in an org that may hold no labelled row, or from a
+    request with no caller: each reads what the worker recorded."""
+    _scoped(monkeypatch, scope)
+    _labels_possible(monkeypatch, labelled=False)
+    with acting_as(caller):
+        out = await _with_work(monkeypatch, hidden=True)
+    assert out.last_pass is not None and out.last_pass.model_dump() == {
+        "maintenance": {"preview": 1, "matched": 2},
+        "run_id": pass_run_id(NOW - 60),
+        "started_at": _iso(NOW - 60),
+        "status": "completed",
+        "outcome": "time_bound",
+        "duration_ms": 16_500,
+        "mode": "assist",
+        "counts": {"proposals": 2},
+        "model": "ok",
+        "llm_calls": 1,
+        "spend_usd": 0.002,
+        "questions": [
+            {"code": "draftable", "title": codes.QUESTION_TITLES["draftable"], "count": 2}
+        ],
+        "corrections": [
+            {
+                "code": codes.CORRECTION_NOT_NEEDED,
+                "title": codes.CORRECTION_TITLES[codes.CORRECTION_NOT_NEEDED],
+                "count": 2,
+            }
+        ],
+        "counts_withheld": False,
+    }
+    assert out.opinions is not None and out.opinions.request is not None
+    assert out.opinions.request.model_dump() == {
+        "request_id": request_run_id(NOW - 900),
+        "state": "done",
+        "filed_at": _iso(NOW - 900),
+        "asked": 2,
+        "answered": 2,
+        "calls": 2,
+        "usd": 0.004,
+        "model": "over_cap",
+        "model_title": codes.REQUEST_MODEL_TITLES["over_cap"],
+        "counts_withheld": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("caller", "labelled", "request_served"),
+    [(True, False, True), (True, True, False), (False, True, True)],
+    ids=["a caller, no labelled row", "a caller, labelled rows possible", "no caller"],
+)
+async def test_a_requests_figures_need_an_org_that_may_hold_no_labelled_row(
+    monkeypatch: pytest.MonkeyPatch, caller: bool, labelled: bool, request_served: bool
+) -> None:
+    """Fails when a request's figures go to a caller whose scope keeps every row it
+    loaded, in an org that may hold a labelled row. The request's `asked` can count a
+    proposal of the shadow under a set removed since the request was filed, which the
+    scope no longer loads, so the loaded sets cannot vouch for the count, and the row
+    names no proposal to judge again. The pass's figures stay served, and a request with
+    no caller is served both."""
+    _scoped(monkeypatch, _READS_EVERY_SET)
+    _labels_possible(monkeypatch, labelled)
+    with acting_as(_ADMIN if caller else None):
+        out = await _with_work(monkeypatch, hidden=True)
+    assert out.last_pass is not None and not out.last_pass.counts_withheld
+    assert (out.last_pass.counts, out.last_pass.llm_calls) == ({"proposals": 2}, 1)
+    assert out.opinions is not None and out.opinions.request is not None
+    request = out.opinions.request
+    assert request.counts_withheld is not request_served
+    figures = (request.asked, request.answered, request.calls, request.usd, request.model)
+    assert figures == ((2, 2, 2, 0.004, "over_cap") if request_served else (0, 0, 0, None, ""))
 
 
 # ---------------------------------------------------------------- the drafts decided
