@@ -6,13 +6,13 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
-from server.core import governance_journal, label_scope, pg, pg_registry
+from server.core import governance_journal, label_scope, naming, pg, pg_registry, request_work
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
@@ -401,6 +401,32 @@ async def path_hint_links(
     )
 
 
+async def _held_scope(org: str, stored: Iterable[str]) -> label_scope.LabelScope:
+    """The request's label scope of the targets of the names `stored`, with no requested
+    version, having held the request's store figures back by that scope and the org
+    (`request_work.withhold_store_parts_under`): what a read at identities stored under
+    those names decides before it runs, whatever it finds."""
+    label = label_scope.without_requested(
+        await label_scope.scope(org, {naming.target_of(n) for n in stored})
+    )
+    await request_work.withhold_store_parts_under(org, label)
+    return label
+
+
+async def _held_heads_condition(params: dict[str, Any], org: str, stored: Iterable[str]) -> str:
+    """The request's label condition of a read of memory heads at identities stored under
+    the names `stored`, its values bound in `params`: the scope of those names' targets
+    with no requested version, as `label_scope.where_stored` renders it with `requested`
+    False. The read prunes by the names, and the condition drops a row it does not admit
+    after the merge, so a version of another label set at an identity of the shadow is read
+    with any granule the read takes for a row it may admit, and a granule at the edge of a
+    target's rows can hold rows of a shadow sorted beside it: the rows and bytes it reads
+    grow with them. The request holds its store figures back by that scope and the org
+    first (`_held_scope`), whatever the read finds."""
+    label = await _held_scope(org, stored)
+    return label_scope.namespaces_sql(label, params, table="loom.memory")
+
+
 async def path_hint_heads(
     org: str, candidates: list[tuple[str, str]], *, until: float
 ) -> list[dict[str, Any]]:
@@ -408,17 +434,12 @@ async def path_hint_heads(
     `candidates`, each a (namespace, memory_id) under the name its row lives in, that the
     request's label scope of their targets serves on loom.memory (a shadow row the caller
     wrote included), no version an open publication request lets in among them, as the
-    lesson read beside the code answer reads them."""
+    lesson read beside the code answer reads them, holding the request's store figures
+    back by that scope first (`_held_heads_condition`)."""
     if not candidates or fitting(candidates) != candidates:
         return []
     params: dict[str, Any] = {"org": org, "candidates": candidates}
-    names = await label_scope.where_stored(
-        params,
-        org=org,
-        stored=[ns for ns, _ in candidates],
-        table="loom.memory",
-        requested=False,
-    )
+    names = await _held_heads_condition(params, org, [ns for ns, _ in candidates])
     return await _path_hint_rows(
         f"""
         SELECT namespace, user_id, toString(memory_id) AS mid,
@@ -728,16 +749,14 @@ async def served_heads(
     """The served memories at these (namespace, agent, user_id, session_id, memory_key)
     that lie inside the read scope `scope`, in `_SERVED_HEADS`' columns: read by the
     identity, the table's sort key, a slice of the list at a time, under the request's
-    label scope of the targets of the names they are stored under
-    (`label_scope.where_stored`), the caller's own rows of a set it reads on its own rows
-    alone included and no version an open publication request lets in
-    (`label_scope.without_requested`)."""
+    label scope of the targets of the names they are stored under, the caller's own rows
+    of a set it reads on its own rows alone included and no version an open publication
+    request lets in, holding the request's store figures back by that scope first
+    (`_held_heads_condition`)."""
     if not idents:
         return []
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
-    names = await label_scope.where_stored(
-        params, org=org, stored=[i[0] for i in idents], table="loom.memory", requested=False
-    )
+    names = await _held_heads_condition(params, org, [i[0] for i in idents])
     return await query_all_sliced(
         ch or _default_client(),
         _SERVED_HEADS + f"WHERE org = {{org:String}} AND {names} "
@@ -1055,15 +1074,14 @@ async def heads_by_identity(
     """The head rows of these memories that lie inside the read scope `scope`, each named
     by its identity without the org and then its memory_id, as `memory_heads` returns
     them: read by the identity, the table's sort key, under the request's label scope of
-    the targets of the names they are stored under (`label_scope.where_stored`, the
-    caller's own rows of a set it reads on its own rows alone included, no version an open
-    publication request lets in), and kept only while it still holds that memory_id."""
+    the targets of the names they are stored under (the caller's own rows of a set it
+    reads on its own rows alone included, no version an open publication request lets in),
+    and kept only while it still holds that memory_id. The request's store figures are
+    held back by that scope first (`_held_heads_condition`)."""
     if not memories:
         return []
     params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
-    names = await label_scope.where_stored(
-        params, org=org, stored=[m[0] for m in memories], table="loom.memory", requested=False
-    )
+    names = await _held_heads_condition(params, org, [m[0] for m in memories])
     return await query_all_sliced(
         ch or _default_client(),
         _HEADS + f"WHERE org = {{org:String}} AND {names} "
@@ -1246,9 +1264,19 @@ async def live_links(
     org: str, idents: Sequence[tuple[str, str, str, str, str]], *, ch: _CHClient | None = None
 ) -> list[LinkRow]:
     """Live links of the memories at these (namespace, agent, user_id, session_id,
-    memory_key), read through the memory_key index, a slice of the list at a time."""
+    memory_key), read through the memory_key index, a slice of the list at a time. The
+    table carries no label column, and the index finds every link at the keys, in every
+    namespace and repository, before the identities narrow them: the rows and bytes the
+    read takes grow with the links at those keys of other namespaces' memories, a derived
+    shadow's among them, and it returns links the answer leaves out (into a repository the
+    caller may not read, or of another memory id at the identity), on which the reads after
+    it run. So the request holds its store figures back by the scope of the identities'
+    targets and the org first (`_held_scope`), whatever the read finds. In an org that
+    holds no labelled row the hold keeps nothing back, and the figures still follow those
+    links."""
     if not idents:
         return []
+    await _held_scope(org, [i[0] for i in idents])
     ch = ch or _default_client()
     sql = (
         f"SELECT * {_LIVE}"

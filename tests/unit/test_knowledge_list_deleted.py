@@ -21,6 +21,7 @@ from server.knowledge.app import (
     document_state,
 )
 from server.knowledge.app.document_state import RemovalEvent
+from server.knowledge.domain.deleted_reasons import RETIREMENT_MATCH
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import deletions, documents, source_exclusions
@@ -376,6 +377,114 @@ async def test_a_copy_past_its_sources_retention_says_so(
     rows = {r["source_uri"]: r for r in (await world.page()).rows}
     assert (rows["old.md"]["past_retention"], rows["old.md"]["retention_days"]) == (True, 30)
     assert not rows["young.md"]["past_retention"]
+
+
+def _audited(monkeypatch: pytest.MonkeyPatch, audit: list[tuple[str, RemovalEvent]]) -> None:
+    """The events read as `deletions.removal_events` takes them from `audit`, the audit rows
+    of calls at each address: a move from `MOVE_ROW_SLACK` before the address's tombstone
+    until `MOVE_ROW_MAX` after it, else the newest delete from `RETIREMENT_MATCH` before
+    it on. A delete's row is filed under the namespace asked for and names no stored name,
+    so a target's row and a shadow's row at one address read the same audit rows."""
+
+    def counts(event: RemovalEvent, at: datetime) -> bool:
+        if event.event_type == "knowledge.move":
+            return at - deletions.MOVE_ROW_SLACK <= event.ts <= at + deletions.MOVE_ROW_MAX
+        return event.ts >= at - RETIREMENT_MATCH
+
+    async def events(org: str, ns: str, deleted_at: Any) -> Any:
+        assert ns == "eng"
+        out = {}
+        for uri, at in deleted_at.items():
+            fits = [e for u, e in audit if u == uri and counts(e, at)]
+            if fits:
+                out[uri] = max(fits, key=lambda e: (e.event_type == "knowledge.move", e.ts))
+        return out
+
+    monkeypatch.setattr(document_state, "removal_events", events)
+
+
+async def test_a_target_row_and_a_shadow_row_at_one_address_each_take_their_own_event(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document moved from the target to `ops`, and one deleted by a person from its
+    derived shadow an hour later, at the same address: the target's row is `moved` and the
+    shadow's names the person whose delete removed it. Fails when the events are read
+    once for the address, at the older row's time: both rows take the move, which the
+    shadow's own time is past; and when they are read for each name but keyed by the
+    address: the shadow's read, the last, gives both rows bo's delete."""
+    at = AT.replace(tzinfo=UTC)
+    later = at + timedelta(hours=1)
+    _audited(
+        monkeypatch,
+        [
+            ("q4.md", RemovalEvent("knowledge.move", "human:ana", at, moved_to="ops")),
+            ("q4.md", RemovalEvent("knowledge.delete", "human:bo", later)),
+        ],
+    )
+    world.readable = {"ops"}
+    world.rows = [doc("q4.md"), doc("q4.md", at=AT + timedelta(hours=1), namespace=SHADOW)]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    target, shadow = rows["eng"], rows[SHADOW]
+    assert (target["deleted_reason"], target["moved_to"]) == ("moved", "ops")
+    assert (shadow["deleted_reason"], shadow["deleted_by"]) == ("person", "human:bo")
+
+
+async def test_the_older_of_two_deletes_at_one_address_names_no_one(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document deleted by bo from the derived shadow, and one deleted by ana from the
+    target an hour later, at the same address: the shadow's row, read from its own time,
+    finds ana's delete as the newest, which came at the target's deletion, so it names no
+    one rather than ana; the target's names ana. Fails when the older row keeps an event
+    of a later removal of the newer row."""
+    at = AT.replace(tzinfo=UTC)
+    earlier = at - timedelta(hours=1)
+    _audited(
+        monkeypatch,
+        [
+            ("q4.md", RemovalEvent("knowledge.delete", "human:bo", earlier)),
+            ("q4.md", RemovalEvent("knowledge.delete", "human:ana", at)),
+        ],
+    )
+    world.rows = [doc("q4.md"), doc("q4.md", at=AT - timedelta(hours=1), namespace=SHADOW)]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    target, shadow = rows["eng"], rows[SHADOW]
+    assert (target["deleted_reason"], target["deleted_by"]) == ("person", "human:ana")
+    assert (shadow["deleted_reason"], shadow["deleted_by"]) == ("", "")
+
+
+async def test_one_delete_of_both_rows_at_one_address_names_its_person_on_both(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One `knowledge.delete` by ana that removed the target's document and the shadow's at
+    one address, both tombstoned at its time, with its one audit row stamped then: both
+    rows name ana. Fails when the older row drops an event that came at the newer row's
+    deletion but within `RETIREMENT_MATCH` of its own, which is the same call's."""
+    at = AT.replace(tzinfo=UTC)
+    _audited(monkeypatch, [("q4.md", RemovalEvent("knowledge.delete", "human:ana", at))])
+    world.rows = [doc("q4.md"), doc("q4.md", namespace=SHADOW)]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    named = {ns: (r["deleted_reason"], r["deleted_by"]) for ns, r in rows.items()}
+    assert named == {"eng": ("person", "human:ana"), SHADOW: ("person", "human:ana")}
+
+
+async def test_a_shadow_row_at_a_target_rows_address_takes_none_of_its_retention(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy of a source whose retention has passed it, deleted from the target, and a
+    document deleted from its derived shadow at the same address: only the target's row
+    says it is past retention. Fails when the retention is keyed by the address alone:
+    the shadow's row takes the target's warning."""
+    _thirty_days(world, monkeypatch)
+    old = (NOW - timedelta(days=40)).isoformat()
+    world.rows = [
+        doc("q4.md", tags=("source:calls",)) | {"source_modified_at": old},
+        doc("q4.md", at=AT - timedelta(hours=1), namespace=SHADOW),
+    ]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    target, shadow = rows["eng"], rows[SHADOW]
+    assert (target["past_retention"], target["retention_days"]) == (True, 30)
+    assert not shadow["past_retention"]
 
 
 async def test_a_meetings_copy_is_past_retention_by_the_meetings_start(

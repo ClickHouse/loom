@@ -13,16 +13,19 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.errors import BadConfigError
+from server.identity.app.restricted_access import administered_namespaces
+from server.identity.domain.label_settings_audit import names_an_admin
 from server.knowledge.domain.removal_request import names_an_address, requester_of
 from server.knowledge.domain.removals import (
     COUNTING_EVENTS,
     ONE_DOCUMENT_EVENTS,
     Removal,
+    counts_mirror_copies,
     decision_subject,
 )
 from server.observability import audit
@@ -98,9 +101,50 @@ async def documents_served(org: str, rows: Sequence[tuple[str, str]]) -> list[bo
     row of any other event, and no scope read without one; False where the scope's
     removals were not read (`summary_unread`). Every reader that leaves out the rows its
     label scope does not admit applies it beside that filter (`audit_pages.served`, the
-    erasure export's `_label_served`), and the answer of the rows it serves takes it again,
-    so the scope notes on the request what it let in (`namespace_labels._note_taken`)."""
+    erasure export's `_label_served`), and the answer of the rows it serves takes it again
+    (`answer_shown`), so the scope notes on the request what it let in
+    (`namespace_labels._note_taken`)."""
     return await _scope_whole(org, rows, ONE_DOCUMENT_EVENTS)
+
+
+class Shown(NamedTuple):
+    """What an audit answer shows of one served row (`caller_audit_subject`)."""
+
+    # What it counts and names of its namespace's documents.
+    counts: bool
+    # The admins a label settings change names.
+    admins: bool
+
+
+async def answer_shown(
+    org: str, rows: Sequence[tuple[str, str, str]], *, documents: bool = True
+) -> list[Shown]:
+    """For each (event type, namespace, stored subject) of the audit rows an answer
+    serves, what it shows of the row (`Shown`): its counts where `counts_served` answers
+    them, and for a purge's receipt that may count a copy in the namespace's mirror
+    (`removals.counts_mirror_copies`) only to an admin of the namespace besides; the
+    admins a label settings change names only to such an admin. One admin check a
+    namespace of the rows that need one (`administered_namespaces`), which withholds
+    where it cannot be made. The rows of one document a page served passed
+    `documents_served` there (`documents`); their scopes are taken again here, outside
+    the page's decision, so each notes on the request what it let in."""
+    mirrored = [counts_mirror_copies(event, subject) for event, _, subject in rows]
+    admin_of = await administered_namespaces(
+        org,
+        (
+            ns
+            for (event, ns, subject), mirror in zip(rows, mirrored, strict=True)
+            if mirror or names_an_admin(event, subject)
+        ),
+    )
+    named = [(event, ns) for event, ns, _ in rows]
+    counted = await counts_served(org, named)
+    if documents:
+        await documents_served(org, named)
+    return [
+        Shown(counts=whole and (not mirror or ns in admin_of), admins=ns in admin_of)
+        for (_, ns, _), whole, mirror in zip(rows, counted, mirrored, strict=True)
+    ]
 
 
 async def _scope_whole(

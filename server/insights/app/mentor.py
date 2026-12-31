@@ -74,9 +74,9 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import fail_closed, namespace_labels, org_host, reach
-from server.auth.context import current_auth, org_quota_key, set_current_auth
+from server.auth.context import current_auth, set_current_auth, set_org_keys
 from server.auth.jwt import AuthInfo
-from server.core import ch, label_scope, tenant_pool
+from server.core import ch, label_scope
 from server.core.background import create_deferred_task, shared_load_context
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import public_diagnostics
@@ -606,8 +606,7 @@ async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
     pools' tenant reserve. Never raises."""
     org, namespace, agent, window_seconds, _ = key
     ch.set_query_tag("insights.mentor_read")
-    ch.set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     started = time.monotonic()
     ttl = _ttl()
     retry_s = min(ttl, FAILURE_TTL_SECONDS)

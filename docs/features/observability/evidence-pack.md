@@ -175,8 +175,12 @@ The plan and the stream refuse the same way:
   The `audit` count takes only the rows whose subject carries no labels (`row_labels`)
   and that name no one document by the keyed hash of its address (such as
   `knowledge.document.removed`), which a caller's label scope of the row's namespace
-  decides, and each adds its mean subject's length to the 235 bytes: the estimate depends
-  on no row a caller can be refused, so a caller who reads such rows gets a file larger
+  decides. Each adds to the 235 bytes the mean length of the subjects among them that
+  every reader is served as stored. The rows whose subject a reader can be served cut,
+  such as an erasure's, which carries its counts, or a copy's, which names its source,
+  count at that mean and add none of their stored length. The estimate thus depends on no
+  row and no part of a subject a caller can be refused, so a caller who reads labelled
+  rows, rows of one document, or cut subjects longer than the mean, gets a file larger
   than its estimate. A larger pack
   answers 422 `pack_too_large` with each file's estimate in `sections`. A pack that grows
   past the limit while it streams stops there, the audit file's labelled rows included.

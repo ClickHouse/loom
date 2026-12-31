@@ -6,7 +6,9 @@ was excluded, `document_id` the upstream's id of that document (for a source tha
 the upstream itself, the address), and `title` the copy's title when it was excluded, so
 a person reading the list knows what each entry is. A mirrored source's entry keeps the
 address alone, both other fields empty: a mirrored copy's title and upstream id are for
-the readers its access admits.
+the readers its access admits. So does the entry of a copy that carries a label column
+(a label set or a removal entry), whose title and upstream id are for the readers its
+label admits.
 
 A row that does not decode to such a list is unreadable (`ExclusionsUnreadable`), never
 empty: a reader that took it for empty would store the documents the list refuses.
@@ -92,8 +94,9 @@ def of_source(source_id: str, stored_source_id: str, detail: str) -> tuple[Exclu
 def upstream_ids(source_id: str, entries: Iterable[Exclusion]) -> list[str]:
     """The upstream ids a turn of the assigned source `source_id` skips: the id of each
     entry whose address is the one the source stores that id at. An entry at any other
-    address (another source's, or one whose copy named no upstream id) is left out, so
-    a turn skips only a document whose upload would store nothing."""
+    address (another source's, or one whose copy named no upstream id) or kept by its
+    address alone is left out, so a turn skips only a document whose upload would store
+    nothing; the upload of such an entry's document is answered `unchanged`."""
     return [
         entry.document_id
         for entry in entries

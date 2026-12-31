@@ -376,7 +376,7 @@ COUNTED = {**UNSAID, "removed": 2, "deferred": 1, "purged": 1, "hold_ids": [7]}
 WITHHELD = {**UNSAID, "removed": None, "deferred": None, "purged": None}
 
 
-def _admin_of(monkeypatch: pytest.MonkeyPatch, module: Any, admin: bool) -> list[str]:
+def _admin_of(monkeypatch: pytest.MonkeyPatch, admin: bool) -> list[str]:
     """The caller administers every namespace an answer asks about (`admin`), or none; the
     namespaces asked, recorded."""
     asked: list[str] = []
@@ -386,7 +386,7 @@ def _admin_of(monkeypatch: pytest.MonkeyPatch, module: Any, admin: bool) -> list
         asked.extend(names)
         return frozenset(names) if admin else frozenset()
 
-    monkeypatch.setattr(module, "administered_namespaces", administered)
+    monkeypatch.setattr(removal_audit, "administered_namespaces", administered)
     return asked
 
 
@@ -413,8 +413,7 @@ async def test_a_mirrored_receipt_counts_only_to_an_admin_of_its_namespace(
     _scoped(monkeypatch, hides=False)
     subject = {**COUNTED, **({} if mirrored is None else {"mirrored": mirrored})}
     stored = _stored([subject], removals.COPIES_PURGED)
-    _admin_of(monkeypatch, audit_list, admin)
-    _admin_of(monkeypatch, handlers, admin)
+    _admin_of(monkeypatch, admin)
     listed = await audit_list._caller_rows(ORG, stored)
     rows: list[dict[str, object]] = [
         {"event_type": r.event_type, "namespace": r.namespace, "subject": r.subject} for r in stored
@@ -446,6 +445,6 @@ async def test_a_receipt_asks_no_admin_check_of_a_namespace_only_purge(
 ) -> None:
     _scoped(monkeypatch, hides=False)
     stored = _stored([{**COUNTED, "mirrored": False}], removals.COPIES_PURGED)
-    asked = _admin_of(monkeypatch, audit_list, False)
+    asked = _admin_of(monkeypatch, False)
     await audit_list._caller_rows(ORG, stored)
     assert asked == []

@@ -88,8 +88,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.auth.context import org_quota_key
-from server.core import ch_params, request_work, tenant_pool
+from server.auth.context import set_org_keys
+from server.core import ch_params, request_work
 from server.core.background import gather_pair_or_cancel
 from server.core.ch import (
     decision_reads,
@@ -97,7 +97,6 @@ from server.core.ch import (
     query_tag,
     sequential_reads,
     set_query_tag,
-    set_quota_key,
 )
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
@@ -310,8 +309,7 @@ async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     namespaces shares it: charged to the org and counted under its key in the pools'
     tenant reserve."""
     set_query_tag("knowledge.copy_stamps")
-    set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     changed = [key for namespace in namespaces if _changed.pop(key := (org, namespace))]
     try:
         with decision_reads(), sequential_reads() if changed else contextlib.nullcontext():
@@ -744,8 +742,7 @@ async def _read_withholding(org: str, namespaces: list[str], ch: Any) -> dict[st
     a failure is logged here, once for every request that waits for the read. Every request
     of the namespaces shares it: charged to the org and counted under its key in the pools'
     tenant reserve."""
-    set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     changed = [key for namespace in namespaces if _due_written.pop(key := (org, namespace))]
     began, generation = time.monotonic(), _last_good.generation
     with (

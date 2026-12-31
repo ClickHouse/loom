@@ -12,6 +12,7 @@ rows."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 from collections import defaultdict
@@ -25,6 +26,7 @@ from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.naming import is_shadow
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
     KnowledgeListOutput,
@@ -69,11 +71,12 @@ _SOURCE: str = "source:"
 
 
 class _Why(NamedTuple):
-    """What the page read about how its documents left: each address's counting event,
-    the active sources, the address each active source's exclusion list names, and the
-    retirement rows of the page's sources."""
+    """What the page read about how its documents left: each row's counting event, by the
+    name its document is stored under and its address (`_stored_at`), the active
+    sources, the address each active source's exclusion list names, and the retirement
+    rows of the page's sources."""
 
-    events: Mapping[str, RemovalEvent]
+    events: Mapping[tuple[str, str], RemovalEvent]
     active: frozenset[str]
     listed: Mapping[str, str]  # address -> the active source whose list names it
     retirements: Sequence[Retirement]
@@ -108,7 +111,7 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
         if privacy_removal(records.get(_stored_at(r), []), record_doc_id(r["doc_id"])) is None
     ]
     counts = await decision_lineage.restorable_counts(
-        org, ns, {r["source_uri"]: r["deleted_at"] for r in kept}
+        org, ns, {r["source_uri"]: r["deleted_at"] for r in kept if not is_shadow(r["namespace"])}
     )
     why = await _why(org, ns, kept)
     past = await _past_retention(org, ns, kept, why.sources)
@@ -128,8 +131,8 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
         )
         for r in kept
     ]
-    for entry in entries:
-        if days := past.get(entry.source_uri, 0):
+    for r, entry in zip(kept, entries, strict=True):
+        if days := past.get(_stored_at(r), 0):
             entry.past_retention, entry.retention_days = True, days
     output = KnowledgeListOutput(
         rows=document_reads.projected(entries, input.fields),
@@ -169,14 +172,26 @@ def _sources(row: Mapping[str, Any]) -> list[str]:
 
 
 async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
-    """The reads behind each row's reason: one events read; for a page with source copies
-    one sources read and one exclusion-lists read, and one retirement read when a copy
-    has no event of its own."""
+    """The reads behind each row's reason: one events read for each name the page's rows
+    are stored under, each row's from its own deletion time, so a target's row and a
+    shadow's row at one address are not both read from one of their times; for a page
+    with source copies one sources read and one exclusion-lists read, and one retirement
+    read when a copy has no event of its own. The events are read under `ns`, where a
+    delete files its row whichever name the document is stored under; that row names no
+    stored name, so of two such rows on the page the older answers no event of a later
+    removal of the newer (`_later_events_left_out`)."""
     if not rows:
         return _Why({}, frozenset(), {}, (), {})
-    events = await document_state.removal_events(
-        org, ns, {r["source_uri"]: r["deleted_at"] for r in rows}
-    )
+    by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by_name[str(r["namespace"])].append(r)
+    events: dict[tuple[str, str], RemovalEvent] = {}
+    for name, named in sorted(by_name.items()):
+        found = await document_state.removal_events(
+            org, ns, {r["source_uri"]: r["deleted_at"] for r in named}
+        )
+        events.update(((name, uri), event) for uri, event in found.items())
+    events = _later_events_left_out(rows, events)
     copies = [r for r in rows if _sources(r)]
     if not copies:
         return _Why(events, frozenset(), {}, (), {})
@@ -194,7 +209,7 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
             continue  # an unreadable list names no address
         for entry in entries:
             listed.setdefault(entry.source_uri, name)
-    silent = [r for r in copies if r["source_uri"] not in events]
+    silent = [r for r in copies if _stored_at(r) not in events]
     retirements: list[Retirement] = []
     if silent:
         rows_read = await deletions.retirements(
@@ -213,15 +228,44 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
     return _Why(events, frozenset(active), listed, retirements, active)
 
 
+def _later_events_left_out(
+    rows: Sequence[Mapping[str, Any]], events: Mapping[tuple[str, str], RemovalEvent]
+) -> dict[tuple[str, str], RemovalEvent]:
+    """`events` without the event of the older of two rows at one address on the page, a
+    target's and a shadow's, when that event came at or after the newer row's deletion and
+    more than `RETIREMENT_MATCH` after the older row's own: a delete's audit row names no
+    stored name, so the older row's newest event can be a later removal of the newer row
+    (`deletions.removal_events`), and the older row answers no person rather than the
+    wrong one. One call that removed both rows stamps its row just after both tombstones,
+    so both name its person; two removals within that minute name the newer row's person
+    on both. Only the page's rows are compared, both served to the caller, so a row the
+    caller is not served changes no answer."""
+    by_uri: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by_uri[str(r["source_uri"])].append(r)
+    out = dict(events)
+    for same in by_uri.values():
+        ordered = sorted(same, key=lambda r: r["deleted_at"])
+        for older, newer in itertools.pairwise(ordered):
+            event = out.get(_stored_at(older))
+            if (
+                event is not None
+                and event.ts >= newer["deleted_at"]
+                and event.ts > older["deleted_at"] + RETIREMENT_MATCH
+            ):
+                del out[_stored_at(older)]
+    return out
+
+
 async def _past_retention(
     org: str, ns: str, rows: Sequence[Mapping[str, Any]], active: Mapping[str, KnowledgeSource]
-) -> dict[str, int]:
-    """address -> the retention in days its source's next pass would delete a restored
-    copy under (the test governance applies to a head, here on the metadata keys the row
-    selects that date and type it); absent when none would. The row's source is its first
-    source name, when active. One controls read for the page's sources; an unreadable row
-    or a failed read answers none."""
-    first = {r["source_uri"]: names[0] for r in rows if (names := _sources(r))}
+) -> dict[tuple[str, str], int]:
+    """(stored name, address) of a row (`_stored_at`) -> the retention in days its
+    source's next pass would delete a restored copy under (the test governance applies to
+    a head, here on the metadata keys the row selects that date and type it); absent when
+    none would. The row's source is its first source name, when active. One controls read
+    for the page's sources; an unreadable row or a failed read answers none."""
+    first = {_stored_at(r): names[0] for r in rows if (names := _sources(r))}
     names = sorted({n for n in first.values() if n in active})
     if not names:
         return {}
@@ -241,9 +285,9 @@ async def _past_retention(
         except ControlsUnreadable:
             continue  # governance deletes nothing for it
     now = utc_now()
-    out: dict[str, int] = {}
+    out: dict[tuple[str, str], int] = {}
     for r in rows:
-        name = first.get(r["source_uri"], "")
+        name = first.get(_stored_at(r), "")
         if (c := controls.get(name)) is None or (cutoff := c.cutoff(now)) is None:
             continue
         meta = {
@@ -259,7 +303,7 @@ async def _past_retention(
             and at < cutoff
             and c.in_scope(active[name].kind, lineage.item_type_of(meta))
         ):
-            out[r["source_uri"]] = c.retention_days
+            out[_stored_at(r)] = c.retention_days
     return out
 
 
@@ -273,7 +317,7 @@ def _entry(
 ) -> _KnowledgeListEntry:
     uri = r["source_uri"]
     sources = _sources(r)
-    event = why.events.get(uri)
+    event = why.events.get(_stored_at(r))
     retirement = (
         matched_retirement(why.retirements, sources, r["deleted_at"]) if event is None else None
     )
@@ -293,6 +337,10 @@ def _entry(
         # Restored where it went, never here: no restore here brings its decisions back.
         counts = RestorableCounts(retired=counts.retired)
         moved_to = event.moved_to if event is not None and event.moved_to in seen else ""
+    if is_shadow(r["namespace"]):
+        # No decision is mined from a document stored in the derived shadow, so its
+        # restore brings none back: the edges at its address are the target's row's.
+        counts = RestorableCounts()
     link, date = source_fields.served(r["source_link"], r["source_modified_at"])
     return _KnowledgeListEntry(
         namespace=r["namespace"],

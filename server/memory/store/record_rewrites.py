@@ -1,8 +1,9 @@
 """The statements of a record rewritten in place (`records.restamp_records`): the read of
 a key's records by id, any status; the insert of each record again under its id at a higher
 version, which lands only while the record is still at the version read (with `whole`, only
-while every record is); and the erasure form's deletes of every lower row of the rewritten
-records, one lightweight `DELETE FROM` per record table for the whole call.
+while every record is); and the erasure form's copy of each rewritten record at the version
+it was first written at, then its deletes of every other lower row of the rewritten records,
+one lightweight `DELETE FROM` per record table for the whole call.
 
 `loom.memory_records` and `loom.memory_record_fields` are `ReplacingMergeTree(version)` read
 with FINAL, so the new row serves in place of the old ones; `loom.memory_record_versions`
@@ -112,16 +113,30 @@ def conflict_holds(side: str) -> str:
     return ref_field_holds(f"JSONExtractString({side}_value)")
 
 
-# The erasure form's deletes: every row of the records below the version the call wrote,
-# and every conflict row naming one of them (it holds that record's value of a field), or
-# with {person_keys} only those of an owner or decision maker ref whose side naming one
-# holds one of the keys, the only ones that hold what the rewrite removes.
 _BELOW: Final = f"{_IDS} AND version < {{ver:UInt64}}"
+# Each record's first version: its lowest row below the rewrite's in either record table.
+# A record is paired with the memory version it was written with by that stamp
+# (`redaction.kind_records`).
+_FIRSTS: Final = f"""
+SELECT toString(record_id) AS rid, min(version) AS first
+FROM (
+    SELECT record_id, version FROM loom.memory_record_versions WHERE {_KEY} AND {_BELOW}
+    UNION ALL
+    SELECT record_id, version FROM loom.memory_records WHERE {_KEY} AND {_BELOW})
+GROUP BY record_id
+LIMIT {{lim:UInt32}}"""
+# The erasure form's deletes: every row of the records below the version the call wrote
+# but each record's copy {kept} at its first version in the mirror, and every conflict row
+# naming one of them (it holds that record's value of a field), or with {person_keys} only
+# those of an owner or decision maker ref whose side naming one holds one of the keys, the
+# only ones that hold what the rewrite removes.
 _SCRUBS: Final = (
     f"DELETE FROM loom.memory_records WHERE {_KEY} AND {_BELOW}{_SYNC}",
     f"DELETE FROM loom.memory_record_fields WHERE {_FIELD_ROWS} AND version < {{ver:UInt64}}"
     f"{_SYNC}",
-    f"DELETE FROM loom.memory_record_versions WHERE {_KEY} AND {_BELOW}{_SYNC}",
+    f"DELETE FROM loom.memory_record_versions WHERE {_KEY} AND {_BELOW}"
+    " AND (record_id, version, record_json) NOT IN {kept:Array(Tuple(UUID, UInt64, String))}"
+    f"{_SYNC}",
 )
 _NAMING: Final = (
     f"{_KEY} AND (prior_record_id IN {{ids:Array(UUID)}} OR incoming_record_id IN"
@@ -272,26 +287,37 @@ async def delete_below(
     namespace: str,
     schema: str,
     memory_key: str,
-    record_ids: Collection[str],
+    rows: Mapping[str, Mapping[str, Any]],
     field_names: Collection[str],
     *,
     version: int,
     conflict_keys: Collection[str] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
-    """The erasure form: every row of `record_ids` below `version` in the three record
-    tables (in `loom.memory_record_fields`, those of `field_names`), and every conflict row
-    naming one (with `conflict_keys`, one of an owner or decision maker ref whose side
-    naming one holds one of these person keys), one statement per table for all of
-    them."""
-    if not record_ids:
+    """The erasure form, for the records `rows` rewritten at `version` (record id -> its row
+    as written): each row written again at the version its record was first written at
+    (`_FIRSTS`), into `loom.memory_records`, whose view copies it into
+    `loom.memory_record_versions`; then every row of the records below `version` in the
+    three record tables but that copy in the mirror (in `loom.memory_record_fields`, those
+    of `field_names`), and every conflict row naming one (with `conflict_keys`, one of an
+    owner or decision maker ref whose side naming one holds one of these person keys), one
+    statement per table for all of them. The copy keeps the stamp by which the record is
+    paired with the memory version it was written with (`redaction.kind_records`), and
+    holds the rewrite's values alone, so nothing the rewrite removed."""
+    if not rows:
         return
     client = ch or _default_client()
     params = _params(org, namespace, schema, memory_key) | {
-        "ids": sorted(set(record_ids)),
+        "ids": sorted(rows),
         "names": sorted(set(field_names)),
         "ver": version,
     }
+    with own_write_reads():
+        read = await client.query_all(_FIRSTS, params | {"lim": len(rows)})
+    firsts = sorted((str(r["rid"]), int(r["first"])) for r in read)
+    if firsts:
+        await client.insert("loom.memory_records", [{**rows[r], "version": f} for r, f in firsts])
+    params["kept"] = [(r, f, rows[r]["record_json"]) for r, f in firsts]
     conflicts = _CONFLICTS
     if conflict_keys is not None:
         conflicts = _CONFLICTS_HOLDING

@@ -1,4 +1,4 @@
-"""Retire unfinished checks whose pull request is still closed."""
+"""Retire checks after a pull request closes or its head changes."""
 
 from __future__ import annotations
 
@@ -47,14 +47,17 @@ def pages(api: Api, path: str, **filters: str) -> Iterator[Record]:
 def branch_pr(api: Api, owner: str, repo_id: int, branch: str, sha: str) -> int | None:
     # Runs from forks and merged PRs can have an empty pull_requests list.
     matches = []
+    opened = []
     for pr in pages(api, "pulls", state="all", head=f"{owner}:{branch}"):
         head = pr["head"]
         if (head["repo"] or {}).get("id") != repo_id or head["ref"] != branch:
             continue
-        if pr["state"] != "closed":
-            return None
-        if head["sha"] == sha:
+        if pr["state"] == "open":
+            opened.append(int(pr["number"]))
+        elif pr["state"] == "closed" and head["sha"] == sha:
             matches.append(int(pr["number"]))
+    if opened:
+        return opened[0] if len(opened) == 1 and not matches else None
     return matches[0] if len(matches) == 1 else None
 
 
@@ -62,7 +65,7 @@ def pull_number(run: Record, resolve: Callable[..., int | None]) -> int | None:
     if run["event"] == "dynamic":
         match = re.fullmatch(r"refs/pull/([0-9]+)/head", run["head_branch"] or "")
         return int(match[1]) if match else None
-    # The close listener is itself a pull_request run for the same head.
+    # A cleanup run can share the head it is checking.
     if run["event"] != "pull_request" or run.get("path") == ".github/workflows/pr-cleanup.yml":
         return None
     linked = run["pull_requests"]
@@ -74,28 +77,56 @@ def pull_number(run: Record, resolve: Callable[..., int | None]) -> int | None:
     return resolve(repo["owner"]["login"], repo["id"], run["head_branch"], run["head_sha"])
 
 
-def cleanup(api: Api, closed: Record | None) -> None:
+def superseded(run: Record, pr: Record) -> bool:
+    head = pr.get("head") or {}
+    sha = run.get("head_sha")
+    if not sha or not head.get("sha") or sha in (head["sha"], pr.get("merge_commit_sha")):
+        return False
+    # A dynamic check has an explicit refs/pull/N/head. For other checks
+    # confirm the source again, including the fork's repository ID.
+    if run["event"] == "dynamic":
+        return True
+    source = (head.get("repo") or {}).get("id")
+    return bool(
+        source
+        and source == (run.get("head_repository") or {}).get("id")
+        and head.get("ref")
+        and head["ref"] == run.get("head_branch")
+    )
+
+
+def cleanup(api: Api, pr: Record | None, *, previous: str | None = None) -> None:
     # Finish pagination before cancelling anything. Each cancellation moves
     # subsequent runs up a page in a status-filtered listing.
-    filters = [{"head_sha": closed["head"]["sha"]}] if closed else [{"status": s} for s in ACTIVE]
+    filters = (
+        [{"head_sha": previous or pr["head"]["sha"]}] if pr else [{"status": s} for s in ACTIVE]
+    )
     resolve = cache(lambda *args: branch_pr(api, *args))
-    candidates: dict[int, int] = {}
+    candidates: dict[int, tuple[int, Record]] = {}
     for query in filters:
         for run in pages(api, "actions/runs", **query):
             if run["status"] not in ACTIVE or run["conclusion"] is not None:
                 continue
             number = pull_number(run, resolve)
-            if number and (closed is None or number == closed["number"]):
-                candidates[int(run["id"])] = number
+            if number and (pr is None or number == pr["number"]):
+                candidates[int(run["id"])] = number, run
 
-    # An open PR can have dozens of checks. Skip it after one lookup, but
-    # never cache a closed state across cancellations in case it reopens.
-    open_pulls: set[int] = set()
-    for run_id, number in candidates.items():
-        if number in open_pulls:
+    # Cache only decisions to keep a commit. A force push can restore an
+    # earlier head, so recheck immediately before each cancellation.
+    keep: set[tuple[int, str]] = set()
+    for run_id, (number, run) in candidates.items():
+        key = (number, run["head_sha"])
+        if key in keep:
             continue
-        if api(f"pulls/{number}")["state"] != "closed":
-            open_pulls.add(number)
+        current = api(f"pulls/{number}")
+        if current["state"] == "closed":
+            reason = "closed"
+        elif current["state"] == "open" and (pr is None or previous) and superseded(run, current):
+            reason = "superseded"
+        else:
+            # A failed source match only describes this run, not its siblings.
+            if run["head_sha"] == (current.get("head") or {}).get("sha"):
+                keep.add(key)
             continue
         try:
             api(f"actions/runs/{run_id}/cancel", method="POST")
@@ -104,7 +135,7 @@ def cleanup(api: Api, closed: Record | None) -> None:
                 raise
             print(f"Run {run_id} no longer accepts cancellation")
         else:
-            print(f"Requested cancellation of run {run_id} for closed PR {number}")
+            print(f"Requested cancellation of run {run_id} for PR {number} ({reason})")
 
 
 def main(api: Api) -> None:
@@ -115,8 +146,12 @@ def main(api: Api) -> None:
         payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         pr = payload.get("pull_request") or {}
         source = (pr.get("head") or {}).get("repo") or {}
-        if payload.get("action") == "closed" and source.get("full_name") == REPO:
+        if source.get("full_name") != REPO:
+            return
+        if payload.get("action") == "closed":
             cleanup(api, pr)
+        elif payload.get("action") == "synchronize" and payload.get("before"):
+            cleanup(api, pr, previous=payload["before"])
 
 
 if __name__ == "__main__":

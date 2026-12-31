@@ -12,6 +12,7 @@ fakes are the ones `test_memory_set_after_answer.py` writes through."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from typing import Any
@@ -20,6 +21,7 @@ import pytest
 
 from server.core import label_scope, request_work
 from server.core.datetimes import naive_utc_now
+from server.core.logging_config import request_id_var
 from server.memory.app import set_after_answer, set_commit
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictResult
@@ -218,7 +220,11 @@ async def test_a_stub_over_a_hidden_head_that_fails_names_nothing_in_the_answer(
     head does: a write at a new key, which has no stub, names nothing, so the note would
     tell the caller the key held a version it cannot read. The step runs in a copy of the
     request's context, which shares the request's note list, and may run before the
-    transport builds the response from that list: the step's note has to stay off it."""
+    transport builds the response from that list: the step's note has to stay off it. For
+    the same reason its warning is the operator's line of no request: one carrying the
+    request id would tell that request from a write at a new key."""
+    from tests.unit.test_hidden_removals_private import _Lines
+
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     insert = ch.insert
 
@@ -228,7 +234,16 @@ async def test_a_stub_over_a_hidden_head_that_fails_names_nothing_in_the_answer(
         await insert(table, rows, **kw)
 
     monkeypatch.setattr(ch, "insert", no_stub)
-    hidden, new, _ = await _both_worlds(monkeypatch, ch, calls)
+    lines = _Lines()
+    logging.getLogger().addHandler(lines)
+    token = request_id_var.set("req-1")
+    try:
+        hidden, new, _ = await _both_worlds(monkeypatch, ch, calls)
+    finally:
+        request_id_var.reset(token)
+        logging.getLogger().removeHandler(lines)
+    stub_lines = [line for line in lines.lines if "stub was not written" in line[0]]
+    assert [rid for _, rid in stub_lines] == [None]
     assert hidden.answer == new.answer and new.answer["degraded"] == []
     assert hidden.notes == new.notes == []
     assert hidden.counted() == new.counted()

@@ -11,14 +11,18 @@ extractor serves an empty maker, as every decision read does.
 Two checks keep a removed record from coming back. An erasure deletes a record's version
 history, so a finished one leaves nothing to read; one still running, or finished since
 the read started, is found by the erasure fence, read after the content statement, and a
-failed read of the ledger fails the request. The head check then reads the current row
-of each record of the page: a record with no current row, or with one tombstoned where
-the history's newest row is not (an erasure stamped it in place), is dropped and counted
-nowhere. So is the key's active record when the request may not read its writer's
-memory row (`record_query.hidden_records`): a version written before that row took a
-removal lacks it. A redaction of a decision deletes its record and that record's history,
-so nothing of it is read and no other record stands in. Where the record history starts,
-which the coverage reports, is read over the versions the request's label scope admits.
+failed read of the ledger fails the request. The fence drops a record by its writer:
+every record under an erasure of the namespace, a user erasure's user's, and under an
+erasure of a person's words whose decisions reach the namespace the decision extractor's,
+which that erasure purges where its decision quotes the person. The head check then reads
+the current row of each record of the page: a record with no current row, or with one
+tombstoned where the history's newest row is not (an erasure stamped it in place), is
+dropped and counted nowhere. So is the key's active record when the request may not read
+its writer's memory row (`record_query.hidden_records`): a version written before that row
+took a removal lacks it. A redaction of a decision deletes its record and that record's
+history, so nothing of it is read and no other record stands in. Where the record history
+starts, which the coverage reports, is read over the versions the request's label scope
+admits.
 
 The read writes nothing.
 """
@@ -65,8 +69,10 @@ from server.settings import settings
 
 
 def _withheld(row: dict[str, Any], fence: Fence, heads: dict[str, bool]) -> bool:
-    """Whether the fence or the head check drops the record `row` was read for."""
-    if fence.whole or str(row["user_id"]).lower() in fence.users:
+    """Whether the fence or the head check drops the record `row` was read for: the fence
+    by the record's writer (`Fence.drops_writer`), as it drops a memory key."""
+    writer = (str(row["identity_agent"]), str(row["user_id"]), str(row["session_id"]))
+    if fence.drops_writer(*writer):
         return True
     retired = heads.get(str(row["rid"]))
     return retired is None or (retired and not bool(row["retired_now"]))

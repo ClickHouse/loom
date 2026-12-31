@@ -2916,6 +2916,12 @@ another org.
   so `org.update state=suspended` of an active org writes none. A cell's copy of the row
   holds no schedule, so a carry after a directory restore that posts `active` or
   `suspended` clears it too ([reconciling](#reconciling-after-a-restore-or-a-claim)).
+- **The version.** A call may name the row's `version` its caller read. A call that would
+  write a row at another version is refused with 409 `PRECONDITION_FAILED`, reason
+  `version`, as `org.update` is; one that changes nothing answers the row as it is, so a
+  resend of a call that landed still answers the deletion under way. The Orgs page's delete
+  and start name the version of the row they show, so neither deletes an org another
+  platform admin reactivated since the page loaded.
 - **The write.** On a cell, the cell that serves the call asks the router: the first cell
   for a platform admin, and the org's own cell for an org admin, as for its other org
   admin changes. The router accepts `POST /cells/v1/cells/<cell>/orgs/delete` from the
@@ -3087,7 +3093,8 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   the directory's, so the later write wins whatever the clocks say. A grant of a live row
   and a revocation of a revoked one write nothing, as on a cell, and the read under the
   lease is what tells `org.admin.add` and `org.admin.remove` whether the call changed the
-  row. A refused account write
+  row. A grant reads the absorbs begun here under that lease too, answering `ORG_EXISTS` for
+  an org one brings and writing nothing. A refused account write
   revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
   and revokes nothing; a write cut off after its insert was sent keeps the lease until its
   TTL, so a revoke of that org answers 503 `OVERLOADED` until then. The redeem's revoke of

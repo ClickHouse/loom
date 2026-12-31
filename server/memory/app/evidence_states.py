@@ -3,20 +3,21 @@
 Follows consolidation merges via `id_liveness.resolve_live`, then classifies each resolved
 head as `available`, `superseded`, `expired`, `set_aside`, `contradicted`,
 `upstream_changed`, `out_of_date` (standing code links or merged/closed PR/issue events),
-or `gone`. Runs with the server's own reach and authorizes nothing; callers must withhold
-unreadable namespaces from responses.
+or `gone`. Reads under the request's label scope, as `resolve_live` does, and authorizes
+no namespace: callers must withhold unreadable namespaces from responses.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import code_link_reads, code_state, event_ref_reads, id_liveness, upstream
+from server.memory.app.id_liveness import Pair
 from server.memory.domain import code_change, protection, record_kinds
 from server.memory.domain.temporal_sql import SUPERSEDED_STATUS, past_end
 from server.memory.store import reads as memory_reads
@@ -52,12 +53,14 @@ def _row_state(row: MemoryRow) -> str:
     return ""
 
 
-async def _user_contradicted_ids(org: str, rows: Sequence[MemoryRow]) -> set[tuple[str, str]]:
-    """`(namespace, memory_id)` of `rows` contradicted by two or more distinct users."""
-    by_ns: dict[str, list[MemoryRow]] = defaultdict(list)
-    for row in rows:
-        by_ns[row.namespace].append(row)
-    contradicted: set[tuple[str, str]] = set()
+async def _user_contradicted(org: str, rows: Mapping[Pair, MemoryRow]) -> set[Pair]:
+    """The resolved pairs of `rows` (each with its head) contradicted by two or more
+    distinct users. A session records its corrections under the namespace it writes to,
+    so a head stored in the derived shadow is judged by its namespace's corrections."""
+    by_ns: dict[str, list[tuple[Pair, MemoryRow]]] = defaultdict(list)
+    for target, row in rows.items():
+        by_ns[target[0]].append((target, row))
+    contradicted: set[Pair] = set()
     for ns, ns_rows in by_ns.items():
         corrections = await user_corrections_store.contradicted(org, ns)
         if not corrections:
@@ -66,10 +69,10 @@ async def _user_contradicted_ids(org: str, rows: Sequence[MemoryRow]) -> set[tup
         for r in corrections:
             said = (str(r["memory_key"]), str(r["memory_sha256"]))
             authors.setdefault(said, {})[str(r["author"])] = r["last_at"]
-        for row in ns_rows:
+        for target, row in ns_rows:
             if row.content_sha256:
                 if len(authors.get((row.memory_key, row.content_sha256), {})) >= 2:
-                    contradicted.add((ns, str(row.memory_id)))
+                    contradicted.add(target)
             else:
                 written = version_time(int(row.version))
                 who = {
@@ -80,20 +83,24 @@ async def _user_contradicted_ids(org: str, rows: Sequence[MemoryRow]) -> set[tup
                     if written <= at
                 }
                 if len(who) >= 2:
-                    contradicted.add((ns, str(row.memory_id)))
+                    contradicted.add(target)
     return contradicted
 
 
-async def _upstream_changed_ids(org: str, rows: Sequence[MemoryRow]) -> set[tuple[str, str]]:
-    """`(namespace, memory_id)` of `rows` whose upstream dependency has changed."""
-    refs = [
-        upstream.RowRef(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
-        for row in rows
-    ]
-    notes = await upstream.notes_for_rows(org, refs, scope=WHOLE_NAMESPACE, op="skill.evidence")
+async def _upstream_changed(org: str, rows: Mapping[Pair, MemoryRow]) -> set[Pair]:
+    """The resolved pairs of `rows` whose head's upstream dependency has changed."""
+    refs = {
+        target: upstream.RowRef(
+            row.namespace, row.agent, row.user_id, row.session_id, row.memory_key
+        )
+        for target, row in rows.items()
+    }
+    notes = await upstream.notes_for_rows(
+        org, list(refs.values()), scope=WHOLE_NAMESPACE, op="skill.evidence"
+    )
     return {
-        (row.namespace, str(row.memory_id))
-        for row, ref in zip(rows, refs, strict=True)
+        target
+        for target, ref in refs.items()
         if (note := notes.get(ref)) is not None and note.state == "changed"
     }
 
@@ -120,38 +127,48 @@ def _event_row_dict(row: MemoryRow) -> dict[str, Any]:
     return head
 
 
-async def _out_of_date_ids(org: str, rows: Sequence[MemoryRow]) -> set[tuple[str, str]]:
-    """Memories marked by a stale code link or a merged or closed PR or issue."""
+async def _out_of_date(org: str, rows: Mapping[Pair, MemoryRow]) -> set[Pair]:
+    """The resolved pairs of `rows` whose head is marked by a stale code link or a merged
+    or closed PR or issue."""
     # Both readers index by id alone. A snapshot restored into another namespace
     # keeps its ids, so each copy needs a separate batch.
     copies: dict[str, int] = defaultdict(int)
-    batches: dict[int, list[MemoryRow]] = defaultdict(list)
-    for row in rows:
+    batches: dict[int, list[tuple[Pair, MemoryRow]]] = defaultdict(list)
+    for target, row in rows.items():
         mid = str(row.memory_id)
-        batches[copies[mid]].append(row)
+        batches[copies[mid]].append((target, row))
         copies[mid] += 1
-    stale: set[tuple[str, str]] = set()
+    stale: set[Pair] = set()
     for batch in batches.values():
+        heads = [row for _, row in batch]
         states, flags = await asyncio.gather(
-            code_state.read_states("skill.evidence", org, batch),
-            event_ref_reads.guidance_event_flags(org, [_event_row_dict(r) for r in batch]),
+            code_state.read_states("skill.evidence", org, heads),
+            event_ref_reads.guidance_event_flags(org, [_event_row_dict(r) for r in heads]),
         )
-        for row, flag in zip(batch, flags, strict=True):
-            mid = str(row.memory_id)
-            state = states.get(mid)
+        for (target, row), flag in zip(batch, flags, strict=True):
+            state = states.get(str(row.memory_id))
             if flag is not None or (state is not None and state.code_state in code_change.STALE):
-                stale.add((row.namespace, mid))
+                stale.add(target)
     return stale
 
 
-async def memory_states(
-    org: str, pairs: Sequence[tuple[str, str]], *, strong: bool
-) -> dict[tuple[str, str], str]:
-    """Per-memory evidence state for each `(namespace, memory_id)`."""
+async def memory_states(org: str, pairs: Sequence[Pair], *, strong: bool) -> dict[Pair, str]:
+    """Per-memory evidence state for each `(namespace, memory_id)`.
+
+    Each pair resolves through `id_liveness.resolve_live`, and each resolved memory's head
+    is read under the request's label scope of its namespace (`reads.heads_by_ids`), the
+    names and condition `resolve_live` reads: a head stored in the namespace's derived
+    shadow answers with its own state while the scope reads its label set, and one the
+    scope leaves out resolves to nothing and reads `gone`, with no read of its own, as a
+    memory no row holds does. An id held under two keys is read at its newest head that is
+    neither rejected nor redacted (`live_first`), the kind of head `resolve_live` found it
+    through. So a state is `gone` where `resolve_live` finds nothing, and otherwise only
+    when the head was deleted, rejected or redacted between the two reads. The marks are
+    judged on the head as stored and answered for the pair it resolves."""
     if not pairs:
         return {}
     resolved = await id_liveness.resolve_live(org, pairs, strong=strong)
-    out: dict[tuple[str, str], str] = {}
+    out: dict[Pair, str] = {}
     by_ns: dict[str, list[str]] = defaultdict(list)
     for pair, target in resolved.items():
         if target is None:
@@ -160,11 +177,13 @@ async def memory_states(
             by_ns[target[0]].append(target[1])
     if not by_ns:
         return out
-    loaded: dict[tuple[str, str], MemoryRow] = {}
+    loaded: dict[Pair, MemoryRow] = {}
     ns_list = sorted(by_ns)
     ns_heads = await asyncio.gather(
         *(
-            memory_reads.heads_by_ids_for_write(org, ns, sorted(set(by_ns[ns])), strong=strong)
+            memory_reads.heads_by_ids(
+                org, ns, sorted(set(by_ns[ns])), strong=strong, live_first=True
+            )
             for ns in ns_list
         )
     )
@@ -172,8 +191,8 @@ async def memory_states(
         for mid, row in heads.items():
             loaded[(ns, mid)] = row
 
-    active_rows: dict[tuple[str, str], MemoryRow] = {}
-    target_state: dict[tuple[str, str], str] = {}
+    active_rows: dict[Pair, MemoryRow] = {}
+    target_state: dict[Pair, str] = {}
     for target in {t for t in resolved.values() if t is not None}:
         loaded_row = loaded.get(target)
         if loaded_row is None:
@@ -186,11 +205,10 @@ async def memory_states(
             active_rows[target] = loaded_row
 
     if active_rows:
-        rows_list = list(active_rows.values())
         contradicted, upstream_changed, out_of_date = await asyncio.gather(
-            _user_contradicted_ids(org, rows_list),
-            _upstream_changed_ids(org, rows_list),
-            _out_of_date_ids(org, rows_list),
+            _user_contradicted(org, active_rows),
+            _upstream_changed(org, active_rows),
+            _out_of_date(org, active_rows),
         )
         for target in active_rows:
             if target in contradicted:

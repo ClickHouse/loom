@@ -33,7 +33,7 @@ from server.core.label_scope import ItemRef, LabelScope
 from server.core.per_item_scope import RECALL_LIMIT, Items, PerItemScope, Rows
 from server.insights.app import audit_pages
 from server.insights.store.audit import AuditRow
-from server.knowledge.app import item_check, source_access, source_documents
+from server.knowledge.app import item_check, removal_audit, source_access, source_documents
 from server.knowledge.store import mirrors as mirrors_repo
 from server.memory.app import decision_mirror
 from server.observability import degradations
@@ -527,7 +527,7 @@ async def test_an_evidence_packs_audit_pages_share_the_bound_of_their_item_loads
     monkeypatch.setattr(handler, "get_client", lambda: None)
     monkeypatch.setattr(handler, "readable_names", no_names)
     monkeypatch.setattr(handler, "listed_namespaces", no_names)
-    monkeypatch.setattr(handler, "administered_namespaces", no_names)
+    monkeypatch.setattr(removal_audit, "administered_namespaces", no_names)
     namespace_labels.scope_memo.set(None)
     namespace_labels.items_memo.set((world.auth, namespace_labels.ItemMemo()))
     assert request_work._current.get() is None

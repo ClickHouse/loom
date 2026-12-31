@@ -74,7 +74,6 @@ from server.knowledge.store import (
 from server.knowledge.store import past_time as knowledge_past_time
 from server.memory.api.models_curator import CuratorOpinionsRequestInput, CuratorStatusInput
 from server.memory.api.models_records import (
-    MemoryRecordConflictsInput,
     MemoryRecordHistoryInput,
     MemoryRecordQueryInput,
 )
@@ -449,9 +448,6 @@ NAMED: dict[str, Read] = {
         limit=5,
         offset=0,
         cursor=None,
-    ),
-    "memory.record.conflicts": lambda ch: records.handle_memory_record_conflicts(
-        MemoryRecordConflictsInput(org=ORG, namespace=NS)
     ),
     "record_query.shared_record_count": lambda ch: record_query.shared_record_count(ORG, NS, ch=ch),
     "records.any_decision_record": lambda ch: record_store.any_decision_record(ORG, NS, ch=ch),
