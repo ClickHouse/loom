@@ -30501,7 +30501,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_blacklist_sweep.py` and `tests/unit/test_pg_authority.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1143. **`knowledge.restore` answers a document its caller's labels leave out as an empty
+1164. **`knowledge.restore` answers a document its caller's labels leave out as an empty
       address, and holds the request's store figures back** (no migration, no setting, no
       stored form, no wire field; `restore._served_row`,
       `request_work.withhold_store_parts_in`). N judges the newest row at the address by
