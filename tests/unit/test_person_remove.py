@@ -70,9 +70,10 @@ _RESEND = "send the removal again for each of 'kim', 'kim@acme.example'"
 # What a failed last revocation adds: a platform admin's revocation of what no answer names,
 # up to the current time, as the removal's own.
 _BY_PLATFORM_ADMIN = (
-    "a platform admin revokes each spelling that no removal's answer names among those it "
-    "revoked in org 'acme' up to the current time with /v1/admin/revoke_subject, as the "
-    "removal's revocation does (Deprovisioning without SCIM, in the single sign-on guide)"
+    "a platform admin revokes in org 'acme', up to the current time with "
+    "/v1/admin/revoke_subject as the removal's revocation does, each spelling that no "
+    "removal's answer names among those it revoked (Deprovisioning without SCIM, in the "
+    "single sign-on guide)"
 )
 
 
@@ -500,7 +501,8 @@ def test_a_read_check_from_the_window_that_fails_names_each_spelling(
     `personal-kim-abc123`, owned under it, could not be read: the 503 comes before its
     erasure and names a removal for each spelling, and the removal of the email erases and
     releases it. Fails when the 503 says only to retry, or is the store's error as it is,
-    since a removal of kim no longer reaches it, or when the log loses the store's error the
+    since a removal of kim no longer reaches it, when it carries no `removal_unfinished`,
+    whose words the dashboard shows as they are, or when the log loses the store's error the
     503 drops."""
     new = "personal-kim-abc123"
     steps.made = [(new, "kim@acme.example")]
@@ -517,6 +519,7 @@ def test_a_read_check_from_the_window_that_fails_names_each_spelling(
     with pytest.raises(BackendUnavailableError) as e:
         _remove()
     assert e.value.message.endswith(f"; {_RESEND}")
+    assert e.value.extra.get("reason") == "removal_unfinished"
     assert steps.changes()[-1] == ("grants.revoke", "kim@acme.example")
     if isinstance(unread, BackendUnavailableError):
         assert any(r.exc_info and r.exc_info[1] is unread for r in caplog.records)
@@ -1095,6 +1098,24 @@ def test_a_restricted_own_namespace_the_caller_cannot_read_refuses_first(steps) 
     assert e.value.message.endswith(
         "grant yourself access to it first, then send the removal again"
     )
+    assert steps.changes() == []
+
+
+def test_a_read_check_that_fails_first_refuses_before_any_step(steps, monkeypatch) -> None:
+    """Whether the caller reads kim's own namespace could not be read: 503 with the reason
+    of the removal's own 503s, before any step. Fails when it carries no reason, which shows
+    it in the dashboard as a store's failure that may have saved something."""
+
+    async def undecided(gate: Any, ns: str) -> bool | None:
+        return None
+
+    monkeypatch.setattr(person_remove, "org_wide_read_shows", undecided)
+    with pytest.raises(BackendUnavailableError) as e:
+        _remove()
+    assert e.value.message == (
+        "whether this caller reads 'personal-kim' could not be read; send the removal again"
+    )
+    assert e.value.extra.get("reason") == "removal_unfinished"
     assert steps.changes() == []
 
 

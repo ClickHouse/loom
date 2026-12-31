@@ -351,10 +351,10 @@ async def _revoke_after_release(
         # Up to now, as the removal revokes: the host command revokes outright without a
         # cutoff, and with one it leaves their service and connected accounts working.
         by_platform_admin = (
-            "a platform admin revokes each spelling that no removal's answer names among "
-            f"those it revoked in org {where} up to the current time with "
-            "/v1/admin/revoke_subject, as the removal's revocation does (Deprovisioning "
-            "without SCIM, in the single sign-on guide)"
+            f"a platform admin revokes in org {where}, up to the current time with "
+            "/v1/admin/revoke_subject as the removal's revocation does, each spelling that no "
+            "removal's answer names among those it revoked (Deprovisioning without SCIM, in "
+            "the single sign-on guide)"
         )
         # The dashboard shows these messages as they are, so they name no wire field.
         if unreleased is None:
@@ -403,7 +403,9 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
     any step, and for an own namespace the second read finds, before its erasure; each
     refusal ends with `again`, the resend that finds it. The org admin opens one only
     through a grant of its own, and an erasure it could not read the receipt of would
-    answer no receipt. With auth off nothing is hidden."""
+    answer no receipt. A check that could not be read answers 503 with `reason:
+    "removal_unfinished"`, whose words the dashboard shows as they are, so they name no
+    wire field. With auth off nothing is hidden."""
     auth = current_auth()
     if auth is None:
         return
@@ -413,7 +415,9 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
             shown = await org_wide_read_shows(gate, ns)
         except ClassificationUnavailable as e:
             raise BackendUnavailableError(
-                f"the repository registry could not be read; {again}", operation="code_repos"
+                f"the repository registry could not be read; {again}",
+                operation="code_repos",
+                reason="removal_unfinished",
             ) from e
         except BackendUnavailableError:  # a grant map or the label state
             # The 503 below drops the cause, so the log keeps it.
@@ -423,7 +427,8 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
             shown = None
         if shown is None:
             raise BackendUnavailableError(
-                f"whether this caller reads {quoted_name(ns)} could not be read; {again}"
+                f"whether this caller reads {quoted_name(ns)} could not be read; {again}",
+                reason="removal_unfinished",
             )
         if not shown:
             raise AuthInsufficientError(

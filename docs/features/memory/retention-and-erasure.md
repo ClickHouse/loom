@@ -757,10 +757,10 @@ order:
    signed them in, and this ends a token they got that way after step 2. If this revocation
    fails, the call answers 503 `BACKEND_UNAVAILABLE` naming the spellings, with
    `reason: "removal_unfinished"`: send the removal again for each, since a release of the
-   person's account unties their email from them, and a platform admin revokes each
-   spelling that no removal's answer lists in `subjects` up to the current time, as this
-   step does, with `/v1/admin/revoke_subject` and `issued_before` ([deprovisioning without
-   SCIM](../../operations/sso.md#deprovisioning-without-scim)). The host command
+   person's account unties their email from them, and a platform admin revokes, up to the
+   current time as this step does, with `/v1/admin/revoke_subject` and `issued_before`
+   ([deprovisioning without SCIM](../../operations/sso.md#deprovisioning-without-scim)),
+   each spelling that no removal's answer lists in `subjects`. The host command
    `loom revoke-token --subject` is no substitute: without `--issued-before` it revokes them
    for good, and with it the service accounts they created and their connected accounts keep
    working. While the email still ties the person, the removal of their handle revokes the
@@ -787,11 +787,12 @@ own namespaces and the address that ties their spellings, which a retry and a re
 erasure read. A call that fails part-way is sent again and repeats each step harmlessly. The
 op is not idempotent, so its 503 is not `retryable` and the SDKs leave that resend to the
 caller, who reads the 503 first. A release that fails answers 503 naming the namespace, with
-`reason: "removal_unfinished"`, the reason also of an erasure that fails before it answers
-and of a failure of step 7's second revocation or read. A release cut off after it rewrote
-the row has not ended the tokens of the bots registered on the namespace, and a repeat no
-longer finds the namespace, or answers 404 once the person holds nothing. So send the
-removal again, and unless its answer lists the namespace in `released`, release it with
+`reason: "removal_unfinished"`, the reason also of an erasure that fails before it answers,
+of a failure of step 7's second revocation or read, and of a check that could not read
+whether the caller reads one of the person's own namespaces (below). A release cut off after
+it rewrote the row has not ended the tokens of the bots registered on the namespace, and a
+repeat no longer finds the namespace, or answers 404 once the person holds nothing. So send
+the removal again, and unless its answer lists the namespace in `released`, release it with
 `/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on the Users
 page). A person's own namespace that is restricted and holds no grant of the caller's is
 refused with 403 before any step: the org admin grants itself access to it, then removes the
