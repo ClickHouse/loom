@@ -5155,15 +5155,10 @@ tombstoned one included.
     error. A row stored beside or above a document that stays would leave that document
     current. Over a hidden head under the name the write lands in, removed by the write or
     deleted before, the write then ends what that head left
-    (`document_effects.end_left_behind`): a failure there refuses the write too, and what
-    that end logs is logged after it with the request id, as is the line of a failure
-    taking back what it ended (`EndedLineage.take_back`) or retiring the head's held rows
-    (`screening.retire_unserved`) (**Documents**).
-  - **`knowledge.bulk_add`'s removal of hidden heads.** A batch removes every live head
-    under the target that it stores over and its caller is not served in one commit of
-    their tombstones, as statements its call counts, and logs a head that stays
-    (`knowledge: another label's document stays`) with the request id, where a single
-    write removes such a head as private work (**Documents**).
+    (`document_effects.end_left_behind`): a failure there refuses the write too. A
+    `knowledge.bulk_add` entry the batch writes over such a head is refused alike, alone,
+    or the whole call for holds that cannot be read or an unfinished erasure
+    (**Documents**).
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
@@ -5351,7 +5346,17 @@ tombstoned one included.
   its notes reach no `degraded`, it fills copies of the request's memos, and what it logs
   is logged once it ends, from no request. A removal that cannot finish refuses the write,
   and so does a failure ending what a removed head under the write's own name left
-  (**Residuals**).
+  (**Residuals**). Over a head under the write's own name that the caller is not served,
+  removed or deleted before, the same private work reads that head whole under the claim
+  when it names a person, ends what it left (`document_effects.end_left_behind`), takes
+  that end back when the write's row is known not to have landed
+  (`EndedLineage.take_back`), and retires the head's held rows once the row is in
+  (`screening.retire_unserved`); a failure taking back or retiring is logged for the
+  operator from no request. A `knowledge.bulk_add` batch does the same over every head it
+  stores over that its caller is not served: it removes the live ones in one commit of
+  their tombstones and reads the addresses again as that private work, logs a head that
+  stays from no request, places none of their held values again in its own documents, and
+  retires their held rows as a single write does.
   `knowledge.delete` deletes the served document, then the other name's; with none served it
   removes the hidden ones, as private work, and then runs as for a missing document,
   retiring the target's orphan chunks at the address unless a hidden document under the
@@ -5557,8 +5562,10 @@ tombstoned one included.
   (`document_effects.end_left_behind`): its `derived_from` edges, which a delete leaves
   live for a restore, and what a delete whose effects did not land or are still to publish
   leaves (open drafts, which it outdates as that delete would, anchors, parse record, open
-  marks, `replaces` and `rests_on` edges). The end's own statements run as private work,
-  so the request's counted work, spans and metrics leave them out, and a failure of the
+  marks, `replaces` and `rests_on` edges). The end runs as private work apart from the
+  request (`labels.unserved_apart`): the request's counted work, spans and metrics leave
+  its statements out, it fills copies of the request's memos, its notes reach no
+  `degraded`, and what it logs is logged once it ends, from no request. A failure of the
   end refuses the write. A write that then stores nothing, its end failed or its store
   known not to have landed with its head unmoved, writes those `derived_from` edges back
   live, as private work too, holding the claim until they are back

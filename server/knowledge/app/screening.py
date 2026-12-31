@@ -23,8 +23,7 @@ from typing import Any, Final
 from server.auth.machines import ROLLOUT_INCOMPLETE
 from server.core import governance_journal, instances, sealed_keys
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import op_named
-from server.core.diagnostics import private_work
+from server.core.diagnostics import log_apart
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
 from server.core.naming import target_of
@@ -38,6 +37,7 @@ from server.knowledge.domain.hidden_text import HiddenMarks, HiddenSpan
 from server.knowledge.domain.source_controls import SCREEN_MIGRATION, Controls, ControlsUnreadable
 from server.knowledge.store import held_items
 from server.knowledge.store import sources as sources_store
+from server.memory.app.labels import unserved_apart
 from server.memory.domain.lineage import source_name_of
 from server.observability import metrics
 from server.settings import settings
@@ -572,18 +572,21 @@ async def retire_unserved(org: str, namespace: str, s: Screened | None, head: An
     writer is not served: `retire_dropped` of `head` with the new text holding only the
     values its own screen (`s`) held, since none of `head`'s rows was placed again in it
     (`held_rows`' `carried`), so each of `head`'s held rows goes but one of a value the
-    screen held again, which the write's own row replaced. As private work, logged under
-    the retirement's query tag (`ch.op_named`): the request's counted statements, spans
-    and metrics show nothing of a document its caller cannot read. Never raises, as
-    `after_stored`."""
+    screen held again, which the write's own row replaced. As private work apart from the
+    request (`labels.unserved_apart`): the request's counted statements, spans, metrics,
+    memos, `degraded` notes and the lines that carry its request id show nothing of a
+    document its caller cannot read. Never raises, as `after_stored`: a failure is logged
+    for the operator from no request (`diagnostics.log_apart`)."""
     if s is None:
         return
     own = tuple(span.ref for span in s.held)
     try:
-        with private_work(logs_after=True), op_named():
+        with unserved_apart():
             await _retire_absent(org, namespace, {head.source_uri: (head, own)})
     except Exception as e:  # noqa: BLE001 — a published row's effects must run
-        log.warning(
+        log_apart(
+            log,
+            logging.WARNING,
             "screen: the held rows of a document a write replaced stay until its purge: %s",
             type(e).__name__,
         )

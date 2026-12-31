@@ -30277,6 +30277,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1158. **Work over a document its writer is not served runs apart from the request, and a
+      `knowledge.bulk_add` batch over such a head counts, logs and stores as a single
+      write** (no migration, no setting, no wire field; `labels.unserved_apart`,
+      `document_effects.end_left_behind`, `EndedLineage.take_back`,
+      `screening.retire_unserved`, `source_claims.heads_under_claim`,
+      `writes._over_unserved`, `writes._rows_in`). On N a write over a head under its own
+      name that its caller is not served reads that head whole under the claim, ends what
+      it left, takes that end back and retires its held rows with copies of the request's
+      memos and a note list of its own, and logs what those steps log, a failure's line
+      included, from no request. A `knowledge.bulk_add` batch removes the live heads it
+      stores over that its caller is not served, and reads those addresses again, as that
+      private work, whose `log_comment` names the op alone; it logs a head that stays from
+      no request, reads such a head whole as private work when it names a person, places
+      none of that head's held values again in the entry's document, and retires its held
+      rows as private work once the row is in. N-1 runs the end, the take-back, the
+      retirement and the whole-row read as private work that fills the request's memos and
+      whose lines carry the request id, and its batch removes those heads as counted work
+      and places a held value of such a head again when the entry's text keeps its
+      placeholder. So while both builds serve, a request N-1 serves can log a line with its
+      id, fill a memo or count a statement that depends on a document its caller cannot
+      read; in an org that may hold a labelled row both builds hold the store figures back,
+      and the difference shows in the ledger row's compute, which counts the statements
+      tagged with the request's id. A document a batch on N-1 wrote keeps such a held row
+      until it is retired or purged. N stores nothing N-1 does not read, so a rollback needs
+      no step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

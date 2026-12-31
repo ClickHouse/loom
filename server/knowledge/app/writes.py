@@ -2349,7 +2349,9 @@ async def commit_text(
     record (`_hidden_lineage_ended`). Once the row is in, that document's held rows go but
     those of the values the write's own screen held (`_after_text_row_in`). The head's
     whole-row read under the claim (`heads_under_claim`'s `unserved`), the removals, the
-    end and that retirement run as private work. A write with a scope reads the target's
+    end, its take-back and that retirement run as private work apart from the request
+    (`labels.unserved_apart`): copies of its memos, no `degraded` note, and lines logged
+    from no request, a failure's included. A write with a scope reads the target's
     holds again under the claim, whatever the address holds (`_holds_under_claim`): the
     hold checks over such a head and the removals decide from them. A removal that cannot
     finish stores no row, and what went before it stays removed
@@ -5008,6 +5010,10 @@ class _Bulk:
     # `handle_knowledge_bulk_add` raises once the rest of the call is written. A source
     # worker's batch raises none: its entries answer `published`.
     unpublished: PublicationPending | None = None
+    # The rows the entries to store land over that the call is not served, deleted
+    # documents by source_uri (`_left_behind`), set under the claims: none of their held
+    # values is placed again, and their held rows go once the rows are in (`_rows_in`).
+    unserved: dict[str, DocumentRow] = field(default_factory=dict)
 
     @property
     def now(self) -> datetime:
@@ -5608,12 +5614,16 @@ async def _store_bulk_under_claim(
     served it settles, is judged, inherits and answers as over no document, and once
     decided to store, that head, when live, is removed unserved before any draft is
     stored, and the row lands above what the address then holds (`_over_unserved`), with
-    none of what a deleted document there left (`_hidden_lineage_ended`). An entry over
-    such a head that the target's holds keep, read again under the claims whatever the
-    entries are over when the scope may hide a head (`_Bulk.hides_heads`,
-    `_holds_under_claim`), is refused 422 `row_key_held` and stores nothing
-    (`_unserved_held`); one whose head's removal is refused stores nothing and answers as
-    a single write does (`_head_stayed`); the other entries go on. No head here is a kept
+    none of what a deleted document there left (`_hidden_lineage_ended`) and none of its
+    held values placed again, its held rows retired as private work once the row is in
+    (`_rows_in`). An entry over such a head that the target's holds keep, read again under
+    the claims whatever the entries are over when the scope may hide a head
+    (`_Bulk.hides_heads`, `_holds_under_claim`), is refused 422 `row_key_held` and stores
+    nothing (`_unserved_held`); one whose head's removal is refused stores nothing and
+    answers as a single write does (`_head_stayed`); the other entries go on. The removal
+    of such a head, its whole-row read under the claims, the read of its address after,
+    the end of what it left and the retirement of its held rows run as private work apart
+    from the request, as a single write's (`labels.unserved_apart`). No head here is a kept
     version: the batch reads the target alone, and a kept version is stored apart.
 
     A source worker's batch (`b.source`) writes none of `writing` after the first entry
@@ -5623,8 +5633,11 @@ async def _store_bulk_under_claim(
     (`hidden_reads.count_marked`)."""
     org, ns = b.input.org, b.input.namespace
     every = [e for e, _ in writing] + rebuilding + held
+    read = {e.source_uri: b.priors.get(e.source_uri) for e in every}
+    # A head read before the claims that the call is not served is read whole as private
+    # work, as under a single write.
     heads = await source_claims.heads_under_claim(
-        org, ns, {e.source_uri: b.priors.get(e.source_uri) for e in every}
+        org, ns, read, unserved=[u for u, r in read.items() if r is not None and u not in b.seen]
     )
     # `heads.rows` holds each address's row, which a version goes above; `seen` the ones
     # the call decides over (`_seen_all`).
@@ -5689,6 +5702,12 @@ async def _store_bulk_under_claim(
             if s.entry.source_uri in heads.moved
         ]
     )
+    # The deleted documents the call is not served at the addresses its entries store
+    # over, as under a single write: none of their held values is placed again, and what
+    # each left ends right before the store.
+    stored_at = {entry.source_uri for entry, _ in storing}
+    left = [h for u, h in over.items() if u in stored_at and _left_behind(h, seen.get(u))]
+    b.unserved = {h.source_uri: h for h in left}
     values = await screening.held_write(
         [
             row
@@ -5703,13 +5722,10 @@ async def _store_bulk_under_claim(
                 author=b.plans[st.entry.source_uri].author,
                 actor=b.stamp["actor"],
                 at=b.now,
+                carried=st.entry.source_uri not in b.unserved,
             )
         ]
     )
-    # What a deleted document the call is not served left at an address an entry stores
-    # over ends right before the store, as under a single write.
-    stored_at = {entry.source_uri for entry, _ in storing}
-    left = [h for u, h in over.items() if u in stored_at and _left_behind(h, seen.get(u))]
     row = _RowSent()
     async with _hidden_lineage_ended(left, row):
         stored, committed = await _insert_answered(b, stored, carried, over, values, row)
@@ -5851,14 +5867,20 @@ async def _over_unserved(
     (`_remove_unserved_many`), read again at once, the entry's revision numbered past it,
     as a single write's (`commit_text`). An entry over one that stays stores nothing and
     answers as a single write whose removal is refused (`_head_stayed`): a row above a
-    document that stays would leave its open marks and edges under it."""
+    document that stays would leave its open marks and edges under it. The removals and
+    the read after them run as private work apart from the request, as a single write's
+    (`labels.unserved_apart`): a call whose entries are over no such document sends none
+    of them, so the request's counted statements, spans, metrics, memos and `degraded`
+    notes leave them out, and what they log is logged once they end from no request. The
+    outcome of an entry whose head stayed is decided after them, under the call's label
+    scope (`b.scope`), built before them."""
     org, ns = b.input.org, b.input.namespace
     over = {e.source_uri: heads[e.source_uri] for e in entries}
     hidden = [h for u, h in over.items() if h is not None and u not in seen and _live_id(h)]
     if not hidden:
         return over
     # not served: the rows the versions and revisions go above; the write serves no text
-    with own_write_reads():
+    with write_labels.unserved_apart(), own_write_reads():
         stay = await _remove_unserved_many(org, ns, hidden)
         gone = [d.source_uri for d in hidden if d.source_uri not in stay]
         now = await documents_repo.get_many_by_uris(org, ns, gone, include_superseded=True)
@@ -5917,12 +5939,13 @@ async def _remove_unserved_many(
 async def _removed_unserved(
     org: str, namespace: str, docs: Sequence[DocumentRow]
 ) -> HeadMoved | LegalHoldError | None:
-    """The refusal, logged, that kept `docs` from going in one removal of
-    `_remove_unserved_many`, which wrote nothing, or None once they went: a hold keeping
-    one, placed since the claim's read of the holds (LegalHoldError), or a head moved
-    since the claim's read or one ClickHouse does not hold (HeadMoved). A lone document
-    erased since is gone with its erasure, as `_remove_unserved` takes it; of several,
-    DocumentErased raises, which one went not being known. Holds the store cannot read
+    """The refusal, logged (from no request, as `_over_unserved` runs it), that kept
+    `docs` from going in one removal of `_remove_unserved_many`, which wrote nothing, or
+    None once they went: a hold keeping one, placed since the claim's read of the holds
+    (LegalHoldError), or a head moved since the claim's read or one ClickHouse does not
+    hold (HeadMoved). A lone document erased since is gone with its erasure, as
+    `_remove_unserved` takes it; of several, DocumentErased raises, which one went not
+    being known. Holds the store cannot read
     (503 HOLDS_UNREADABLE, worded as the write's own hold check) and an unfinished erasure
     that may reach the namespace (ErasureUnfinished, worded as the write's own store words
     it, as at an address with no such document) raise, as from a single write's removal
@@ -6007,18 +6030,28 @@ async def _rows_in(
 ) -> None:
     """What follows the document rows of `pending` once they are in: their windows
     counted, their turn maps `carried`, and what follows their screens over the heads they
-    replaced (`screening.after_stored`). Never raises."""
+    replaced (`screening.after_stored`), as over none for a head the call is not served
+    (`b.unserved`), whose held rows then go as private work but those of the values the
+    entry's own screen held (`screening.retire_unserved`), as under a single write
+    (`_after_text_row_in`). Never raises."""
+    org, ns = b.input.org, b.input.namespace
     for s in pending:
         metrics.record_knowledge_windows(s.chunks[0].content_class, len(s.chunks))
     await discussion_writes.record_turn_maps(_carried_pairs(pending, carried))
     await screening.after_stored(
-        b.input.org,
-        b.input.namespace,
+        org,
+        ns,
         {
-            s.entry.source_uri: (b.screens.get(s.entry.source_uri), heads[s.entry.source_uri])
+            s.entry.source_uri: (
+                b.screens.get(s.entry.source_uri),
+                None if s.entry.source_uri in b.unserved else heads[s.entry.source_uri],
+            )
             for s in pending
         },
     )
+    for s in pending:
+        if (hidden := b.unserved.get(s.entry.source_uri)) is not None:
+            await screening.retire_unserved(org, ns, b.screens.get(s.entry.source_uri), hidden)
 
 
 def _carried_pairs(
