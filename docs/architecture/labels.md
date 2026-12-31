@@ -5022,8 +5022,8 @@ reads, which carry no label ([copy rules](copy-rules.md#answer)). The
 `curator.opinions_request` row of a filed request names no proposal and counts those it
 asks about, so it carries the entry of each labelled proposal it asks about; a proposal
 passed over adds none. A request passes over a proposal stored in the shadow, which the
-curator's worker never reads, so its entries are those of the proposals of the target
-that carry a removal ([filing a request](curator.md#filing-a-request)). `erasure.export` reads
+curator's worker never reads, as `labelled`, so its entries are those of the proposals of
+the target that carry a removal ([filing a request](curator.md#filing-a-request)). `erasure.export` reads
 no shadow (every export read leaves the reserved names out), but it reads the label
 columns of the memory rows it exports, so its row carries the entry of each `high` row
 there that carries a removal. A subject whose rows carry no label stores no `row_labels`.
