@@ -102,7 +102,7 @@ def test_an_anchored_query_is_its_anchors_centres_summed_and_moved(monkeypatch) 
         q = corpus.query(still, i)
         assert len(set(q.anchors)) == 4
         assert all(0 <= a < pool for a in q.anchors)
-        centres = [corpus._centre(still, a)[2] for a in q.anchors]
+        centres = [corpus._head(still, a)[2] for a in q.anchors]
         total = corpus.unit(np.sum(centres, axis=0))
         assert np.allclose(q.vector, total, atol=1e-6)
         # Its spread moves it as far from that sum as a chunk's moves it from its centre.
@@ -166,8 +166,7 @@ def test_calibration_reads_only_the_real_sizes_below_the_held_out_one() -> None:
 
 
 # Each spec's error at each size (by its topics), from which its figure is drawn: the loss
-# adds the squares. Specs 2 and 4 are equal, spec 5 is the least, and specs 1, 3 and 6 pass
-# the best loss before their last size.
+# adds the squares. Specs 2 and 4 are equal (0.27) and spec 5 is the least (0.18).
 ERRORS = {
     1: (0.9, 0.9, 0.9),
     2: (0.3, 0.3, 0.3),
@@ -179,9 +178,19 @@ ERRORS = {
 }
 
 
-@pytest.mark.parametrize("order", [[1, 2, 3, 4, 5, 6, 7], [7, 6, 4, 3, 2, 1], [2, 4, 1]])
+# Each order with the sizes each spec is measured at: a spec stops at the first size whose
+# loss so far passes the best whole loss before it, and one that never does is measured
+# whole. Spec 6's loss is 0.40 at its second size, past the 0.18 or the 0.36 before it.
+@pytest.mark.parametrize(
+    ("order", "measured"),
+    [
+        ([1, 2, 3, 4, 5, 6, 7], {1: 3, 2: 3, 3: 1, 4: 3, 5: 3, 6: 2, 7: 1}),
+        ([7, 6, 4, 3, 2, 1], {7: 3, 6: 2, 4: 3, 3: 1, 2: 3, 1: 1}),
+        ([2, 4, 1], {2: 3, 4: 3, 1: 1}),
+    ],
+)
 def test_calibration_drops_a_spec_past_the_best_loss_and_picks_the_unpruned_minimum(
-    order,
+    order, measured
 ) -> None:
     sizes = (1e3, 2e3, 3e3)
     real = {n: {"x": 1.0} for n in (*sizes, 4e3)}
@@ -198,10 +207,8 @@ def test_calibration_drops_a_spec_past_the_best_loss_and_picks_the_unpruned_mini
     best, _ = corpus.calibrate(measure, real, grid, held_out=4e3)
 
     assert best == min(grid, key=loss)  # the first of equal ones
-    assert len(asked) < len(grid) * len(sizes)
-    for t in order:  # smallest first, and a spec's sizes stop at the first it drops at
-        mine = [n for s, n in asked if s == t]
-        assert mine == list(sizes[: len(mine)])
+    # Spec by spec, each one's sizes smallest first up to the one it is dropped at.
+    assert asked == [(t, n) for t in order for n in sizes[: measured[t]]]
 
 
 def test_a_chunks_words_are_the_vocabularys() -> None:

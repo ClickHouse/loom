@@ -14,7 +14,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   .measured.jsonl, which a rerun reads back. With D, each
                                   real row's document, and V holding only the held-out
                                   rows, the generator's filtered check too. With
-                                  --check-only, it stops after the checks
+                                  --check-only, it stops after the checks, and a rerun
+                                  without it to the same F adds the growth
     run    --rung L --rig F --out F
                                   rung L's load and searches on a stack of the ladder's own
                                   (`content_scale_load`), its corpus drawn from the
@@ -83,11 +84,10 @@ from bench import content_scale_gates as gates
 # The real vectors' nested sizes the generator is calibrated on, below the held-out one.
 REAL_SIZES = (corpus.ANCHOR_ROWS, 45_406, 90_813, 181_627)
 HELD_OUT = 363_254
-# The calibration grid's axes: the document's, and the queries' anchors and spread beside
-# 0 anchors, a query that is a chunk of a new document. 912 specs, most dropped after their
-# smallest size: the check alone takes about 2 hours at 4 BLAS threads and holds about
-# 4.5 GB. The widest document spread comes first: a near spec found early drops more of
-# the others.
+# The calibration grid's axes, 912 specs: the document's, and the queries' anchors and
+# spread beside 0 anchors, a query that is a chunk of a new document. Within each topic
+# count the widest document spread comes first: a near spec found early drops more of the
+# others.
 GRID_TOPICS = (1024, 2048, 4096, 8192)
 GRID_DOC_SPREADS = (1.0, 0.8, 0.6, 0.4)
 GRID_CHUNK_SPREADS = (0.3, 0.4, 0.5)
@@ -167,29 +167,30 @@ def measured_path(out: str) -> Path:
     return Path(out).with_suffix(".measured.jsonl")
 
 
-def cached(path: Path, measure: corpus.Measure, queries: int, seed: int) -> corpus.Measure:
+def cached(path: Path, measure: corpus.Measure, run: dict[str, Any]) -> corpus.Measure:
     """`measure`, its figures at each (spec, size) appended to `path` as one JSON line and
-    read back from it first, so a rerun or a wider grid measures nothing twice. A line of
-    other queries or another training seed is not read. The file holds one build's
-    measurements: a change to the rig's records needs a new one."""
+    read back from it first, so a rerun or a wider grid measures nothing twice. `run` holds
+    what else the figures depend on, such as the query count, the training seed and the
+    settings the records read: a line of another run is not read. The file holds one
+    build's measurements: a change to the rig's code needs a new one."""
 
     def key(spec: Mapping[str, Any], n: float) -> str:
-        return json.dumps([spec, int(n), queries, seed], sort_keys=True)
+        return json.dumps([spec, int(n)], sort_keys=True)
 
     known: dict[str, Mapping[str, float]] = {}
     if path.exists():
         for line in path.read_text().splitlines():
             found = json.loads(line)
-            if (found["queries"], found["seed"]) == (queries, seed):
+            if found["run"] == run:
                 known[key(found["spec"], found["n"])] = found["figures"]
 
     def measured(spec: corpus.Spec, n: float) -> Mapping[str, float]:
         k = key(asdict(spec), n)
         if k not in known:
             known[k] = dict(measure(spec, n))
-            line = {"spec": asdict(spec), "n": int(n), "queries": queries, "seed": seed}
+            line = {"spec": asdict(spec), "n": int(n), "run": run, "figures": known[k]}
             with path.open("a") as f:
-                f.write(json.dumps({**line, "figures": known[k]}) + "\n")
+                f.write(json.dumps(line) + "\n")
         return known[k]
 
     return measured
@@ -304,11 +305,12 @@ def rig(args: argparse.Namespace) -> int:
                 held = got
                 if documents is not None:
                     held_slice = (*sliced, documents[rows])
+        from bench.content_scale_rig import record_settings
+
         measure = cached(
             measured_path(args.out),
             lambda s, n: _figures(_generator_records(s, int(n), args.queries, args.seed)),
-            args.queries,
-            args.seed,
+            {"queries": args.queries, "seed": args.seed, "settings": record_settings()},
         )
         spec, calibrated_on = corpus.calibrate(
             measure, found, calibration_grid(args.seed, dims), HELD_OUT
@@ -331,7 +333,8 @@ def rig(args: argparse.Namespace) -> int:
     if filtered:
         out["filtered_check"] = [asdict(c) for c in filtered]
     if args.check_only:
-        # The growth sizes belong to rung L's run, which reads the checked spec.
+        # A rerun without --check-only to the same --out measures the growth sizes: it reads
+        # the calibration and the held-out prediction back from the measurement file.
         Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
         print(json.dumps(out, indent=2))
         return 0

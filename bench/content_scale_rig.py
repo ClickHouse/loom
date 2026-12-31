@@ -69,6 +69,17 @@ def _stored(vectors: np.ndarray) -> np.ndarray:
     )
 
 
+def record_settings() -> dict[str, int | str]:
+    """The settings the IVF records read (`train_lists`, `ivf_records`): records made under
+    other values are other records."""
+    return {
+        "content_list_rows": settings.content_list_rows,
+        "content_list_min_rows": settings.content_list_min_rows,
+        "content_training_sample_rows": settings.content_training_sample_rows,
+        "content_probe_table": settings.content_probe_table,
+    }
+
+
 def train_lists(values: np.ndarray, *, seed: int = 1) -> Lists:
     """A training of the slice whose int8 vectors are `values`, as `vector_training` runs
     one: its list count and sample from the catalog, spherical k-means on the sample with
@@ -213,9 +224,7 @@ def code_scores(values: np.ndarray, queries: np.ndarray) -> np.ndarray:
     dot product with the row's sign bits, the sum `content_vectors.code_scores` counts a
     code word at a time, as one matrix product `BLOCK` rows at a time. Exact in float32:
     each sum is an integer of at most 7 times the width."""
-    levels = np.asarray(
-        [content_vectors.query_levels(q).levels for q in queries], dtype=np.float32
-    ).reshape(len(queries), -1)
+    levels = np.asarray([content_vectors.query_levels(q).levels for q in queries], dtype=np.float32)
     out = np.empty((len(levels), len(values)), dtype=np.float32)
     for start in range(0, len(values), BLOCK):
         bits = (values[start : start + BLOCK] > 0).astype(np.float32)

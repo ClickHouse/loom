@@ -156,17 +156,17 @@ def _words(rng: np.random.Generator, n: int) -> list[str]:
     return [vocabulary[r] for r in ranks.tolist()]
 
 
-def _centre(spec: Spec, index: int) -> tuple[np.random.Generator, int, np.ndarray]:
-    """Document `index`'s stream, topic and centre, drawn before its chunks."""
+def _head(spec: Spec, index: int) -> tuple[np.random.Generator, int, np.ndarray, int]:
+    """Document `index`'s stream, topic, centre and chunk count, drawn before its chunks."""
     rng = np.random.default_rng([spec.seed, _DOCUMENT, index])
     t, centre = _topic(spec, rng)
-    return rng, t, _moved(rng, centre, spec.doc_spread, 1)[0]
+    doc_centre = _moved(rng, centre, spec.doc_spread, 1)[0]
+    return rng, t, doc_centre, 1 + int(rng.poisson(spec.chunks_mean - 1))
 
 
 def _drawn(spec: Spec, index: int) -> tuple[np.random.Generator, int, np.ndarray]:
     """Document `index`'s stream, topic and chunk vectors, drawn before its texts."""
-    rng, t, doc_centre = _centre(spec, index)
-    chunks = 1 + int(rng.poisson(spec.chunks_mean - 1))
+    rng, t, doc_centre, chunks = _head(spec, index)
     return rng, t, _moved(rng, doc_centre, spec.chunk_spread, chunks)
 
 
@@ -203,11 +203,13 @@ def batches(spec: Spec, total: int, batch_documents: int) -> Iterator[list[Docum
 
 
 @functools.lru_cache(maxsize=16)
-def anchor_documents(spec: Spec, rows: int) -> int:
-    """How many documents the first `rows` chunks hold whole."""
+def _anchor_documents(seed: int, dims: int, chunks_mean: float, rows: int) -> int:
+    """How many documents the first `rows` chunks hold whole. A document's chunk count reads
+    no other field of its spec, so every spec that shares these shares the answer."""
+    spec = Spec(seed=seed, dims=dims, chunks_mean=chunks_mean)
     held, d = 0, 0
     while True:
-        held += len(_drawn(spec, d)[2])
+        held += _head(spec, d)[3]
         if held > rows:
             return d
         d += 1
@@ -221,14 +223,14 @@ def query(spec: Spec, index: int) -> Query:
         vector = _moved(rng, doc_centre, spec.chunk_spread, 1)[0]
         text = " ".join([topic_word(t), *_words(rng, QUERY_WORDS - 1)])
         return Query(index, t, vector, text)
-    pool = anchor_documents(spec, ANCHOR_ROWS)
+    pool = _anchor_documents(spec.seed, spec.dims, spec.chunks_mean, ANCHOR_ROWS)
     if spec.query_anchors > pool:
         raise ValueError(f"{spec.query_anchors} anchors among {pool} documents")
     anchors = [int(d) for d in rng.choice(pool, size=spec.query_anchors, replace=False)]
-    drawn = [_centre(spec, d) for d in anchors]
-    total = unit(np.sum([centre for _, _, centre in drawn], axis=0))
+    drawn = [_head(spec, d) for d in anchors]
+    total = unit(np.sum([centre for _, _, centre, _ in drawn], axis=0))
     vector = _moved(rng, total, spec.query_spread, 1)[0]
-    words = list(dict.fromkeys(topic_word(t) for _, t, _ in drawn))
+    words = list(dict.fromkeys(topic_word(t) for _, t, _, _ in drawn))
     text = " ".join([*words, *_words(rng, max(0, QUERY_WORDS - len(words)))])
     return Query(index, drawn[0][1], vector, text, tuple(anchors))
 
@@ -267,9 +269,8 @@ def calibrate(
             total += sum((math.log(got[k]) - math.log(v)) ** 2 for k, v in real[n].items())
             if total > best_loss:
                 break
-        else:
-            if total < best_loss:
-                best, best_loss = spec, total
+        if total < best_loss:
+            best, best_loss = spec, total
     return best, sizes
 
 
