@@ -783,7 +783,9 @@ async def cited(
 @dataclass(frozen=True, slots=True)
 class Head:
     """The live row of an item a list names: its table, where it is stored, its key, title,
-    version and revision, and its label columns."""
+    version and revision, its label columns, and a memory's writer, by which a caller's own
+    row of a set it reads on its own rows alone is judged ('' for a document, which names no
+    writer a read judges by)."""
 
     table: str
     namespace: str
@@ -794,14 +796,15 @@ class Head:
     label_set_id: int
     input_namespaces: tuple[str, ...]
     reach_removed: tuple[str, ...]
+    writer: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class _HeadOf:
     """How a head of an item kind is read: its table, the column that keys it beside the
     namespace, and the columns of each live row: its key, the id its write's audit row
-    names it by (a memory's own id, a document's source), its title, version, revision and
-    label columns; a read adds its terms (`_heads_sql`)."""
+    names it by (a memory's own id, a document's source), its title, version, revision,
+    label columns and writer (`Head.writer`); a read adds its terms (`_heads_sql`)."""
 
     table: str
     key: str
@@ -820,14 +823,14 @@ _HEAD_OF: Final = {
         key="memory_key",
         columns="namespace, memory_key AS item_key, toString(memory_id) AS item_id,"
         f" substringUTF8(memory_key, 1, {TITLE_MAX}) AS title, version, 0 AS revision,"
-        " label_set_id, input_namespaces, reach_removed",
+        " label_set_id, input_namespaces, reach_removed, actor AS writer",
     ),
     "knowledge": _HeadOf(
         table="loom.documents",
         key="source_uri",
         columns="namespace, source_uri AS item_key, source_uri AS item_id,"
         f" substringUTF8(if(title != '', title, source_uri), 1, {TITLE_MAX}) AS title, version,"
-        " revision, label_set_id, input_namespaces, reach_removed",
+        " revision, label_set_id, input_namespaces, reach_removed, '' AS writer",
     ),
 }
 
@@ -855,6 +858,7 @@ def _head(h: _HeadOf, r: Mapping[str, Any]) -> Head:
         label_set_id=set_ids.u64(int(r["label_set_id"] or 0)),
         input_namespaces=tuple(str(e) for e in r["input_namespaces"] or ()),
         reach_removed=tuple(str(e) for e in r["reach_removed"] or ()),
+        writer=str(r.get("writer") or ""),
     )
 
 
