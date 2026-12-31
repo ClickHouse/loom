@@ -109,8 +109,4 @@ def disambiguated(key: str, scope: Scope) -> str:
 
 
 def _digest(text: str, hex_digits: int) -> str:
-    """`hex_digits` hex of the sha256 of `text` as UTF-8, over any text: half of a
-    surrogate pair is encoded as the three bytes of its code point, as a decision's
-    digests encode one (`decision_digest`). Every other text is encoded as strict UTF-8
-    encodes it, so its key is unchanged."""
-    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:hex_digits]
+    return hashlib.sha256(text.encode()).hexdigest()[:hex_digits]
