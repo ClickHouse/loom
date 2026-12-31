@@ -932,9 +932,16 @@ class _CountedProject(_Project):
             dict(
                 path=self.test,
                 kind="file",
-                start_line=20,
+                start_line=1,
                 end_line=22,
-                content="\n".join(self.test_source),
+                content="\n".join(
+                    [
+                        "import {channel} from '../src/index';",
+                        *([""] * 17),
+                        "describe('channel', () => {",
+                        *self.test_source,
+                    ]
+                ),
             ),
         ]
 
@@ -1051,15 +1058,28 @@ async def test_document_pointers_cannot_force_ranked_files_out_of_the_map(
         {22: "afterEach(() => cleanup());"},
         {22: "it.skip('other', () => {"},
         {22: "});", 23: "afterEach(() => cleanup());"},
+        {20: "it('sends', () => {}); afterEach(() => {", 22: "expect(channel.open).toBe(false);"},
+        {19: "describe.skip('disabled', () => {", 22: "expect(log).toEqual([item]);"},
+        {19: "const sample = `", 22: "expect(log).toEqual([item]);", 23: "`;"},
+        {18: "/*", 19: " * */ /*", 22: "expect(log).toEqual([item]);"},
+        {22: "expect(log).toEqual([item]);", 1: None},
     ],
 )
-def test_a_counted_example_never_stitches_statements_across_tests(tail: dict[int, str]) -> None:
+def test_a_counted_example_never_stitches_statements_across_tests(
+    tail: dict[int, str | None],
+) -> None:
     from server.code.domain.orientation import entry_example
 
     test = {"to_qualified_name": "index.ts", "path": "channel.spec.ts"}
+    lines = {
+        **dict.fromkeys(range(1, 20), ""),
+        20: "it('sends', () => {",
+        21: "channel.send(item);",
+        **tail,
+    }
     source = {
         "index.ts": {7: "export const channel = createChannel();"},
-        "channel.spec.ts": {20: "it('sends', () => {", 21: "channel.send(item);", **tail},
+        "channel.spec.ts": {n: s for n, s in lines.items() if s is not None},
     }
     assert entry_example(test, source) == []
 

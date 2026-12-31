@@ -645,20 +645,40 @@ def entry_example(test: Row, excerpts: Excerpts) -> list[str]:
     ]
 
 
+_QUOTED = r"""(?:'[^'\\]*'|"[^"\\]*")"""
+_CALLBACK = re.compile(
+    rf"(it|test|describe)\s*\(\s*{_QUOTED}\s*,\s*(?:async\s+)?(?:\(\s*\)\s*=>|function\s*\(\s*\))\s*\{{"
+)
+_IMPORT = re.compile(rf"import\s+(?:[\w$*,{{}} \t]+?\s+from\s+)?{_QUOTED}\s*;?")
+
+
+def _test_prefix(line: str) -> bool:
+    """Accept only an unbroken preamble of imports, comments and plain suites."""
+    if not line or line.startswith("//"):
+        return True
+    if line.startswith("/*"):
+        return line.endswith("*/") and "*/" not in line[2:-2]
+    return bool(
+        _IMPORT.fullmatch(line) or (line.startswith("describe") and _CALLBACK.fullmatch(line))
+    )
+
+
 def _same_test(example: list[str], source: dict[int, str]) -> bool:
     # The longer tour can skip lines. A three-line illustration has no room to
     # explain a gap that could hide the end of the test or a second callback.
     first, _, header = example[0].partition(" ")
-    if not re.match(r"^(?:it|test)\s*\(.*\{\s*$", header):
+    callback = _CALLBACK.fullmatch(header)
+    if not callback or callback[1] == "describe":
         return False
-    # A disabled test can still have an intact title and assertions.
+    # A test inside a skipped suite or a string can have an intact title and
+    # assertions. Skip the example if the enclosing lines are missing or unclear.
     start = int(first)
-    for n in sorted((n for n in source if n < start), reverse=True):
-        line = source[n]
-        if "/*" in line or "*/" in line:
-            if line.rfind("/*") > line.rfind("*/"):
-                return False
-            break
+    if start > 120:
+        return False
+    for n in range(1, start):
+        raw = source.get(n)
+        if raw is None or len(raw) > _SOURCE_LINE_LIMIT or not _test_prefix(raw.strip()):
+            return False
     for number, line in enumerate(example[1:], start + 1):
         label, _, text = line.partition(" ")
         if label != str(number) or "}" in text or "{" in text:
