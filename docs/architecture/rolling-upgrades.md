@@ -32730,12 +32730,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       builds for a request with no caller (auth off). N lists in `get` and titles in a
       document target only the documents the caller is served, and counts a source's
       `documents_on_hold` over those alone, leaving out its `deferred_deletions` with
-      `hold_counts_withheld: true`; N-1 lists, titles and counts every held document. In an org that may hold a labelled row, or whose label state
-      cannot be read (`label_scope.may_hold_labelled_rows`), N records a hold op's counts
-      in its audit row as null for every caller, a caller who reads every row included,
-      and holds the op's store figures back, so the audit row there keeps no record of
-      what a placement covered or a release let run; N-1 records and reports them. In
-      any other org a caller reads the same answer, hash and audit subject on both.
+      `hold_counts_withheld: true`; N-1 lists, titles and counts every held document.
+      In an org that may hold a labelled row, or whose label state cannot be read
+      (`label_scope.may_hold_labelled_rows`), N holds the op's store figures back. What a
+      hold op's audit row records, and which reader is served its counts, is the rule on
+      a legal hold op's audit row recording its counts whole, below. In any other org a
+      caller reads the same answer and hash on both.
       N's null counts reach N-1's clients too. N-1's dashboard throws while it renders a
       hold whose counts are withheld: in the holds list, in the hold's panel and in the
       placement dialog's coverage. Its release and removal dialog, opened on a panel
@@ -33948,6 +33948,69 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_one_version.py`, `tests/unit/test_labelled_row_rewrites.py`
       and `tests/unit/test_copy_labels.py` check N's side; the mixed-version gate does not
       check this rule.
+
+1291. **`memory.search`'s source passages and `memory.evidence` read a link only while its
+      latest row is live and names the memory** (no migration, no setting, no wire field;
+      no stored row changes shape; `named_memories.latest_links_sql`, read by
+      `payload._source_links_sql` and `evidence_reads._belief_links`). The link table
+      keeps one row per key and turn. N picks the latest row of each key and turn
+      before it keeps the links of the memory, so where the rows carry different seconds it
+      reads a link as a merge leaves it, before a merge as after it: a turn two memories of
+      one key link is read for the memory of the later row alone, and a link written again
+      in a later second than its tombstone is live. A tombstone wins a tie of one second, so
+      on N a link written again in its tombstone's second stays closed until a merge keeps
+      the row written last, and of two live rows of one second N reads the first it meets.
+      N-1 keeps the memory's links first, and reads a link as tombstoned while any of its
+      rows is a tombstone, so until a merge it also serves a turn whose link a later row of
+      another memory replaced or tombstoned, and it hides a link written again in a later
+      second than its tombstone. N-1 also dates a passage's link, and orders
+      `memory.evidence`'s links, by their oldest row, and takes a passage's span from that
+      row, where N dates and orders a link by its latest row; and `memory.evidence` on N-1
+      lets a tombstone under the namespace or its derived shadow hide the turn's live link
+      under the other name. While both serve, a `bodies="source"` hit can be served another
+      turn or span, and `memory.evidence` can list other turns, or the same turns in
+      another order, so a page can hold other turns, by the build that served it.
+      The evidence support count of `memory.search` and the evidence count of
+      `memory.backlinks` read the same pick on N and answer as on N-1. None of these reads
+      writes anything, so a rollback needs no step.
+      `tests/unit/test_source_links_latest_row.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1292. **A legal hold op's audit row records its counts whole, and each reader is served
+      the counts its labels allow** (no migration, no setting, no wire field; a stored
+      form: the counts of the `knowledge.legal_hold.place`, `update` and `release` audit
+      subjects, and the subject key `counts_withheld` an answer adds;
+      `legal_holds.audit_counts_shown`, `legal_holds.audit_subject`,
+      `failure_reason.caller_audit_subject`, `failure_reason.CUT_EVENTS`). N writes a
+      placement's `documents` and a change's `would_run.documents` and
+      `would_run.erasures` over every document they cover, whoever sent the op, and counts
+      as private work what the op's answer did not count so, an applied op under its lease
+      before it writes the hold. N-1, the build that answers a hold's counts whole only to
+      a caller whose labels hide no document of its namespace (the rule on that answer),
+      writes them null in an org that may hold a labelled row, or whose label state cannot
+      be read, and the answer's counts elsewhere, null where the answer withheld them. A
+      build that predates both changes writes the answer's counts, which take every
+      document, in every org, and serves them to every reader of the namespace. N's
+      `audit.list` and `erasure.export` serve `documents` and `would_run.documents` to a
+      reader whose label scope keeps every row of the row's namespace and of its shadow,
+      `would_run.erasures` to such a reader only in an org that may hold no labelled row,
+      and every count to a request with no caller; any other reader reads each such count
+      null beside `counts_withheld: true`, and `audit.list` answers the row with
+      `row_hash` `''`. Rows N-1 or an older build wrote are cut the same way, and a count
+      stored null reads null. N writes a snapshot's audit tail without the counts for
+      every caller, and its evidence pack estimate adds no stored length of a hold row's
+      subject, where N-1 adds it. While both builds serve, N-1 serves every hold row as
+      stored: a row N wrote in an org that may hold a labelled row goes with its counts to
+      every reader of its namespace that N-1 serves, and N-1 writes them into a snapshot's
+      audit tail; after a rollback N-1 serves N's rows so too. In an upgrade from a build
+      that predates both changes, that build writes and serves such counts to every reader
+      itself, so the window serves no count that build does not. For a caller whose counts
+      the answer withholds, N sends the coverage, deferred and waiting-erasure statements
+      of the row's record that N-1 does not send, and for a whole reader's change in an
+      org that may hold a labelled row one waiting-erasure statement more, all as private
+      work, which counts in no request figure. A rollback needs no step.
+      `tests/unit/test_hold_counts_served.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 1291. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, where it is
