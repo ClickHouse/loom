@@ -19,6 +19,7 @@ from typing import Any, Final
 from pydantic import BaseModel
 
 from server.auth import authz, machines
+from server.auth.fail_closed import keeping_unverified
 from server.core.errors import ValidationError
 from server.core.naming import fits_namespace
 from server.core.numbers import float32, float32_shown
@@ -80,7 +81,8 @@ async def reaches(org: str, namespace: str, reached: dict[str, bool]) -> bool:
     of the request: a refusal that could not be verified counts as unreachable, since a
     replacement left out leaves the answer whole."""
     if namespace not in reached:
-        reached[namespace] = await authz.row_reach(org, namespace, Role.VIEWER) is True
+        with keeping_unverified():
+            reached[namespace] = await authz.row_reach(org, namespace, Role.VIEWER) is True
     return reached[namespace]
 
 

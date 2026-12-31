@@ -18,8 +18,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 
 from server.core import ch_params
 from server.core.datetimes import UNIX_EPOCH
-from server.memory.domain.usage_score import FORMULA_MARK, USAGE_FORMULA_MIGRATION, used_weight
-from server.memory.store.rows import ZERO_UUID
+from server.memory.domain.usage_score import FOLD_MARK, FOLD_MIGRATION, used_weight
 from server.memory.workers import usage_fold
 from server.memory.workers.usage_fold import UsageFoldConfig, run_pass
 from server.workers import pass_context
@@ -85,7 +84,7 @@ def _fresh_worker_state(monkeypatch):
 
     # The fleet is behind, so no pass folds everything again unless a test says so.
     async def _behind(ch, migration):
-        assert migration == USAGE_FORMULA_MIGRATION
+        assert migration == FOLD_MIGRATION
         return False
 
     monkeypatch.setattr(usage_fold, "acted_pass", _no_acted)
@@ -167,11 +166,11 @@ def _seed_active_pass(
     ch.query_all_returns.append(idents)
 
 
-REINF = "loom.memory_reinforcement"
+REINF = "loom.memory_folds"
 
 
 def _reinf_batches(ch: StubCH) -> list[list[dict[str, Any]]]:
-    """The fold's INSERT statements into loom.memory_reinforcement."""
+    """The fold's INSERT statements into loom.memory_folds."""
     return [rows for t, rows, _ in ch.insert_calls if t == REINF]
 
 
@@ -231,31 +230,25 @@ async def test_fold_writes_absolute_reinforcement_base_plus_live() -> None:
     # loom.memory's counters are its readers' to raise to the totals: no statement here.
     assert ch.execute_calls == []
 
-    # The reinforcement fold is an INSERT into the side table,
-    # one complete row per fold identity (org, namespace, agent, user_id,
-    # memory_key) — never a lightweight UPDATE on loom.memory_embeddings.
+    # The reinforcement fold is an INSERT into the side table, one complete row per
+    # memory (org, namespace, agent, user_id, memory_key, memory_id) — never a
+    # lightweight UPDATE on loom.memory_embeddings.
     batches = _reinf_batches(ch)
     assert len(batches) == 1 and len(batches[0]) == 1
     (row,) = batches[0]
     from server.memory.app.reinforcement import REINFORCEMENT_PERSISTED_COLS
 
     assert set(row) == set(REINFORCEMENT_PERSISTED_COLS)  # every column, the RMT rule
-    assert (row["org"], row["namespace"], row["agent"], row["user_id"], row["memory_key"]) == (
-        "clickhouse",
-        "ns",
-        "bot",
-        "-",
-        "k",
-    )
+    assert (
+        row["org"],
+        row["namespace"],
+        row["agent"],
+        row["user_id"],
+        row["memory_key"],
+        row["memory_id"],
+    ) == ("clickhouse", "ns", "bot", "-", "k", MID)
     assert row["reinforcement_count"] == 1 + 2  # base + evidence
     assert row["last_reinforced_at"] == credited  # naive, as ClickHouse stores it
-    # The memory the row is of (`usage_counters.folded_join`), and its totals as folded.
-    assert (
-        row["memory_id"],
-        row["evidence_total"],
-        row["recall_total"],
-        row["last_recalled_at"],
-    ) == (MID, 2, 3, T0)
     assert row["version"] > 0
     settings_used = [st for t, _, st in ch.insert_calls if t == REINF][0]
     assert settings_used == {"async_insert": 0, "wait_for_async_insert": 1}
@@ -452,7 +445,8 @@ WRITTEN = T0 - timedelta(days=30)
 
 async def _fold_shown_only(*folded_for: str) -> list[tuple[int, datetime]]:
     """The (count, clock) a pass writes for a memory shown fifty times and used by nobody,
-    written at a count of 4, whose folded row names `folded_for`."""
+    written at a count of 4, when the memories of `folded_for` hold a folded row under its
+    identity."""
     ch = StubCH()
     _seed_active_pass(
         ch,
@@ -465,8 +459,8 @@ async def _fold_shown_only(*folded_for: str) -> list[tuple[int, datetime]]:
 
 
 async def test_recall_only_memory_folds_to_its_base(monkeypatch) -> None:
-    """Whatever the usage window; one that was never folded gets no row, and a row folded
-    for another memory of the key stays."""
+    """Whatever the usage window; one that was never folded gets no row, nor does one whose
+    key holds a folded row of another memory alone."""
     from server.settings import settings
 
     for days in (0, 90):
@@ -476,14 +470,9 @@ async def test_recall_only_memory_folds_to_its_base(monkeypatch) -> None:
         assert await _fold_shown_only(MID2) == []
 
 
-async def test_refold_resets_a_row_with_the_zero_id() -> None:
-    """A build before the memory's id was folded wrote the row's fifty recalls."""
-    assert await _fold_shown_only(ZERO_UUID) == [(4, WRITTEN)]
-
-
 async def test_batch_is_one_statement_per_table_not_per_identity_group() -> None:
     """Three memories, two fold identity prefixes, one (org, ns): one
-    loom.memory_reinforcement INSERT — not 3 (one per identity group)."""
+    loom.memory_folds INSERT — not 3 (one per identity group)."""
     mid3 = "6b47c9b7-0000-0000-0000-000000000003"
     ch = StubCH()
     idents = [
@@ -853,15 +842,16 @@ async def test_a_time_limited_tie_scan_resumes_after_handover() -> None:
     "saved", ["broken", "null", "{}", "[1, 2, 3, 4]", '["bad", "o", "n", "m"]']
 )
 async def test_invalid_resume_cursor_restarts_from_the_start(saved: str) -> None:
+    """Fails when a cursor that cannot be read is resumed from, or lends its pass a mark."""
     pass_context.begin("usage_fold", resume_cursor=saved)
     try:
-        assert await usage_fold._resume(StubCH()) == ((UNIX_EPOCH, "", "", ""), False)
+        assert await usage_fold._resume(StubCH()) == ((UNIX_EPOCH, "", "", ""), ())
     finally:
         pass_context.clear()
 
 
-def _marked(cursor: str) -> str:
-    return json.dumps([*json.loads(cursor), FORMULA_MARK])
+def _marked(cursor: str, mark: str = FOLD_MARK) -> str:
+    return json.dumps([*json.loads(cursor), mark])
 
 
 async def _pass_from(
@@ -870,7 +860,7 @@ async def _pass_from(
     """Where a new leader's pass over no totals starts from `saved`, and what it saves."""
 
     async def fleet_at(ch: Any, migration: int) -> bool:
-        assert migration == USAGE_FORMULA_MIGRATION
+        assert migration == FOLD_MIGRATION
         return ready
 
     monkeypatch.setattr(usage_fold, "fleet_at", fleet_at)
@@ -896,7 +886,7 @@ async def test_an_unmarked_cursor_folds_everything_again_once_the_fleet_is_ready
     unmarked = _watermark_form(T0)
     after, saved = await _pass_from(unmarked, monkeypatch, ready=ready)
     if ready:
-        assert after == START and json.loads(saved)[4:] == [FORMULA_MARK]
+        assert after == START and json.loads(saved)[4:] == [FOLD_MARK]
         assert usage_fold.current_watermark() == UNIX_EPOCH
     else:
         assert (after, saved) == ((_utc(T0), "", "", ""), unmarked)
@@ -907,6 +897,19 @@ async def test_a_marked_cursor_resumes_and_keeps_its_mark(monkeypatch) -> None:
     for ready in (False, True):
         after, saved = await _pass_from(marked, monkeypatch, ready=ready)
         assert (after, saved) == ((_utc(T0), "", "", ""), marked)
+
+
+async def test_an_earlier_builds_mark_is_kept_until_the_fleet_runs_the_gate(monkeypatch) -> None:
+    """The earlier build folds into its own table and marks its cursor with its own mark,
+    by which it resumes rather than fold every memory again. Fails when this build, folding
+    behind an earlier build still live, drops that mark (the earlier build's next lead then
+    folds everything again), or keeps it once the fleet is ready (no memory folded since
+    the copy gets its own row)."""
+    earlier = _marked(_watermark_form(T0), "helped-1")
+    after, saved = await _pass_from(earlier, monkeypatch, ready=False)
+    assert (after, saved) == ((_utc(T0), "", "", ""), earlier)
+    after, saved = await _pass_from(earlier, monkeypatch, ready=True)
+    assert after == START and json.loads(saved)[4:] == [FOLD_MARK]
 
 
 async def test_a_pass_cut_while_it_asks_about_the_fleet_leaves_a_cold_start(monkeypatch) -> None:

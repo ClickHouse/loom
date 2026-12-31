@@ -79,6 +79,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_b64url
 from server.core.listed_names import quoted_name
+from server.core.naming import sent_name_refusal
 from server.core.secrets_at_rest import (
     SealingUnavailable,
     open_sealed,
@@ -607,13 +608,18 @@ async def authorize_submit(request: Request) -> Response:
     )
     from server.auth.login import (
         LoginThrottled,
+        SignInUnavailable,
         password_org,
         refuse_unadmitted_org,
         resolve_user_credentials,
         sso_only_refusal,
     )
 
-    org = password_org(f.get("org", ""))
+    sent = f.get("org", "")
+    # Measured as /v1/auth/login measures it, before any account is read.
+    if refusal := sent_name_refusal("org", sent):
+        raise OAuthError("invalid_request", 400, description=refusal)
+    org = password_org(sent)
     if refusal := await sso_only_refusal(org):
         # The GET sends people to the IdP; a password posted here would skip it.
         raise OAuthError("password_sign_in_disabled", 404, description=refusal)
@@ -648,14 +654,21 @@ async def authorize_submit(request: Request) -> Response:
             "mcp_state": state,
         }
         return await _connect_consent(pending, resolved, "")
-    return await _redirect_with_code(
-        {"client_id": client_id, "redirect_uri": redirect_uri, "code_challenge": code_challenge},
-        resolved,
-        upstream_refresh="",
-        state=state,
-        since=issued_at,
-        iss=issuer(request),
-    )
+    try:
+        return await _redirect_with_code(
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": code_challenge,
+            },
+            resolved,
+            upstream_refresh="",
+            state=state,
+            since=issued_at,
+            iss=issuer(request),
+        )
+    except SignInUnavailable as e:  # the provisioning read failed: a retry may pass it
+        raise _unavailable() from e
 
 
 async def _redirect_with_code(
@@ -873,12 +886,15 @@ async def dashboard_sso(request: Request) -> Response:
     routing sends a sign-in (`platform_signin`)."""
     from server.auth import identity_index
 
+    named = request.query_params.get("org", "")
+    # Before the registry read and the sealed cookie, as a password sign-in measures it.
+    if refusal := sent_name_refusal("org", named):
+        raise OAuthError("invalid_request", 400, description=refusal)
     connection = await host_connection()
     if connection is None and settings.oauth_login_provider != "oidc":
         raise OAuthError("sso_not_configured", 404)
     tab_nonce = _tab_nonce(request.query_params.get("n", ""))
     data = {"tab_nonce": tab_nonce} if tab_nonce else {}
-    named = request.query_params.get("org", "")
     if named and not org_host.current() and identity_index.personal():
         waiting = await _org_not_active_here(named, request)
         if waiting is not None:

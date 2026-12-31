@@ -851,9 +851,9 @@ stay at the last fold ([usage
 counters](../../architecture/storage-authority.md#usage-counters)).
 
 The `usage_fold` worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto
-`loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, which the search
-leg's reinforcement boost reads, and under the Postgres authority onto the same three
-counters in `loom.memory_usage_counters`, beside the heads
+`loom.memory_folds.reinforcement_count` and `last_reinforced_at`, one row per memory, which
+the search leg's reinforcement boost reads, and under the Postgres authority onto the same
+three counters in `loom.memory_usage_counters`, beside the heads
 ([usage counters](../../architecture/storage-authority.md#usage-counters)). Each pass
 re-reads the totals stamped up to `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` (120) before its
 first read, so an event a replica shows late is still folded

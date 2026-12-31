@@ -21,7 +21,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.auth.authz as authz
-from server.auth import reach
+from server.auth import fail_closed, reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
 from server.core import instances, leases, request_work, rmt_carry
@@ -35,6 +35,7 @@ from server.core.errors import (
     SourceReplacedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.principals import personal_name
 from server.core.secrets_at_rest import unseal
 from server.core.write_deadline import DEADLINE_S
@@ -593,6 +594,48 @@ def test_a_source_read_narrowed_to_an_audience_is_no_administrator_s(
     assert asked == [(ORG, NS, Role.ADMIN, {"hides_answer": False})]
 
 
+@pytest.mark.parametrize("verdict", [True, False, None])
+def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unverified_one(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, verdict: bool | None
+) -> None:
+    """Fails when knowledge.source.list shows a field only a namespace admin is shown to a
+    caller whose admin grant is refused or could not be verified, when it does not count
+    an unverified grant as the server's failure, as `live.source.list` does, or counts a
+    refused one so, or when whether it does depends on what the namespace holds. A
+    request narrowed to an audience asks no grant and is not marked."""
+    src = _purged_source(fake)
+    done = fake.revocations[src.source_id]
+    # A source the list does not hold, whose pending purge only an admin is shown.
+    fake.revocations["s-stopped"] = dataclasses.replace(
+        done, name="old-drive", source_id="s-stopped", state="pending", done_at=None
+    )
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return verdict if role is Role.ADMIN else True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+
+    async def listed(namespace: str = NS) -> tuple[Any, bool]:
+        request_work.begin()
+        out = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=namespace)
+        )
+        return out, fail_closed.answered_unverified()
+
+    out, marked = asyncio.run(listed())
+    assert out.sources[0].sync.revocation.hold_ids == (["H-3"] if verdict else None)
+    assert [r.name for r in out.revoked_sources] == (["old-drive"] if verdict else [])
+    # A verdict the grants could not decide is the server's failure, not the caller's.
+    assert marked is (verdict is None)
+    with _narrowed():
+        narrowed, marked = asyncio.run(listed())
+    assert narrowed.sources[0].sync.revocation.hold_ids is None and not marked
+    # Whatever the namespace holds: here no source and no purge asks for the grant.
+    fake.revocations.clear()
+    empty, marked = asyncio.run(listed("empty"))
+    assert (empty.sources, empty.revoked_sources, marked) == ([], [], verdict is None)
+
+
 def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_to_a_reader(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -726,6 +769,34 @@ def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
             [] if admin else None,
         )
         assert out.sources[0].sync.revocation is not None
+
+
+def test_a_list_counts_held_values_for_a_namespace_admin_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller who is not an admin of the namespace, and so may not list the
+    held values (`knowledge.source.held`), is answered `held_now` or costs its count: that
+    caller's list loads no label scope for it and sends no count, and `held_now` is null,
+    where an admin's list counts it."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    reads: list[str] = []
+
+    async def judged_scope(org: str, namespace: str) -> LabelScope:
+        reads.append("scope")
+        return LabelScope(targets=(namespace,))
+
+    async def counts(org: str, ns: str, names: list[str], **_: Any) -> dict[str, int]:
+        reads.append("count")
+        return dict.fromkeys(names, 3)
+
+    monkeypatch.setattr(app.documents_repo, "judged_scope", judged_scope)
+    monkeypatch.setattr(app.held_store, "held_counts", counts)
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    for admin, held_now, read in ((False, None, []), (True, 3, ["scope", "count"])):
+        reads.clear()
+        monkeypatch.setattr(app._WorkerViewer, "admin_in", AsyncMock(return_value=admin))
+        entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
+        assert (entry.access, entry.sync.held_now, reads) == ("namespace", held_now, read)
 
 
 # Fails when a list reads the namespace's sources or their sync states from a replica
