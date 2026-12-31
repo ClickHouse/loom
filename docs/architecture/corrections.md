@@ -1092,8 +1092,8 @@ A build that counts the first read of a call addressed by a correction's id for 
 caller reports figures that tell another person's correction from a missing id; its
 answers and its writes are the same ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
-A build that counts a listing of a caller's own corrections reports figures that grow
-with corrections other people opened. Under the Postgres authority its page by
+A build that counts the read of the corrections behind a listing of a caller's own
+corrections reports figures that grow with corrections other people opened. Under the Postgres authority its page by
 `report_id` for a caller who opened more corrections than the scan cap can come whole
 where this build answers part of it with a `next_cursor`; a cursor either build issues
 reads back on the other ([rolling upgrades](rolling-upgrades.md#the-rules)).
