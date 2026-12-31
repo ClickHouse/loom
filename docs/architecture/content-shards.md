@@ -2186,11 +2186,15 @@ and Loom Lite have no content shard:
    off it, and step 2 drops those shards whole, or has dropped them. The namespaces go in
    name order, each org at this step in an even share of the pass's time, as at the job's
    other steps: one whose share runs out stops before the next namespace, keeps the last one
-   it stopped on its record, and goes on after it at the next pass. So does one whose share
-   left is shorter than an abort's take wait or than the wait for an aborted move's last
-   announced write, and the next pass finishes that move's abort or drop. Then one Postgres
-   transaction deletes the org's source keys, hold keys and held source keys, and records
-   the org's content id and, the first time, the commit's time as the deletion's
+   it stopped on its record, and goes on after it at the next pass. So does one whose move's
+   abort or drop would wait longer than the pass has left, and the next pass finishes it.
+   Both are measured against the pass's time, not the org's share, which could be shorter
+   than an abort's wait at every pass. That wait is the longest its lease takes run for a
+   move run that stopped: a lease TTL for the run's rows to go stale, then a take's wait.
+   One longer than a whole pass, which no pass would cover, runs with no bound. A take of a
+   row that a live run still holds fails at the same bound, which counts a round. Then one
+   Postgres transaction deletes the org's source keys, hold keys and held source keys, and
+   records the org's content id and, the first time, the commit's time as the deletion's
    `unreadable_at`; the job's record takes them only once that transaction committed. From
    that commit no sealed byte of the org opens, in a shard, a batch log or a backup, held
    versions included: an org's deletion is outside a hold's scope. The org's wraps go with

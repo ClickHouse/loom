@@ -91,7 +91,7 @@ async def test_an_org_deletion_drops_its_pooled_namespaces_and_dedicated_databas
     await org_deletions.save(record)
 
     # The content key step: every namespace stopped and left out of reads, then its keys.
-    await org_delete_content.key_step(record, _ample)
+    await org_delete_content.key_step(record, _ample, _ample)
     assert record.step == PG_BATCHES and record.content == {"org_id": team.org_id}
     assert record.unreadable_at is not None
     assert await _state(shards.pooled[0], team) == "dropping"
@@ -156,7 +156,7 @@ async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
     record = await org_deletions.start(org, 0.0)
     record.step = CONTENT_KEYS
     await org_deletions.save(record)
-    await org_delete_content.key_step(record, _ample)
+    await org_delete_content.key_step(record, _ample, _ample)
     await content_masking.mask_shard(shards.pooled[0], content_masking.Result())
 
     # The shard step drops the dedicated database, then fails before its directory rows go.
@@ -177,7 +177,7 @@ async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
     # Run again from the key step, as `loom org erase` does: the dropped shard is left out.
     failing.clear()
     record.step = CONTENT_KEYS
-    await org_delete_content.key_step(record, _ample)
+    await org_delete_content.key_step(record, _ample, _ample)
     assert record.step == PG_BATCHES
     assert await _state(shards.pooled[0], team) == "dropped"
     assert await _state(shards.pooled[0], ops) == "dropped"
@@ -204,7 +204,7 @@ async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_dro
     record = await org_deletions.start(org, 0.0)
     record.step = CONTENT_KEYS
     await org_deletions.save(record)
-    await org_delete_content.key_step(record, _ample)
+    await org_delete_content.key_step(record, _ample, _ample)
     record.step = CONTENT_SHARDS
     known = settings.ch_cluster
     monkeypatch.setattr(settings, "ch_cluster", "loom_no_such_cluster")
@@ -280,7 +280,7 @@ async def test_a_key_step_cut_short_goes_on_after_the_namespace_its_record_keeps
     record.step = CONTENT_KEYS
     await org_deletions.save(record)
     left = iter([1.0, 0.0])
-    assert not await org_delete_content.key_step(record, lambda: next(left))
+    assert not await org_delete_content.key_step(record, lambda: next(left), _ample)
     c = await content_directory.writer_client(shards.pooled[0])
     stopped = (await content_placement.rows(c, docs.org_id, [docs.ns_id]))[docs.ns_id]
     assert stopped.state == "dropping"
@@ -289,7 +289,7 @@ async def test_a_key_step_cut_short_goes_on_after_the_namespace_its_record_keeps
     _, records, _ = await org_deletions.open_deletions()
     [read] = [r for r in records if r.org == org]
     assert (read.step, read.cursor) == (CONTENT_KEYS, {"stopped": "docs"})
-    assert await org_delete_content.key_step(read, _ample)
+    assert await org_delete_content.key_step(read, _ample, _ample)
     assert (read.step, read.cursor) == (PG_BATCHES, None)
     again = (await content_placement.rows(c, docs.org_id, [docs.ns_id]))[docs.ns_id]
     assert again.generation == stopped.generation
@@ -316,7 +316,7 @@ async def test_the_key_step_takes_its_leases_with_no_take_wait(
     record.step = CONTENT_KEYS
     await org_deletions.save(record)
     async with asyncio.timeout(60):
-        await org_delete_content.key_step(record, _ample)
+        await org_delete_content.key_step(record, _ample, _ample)
     assert record.step == PG_BATCHES
     entries = await content_directory.org_entries(org)
     assert {e.namespace: e.state for e in entries} == dict.fromkeys(

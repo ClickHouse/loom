@@ -576,8 +576,8 @@ async def stop_move(entry: Entry, *, left_s: Callable[[], float] | None = None) 
     is aborted, and what an aborted move copied to its target is marked `dropping` there
     (`content_move_abort`). A namespace erasure and an org deletion's key step call it
     before they take the namespace's leases. The org deletion passes its time left
-    (`left_s`): an abort whose lease take wait, or a drop whose wait for the move's last
-    announced write, is longer raises StillSending."""
+    (`left_s`): an abort whose lease takes may run longer, or a drop whose wait for the
+    move's last announced write is longer, raises StillSending."""
     entry = await _now(entry)
     if entry.state == "moving":
         await content_move_abort.abort(entry, left_s=left_s)

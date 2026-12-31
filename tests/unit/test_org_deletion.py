@@ -1443,8 +1443,11 @@ def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
     """The org's content steps with no content namespace: the key step moves it to its
     batches, and the shard step finds nothing to drop."""
 
-    async def _keys(record: Deletion, left_s: Callable[[], float]) -> bool:
+    async def _keys(
+        record: Deletion, left_s: Callable[[], float], abort_left_s: Callable[[], float] | None
+    ) -> bool:
         assert left_s() > 0  # its share of the pass's time left
+        assert abort_left_s is not None  # a move's abort may take the rest of the pass
         record.step = "pg"
         return True
 
@@ -1535,7 +1538,7 @@ async def test_on_a_cell_each_org_at_the_content_key_step_has_its_share_of_the_p
     _on_a_cell(monkeypatch, {})
     shares: dict[str, float] = {}
 
-    async def _keys(record: Deletion, left_s: Callable[[], float]) -> bool:
+    async def _keys(record: Deletion, left_s: Callable[[], float], _abort_left_s: Any) -> bool:
         shares[record.org] = left_s()
         if record.org == "acme":
             return False  # its share ran out before its last namespace
@@ -1566,7 +1569,7 @@ async def test_the_content_key_step_keeps_a_share_for_the_count_and_counts_the_o
     work = org_delete._Pass(records, 600, NOW)
     shares: dict[str, float] = {}
 
-    async def _keys(record: Deletion, left_s: Callable[[], float]) -> bool:
+    async def _keys(record: Deletion, left_s: Callable[[], float], _abort_left_s: Any) -> bool:
         shares[record.org] = left_s()
         work.ends = time.monotonic()  # it overran its share and took the rest of the pass
         return False
