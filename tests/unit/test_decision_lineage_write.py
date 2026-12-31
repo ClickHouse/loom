@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import audit_label, label_scope
 from server.core.errors import OverloadedError
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.addresses import decision_address
@@ -940,6 +940,29 @@ async def test_a_version_or_a_proposal_leaves_its_audit_row(planes: _Planes) -> 
     assert all(s["address_sha256"] == hashed and s["edge_landed"] for _e, s in planes.audits)
     stored = json.dumps([s for _e, s in planes.audits])
     assert "Spill at half" not in stored and "thread.md" not in stored
+
+
+async def test_a_version_or_a_proposal_on_a_decision_with_a_removal_carries_its_label(
+    planes: _Planes,
+) -> None:
+    """A document whose decisions carry a removal entry, placed as a change onto a decision
+    whose row carries it, once as a version and once as a proposal. Fails when either audit
+    row holds no label: it names the decision and the document's namespace and address
+    hash, and with no note of the decision's row in the run (`loom decisions extract`
+    notes none) every reader of the namespace would be served it, a reader the removal
+    hides both from included."""
+    removal = "h#1:hr"
+    planes.add("decision:other", said=1, reach_removed=[removal])
+    planes.add("decision:pinned", said=1, pinned=True, reach_removed=[removal])
+    for key in ("decision:other", "decision:pinned"):
+        planes.hits = [(key, 0.9)]
+        planes.replies = [_verdict(key, "changes")]
+        ctx = planes.ctx(removals=frozenset({removal}))
+        await _placed(ctx, _inp("Spill at half"), _quotes(5), None)
+    assert [s["action"] for _e, s in planes.audits] == ["version", "proposal"]
+    label = {"namespace": "ns", "input_namespaces": [], "label_set_id": 0}
+    labels = [s[audit_label.FIELD] for _e, s in planes.audits]
+    assert labels == [[{**label, "reach_removed": [removal]}]] * 2
 
 
 @pytest.mark.parametrize(("verdict", "audited"), [("same", []), ("changes", [False])])

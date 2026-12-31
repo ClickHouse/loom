@@ -4763,7 +4763,22 @@ Either row's `pending` counts only the undecided proposals every reader of the d
 reads, which carry no label ([copy rules](copy-rules.md#answer)). `erasure.export` reads
 no shadow (every export read leaves the reserved names out), but it reads the label
 columns of the memory rows it exports, so its row carries the entry of each `high` row
-there that carries a removal. A subject whose rows carry no label stores no `row_labels`.
+there that carries a removal. A source's rows of the copies it stores name each copy by
+its address's hash alone, which no note reaches, so they carry the copy's entry
+themselves: the `knowledge.source.worker.put` row of each copy a put or a media job
+stores, and the `knowledge.source.worker.put_batch` row of a call, which carries the entry
+of each copy it counts. A copy is stored in its home, never in a shadow, so such an entry
+is that of a copy that carries a removal. The `decision.cascade` rows of the decision
+cascade and the `decision.version` row of a version or proposal a placement writes name a
+decision beside its document's namespace and address hash. Each carries the entry of the
+decision's row as the pass or the placement read it, beside the entries the request noted
+(`audit_label.with_labels`). A mined decision carries the removal entries of the documents
+it is mined from ([mined decisions](#mined-decisions)), so only a reader of the decision is
+served the row, also where the act writes no row a note reaches (a keep, a retire over a
+tombstone already in, the second phase of a privacy delete) and under
+`loom decisions extract`, which notes nothing. A cascade row about a key whose head the
+pass did not read carries the entry no reader is served (`audit_label.unread_entry`). A
+subject whose rows carry no label stores no `row_labels`.
 
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it

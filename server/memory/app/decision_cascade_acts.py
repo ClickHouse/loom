@@ -22,7 +22,7 @@ from typing import Any, Final
 
 from fastapi import HTTPException
 
-from server.core import governance_journal
+from server.core import audit_label, governance_journal
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc, to_naive_utc_second
 from server.core.errors import OverloadedError, PreconditionFailedError
@@ -158,19 +158,32 @@ class Batch:
     ) -> None:
         head = self.heads.get(memory_key)
         edges = self.edges[memory_key]
-        self.subjects.append(
-            {
-                "memory_id": head.memory_id if head is not None else edges[0].memory_id,
-                "action": action,
-                "reason": reason,
-                "cause": cause,
-                "address_sha256": address_sha256(ref[1]),
-                "doc_namespace": ref[0],
-                "pass_id": self.pass_id,
-                **counts,
-            }
-        )
+        subject = {
+            "memory_id": head.memory_id if head is not None else edges[0].memory_id,
+            "action": action,
+            "reason": reason,
+            "cause": cause,
+            "address_sha256": address_sha256(ref[1]),
+            "doc_namespace": ref[0],
+            "pass_id": self.pass_id,
+            **counts,
+        }
+        self.subjects.append(self.labelled(memory_key, subject))
         metrics.record_decision_cascade(action, 1)
+
+    def labelled(self, memory_key: str, subject: dict[str, Any]) -> dict[str, Any]:
+        """`subject`, an audit subject about the decision `memory_key` and one of its
+        documents, carrying the label of the decision's head as the batch read it
+        (`audit_label.with_labels`), whether or not the act wrote a row a note reaches: a
+        decision carries the removal entries of the documents it is mined from, so only a
+        reader of the decision, who reads or reached the document, is served the row. A
+        key whose head the batch did not read gives the entry no reader is served
+        (`audit_label.unread_entry`)."""
+        head = self.heads.get(memory_key)
+        label = (
+            audit_label.unread_entry(self.namespace) if head is None else audit_label.label_of(head)
+        )
+        return audit_label.with_labels(self.org, self.namespace, subject, [label])
 
     def first_gone(self, memory_key: str) -> DocRef:
         """The first gone own document, else the first document: what an audit row
@@ -1154,13 +1167,15 @@ def _audit_derived(
     """One audit subject per row whose head the pass's purge deleted, naming the first
     decision, in key order, it was derived from: its `memory_id`, or for a promoted row
     that of the row it was promoted from (by key in `sources`; its own id is no memory
-    row's), left out when none was read."""
+    row's), left out when none was read. Each carries that decision's label
+    (`Batch.labelled`), beside the label the pass noted of the row itself."""
     of_key: dict[str, str] = {}
     for memory_key, from_keys in sorted(into.items()):
         for from_key in from_keys:
             of_key.setdefault(from_key, memory_key)
     for ident in sorted(gone):
-        ref = batch.first_gone(of_key[key_of(ident)])
+        decision = of_key[key_of(ident)]
+        ref = batch.first_gone(decision)
         subject = {
             "action": "deleted",
             "reason": f"derived_from:{cause}",
@@ -1175,7 +1190,7 @@ def _audit_derived(
             memory_id = held[ident].memory_id
         if memory_id:
             subject["memory_id"] = memory_id
-        batch.subjects.append(subject)
+        batch.subjects.append(batch.labelled(decision, subject))
     batch.counts["derived_deleted"] += len(gone)
     metrics.record_decision_cascade("derived_deleted", len(gone))
 

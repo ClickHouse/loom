@@ -33306,6 +33306,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1265. **The audit rows of a source's stored copies, of the decision cascade and of a
+      decision's placement carry the label of the row they name** (no migration, no
+      setting, no stored form, no wire field; `audit_label.with_labels`,
+      `source_worker_turns.write_copy`, `ingest_lane._audited`,
+      `decision_cascade_acts.Batch.labelled`, `decision_lineage_write._audited`). N's
+      `knowledge.source.worker.put` row of a copy that carries a removal entry, and its
+      `knowledge.source.worker.put_batch` row of a call that stored one, carry that copy's
+      label in `row_labels`. N's `decision.cascade` rows carry the label of the decision's
+      head as the pass read it, or the entry no reader is served for a key whose head the
+      pass did not read, and N's `decision.version` row of a version or a proposal a
+      placement wrote carries the label of the decision's row. N-1 writes these rows with
+      no label where no note of the request reaches the row they name: the rows of a
+      copy, the rows of a keep, of a retire over a tombstone already in and of the second
+      phase of a privacy delete, and every placement row of `loom decisions extract`.
+      Every reader of the namespace is served those. Both builds judge `row_labels` the
+      same way, so a row is served alike by either build, and only the rows each build
+      writes differ. Rows already written, by N-1 or before the upgrade, are not
+      rewritten and stay served to every reader of their namespace. A rollback needs no
+      step, since N-1 judges the rows N wrote by their labels, and no operator step is
+      needed. `tests/unit/test_source_worker_ops.py`,
+      `tests/unit/test_source_worker_put_batch.py`,
+      `tests/unit/test_decision_cascade_legs.py` and
+      `tests/unit/test_decision_lineage_write.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

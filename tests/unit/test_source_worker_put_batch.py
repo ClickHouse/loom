@@ -19,7 +19,7 @@ import httpx
 import pydantic
 import pytest
 
-from server.core import idempotency, pg, rmt_carry
+from server.core import audit_label, idempotency, pg, rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
     LegalHoldError,
@@ -1593,6 +1593,42 @@ def test_each_entrys_own_label_reaches_its_row(
     ]
     rows = [lane.docs[assigned_uri(src.source_id, f"page-{n}")] for n in (1, 2)]
     assert [row["derived_from_run"] for row in rows] == ["run-7", ""]
+
+
+def test_the_audit_row_of_a_batch_holds_the_label_of_each_copy_it_counts(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the call's audit row holds no label of a copy it stored that carries a
+    removal entry: it counts that copy and names copies by their addresses' hashes alone,
+    which no note of the write reaches, so every reader of the namespace would be served
+    it, a reader the removal hides included. A batch of copies that carry no label leaves
+    a row every reader is served."""
+    src = world.assign()
+    claim = ops._claim().claim
+    removal = "ops#1:default_label"
+
+    async def label_for_write(ctx: Any, d: write_labels.Declared, **_: Any) -> LabelSet:
+        removed = (removal,) if d.derived_from_run else ()
+        return LabelSet((), removed, "bot", "service_account", derived_from_run=d.derived_from_run)
+
+    async def no_label_state(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        return None
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", label_for_write)
+    monkeypatch.setattr(turns.write_labels, "record_write", no_label_state)
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
+    answer = _batch(claim, _entry("page-2"), _entry("page-3", derived_from_run="run-7"))
+    assert _statuses(answer) == ["stored", "stored"]
+    plain, labelled = [a["subject"] for a in lane.audits if a["event_type"] == PUT_BATCH]
+    assert audit_label.FIELD not in audit_label.stored_subject(ops.ORG, ops.HOME, plain)
+    copy = lane.docs[assigned_uri(src.source_id, "page-3")]
+    assert list(copy["reach_removed"]) == [removal]
+    entry = {"namespace": ops.HOME, "input_namespaces": [], "label_set_id": 0}
+    stored = audit_label.stored_subject(ops.ORG, ops.HOME, labelled)
+    assert (stored["stored"], stored[audit_label.FIELD]) == (
+        2,
+        [{**entry, "reach_removed": [removal]}],
+    )
 
 
 def test_a_mirrored_batch_is_stored_in_the_mirror_with_each_entrys_list(

@@ -605,7 +605,12 @@ A terms delete also writes one subject per derived row it purged, with
 `reason: derived_from:<cause>` and the memory id only when one was read
 ([terms causes](#terms-causes)). A worker pass writes the subjects under the actor
 `worker:decision-cascade`; a restore made by a request (`knowledge.restore`) writes them
-under the caller.
+under the caller. Each subject of a pass carries the label of the decision's head as the
+pass read it, so a reader the decision's removal entries hide is not served the row,
+whether or not the act wrote a memory row; a subject about a key whose head the pass did
+not read is served to no reader ([audit rows of labelled
+rows](labels.md#audit-rows-of-labelled-rows)). A restore's subjects take the label of the
+row it restored.
 
 A revive goes through `memory.restore`, so a row whose text a person refused since (a
 deletion's content refusal or a blacklist pattern) or redacted since stays tombstoned
@@ -1796,7 +1801,10 @@ live and kept folded edges, when it is above 0. Each placement counts one
 placement writes, each said time it stores, and each settle of a decision's versions that
 writes (a version retired, the active record moved or the memory row moved), leaves a
 hash-only `decision.version` audit row: the key, the action, the records and, for a
-placement, the source's namespace, its address's hash and whether its edge landed.
+placement, the source's namespace, its address's hash and whether its edge landed. A
+placement's row carries the label of the decision's row it read under the lease, which
+holds every removal entry of the source's label, so only a reader of the decision is
+served it ([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 ## Per-item decisions
 

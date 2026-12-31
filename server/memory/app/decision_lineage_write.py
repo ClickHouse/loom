@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from fastapi import HTTPException
 
 from server.auth import machines
-from server.core import label_scope, naming
+from server.core import audit_label, label_scope, naming
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
@@ -1211,19 +1211,24 @@ async def _audited(
 ) -> None:
     """The audit row of a version or a proposal this document placed onto the target, and
     whether this document's edge on it landed. The document is named by its address's
-    hash, as `decision.cascade` names one: an audit row outlives the document's erasure."""
+    hash, as `decision.cascade` names one: an audit row outlives the document's erasure.
+    It carries the label of the target's row as `_reread` read it, which holds every
+    removal entry of the document's label (`audit_label.with_labels`), so only a reader
+    of the decision is served it, in a run outside a request or worker pass too
+    (`loom decisions extract`), where no read or write notes the row."""
+    namespace = target.row.namespace
+    subject = {
+        "memory_key": target.key,
+        "action": where,
+        "record_id": record_id,
+        "base_record_id": target.record_id,
+        "doc_namespace": ctx.doc_namespace,
+        "address_sha256": address_sha256(ctx.source_uri),
+        "edge_landed": edge_landed,
+    }
+    labels = [audit_label.label_of(target.row)]
     await decision_current.audit_version(
-        ctx.org,
-        target.row.namespace,
-        {
-            "memory_key": target.key,
-            "action": where,
-            "record_id": record_id,
-            "base_record_id": target.record_id,
-            "doc_namespace": ctx.doc_namespace,
-            "address_sha256": address_sha256(ctx.source_uri),
-            "edge_landed": edge_landed,
-        },
+        ctx.org, namespace, audit_label.with_labels(ctx.org, namespace, subject, labels)
     )
 
 

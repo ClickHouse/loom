@@ -1257,7 +1257,11 @@ guessed address without the secret. Other rows still name an address by its unke
 `erasure.suppressions_remove` row that names one document, the `decision.version` row of a
 write the extractor made to a decision's versions, the `decision.cascade` rows of a
 document that left every read or came back, and the `knowledge.ingest` row of a mail
-upload. A namespace admin's document check and whoever may change a source's exclusion
+upload. Those rows are listed only to a reader of what they name: a put row carries the
+label of each copy it stored, and a decision row the label of its decision ([audit rows of
+labelled rows](labels.md#audit-rows-of-labelled-rows)). A mail upload's copy carries no
+label: its job runs with no caller, whose reads would label it. A namespace admin's
+document check and whoever may change a source's exclusion
 list make the server hash an address they choose, so the value binds the org and the
 namespace: a guess hashed in one namespace matches no row of another. An exclusion keys
 only the addresses it adds and those it lets back in that the list held, so a remove of an
