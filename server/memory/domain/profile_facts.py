@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from server.memory.domain.prompt_fence import one_line
+
 
 def fact_text(value: Any) -> str:
     """A stored value (canonical JSON) as the text of its claim."""
@@ -20,8 +22,8 @@ def render_fold_input(rows: list[dict[str, Any]]) -> str:
     timestamp, so two facts of one day keep their order), so the newest
     statement of a changed preference is the last the model reads. Rows with an
     empty value are dropped; "" when nothing remains. A line also says how often
-    its fact was confirmed (from twice), whether it is a negative one, and the
-    repository and files it applies to."""
+    its fact was confirmed (from twice), whether it is a negative one, the
+    repository it was learned in and the files it is about."""
     dated: list[tuple[str, str]] = []
     for r in rows:
         value = " ".join(str(r.get("value") or "").split())
@@ -37,7 +39,7 @@ def render_fold_input(rows: list[dict[str, Any]]) -> str:
             labels += [f"[{tag}]" for tag in tags if tag.startswith("repo:")]
             if files:
                 labels.append(f"[files: {', '.join(files)}]")
-            value = " ".join([*labels, value])
+            value = one_line(" ".join([*labels, value]))
             dated.append((str(r.get("since") or ""), value))
     dated.sort(key=lambda t: (not t[0], t[0]))
     return "\n".join(f"- [{since[:10] or 'undated'}] {value}" for since, value in dated)

@@ -59,6 +59,25 @@ def test_render_fold_input_labels_habits_negatives_and_scope() -> None:
     ]
 
 
+def test_a_line_break_in_a_label_keeps_each_fact_on_one_line() -> None:
+    from server.memory.workers.structured_profile import render_facts
+
+    rows = [
+        {
+            "value": "Uses pytest.",
+            "since": "2026-10-01",
+            "tags": ["repo:aa\nbb"],
+            "files": ["notes/part\ntwo.md"],
+        },
+        {"value": "Wants short answers.", "since": "2026-10-02"},
+    ]
+    for render in (pc.render_fold_input, render_facts):
+        assert render(rows).splitlines() == [
+            "- [2026-10-01] [repo:aa bb] [files: notes/part two.md] Uses pytest.",
+            "- [2026-10-02] Wants short answers.",
+        ]
+
+
 def test_fold_prompt_carries_the_recency_and_forget_rules() -> None:
     assert "MOST RECENT" in pc._FOLD_SYSTEM and "forget" in pc._FOLD_SYSTEM
     assert all(label in pc._FOLD_SYSTEM for label in ("[xN]", "[negative]", "[repo:", "[files:"))

@@ -63,11 +63,12 @@ _FOLD_SYSTEM = (
     "is gone, not 'formerly'). If a fact records that the user asked you not to "
     "remember or to forget something, leave that something out of the profile "
     "entirely. Labels may follow the date: [xN] means the fact was confirmed N "
-    "times, [negative] marks something the user does not want, and [repo:...] or "
-    "[files: ...] says where the fact applies. When space is short, keep "
-    "[negative] and [xN] facts before facts seen once, but a high count never "
-    "keeps a fact that a newer one replaced. Never state a limited fact as a "
-    "general preference, and do not copy the labels into the profile. "
+    "times, [negative] marks something the user does not want, [repo:...] names "
+    "the repository the fact was learned in and [files: ...] the files it is "
+    "about; neither limits the fact, unless its own words do. When space is "
+    "short, keep [negative] and [xN] facts before facts seen once, but a high "
+    "count never keeps a fact that a newer one replaced. Do not copy the labels "
+    "into the profile. "
     "No preamble — output only the profile text, under 600 characters."
 )
 
