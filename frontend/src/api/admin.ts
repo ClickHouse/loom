@@ -1252,6 +1252,9 @@ export interface ErasureListRow extends ErasureHoldFields {
   /** Rows tombstoned by this erasure that were later restored. Non-zero
    *  means "completed" status overstates what's actually erased. */
   reversals_count: number;
+  /** The row leaves the receipt's counts out, as `ErasureStatus.counts_withheld` says;
+   *  absent from a server a release behind. */
+  counts_withheld?: boolean;
   /** The request's ticket id; '' when none was given (absent from a server a release behind). */
   reference?: string;
   /** A speaker erasure's counts; null for other scopes. */
@@ -1291,6 +1294,7 @@ export interface WaitingOnHold {
   hold_id: string | null;
   /** The namespace of the hold and its documents. */
   namespace: string;
+  /** 0 where the receipt's `counts_withheld` is true: the hold is named alone. */
   documents: number;
   /** Turns of a speaker erasure the hold keeps. */
   turns: number;
@@ -1412,10 +1416,15 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   residue_count: number;
   residue: Record<string, number>;
   verified_at: string | null;
-  /** Every store the saga reached, with what it left; `null` while it runs, without a
-   *  complete census, for a receipt written without it and for a session erasure, whose
-   *  receipt holds no count; `[]` for a withheld mirror receipt; absent from a server a
-   *  release behind. */
+  /** The answer leaves the receipt's counts out, so an empty residue proves nothing: a
+   *  mirror's and a session erasure's for every reader, and a namespace, namespace-list or
+   *  user erasure's for a signed-in caller, since they count rows the caller may not read;
+   *  absent from a server a release behind, which counts them. */
+  counts_withheld?: boolean;
+  /** Every store the saga reached, with what it left, each without `residue` and `rows`
+   *  where `counts_withheld` is true; `null` while it runs, without a complete census and
+   *  for a receipt written without it; `[]` for a withheld mirror receipt; absent from a
+   *  server a release behind. */
   copies_reached?: CopyReached[] | null;
   /** For a user erasure: the organization's sources in collections no one can read now
    *  (its present state, no part of the receipt). `null` could not be read; absent from a
@@ -1541,7 +1550,7 @@ export interface CopyReached {
   /** The census key, kept for scripts; the dashboard shows `label`. */
   store: string;
   label: string;
-  /** Rows or objects left; `null` when not counted (`note` says why). */
+  /** Rows or objects left; `null` when not counted (`note` says why) or withheld. */
   residue: number | null;
   rows?: number | null;
   step?: string;

@@ -4,7 +4,8 @@ answer it, and as its audit rows keep it: its state, steps and codes, never a co
 A session's census counts the org's instance-transfer rows, which only a platform admin
 reads, and its steps delete the derived shadow's turns of every label set, which its
 requester and the namespace's admins may not be served, so any count could tell them of
-a row they cannot read. A namespace erasure's receipt keeps its counts. CH-free."""
+a row they cannot read, whoever reads it. A namespace erasure's receipt keeps its counts
+with auth off alone (`test_erasure_receipt_counts.py`). CH-free."""
 
 from __future__ import annotations
 
@@ -46,11 +47,18 @@ REACHED = [
         "step": "instance_transfers.drop",
     },
 ]
+# The stores reached as a session erasure's receipt answers them: (store, step, residue, rows).
+UNCOUNTED_REACHED = [(r["store"], r["step"], None, None) for r in REACHED]
+
 STEPS = [
     {"step": "conversations.tombstone", "rows_affected": 4},
     {"step": "instance_transfers.drop", "rows_affected": 3},
     {"step": "verify.residue", "rows_affected": 0},
 ]
+
+
+def _uncounted(reached: Any) -> list[tuple[str, str, int | None, int | None]]:
+    return [(c.store, c.step, c.residue, c.rows) for c in reached or []]
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +124,9 @@ async def test_the_status_of_a_session_erasure_answers_no_count(
         14,
         ENDED,
     )
-    assert (out.residue_count, out.residue, out.census, out.copies_reached) == (0, {}, None, None)
+    assert (out.residue_count, out.residue, out.census) == (0, {}, None)
+    # The stores reached keep their names and steps, which no row sets, and no count.
+    assert _uncounted(out.copies_reached) == UNCOUNTED_REACHED
     head = "max_attempts (5) exceeded; last: " if reason.startswith("max_attempts") else ""
     assert out.failure_reason == f"{head}{CUT_REASON}"
 
@@ -124,8 +134,8 @@ async def test_the_status_of_a_session_erasure_answers_no_count(
 async def test_the_status_of_a_namespace_erasure_keeps_its_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The session's cut reaches no other scope: a namespace erasure's receipt is read by
-    the namespace's members, and its counts are its own rule's."""
+    """The session's cut is for every reader, auth off too; a namespace erasure's receipt
+    keeps its counts with auth off, where no reader is hidden a row."""
     out = await _status(monkeypatch, _ledger_row("namespace", "team"))
     assert (out.residue_count, out.residue, out.census) == (2, RESIDUE, CENSUS)
     assert out.copies_reached is not None and len(out.copies_reached) == len(REACHED)
@@ -136,8 +146,8 @@ async def test_the_list_answers_a_session_erasure_without_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when `erasure.list` answers a session erasure's residue count, or the counts its
-    residue failure wrote, which `erasure.status` withholds; a namespace erasure's row keeps
-    them."""
+    residue failure wrote, which `erasure.status` withholds; with auth off a namespace
+    erasure's row keeps them."""
 
     async def scope(org: str) -> tuple[str, dict[str, Any]]:
         return "", {}
@@ -194,7 +204,8 @@ async def test_a_session_erasure_request_answers_no_count(monkeypatch: pytest.Mo
     )
     assert (out.erasure_id, out.status, out.verified_at) == ("e1", "failed", ENDED)
     assert [(s.step, s.rows_affected) for s in out.steps] == [(s["step"], 0) for s in STEPS]
-    assert (out.residue_count, out.residue, out.census, out.copies_reached) == (0, {}, None, None)
+    assert (out.residue_count, out.residue, out.census) == (0, {}, None)
+    assert _uncounted(out.copies_reached) == UNCOUNTED_REACHED
 
 
 @pytest.mark.parametrize(
@@ -236,11 +247,11 @@ def test_a_session_erasure_s_audit_rows_keep_no_count(
     """Fails when an audit row of a session erasure keeps its steps' rows, its census, its
     residue count or the counts its residue failure wrote: `audit.list` serves the row to
     the namespace's admins, who may not read every label set of its shadow nor the org's
-    transfers. A namespace erasure's row keeps them."""
+    transfers. A speaker erasure's row is its own rule's and keeps them."""
     session = {"scope_type": "session", "mirror_marked": False}
     assert receipts.audit_subject(session, subject) == kept
-    namespace = {"scope_type": "namespace", "mirror_marked": False}
-    assert receipts.audit_subject(namespace, subject) == subject
+    speaker = {"scope_type": "speaker", "mirror_marked": False}
+    assert receipts.audit_subject(speaker, subject) == subject
 
 
 def _emitted(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
