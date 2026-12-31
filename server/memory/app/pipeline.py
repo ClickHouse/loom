@@ -24,7 +24,6 @@ from server.core.errors import PreconditionFailedError, caller_text, status_and_
 from server.core.hashing import hash_text
 from server.core.logging_config import request_id_var
 from server.core.naming import SENTINEL, shadow_of, target_of
-from server.core.principals import subject_in
 from server.core.shielded import shielded
 from server.embedding.documents import fit_inputs
 from server.identity.domain import ontology_notes
@@ -635,9 +634,9 @@ def _forget_actor(org: str) -> str:
     """Who the audit rows of a request to forget name: the principal as the transport
     names it on a `memory.delete` call's own row, so one exact `actor` filter of
     `audit.list` finds a principal's calls, the requests in their windows and those in
-    the windows they queued. The token's subject as it is in `org` (`subject_in`); with
-    no token the principal of the stage the window runs as, which for a queued window is
-    its enqueuer; then, inside a request, where the address the call arrived on is known
+    the windows they queued. The token's subject as it is in `org` (`context.caller_in`);
+    with no token the principal of the stage the window runs as, which for a queued window
+    is its enqueuer; then, inside a request, where the address the call arrived on is known
     (`single_user_subject`), the one user of a single-user server. With no principal: the
     transport's `anonymous` inside a request, and outside one the stage (the queue's
     worker, for an item with no enqueuer), else `process:loom`, as the store names a
@@ -648,14 +647,14 @@ def _forget_actor(org: str) -> str:
     window the one user of a single-user server sent names the queue's worker. An
     enqueuer whose actor is one of Loom's own pipeline actors, for which `subject_of`
     answers '', is named as that process."""
-    from server.auth.context import current_auth  # lazy, as in `writer_actor`
+    from server.auth.context import caller_in, current_auth  # lazy, as in `writer_actor`
     from server.auth.single_user import single_user_subject
 
     auth = current_auth()
     in_request = bool(request_id_var.get())
     if auth is not None:
         # A token outranks the stage, as in `writer_actor`.
-        stage, principal = "", subject_in(auth, org) if auth.subject else ""
+        stage, principal = "", caller_in(org)
     else:
         stage = pipeline_actor_var.get()
         principal = subject_of(stage)

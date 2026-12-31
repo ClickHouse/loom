@@ -243,15 +243,19 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
     whose run fails, is left for a later pass; a shard's or a run's failure is noted on the
     pass. A pass takes the shards, and a shard's namespaces, in an order it draws whole at
     random, and walks the waits of a namespace with more than a page of them from one drawn
-    at random and round once. Every pass reads the waits a hold still names again: a fixed
-    order never reaches what comes after those that outlast its time, and a drawn order has
-    each namespace before one whose waits outlast the pass in half the passes."""
-    for shard_id in _drawn_order(await content_directory.serving_shards()):
-        if time.monotonic() >= stop_at:
+    at random and round once. Every pass reads the waits a hold still names again, so each
+    shard has a share of the time left, and each namespace a share of its shard's
+    (`_share`): the waits that outlast one take no time from the walks after theirs, and a
+    walk from a fixed start would never reach the waits after them. `left` is set for a
+    shard or a namespace the time ran out before, and by a walk its share cuts over waits no
+    hold names (`_finish_on`)."""
+    shards = _drawn_order(await content_directory.serving_shards())
+    for at, shard_id in enumerate(shards):
+        if (share := _share(stop_at, len(shards) - at)) is None:
             result.left = True
             return
         try:
-            await _finish_shard(shard_id, result, stop_at)
+            await _finish_shard(shard_id, result, share)
         except Exception as e:  # noqa: BLE001 — one shard's failure leaves the rest to run
             pass_context.note_failure(e, "content hold waits shard")
             log.warning("content erasure: waits on shard %d left: %s", shard_id, e)
@@ -268,16 +272,25 @@ def _drawn_order[T](items: Sequence[T]) -> list[T]:
     return order
 
 
+def _share(stop_at: float, walks: int) -> float | None:
+    """The stop time of the next of the `walks` left before `stop_at` (monotonic): the time
+    left split evenly among them as it starts, so a walk that ends early passes its time on
+    to those after it. None once `stop_at` passed."""
+    now = time.monotonic()
+    return None if now >= stop_at else now + (stop_at - now) / walks
+
+
 async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: float) -> None:
-    """`finish_waits` on shard `shard_id`, with each org's directory rows read once for the
-    shard. A namespace on none of the shard's buckets, such as a whole move's source copy
-    until its drop, keeps its waits there for the shard that holds it. An org a move between
-    cells fences keeps them for the cell that serves it after the flip: both cells reach the
-    shard, and only one runs them."""
+    """`finish_waits` on shard `shard_id` until `stop_at`, the shard's share, with each
+    org's directory rows read once for the shard. A namespace on none of the shard's
+    buckets, such as a whole move's source copy until its drop, keeps its waits there for
+    the shard that holds it. An org a move between cells fences keeps them for the cell that
+    serves it after the flip: both cells reach the shard, and only one runs them."""
     c = await content_directory.writer_client(shard_id)
     entries: dict[str, dict[int, Entry]] = {}
-    for listed in _drawn_order(await shard_holds.waiting_namespaces(c, secrets.randbits(63))):
-        if time.monotonic() >= stop_at:
+    waiting = _drawn_order(await shard_holds.waiting_namespaces(c, secrets.randbits(63)))
+    for at, listed in enumerate(waiting):
+        if (share := _share(stop_at, len(waiting) - at)) is None:
             result.left = True
             return
         org = listed.org
@@ -289,7 +302,7 @@ async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: 
         if entry is None or entry.state != "active" or shard_id not in entry.shard_ids():
             continue
         try:
-            await _finish_on(entry, shard_id, c, result, stop_at, listed)
+            await _finish_on(entry, shard_id, c, result, share, listed)
         except HoldsUnreadableError as e:
             log.warning("content erasure: waits of %s left: %s", log_value(org), e)
             result.unreadable += 1
@@ -308,9 +321,12 @@ async def _finish_on(
     listed: shard_holds.WaitingNamespace,
 ) -> None:
     """`finish_waits` on one namespace's waiting rows on the shard behind `c`, a page of
-    `content_hold_release_page` at a time in key order, until they or `stop_at` run out:
-    from the first where they fit a page, else from past the one `listed` drew, round to
-    the first and on to it."""
+    `content_hold_release_page` at a time in key order, until they or `stop_at`, the
+    namespace's share, run out: from the first where they fit a page, else from past the one
+    `listed` drew, round to the first and on to it. A walk the share cuts sets `left` when
+    the shard's own waits it read last held one no hold names, which those after them in key
+    order may too: waits a hold still names are no work a pass can do at once, and those
+    another shard owns are run by its walk."""
     # in-body: saga_steps imports this module
     from server.erasure.app.saga_steps import folded_spellings
 
@@ -319,6 +335,7 @@ async def _finish_on(
     round_to: tuple[int, UUID, bytes] | None = None
     if listed.count > int(settings.content_hold_release_page):
         after = round_to = listed.drawn
+    freeing = False
     while True:
         page = int(settings.content_hold_release_page)
         waits = await shard_holds.waiting(
@@ -347,6 +364,8 @@ async def _finish_on(
             ],
         )
         result.waits += len(free)
+        if mine:  # an empty read, or one of another shard's waits alone, says nothing
+            freeing = bool(free)
         if len(waits) == page:
             last = waits[-1]
             after = (last.hold, last.erasure, last.doc_key)
@@ -355,7 +374,7 @@ async def _finish_on(
         else:  # past the last wait: round to the first, and on to the one drawn
             after, upto, round_to = shard_holds.WAIT_START, round_to, None
         if time.monotonic() >= stop_at:
-            result.left = True
+            result.left |= freeing
             return
 
 

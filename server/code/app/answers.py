@@ -61,6 +61,7 @@ from server.code.app.answers_entry import (
 from server.code.app.common import AsOfAcross
 from server.code.app.history import holds_tracker_records
 from server.code.app.search import CodeSearchResult
+from server.code.domain.index.question_kind import QUESTION_STOPWORDS, asks_about_behavior
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core.errors import ModelEndpointInsecure, error_kind
@@ -86,10 +87,6 @@ def names_pr_or_issue(question: str) -> bool:
 
 
 _MIN_EXPANSION_TERMS = 2
-_QUESTION_STOPWORDS = frozenset(
-    "how does do the a an are is where what when why in on of for to from "
-    "with and or get set old new".split()
-)
 
 
 async def ask(
@@ -380,30 +377,10 @@ async def _grounded_answer(
     return result
 
 
-def _asks_about_behavior(question: str) -> bool:
-    """A request for behavior can follow setup prose or a location question."""
-    if re.search(r"\b(?:why|what\s+(?:happens|if|values?)|in\s+what\s+order)\b", question, re.I):
-        return True
-    for clause in re.split(r"[?;\n]", question):
-        request = re.search(
-            r"\b(?:(?:how|when)\s+(?:does|do|did|is|are|will|would)|what\s+(?:does|do))\b",
-            clause,
-            re.I,
-        )
-        if request and not re.search(
-            r"\b(?:find|locate|locations?|(?:define|declare|export)s?|defined|declared|"
-            r"callers?|references?)\b(?!\s*\()",
-            clause[request.end() :],
-            re.I,
-        ):
-            return True
-    return False
-
-
 def _disclose_locations(result: AskResult, question: str) -> None:
     """The model can locate code by name. An explanation needs source."""
     note = "The model saw only names and locations."
-    if _asks_about_behavior(question):
+    if asks_about_behavior(question):
         _mark_incomplete(
             result,
             "only code locations fit the context budget",
@@ -491,7 +468,7 @@ async def _expand_mechanism(
     try:
         from server.code.domain.extract.tokenize import code_tokens
 
-        qtok = {t for t in code_tokens(question) if len(t) > 2 and t not in _QUESTION_STOPWORDS}
+        qtok = {t for t in code_tokens(question) if len(t) > 2 and t not in QUESTION_STOPWORDS}
         if len(qtok) < _MIN_EXPANSION_TERMS:
             return []
         paths = list(dict.fromkeys(u.path for u in units))[:8]
@@ -755,7 +732,7 @@ async def _answer_context(
         if member:
             return _Evidence(member, history, memory, cost > limit and declares_owner(member))
     if cost <= limit:
-        if complete_page and _asks_about_behavior(ctx.question):
+        if complete_page and asks_about_behavior(ctx.question):
             pair = related_pair(ctx.question, seeds, extra, retrieval.pool, limit)
             if pair:
                 return _Evidence(pair, history, memory)
@@ -793,7 +770,7 @@ def _matching_bodies(
     shown, used = fit_excerpts(seeds + concrete, question, limit, 0)
     restore_bodies(shown, pool, limit, used, question, seeds)
     hidden = {u.unit_id for u in seeds if u.elided}
-    terms = {t for t in code_tokens(question) if len(t) > 2 and t not in _QUESTION_STOPWORDS}
+    terms = {t for t in code_tokens(question) if len(t) > 2 and t not in QUESTION_STOPWORDS}
     matches: set[str] = set()
     for unit in shown:
         if unit.unit_id in hidden and unit.body:
