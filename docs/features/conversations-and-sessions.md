@@ -452,10 +452,11 @@ older matches were left out says so.
     before it answers, and names it (`erasure_id`, `status`). Its answer counts the rows
     each step deleted (`rows_affected`, `total`), except in an org that may hold labelled
     rows, where it leaves them out (`{}`, 0): a count would include turns the caller
-    cannot read. One that has not finished (`in_progress`, `failed`) is retried by the
-    recovery worker, and `erasure.status` follows it. A second delete of the same session
-    while its erasure runs answers that erasure. A person may have three session deletes
-    unfinished; a fourth answers 503 with `retry_after_s` 60.
+    cannot read. It never counts the org's instance-transfer bundles the erasure drops.
+    One that has not finished (`in_progress`, `failed`) is retried by the recovery
+    worker, and `erasure.status` follows it, without counts. A second delete of the same
+    session while its erasure runs answers that erasure. A person may have three session
+    deletes unfinished; a fourth answers 503 with `retry_after_s` 60.
   - **Dashboard.** The Conversations page offers **Delete my session** on a search hit, in
     the turns around a hit and in the thread view when the server says the caller may delete
     that session (the hit's or `conversation.get`'s `deletable`).

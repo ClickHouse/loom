@@ -135,21 +135,25 @@ def _record_cancelled(
 ) -> float:
     """Record a pass a stop cut before it finished, and give the wait its row records.
 
-    A stop that finds the workers lease's renewals current (a shutdown, a hand-over) is not
-    one a hold of the event loop caused, nor is any stop in a workers child, whose passes
-    cannot hold its parent's loop (`leader.lease_lapsed`), and a sharded pass stops only
-    when its pod stands aside: such a cut records no wait and runs again at once after a
-    restart, a rerun included. When a lapse cuts a pass:
+    A stop that finds the workers lease's renewals current (a hand-over, a shutdown whose
+    renewals were current when the lease loop ended) is not one a hold of the event loop
+    caused, nor is any stop in a workers child, whose passes cannot hold its parent's loop
+    (`leader.lease_lapsed`), and a sharded pass stops only when its pod stands aside: such a
+    cut records no wait and runs again at once after a restart, a rerun included. When a
+    lapse cuts a pass:
 
     - one whose own hold of the loop (`loop_hold`) ended within the loss window
-      (`lose_after`, T/2) can have lapsed the lease itself. It is recorded as a failed pass,
+      (`lose_after`, T/2) before the lapse was judged (the cut, or on a shutdown the end of
+      the lease loop) can have lapsed the lease itself. It is recorded as a failed pass,
       `LoopHeld`, that counts in its streak and waits as a pass cut at its deadline does, at
       least its interval, so it lapses the lease once a run;
     - a rerun records its interval when a hold may have come within that window
       (`loop_hold.may_have_held`), so a holder no cut pass is named for cuts each other
       pass at most twice a run;
     - any other records no wait."""
+    # The window reaches back from where the lapse was judged, not from this cut.
     window = leader.lease_config(int(settings.supervisor_lease_ttl_s)).lose_after
+    window += leader.since_lapse_judged()
     lapsed = not ctx.sharded and leader.lease_lapsed()
     held = loop_hold.hold_before_cut(ctx, window) if lapsed else None
     if held is not None:
@@ -723,10 +727,10 @@ def _delay_until_due(
     A wait no longer than `interval` counts at most the current interval. A longer one (an
     idle wait, or a behind wait or backoff longer than the interval) counts at most the
     current idle interval, or the longer of the current interval and behind wait for a
-    worker with no idle interval. So a lowered interval or idle interval holds no first
-    pass to the old one. The delay is the time left until the due time plus the phase its
-    name picks within the shorter of DUE_SPREAD_SECONDS and its crc32 `stagger`. The
-    trigger is `rerun` for a cut pass with no wait, which resumes from the cursor
+    worker with no idle interval. So a setting changed since the last pass reaches the first
+    pass only through that bound. The delay is the time left until the due time plus the
+    phase its name picks within the shorter of DUE_SPREAD_SECONDS and its crc32 `stagger`.
+    The trigger is `rerun` for a cut pass with no wait, which resumes from the cursor
     `resume_cursor` reads, `overdue` once the due time has passed, else `interval`."""
     now = time.time()
     age = now - last.timestamp()

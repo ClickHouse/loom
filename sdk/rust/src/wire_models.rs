@@ -70706,7 +70706,8 @@ pub struct HoldTargetOut {
 #[non_exhaustive]
 pub struct TargetCoverage {
     pub target: String,
-    pub documents: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub documents: Option<Integer>,
     #[serde(default = "default_target_coverage_mirrored")]
     pub mirrored: bool,
 }
@@ -70753,13 +70754,16 @@ pub struct Hold {
     #[serde(default = "default_hold_released_at")]
     pub released_at: Option<String>,
     pub coverage: Vec<TargetCoverage>,
-    pub documents: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub documents: Option<Integer>,
     #[serde(default = "default_hold_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_hold_waiting_erasures")]
     pub waiting_erasures: Option<Vec<WaitingErasure>>,
     #[serde(default = "default_hold_conflicts")]
     pub conflicts: Option<HoldConflicts>,
+    #[serde(default = "default_hold_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71215,23 +71219,25 @@ pub struct StillHeld {
 #[non_exhaustive]
 pub struct WouldRun {
     #[serde(default = "default_would_run_deferred_deletions")]
-    pub deferred_deletions: std::collections::HashMap<String, Integer>,
+    pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_would_run_decisions_deleted")]
-    pub decisions_deleted: Integer,
+    pub decisions_deleted: Option<Integer>,
     #[serde(default = "default_would_run_decisions_retired")]
-    pub decisions_retired: Integer,
+    pub decisions_retired: Option<Integer>,
     #[serde(default = "default_would_run_decisions_kept")]
-    pub decisions_kept: Integer,
+    pub decisions_kept: Option<Integer>,
     #[serde(default = "default_would_run_erasures")]
-    pub erasures: Vec<WouldRunErasure>,
+    pub erasures: Option<Vec<WouldRunErasure>>,
     #[serde(default = "default_would_run_still_held")]
-    pub still_held: Vec<StillHeld>,
+    pub still_held: Option<Vec<StillHeld>>,
     #[serde(default = "default_would_run_truncated")]
     pub truncated: bool,
     #[serde(default = "default_would_run_documents_let_go")]
-    pub documents_let_go: Integer,
+    pub documents_let_go: Option<Integer>,
     #[serde(default = "default_would_run_let_go_kept")]
-    pub let_go_kept: Vec<StillHeld>,
+    pub let_go_kept: Option<Vec<StillHeld>>,
+    #[serde(default = "default_would_run_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_would_run_preview_sha256")]
     pub preview_sha256: String,
 }
@@ -83809,6 +83815,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_knowledge_source_inspect_output_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_inspect_output_retirements")]
     pub retirements: Option<SourceRetirements>,
     #[serde(default = "default_knowledge_source_inspect_output_retention_days")]
@@ -84258,6 +84266,8 @@ pub struct KnowledgeSourceEntry {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_entry_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_knowledge_source_entry_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_entry_retention_days")]
     pub retention_days: Integer,
     #[serde(default = "default_knowledge_source_entry_retention_scope")]

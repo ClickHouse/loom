@@ -751,6 +751,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._delete_stored": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
+    "knowledge.app.writes._heads_above": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
     "knowledge.app.writes._live_versions": "writer",
     "knowledge.app.writes._over_unserved": "writer",
@@ -769,7 +770,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._unchanged": "writer",
     "knowledge.app.writes.head_refusal": "writer",
     "knowledge.app.writes.prepare_text": "writer",
-    "knowledge.app.writes.unpublished_head": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }

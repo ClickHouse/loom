@@ -2698,8 +2698,8 @@ class CodeSettings(BaseModel):
     # Token target for MCP search places when the request omits token_budget.
     # A lone place or cursor page can exceed it. 0 = unlimited.
     code_search_places_token_budget: int = Field(default=600, ge=0)
-    # Maximum lines in the full body of the leading search place.
-    # 0 = omit the full body.
+    # Maximum lines of extra source in an MCP search place: a full body, or the excerpt
+    # around a statement of a named function. 0 = no extra source.
     code_search_places_source_max_lines: int = Field(default=30, ge=0)
     # Maximum distinct query words used to select matching lines in search places.
     code_search_places_query_max_words: int = Field(default=32, ge=1)
@@ -4261,8 +4261,9 @@ class KnowledgeSettings(BaseModel):
     # Most vector candidates a search rescores; a shard returns at most this many.
     content_rescore_limit: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Residual standard deviations of the code score's fit to the int8 score that the best
-    # unrescored candidate is given: rescoring stops once that estimate is less than the
-    # 10th rescored score. A calibration of the codes' error against int8.
+    # unrescored candidate is given: rescoring stops once the rounds have sent the search's
+    # fusion depth and that estimate is less than the 10th rescored score. A calibration of
+    # the codes' error against int8.
     content_rescore_margin: Annotated[float, LIVE] = Field(default=4.0, ge=0)
     # Threads a content search's candidate statement runs on, half a 62-vCPU search
     # replica's (docs/architecture/content-shards.md#a-content-search). An estimate until

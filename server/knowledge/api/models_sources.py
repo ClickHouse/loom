@@ -3599,12 +3599,15 @@ class KnowledgeSourceEntry(BaseModel):
     propose: KnowledgeSourcePropose | None = Field(default=None, description=_PROPOSE)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
-    # many of its documents any hold preserves (by the source or by address), and per
-    # cause the deletions of its documents that wait on a hold.
+    # many of the documents you read of it any hold preserves (by the source or by
+    # address), and per cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
     deferred_deletions: dict[str, int] | None = None
+    # True when your labels may hide a document of the namespace, so `deferred_deletions`,
+    # which counts every document's records, is left out; absent otherwise.
+    hold_counts_withheld: bool | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.
     retention_days: int = Field(
@@ -5619,12 +5622,15 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     propose: KnowledgeSourcePropose | None = Field(default=None, description=_PROPOSE)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
-    # many of its documents any hold preserves (by the source or by address), and per
-    # cause the deletions of its documents that wait on a hold.
+    # many of the documents you read of it any hold preserves (by the source or by
+    # address), and per cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
     deferred_deletions: dict[str, int] | None = None
+    # True when your labels may hide a document of the namespace, so `deferred_deletions`,
+    # which counts every document's records, is left out; absent otherwise.
+    hold_counts_withheld: bool | None = None
     # The source's retirements and removals over the last 30 days, by mechanism and cause,
     # and its newest listing decision, for its namespace's admins; absent for other callers,
     # and for a mirrored source.

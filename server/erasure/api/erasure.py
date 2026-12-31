@@ -294,28 +294,33 @@ class ErasureRequestOutput(BaseModel):
     # ended or that lease cannot be read, for the recovery worker to resume once its row is
     # stale.
     status: ErasureStatus
-    # Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage.
-    # A step done by an earlier attempt reads `rows_affected` 0 and a `skipped` note.
+    # Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage,
+    # and each 0 for a session erasure, whose steps delete rows its requester may not read
+    # (the derived shadow's turns of every label set, the org's transfer bundles). A step
+    # done by an earlier attempt reads `rows_affected` 0 and a `skipped` note.
     steps: list[_ErasureStepResult]
     # When the saga was registered (UTC).
     requested_at: datetime
     # When the saga reached its terminal state (UTC); `None` while it runs.
     completed_at: datetime | None = None
-    # Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence.
+    # Rows left in scope; zero for a withheld mirror receipt and for a session erasure, so
+    # zero alone does not prove absence.
     residue_count: int = 0
-    # Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
-    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals` and
-    # `objects.code_scip_parts`, and a `loom authority migrate` pre-copy's tables
-    # `copy:<table>` while it exists.
+    # Nonzero counts by substrate; `{}` for a withheld mirror receipt or a session erasure
+    # does not prove absence. Postgres tables use `pg:<table>`, bucket objects
+    # `objects.document_originals` and `objects.code_scip_parts`, and a `loom authority
+    # migrate` pre-copy's tables `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
     # Census completion time (UTC), or `None` when incomplete, never run or withheld, as a
     # marked (mirror) receipt is from every caller.
     verified_at: datetime | None = None
-    # Complete census counts including zeros, or `None` when unavailable or withheld.
+    # Complete census counts including zeros, or `None` when unavailable or withheld, as a
+    # session erasure's is: it counts the org's transfer rows and the derived shadow's turns
+    # of every label set.
     census: dict[str, int] | None = None
     # Every store the saga reached, with what it left: one entry per census key, then the
-    # document bucket's noncurrent versions, the process caches and the mirrors; `None`
-    # without a complete census, `[]` for a withheld mirror receipt.
+    # document bucket's noncurrent versions, the process caches and the mirrors; `None` for
+    # a session erasure and without a complete census, `[]` for a withheld mirror receipt.
     copies_reached: list[CopyReachedOut] | None = None
     # Documents the erasure skipped because a legal hold covered them, as `erasure.status`
     # answers them; namespace admins of their namespaces and org admins, less the
@@ -329,7 +334,8 @@ class ErasureRequestOutput(BaseModel):
     # Always true: every erasure deletes its scope's rows and never tombstones them.
     purge: bool = True
     # Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED`
-    # for every cause. Ordinary reasons name the step and exception kind or Loom error.
+    # for every cause, and a session erasure's residue failure names no count. Ordinary
+    # reasons name the step and exception kind or Loom error.
     failure_reason: str = ""
     # Names of the steps finished so far, sorted; empty for a withheld mirror receipt.
     steps_completed: list[str] = Field(default_factory=list)
@@ -442,25 +448,29 @@ class ErasureStatusOutput(BaseModel):
     # When the saga reached its terminal state (UTC); `None` while in progress.
     completed_at: datetime | None = None
     # Failure reason, or `None` without a failure; withheld mirror receipts use
-    # `ERASURE_FAILED` for every cause. Ordinary reasons name the step, error or recovery limit.
+    # `ERASURE_FAILED` for every cause, and a session erasure's residue failure names no
+    # count. Ordinary reasons name the step, error or recovery limit.
     failure_reason: str | None = None
-    # Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence.
+    # Rows left in scope; zero for a withheld mirror receipt and for a session erasure, so
+    # zero alone does not prove absence.
     residue_count: int = 0
-    # Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
-    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals` and
-    # `objects.code_scip_parts`, and a `loom authority migrate` pre-copy's tables
-    # `copy:<table>` while it exists.
+    # Nonzero counts by substrate; `{}` for a withheld mirror receipt or a session erasure
+    # does not prove absence. Postgres tables use `pg:<table>`, bucket objects
+    # `objects.document_originals` and `objects.code_scip_parts`, and a `loom authority
+    # migrate` pre-copy's tables `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
     # Census completion time (UTC), or `None` when incomplete, never run or withheld, as a
     # marked (mirror) receipt is from every caller.
     verified_at: datetime | None = None
-    # Complete census counts including zeros, or `None` when unavailable or withheld.
+    # Complete census counts including zeros, or `None` when unavailable or withheld, as a
+    # session erasure's is: it counts the org's transfer rows and the derived shadow's turns
+    # of every label set.
     census: dict[str, int] | None = None
     # Every store the saga reached, with what it left: one entry per census key, then the
-    # document bucket's noncurrent versions, the process caches and the mirrors. `None`
-    # while the saga runs, without a complete census, for a receipt written without it or
-    # rebuilt from the Postgres ledger, and when a run of an older build ended the saga
-    # after it was written; `[]` for a withheld mirror receipt.
+    # document bucket's noncurrent versions, the process caches and the mirrors, `None` for
+    # a session erasure. `None` too while the saga runs, without a complete census, for a
+    # receipt written without it or rebuilt from the Postgres ledger, and when a run of an
+    # older build ended the saga after it was written; `[]` for a withheld mirror receipt.
     copies_reached: list[CopyReachedOut] | None = None
     # When the rows the saga deleted had left every active ClickHouse part (UTC): the first
     # time the compaction pass found every table the saga deletes rewritten since the saga
@@ -825,7 +835,8 @@ class ErasureListRow(BaseModel):
     status: ErasureStatus
     requested_at: datetime
     completed_at: datetime | None = None
-    # Why a failed saga failed, `""` otherwise; the shapes `erasure.status` names.
+    # Why a failed saga failed, `""` otherwise; the shapes `erasure.status` names, a
+    # session erasure's residue failure without its counts.
     failure_reason: str = ""
     # Zero for a withheld mirror receipt, regardless of the failed stage.
     steps_completed_count: int = 0
@@ -833,7 +844,8 @@ class ErasureListRow(BaseModel):
     # "completed" is partially un-true, so the UI surfaces it alongside status.
     reversals_count: int = 0
     # Census residue on the terminal row; zero with `verified_at` None when the
-    # mirror receipt is withheld, as it is from every caller.
+    # mirror receipt is withheld, as it is from every caller, and zero for a session
+    # erasure, whose census counts rows its readers may not read.
     residue_count: int = 0
     verified_at: datetime | None = None
     # Documents the erasure skipped because a legal hold covered them; namespace admins of
