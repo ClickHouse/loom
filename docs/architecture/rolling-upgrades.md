@@ -30574,8 +30574,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       holds, and none of an id the namespace holds no row of. A pass reads with no caller
       under the namespace's plain filter, so a pass on N counts no credit of the shadow
       and a pass on N-1 counts them all. N holds the request's store figures back for each
-      of the three reads by its scope, so a call that asks for `unpin` alone carries no
-      `ch` part in `Server-Timing` in an org that may hold a labelled row; N-1 carried it.
+      of the three reads by its scope, so a call whose `unpin` section reads usage labels
+      carries no `ch` part in `Server-Timing` in an org that may hold a labelled row; N-1
+      carried it on such a call that asked for `unpin` alone.
       While both serve, two calls can differ by those findings and counts, and two passes
       by those counts. A rollback needs no step. `tests/unit/test_curator_status.py` and
       `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version

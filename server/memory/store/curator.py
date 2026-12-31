@@ -1,23 +1,24 @@
-"""The reads behind `curator.status`: a namespace's proposal queue in counts, its facts with a
-harm report, the keys its failed graded runs relied on, the rows at the identities its open
-problem reports name, its facts under a tag, its pinned facts, the facts served on several
-days and the `used` labels of its pins. Every statement of a section names one (org,
-namespace) and returns no value and no content hash. A usage credit counts only where the
-request's label scope admits the row of its id stored under the name it was recorded under.
-One reads the value column, of the pinned rows alone, and returns the length of the text the
-startup context prints for each. Two more locate the namespace-wide facts that cite a
-document or are a definition taken from one, and read from the stored citations of the first
-kind the documents they name, each with the document hash it cited. The handler reads the
-hash a finding cites with `finding_evidence.revisions_for`. Two statements are the scheduled
-pass's: the namespaces whose mode lets it read them, and one namespace's mode. The last two
-are the model step's: the pending proposals a model may be asked about, with the stored hash
-of each and no value, and the text of the few it asks about, cut in the statement. One more
-is a request's: the pending proposals among the ids it names, with the mark and the scope
-that pass one over. One is the count of overridden opinions': the decisions people made on
-the proposals it names, each with the content hash the audit log recorded for it and the
-labels of its audit row, which the handler compares and never serves. The statements that
-read audit rows count, or let the handler count, only the rows the request is served
-(`audit_label.served_labels`)."""
+"""The reads behind `curator.status`: a namespace's proposal queue in counts, its facts
+with a harm report, the keys its failed graded runs relied on, the rows at the
+identities its open problem reports name, its facts under a tag,
+its pinned facts, the facts served on several days and the `used` labels of its pins.
+Every statement of a section names one (org, namespace) and returns no value and no
+content hash. One reads the value column, of the pinned rows alone, and returns the
+length of the text the startup context prints for each. Two more locate the
+namespace-wide facts that cite a document or are a definition taken from one, and read
+from the stored citations of the first kind the documents they name, each with the
+document hash it cited. The handler reads the hash a
+finding cites with `finding_evidence.revisions_for`. Two statements are the scheduled
+pass's: the namespaces whose mode lets it read them, and one namespace's mode. The last
+two are the model step's: the pending proposals a model may be asked about, with the
+stored hash of each and no value, and the text of the few it asks about, cut in the
+statement. One more is a request's: the pending proposals among the ids it names, with
+the mark and the scope that pass one over. One is the count of overridden opinions':
+the decisions people made on the proposals it names, each with the content hash the
+audit log recorded for it and the labels of its audit row, which the handler compares
+and never serves. The statements that read audit rows count, or let the handler count,
+only the rows the request is served (`audit_label.served_labels`). A usage credit counts
+only on a row of its id the request is served (`_HARMED_SQL`)."""
 
 from __future__ import annotations
 
@@ -128,13 +129,13 @@ _DECISIONS_BY_PEOPLE_SQL = (
 )
 
 # A usage credit counts where the request's label scope admits, after `FINAL`, a row of
-# its id stored under the name it was recorded under, as every read of the rows here
-# admits them (`_LIVE`). Every writer records a credit under the name its row is stored
-# in, and a person's kept version holds the shared row's id under the shadow, so a credit
-# counts for the row of its id under its name alone, and only for a caller that row's
-# label set admits; a credit recorded under the target's name for a row only the shadow
-# holds counts for no row. No version an open publication request alone lets in is read,
-# and no value. The three credit reads below take this rule.
+# its id stored under the name it was recorded under, of any status. Every writer records
+# a credit under the name its row is stored in, and a person's kept version holds the
+# shared row's id under the shadow, so a credit counts for the row of its id under its
+# name alone, and only for a caller that row's label set admits; a credit recorded under
+# the target's name for a row only the shadow holds, or for an id with no row, counts for
+# nothing. No version an open publication request alone lets in is read, and no value.
+# `_USAGE_LABELLED_SQL` and `_USED_SQL` take this rule too.
 #
 # `AS id`, not `AS memory_id`: a same-name alias shadows the column the GROUP BY reads.
 # Every recall, use and evidence event writes a total with no harm, which cannot change
@@ -273,11 +274,9 @@ _SERVED_DAYS_OF_SQL = """
     LIMIT {lim:UInt32}
 """
 
-# Whether a row the request's label scope admits after `FINAL` holds a `used` label under
-# the name it is stored in, judged as a harm report is (`_HARMED_SQL`). The totals hold one
-# row a memory and name, so the set of labelled memories grows with the namespace's
-# memories and not with its events, and the read of the rows stops at the first labelled
-# one it admits.
+# A `used` label counts as a harm report does (`_HARMED_SQL`). The totals hold one row a
+# memory and name, so the set of labelled memories grows with the namespace's memories and
+# not with its events, and the read of the rows stops at the first labelled one it admits.
 _USAGE_LABELLED_SQL = """
     SELECT 1 AS labelled
     FROM loom.memory FINAL
@@ -291,9 +290,7 @@ _USAGE_LABELLED_SQL = """
 # A range of the sort key (org, namespace, memory_id, ts) for each name the request reads and
 # each id; the time bound keeps the read from the whole history of a pin, inside what a
 # usage retention keeps (at least 31 days). A retracted label subtracts its count. A label
-# counts on its row as a harm report does (`_HARMED_SQL`): a person's kept version of a
-# pin, which holds the pin's id under the shadow, adds its labels only for a caller that
-# reads it.
+# counts as a harm report does (`_HARMED_SQL`).
 _USED_SQL = """
     SELECT toString(memory_id) AS id, sum(event_count) AS used
     FROM loom.memory_usage_events
@@ -403,10 +400,9 @@ async def decisions_by_people(
 
 
 async def _credit_sql(sql: str, params: dict[str, Any], org: str, namespace: str) -> str:
-    """`sql`, a read of usage credits, filled with the request's label scope of
-    `namespace` (`_HARMED_SQL`), with the request's store figures held back by that
-    scope (`request_work.withhold_store_parts_under`): the rows the statement reads to
-    judge a credit grow with a row of its id the caller is not served."""
+    """`sql`, a read of usage credits (`_HARMED_SQL`), filled with the request's label
+    scope of `namespace`, with the request's store figures held back by that scope: the
+    rows the statement reads grow with a row of an id it reads the caller is not served."""
     scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     await request_work.withhold_store_parts_under(org, scope)
     return label_scope.fill(sql, scope, params, table="loom.memory")
@@ -416,8 +412,7 @@ async def harmed(
     org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's memory ids with a harm report left after
-    retractions, most reports first: each with its `id` and `harm` count. A report counts
-    only on a row of its id the request's label scope admits (`_HARMED_SQL`)."""
+    retractions, most reports first: each with its `id` and `harm` count (`_HARMED_SQL`)."""
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     sql = await _credit_sql(_HARMED_SQL, params, org, namespace)
     return await (ch or _default_client()).query_all(sql, params=params)
@@ -720,8 +715,8 @@ async def served_days_of(
 
 
 async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether any memory of the namespace the request's label scope admits has a `used`
-    label: false where no caller labels what it used (`_HARMED_SQL`)."""
+    """Whether any memory of the namespace has a `used` label (`_HARMED_SQL`): false where
+    no caller labels what it used."""
     params: dict[str, Any] = {"org": org}
     sql = await _credit_sql(_USAGE_LABELLED_SQL, params, org, namespace)
     row = await (ch or _default_client()).query_one(sql, params=params)
@@ -737,8 +732,7 @@ async def used_since(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """The `used` labels each of `ids` got in the last `days` days, retractions
-    subtracted: an id with none left has no entry. A label counts only on a row of its id
-    the request's label scope admits (`_HARMED_SQL`)."""
+    subtracted: an id with none left has no entry (`_HARMED_SQL`)."""
     if not ids:
         return {}
     params: dict[str, Any] = {

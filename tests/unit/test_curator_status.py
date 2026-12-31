@@ -6204,6 +6204,8 @@ _REMOVED = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_r
 # Labels no reader can read: not a list, and an entry that names no namespace.
 _UNREADABLE = (_SHADOW, [{"label_set_id": _READ_SET}])
 _READS_SET = LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET,)})
+# Reads the shadow's name, but under another label set than the one its rows carry.
+_OTHER_SET = LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET + 1,)})
 _NO_SHADOW = LabelScope(targets=(NS,))
 _HIDES_REMOVAL = LabelScope(
     targets=(NS,), shadows={_SHADOW: (_READ_SET,)}, unheld={NS: (_REMOVAL,)}
@@ -6467,7 +6469,11 @@ def _kept_copies(hidden: int) -> LocalCH:
 
 @needs_clickhouse
 @pytest.mark.parametrize("hidden", [0, 5], ids=["no credit", "credited"])
-@pytest.mark.parametrize("scope", [_NO_SHADOW, None], ids=["no shadow set", "no caller"])
+@pytest.mark.parametrize(
+    "scope",
+    [_OTHER_SET, _NO_SHADOW, _UNREAD, None],
+    ids=["another set", "no shadow set", "labels unread", "no caller"],
+)
 async def test_a_copy_the_caller_is_not_served_adds_no_credit(
     monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, hidden: int
 ) -> None:
@@ -6508,52 +6514,94 @@ async def test_a_copy_the_caller_is_served_adds_its_credit(
     assert out.unpin.items == []
 
 
-# The rows behind a `used` label, and the label: on a person's kept version of pin 1, on
-# a row of the namespace that carries a removal, and under the target's name for a row
-# only the shadow holds, which counts for no row of the shadow.
-_LABELLED = {
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "unavailable"),
+    [(_OTHER_SET, ""), (_READS_SET, codes.TOO_LARGE)],
+    ids=["kept versions hidden", "kept versions served"],
+)
+async def test_the_scan_cap_counts_only_the_harm_reports_the_caller_is_served(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, unavailable: str
+) -> None:
+    """Over the statements, the handler and the pass, with a scan cap of one fact: fails
+    when the harm reports on a kept version the caller is not served count toward the
+    cap, which turns the `flagged` section into `too_large` for that caller alone."""
+    monkeypatch.setattr(store, "SCAN_CAP", 1)
+    _scoped(monkeypatch, scope)
+    _over_the_tables(monkeypatch, _kept_copies(5))
+    out = await _status(sections=["flagged"])
+    assert out.flagged is not None and out.flagged.unavailable == unavailable
+    listed = [] if unavailable else [("harm_reported", _id(1), 2)]
+    assert [(i.code, i.memory_id, i.count) for i in out.flagged.items] == listed
+    assert await curator_status.count_sections(ORG, NS, ["flagged"], 20) == {
+        "flagged": (len(listed), unavailable)
+    }
+
+
+# The rows behind a harm report and a `used` label, and the credits: on a person's kept
+# version of pin 1, on a row of the namespace that carries a removal, and under the
+# target's name for a row only the shadow holds, which counts for no row of the shadow.
+_CREDITS = {
     "kept": (
         _fact(1, "pin", pinned=True),
         _fact(1, "pin", ns=_SHADOW, label=_READ_SET, version=2),
         _event(1, "used", 2, 3, ns=_SHADOW),
+        _event(1, "harm", 3, 3, ns=_SHADOW),
     ),
-    "removed": (_fact(1, "pin", pinned=True, removed=[_REMOVAL]), _event(1, "used", 2, 3)),
-    "misnamed": (_fact(1, "pin", ns=_SHADOW, label=_READ_SET), _event(1, "used", 2, 3)),
+    "removed": (
+        _fact(1, "pin", pinned=True, removed=[_REMOVAL]),
+        _event(1, "used", 2, 3),
+        _event(1, "harm", 3, 3),
+    ),
+    "misnamed": (
+        _fact(1, "pin", ns=_SHADOW, label=_READ_SET),
+        _event(1, "used", 2, 3),
+        _event(1, "harm", 3, 3),
+    ),
 }
 
 
 @needs_clickhouse
 @pytest.mark.parametrize(
-    ("rows", "scope", "labelled"),
+    ("rows", "scope", "counted"),
     [
         ("kept", _READS_SET, True),
+        ("kept", _OTHER_SET, False),
         ("kept", _NO_SHADOW, False),
+        ("kept", _UNREAD, False),
         ("kept", None, False),
         ("removed", _READS_SET, True),
         ("removed", _HIDES_REMOVAL, False),
+        ("removed", _UNREAD, False),
         ("misnamed", _READS_SET, False),
     ],
     ids=[
-        "kept version, admits the label",
+        "kept version, admits the set",
+        "kept version, another set",
         "kept version, no shadow set",
+        "kept version, labels unread",
         "kept version, no caller",
         "removal, held",
         "removal, unheld",
+        "removal, labels unread",
         "under the target's name",
     ],
 )
-async def test_a_used_label_counts_only_on_a_row_the_caller_is_served(
-    monkeypatch: pytest.MonkeyPatch, rows: str, scope: LabelScope | None, labelled: bool
+async def test_a_credit_counts_only_on_a_row_the_caller_is_served(
+    monkeypatch: pytest.MonkeyPatch, rows: str, scope: LabelScope | None, counted: bool
 ) -> None:
-    """Over the statements: fails when a `used` label on a row the caller is not served
-    tells the `unpin` section that usage is labelled in the namespace, or counts for the
-    pin of its id. The label counts for the row of its id under the name it was recorded
-    under, and for no other."""
+    """Over the statements: fails when a harm report or a `used` label on a row the caller
+    is not served is listed, tells the `unpin` section that usage is labelled in the
+    namespace, or counts for the pin of its id. A credit counts for the row of its id under
+    the name it was recorded under, and for no other; a scope whose label state could not
+    be read admits no labelled row."""
     _scoped(monkeypatch, scope)
-    ch = LocalCH(*MEMORY, *USAGE, *_LABELLED[rows])
-    assert await store.usage_labelled(ORG, NS, ch=ch) is labelled
+    ch = LocalCH(*MEMORY, *USAGE, *_CREDITS[rows])
+    harmed = await store.harmed(ORG, NS, limit=50, ch=ch)
+    assert [(r["id"], int(r["harm"])) for r in harmed] == ([(_id(1), 3)] if counted else [])
+    assert await store.usage_labelled(ORG, NS, ch=ch) is counted
     used = await store.used_since(ORG, NS, [_id(1)], days=30, ch=ch)
-    assert used == ({_id(1): 2} if labelled else {})
+    assert used == ({_id(1): 2} if counted else {})
 
 
 # ---------------------------------------------------------------- the drafts decided

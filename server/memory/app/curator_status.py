@@ -947,8 +947,7 @@ async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Sec
     """The pins with no `used` label in the window, in key order, then, while the pins
     left are over their startup budget, the least used of those first. Where no fact of
     the namespace has a `used` label, a pin without one is not known to be unused, so
-    the section lists nothing and says why. A label counts only on a row of its id the
-    caller is served (`store.used_since`, `store.usage_labelled`)."""
+    the section lists nothing and says why (which labels count: `store._HARMED_SQL`)."""
     if pins is None:
         return _Section(unavailable=codes.TOO_LARGE)
     if not pins:
