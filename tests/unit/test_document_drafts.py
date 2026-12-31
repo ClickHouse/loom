@@ -1397,7 +1397,7 @@ async def test_a_decisions_audit_row_keeps_the_notes_length_and_no_hash_of_it(
         decision="reject",
         note=note,
     )
-    await drafts_app._record(sent, _row(), PERSON, "http", None)
+    await drafts_app._record(sent, _row(), PERSON, "http", {})
     [row] = emitted
     assert (row["event_type"], row["subject"]["note_chars"]) == (
         "knowledge.draft_decide",

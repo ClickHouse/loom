@@ -193,44 +193,39 @@ async def test_a_publish_records_its_label_before_the_row(
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the publish's effects run
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
-@pytest.mark.parametrize("decision", ["publish", "reject", "links"])
-@pytest.mark.parametrize("recorded", ["computed", "carried"])
-async def test_a_decisions_audit_row_carries_the_label_of_the_draft(
-    monkeypatch: pytest.MonkeyPatch, decision: str, recorded: str
-) -> None:
-    """Fails when the audit row of a decision on a draft over a document whose label drops
-    a namespace's reach names the draft and its document with no label: it names the
-    draft's hash, which confirms a guess of its text, and would be served to the readers
-    the label leaves out. A publish's row carries the label of the row it stores; a
-    reject's, and that of a publish of links alone (`_publish_links`), the label a publish
-    stores over the address's row: the author's joined with the live document's removals,
-    or, for a write that computes no label, the document's own."""
-    _, seam, names, _ = await _world(monkeypatch, _upsert)
-    _authored(monkeypatch)
-    _deciding(monkeypatch, seam)
+def _audited(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The subjects of the audit rows the decisions write, in order."""
     subjects: list[dict[str, Any]] = []
 
     async def emit_strict(event_type: str, **k: Any) -> None:
         subjects.append(k["subject"])
 
-    async def publish_links(*_a: Any, **_k: Any) -> Any:
-        return SimpleNamespace(marks_cleared=[])
-
     monkeypatch.setattr(audit, "emit_strict", emit_strict)
-    monkeypatch.setattr(writes, "publish_links", publish_links)
-    head = _OVER["labelled"]()
-    assert head is not None
-    names[NS][URI] = head
-    if recorded == "computed":
-        await _upsert()
-    else:
+    return subjects
+
+
+async def _drafted_as(seam: _Seam, recorded: str) -> dict[str, Any]:
+    """The author's draft of `MINE` at the address, as its write records its label:
+    `computed` by the code drafter's write; `carried` by an in-process writer's, which
+    computes none; `unrecorded`, the former as a build that records no label stores it."""
+    if recorded == "carried":
         await writes.handle_knowledge_upsert(
             KnowledgeUpsertInput(org=ORG, namespace=NS, source_uri=URI, title="Mine", content=MINE)
         )
+    else:
+        await _upsert()
+    if recorded == "unrecorded":
+        _unrecorded(seam)
     mine = _mine(seam)
-    assert mine["label_recorded"] == recorded
+    assert mine["label_recorded"] == ("" if recorded == "unrecorded" else recorded)
+    return mine
+
+
+def _decide(mine: dict[str, Any], decision: str) -> KnowledgeDraftDecideInput:
+    """The person's `decision` on the author's draft: a reject with a note, or a publish
+    of its text."""
     reject = decision == "reject"
-    decide = KnowledgeDraftDecideInput(
+    return KnowledgeDraftDecideInput(
         org=ORG,
         namespace=NS,
         source_uri=URI,
@@ -239,6 +234,43 @@ async def test_a_decisions_audit_row_carries_the_label_of_the_draft(
         approved_sha256="" if reject else mine["content_sha256"],
         note="Not this one." if reject else "",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the publish's effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize(
+    ("recorded", "decision"),
+    [
+        *((r, d) for r in ("computed", "carried") for d in ("publish", "reject", "links")),
+        ("unrecorded", "reject"),
+    ],
+)
+async def test_a_decisions_audit_row_carries_the_label_of_the_draft(
+    monkeypatch: pytest.MonkeyPatch, recorded: str, decision: str
+) -> None:
+    """Fails when the audit row of a decision on a draft over a document whose label drops
+    a namespace's reach names the draft and its document with no label: it names the
+    draft's hash, which confirms a guess of its text, and would be served to the readers
+    the label leaves out. A publish's row carries the label of the row it stores; a
+    reject's, and that of a publish of links alone (`_publish_links`), the label a publish
+    stores over the address's row: the author's joined with the live document's removals,
+    or, for a draft that records no label of its own (a write that computes none, or a
+    build that records none), the document's own."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    _authored(monkeypatch)
+    _deciding(monkeypatch, seam)
+    subjects = _audited(monkeypatch)
+
+    async def publish_links(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(marks_cleared=[])
+
+    monkeypatch.setattr(writes, "publish_links", publish_links)
+    head = _OVER["labelled"]()
+    assert head is not None
+    names[NS][URI] = head
+    mine = await _drafted_as(seam, recorded)
+    decide = _decide(mine, decision)
     if decision == "links":
         draft = document_drafts.decoded(mine | {"bytes": len(MINE.encode())})
         columns = drafts.published_label(draft)
@@ -250,7 +282,47 @@ async def test_a_decisions_audit_row_carries_the_label_of_the_draft(
     (subject,) = subjects
     removals = [KEPT, DROPPED] if recorded == "computed" else [KEPT]
     entry = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": removals}
-    assert subject[audit_label.FIELD] == [entry]
+    assert (subject[audit_label.FIELD], subject["content_sha256"]) == (
+        [entry],
+        mine["content_sha256"],
+    )
+
+
+BASE_ONLY = "hr#3:x"  # a removal entry of the revision a draft is written over alone
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the publish's effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("recorded", ["computed", "carried", "unrecorded"])
+async def test_a_reject_of_an_outdated_draft_names_its_hash_under_the_label_it_was_written_under(
+    monkeypatch: pytest.MonkeyPatch, recorded: str
+) -> None:
+    """Fails when the reject of an outdated draft that records no label of its own names
+    the draft's hash under the label of the revision that overtook it: the draft is
+    written over B, revision 5, whose label carries a removal; B is deleted and R7 written
+    there without it, so R7's label serves the hash, which confirms a guess of the text,
+    to the readers B's label leaves out. The row the draft was written over is not
+    read again (a merge keeps a document's newest version alone), so the audit row of such
+    a draft leaves the hash out. A draft that records its author's label, which joined
+    B's removals when it was written, keeps the hash under that label."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    _authored(monkeypatch)
+    _deciding(monkeypatch, seam)
+    subjects = _audited(monkeypatch)
+    names[NS][URI] = _head(removed=True, reach_removed=[BASE_ONLY], revision=5)
+    mine = await _drafted_as(seam, recorded)
+    assert mine["base_revision"] == 5
+    names[NS][URI] = _head(removed=True, reach_removed=[], revision=7, version=12)
+    out = await drafts_app.handle_knowledge_draft_decide(_decide(mine, "reject"))
+    assert out.outcome == "rejected"
+    (subject,) = subjects
+    if recorded == "computed":
+        (entry,) = subject[audit_label.FIELD]
+        assert sorted(entry["reach_removed"]) == sorted([BASE_ONLY, DROPPED])
+        assert subject["content_sha256"] == mine["content_sha256"]
+    else:
+        assert (audit_label.FIELD in subject, "content_sha256" in subject) == (False, False)
 
 
 def _unrecorded(seam: _Seam) -> None:

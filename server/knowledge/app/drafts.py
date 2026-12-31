@@ -1488,16 +1488,19 @@ async def _record(
     draft: DraftRow,
     publisher: str,
     channel: str,
-    label: Mapping[str, Any] | None,
+    label: Mapping[str, Any],
+    *,
+    hashed: bool = True,
 ) -> None:
     """The decision's audit row, written before the store: a decision without its record
     does not happen. Names, numbers and the draft's hash: the note as its length alone,
     since a hash of a short note confirms a guess of it. The draft's hash confirms a guess
     of its text, so the row carries `label` when it is labelled, and a reader the label
     leaves out is not served it: the label columns of the row the draft's publish stores,
-    or would store over the address's row (`_published_columns`), None for a draft that
-    records no label."""
-    entry = audit_label.label_of(label, input.namespace) if label is not None else None
+    or would store over the address's row (`_published_columns`). A row whose label may
+    be narrower than the one the text was written under leaves the hash out (`hashed`
+    False, `_reject`)."""
+    entry = audit_label.label_of(label, input.namespace)
     await audit.emit_strict(
         "knowledge.draft_decide",
         org=input.org,
@@ -1507,7 +1510,7 @@ async def _record(
             "source_uri": input.source_uri,
             "draft_id": draft.draft_id,
             "decision": input.decision,
-            "content_sha256": draft.content_sha256,
+            **({"content_sha256": draft.content_sha256} if hashed else {}),
             "base_revision": draft.base_revision,
             "author": draft.actor,
             "author_session": draft.session_id,
@@ -1556,7 +1559,13 @@ async def _reject(
 ) -> KnowledgeDraftDecideOutput:
     """Store the draft `rejected` with the note, under its document's claim: a rejected
     one answers again; a published one is 409 `draft_decided`. Its audit row carries the
-    label its publish would store over the address's row (`_published_columns`)."""
+    label its publish would store over the address's row (`_published_columns`): the
+    label the draft records joined with that row's removals, or that row's own for a
+    draft that records none of its own (`carried`, or nothing a build that records no
+    label wrote). Such a draft, outdated, was written over a revision the address no
+    longer holds, whose label may carry a removal the row there now lacks. A merge of
+    `loom.documents` keeps a document's newest version alone, so no read is sure to find
+    that revision's row, and the audit row leaves out the draft's hash."""
     async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
         draft, prior, rows = await _claimed_reads(input)
         live = live_of(prior)
@@ -1564,10 +1573,12 @@ async def _reject(
             return _answer("rejected", draft, live)
         if draft.state == "published" or _landed(draft, prior, rows):
             raise _decided("published")
-        columns = drafts.published_label(draft)
         publish = _publish_of(draft, publisher, channel)
-        label = None if columns is None else _published_columns(columns, prior, publish)
-        await _record(input, draft, publisher, channel, label)
+        label = _published_columns(drafts.published_label(draft) or {}, prior, publish)
+        hashed = (
+            draft.label_recorded == "computed" or drafts.effective_state(draft, live) != "outdated"
+        )
+        await _record(input, draft, publisher, channel, label, hashed=hashed)
         at = naive_utc_now_ms()
         row = transition(draft, "rejected", note=input.note, at=at, by=publisher, channel=channel)
         await store.insert([row])
