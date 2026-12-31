@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 
 from server.auth import authz
 from server.auth import reach as auth_reach
+from server.auth.fail_closed import keeping_unverified
 from server.live.domain.leg_identity import ReachView
 from server.operations.base import Role
 
@@ -105,7 +106,8 @@ class LiveReach:
             # namespace the caller reads from one it does not.
             if self.narrowed and not await self._audience_reads(namespace):
                 return False
-            return await authz.row_reach(self.org, namespace, role)
+            with keeping_unverified():
+                return await authz.row_reach(self.org, namespace, role)
         except Exception as e:  # noqa: BLE001 — an unreadable reach refuses the leg, never serves it
             log.warning("live reach unreadable: %s", type(e).__name__)
             return None
@@ -126,6 +128,8 @@ class LiveReach:
 
     async def _read_cut(self, namespace: str) -> bool:
         try:
+            # Not kept through private work: the call reads nothing in `namespace` either
+            # way, and an unverified check answers `not_found` as for one it does not read.
             with auth_reach.caller_only(auth_reach.current()):
                 reads = await authz.row_reach(self.org, namespace, Role.VIEWER)
         except Exception as e:  # noqa: BLE001 — an unread cut answers as a namespace the caller cannot read

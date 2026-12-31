@@ -596,7 +596,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:kept_head_count",
             "server.memory.store.profile_sources:sources_digest",
             "server.memory.store.reads:kept_row_count",
-            "server.memory.store.reads:namespace_version",
             "server.memory.store.record_query:shared_record_count",
             "server.memory.store.vector_index:kept_count",
         ),
@@ -1104,6 +1103,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "check its label scope loads under (`per_item_scope.checking_rows`) to those sets: it "
         "returns no row, and a set it reads past the reader's condition is still checked "
         "against the caller's items, so it lets in no set that check refuses"
+    ),
+    "server.memory.store.reads:namespace_version": (
+        "the newest version among a namespace's rows inside the request's read scope, less "
+        "those its removal entries leave out (`removals_and`) under the label scope its "
+        "caller must name, as the change watermark a list serves does; with `label=None` "
+        "and the whole namespace, of every row, for the private notes' cache key, which no "
+        "reply serves"
     ),
     "server.memory.store.reads:shadow_set_rows": (
         "counts a shadow's rows per label set, less those the request's removal entries "
