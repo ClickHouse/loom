@@ -92,7 +92,7 @@ from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.knowledge.app.writes import DraftPublish, PreparedText
+    from server.knowledge.app.writes import CommitResult, DraftPublish, PreparedText
 
 log = logging.getLogger("loom.knowledge.drafts")
 
@@ -1822,15 +1822,7 @@ async def _publish_claimed(
         for r in rows
         if r.draft_id != draft.draft_id and drafts.effective_state(r, live) == "open"
     ]
-    unpublished: PublicationPending | None = None
-    try:
-        result = await writes.commit_text(prepared)
-    except PublicationPending as e:
-        if e.unapplied is not None:  # its repeat finds the publish landed, and links it again
-            raise e.unapplied from e
-        if not isinstance(e.answer, writes.CommitResult):
-            raise
-        result, unpublished = e.answer, e
+    result, unpublished = await _committed(prepared)
     if isinstance(result, write_outcome.Settled):  # a writer without the claim moved the head
         raise _settled(draft, result)
     assert isinstance(result, writes.CommitResult)  # a publish is never judged a draft
@@ -1847,6 +1839,27 @@ async def _publish_claimed(
     await store.insert([row])
     answer = _answer("published", row, after, result.anchors.marks_cleared, outdates)
     return answered(answer, unpublished)
+
+
+async def _committed(
+    prepared: PreparedText,
+) -> tuple[CommitResult | write_outcome.Settled | DraftStored, PublicationPending | None]:
+    """The publish's write committed under the claim (`writes.commit_text`), and the
+    refusal of a commit whose rows follow it (`PublicationPending`), whose answer the
+    publish still gives (`answered`). What else failed after that commit is raised in its
+    place, as a repeat of the publish finds it landed and links it again."""
+    from server.knowledge.app import writes
+
+    unpublished: PublicationPending | None = None
+    try:
+        result = await writes.commit_text(prepared)
+    except PublicationPending as e:
+        if e.unapplied is not None:  # its repeat finds the publish landed, and links it again
+            raise e.unapplied from e
+        if not isinstance(e.answer, writes.CommitResult):
+            raise
+        result, unpublished = e.answer, e
+    return result, unpublished
 
 
 def _relinks(draft: DraftRow, settled: write_outcome.Settled) -> bool:
