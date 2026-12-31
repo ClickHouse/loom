@@ -1455,19 +1455,18 @@ suite pin read), `documents.admitted_heads` (`knowledge.source.held`, citation c
 approval first and again under the source's claim. `knowledge.get` holds before it starts
 its reads of the address (`document_reads._current_answer`): its marks read takes the
 parse record and open marks there, and its own read and its drafts' read check the
-withhold first. A withheld address
-answers before the document read and the drafts' label check that would hold, so without
-the hold a hidden document there that carries a withheld source's tag would leave the
-request's figures in where an address that holds nothing holds them back. Each holds for a list of no
-address too, and `label_hidden` whether or not the condition leaves a row of the namespace
-out: its caller reads the target's rows at those addresses, counted, and may pass what that
-read found. A write's read of the documents it cites
-(`document_reads.readable_heads`) judges them by a scope built from what it found, the
+withhold first. A withheld address answers before the document read and the drafts' label
+check that would hold, so without the hold a hidden document there that carries a withheld
+source's tag would leave the request's figures in where an address that holds nothing holds
+them back. Each holds for a list of no address too, and `label_hidden` whether or not the
+condition leaves a row of the namespace out: its caller reads the target's rows at those
+addresses, counted, and may pass what that read found. A write's read of the documents it
+cites (`document_reads.readable_heads`) judges them by a scope built from what it found, the
 live versions a dictionary facet reads (`facet_dictionaries.served_catalogs`) leave out a
 document that carries a removal entry after the merge, and a links read's head read
-(`item_links_read.head_rows`) is judged by its caller: each holds the figures back in an
-org that may hold a labelled row (`request_work.withhold_store_parts_in`), and one inside
-a links read run uncounted holds nothing back.
+(`item_links_read.head_rows`) is judged by its caller: each holds the figures back in an org
+that may hold a labelled row (`request_work.withhold_store_parts_in`), and one inside a
+links read run uncounted holds nothing back.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only

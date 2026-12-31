@@ -8,16 +8,16 @@ back, decided before its first counted statement whatever it finds: `documents.l
 `knowledge.get` at an address a native withhold leaves out, `knowledge.query`'s live
 versions, the documents `knowledge.source.inspect` names, the items
 `knowledge.source.consolidate` names, a code index page's purpose lines,
-`facet_dictionaries.served_catalogs` and `item_links_read.head_rows`. A read that judges by the request's scope of the target holds
-them back by that scope and the org (`documents.judged_scope`), for a list of no address
-too, since a caller may pass what its own read found; a read with no scope before it, a
-write's label read of the documents it cites, judged by a scope built from what it found,
-the live versions a dictionary facet reads, whose condition leaves out a document that
-carries a removal entry, and a links read's head read, judged by its caller, holds them
-back where the org may hold a labelled row (`request_work.withhold_store_parts_in`). A
-native withhold applies in the target, so a withhold's address check reads the tags of
-every row at its addresses first, counted, and the fakes note each counted statement sent
-before the hold, which fails the two-world case.
+`facet_dictionaries.served_catalogs` and `item_links_read.head_rows`. A read that judges by
+the request's scope of the target holds them back by that scope and the org
+(`documents.judged_scope`), for a list of no address too, since a caller may pass what its
+own read found; a read with no scope before it, a write's label read of the documents it
+cites, judged by a scope built from what it found, the live versions a dictionary facet
+reads, whose condition leaves out a document that carries a removal entry, and a links
+read's head read, judged by its caller, holds them back where the org may hold a labelled
+row (`request_work.withhold_store_parts_in`). A native withhold applies in the target, so a
+withhold's address check reads the tags of every row at its addresses first, counted, and
+the fakes note each counted statement sent before the hold, which fails the two-world case.
 
 The target's read takes a head at an address whatever label columns it carries, so its
 rows and bytes, and under the Postgres authority its statements, would tell a document
