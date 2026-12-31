@@ -62,6 +62,7 @@ from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDE
 from server.tasks.store import repo as task_repo
 from server.tasks.store.rows import NONE_LEFT_OUT
 from server.workers import pass_context
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_worker_copy_withhold import _stamp_source
 
@@ -127,6 +128,14 @@ def _seed(
             column_names=_COLUMNS,
         )
     return task_id
+
+
+def _left(ch_client: Any, erased: dict[str, Any]) -> dict[str, int]:
+    """What a completed erasure's census found in its scope, as its ledger row keeps it:
+    the answer withholds the census from its signed-in caller."""
+    erasure_counts.withheld(erased)
+    census = erasure_counts.ledger_census(ch_client, erased["erasure_id"])
+    return {table: rows for table, rows in census.items() if rows}
 
 
 def _tasks(ch_client: Any, org: str, where: str = "1", **parameters: Any) -> set[tuple[str, str]]:
@@ -314,8 +323,10 @@ async def test_the_setting_round_trips_and_a_user_erasure_reaches_a_seeded_remin
     }
     # The user is erased under a spelling with upper-case letters.
     erased = await api.erase("user_id", "Erin@Example.com")
-    assert erased["residue_count"] == 0, erased
-    step = {s["step"]: s["rows_affected"] for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, census = erasure_counts.kept(ch_client, erased["erasure_id"])
+    assert not any(census.values()), census
+    step = {name: s["rows_affected"] for name, s in steps.items()}
     # Both versions, or the one a merge has folded them into.
     assert step["tasks.person_delete"] in (1, 2), erased["steps"]
     # No row version of the reminder that names the user is left; the others are.
@@ -374,7 +385,7 @@ async def test_a_user_erasure_beside_a_namespace_erasure_leaves_no_reminder(
     assert _tasks(ch_client, org) == seeded
 
     user, namespace = await asyncio.gather(api.erase("user_id", ERIN), api.erase("namespace", main))
-    assert (user["residue_count"], namespace["residue_count"]) == (0, 0), (user, namespace)
+    assert (_left(ch_client, user), _left(ch_client, namespace)) == ({}, {}), (user, namespace)
 
     assert _tasks(ch_client, org, REMINDER_ACCOUNTS, spellings=[ERIN]) == set()
     assert _tasks(ch_client, org, "namespace = {ns:String}", ns=main) == set()
@@ -650,7 +661,7 @@ async def test_a_review_40_days_old_posts_one_task_and_the_next_pass_none(
 
     # Erasing the namespace removes the task.
     erased = await api.erase("namespace", main)
-    assert erased["residue_count"] == 0, erased
+    assert _left(ch_client, erased) == {}, erased
     assert _reminders(ch_client, org) == {}
 
 
@@ -910,7 +921,7 @@ async def test_a_user_erasure_during_eight_passes_leaves_no_account(
     assert len(before) > 1 and all(b["accounts"] == [ERIN] for b in before), before
     # The account is erased under a spelling with upper-case letters.
     finished = await api.erase("user_id", "Erin@Example.com")
-    assert finished["residue_count"] == 0, finished
+    assert _left(ch_client, finished) == {}, finished
     erased.set()
     done = await asyncio.gather(*passes)
     assert sum(d["failed"] for d in done) == 0, done

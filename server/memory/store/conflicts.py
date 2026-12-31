@@ -123,7 +123,9 @@ async def list_conflicted(
         # too (`by_version`): a person's kept version shares the shared row's id, and a row
         # under the other name, one the caller may not read among them, can hold the same
         # id at the same version, so the fetch keeps one row per name and the match drops
-        # any not located. A name in the IN set instead would cost the set test about
+        # any not located. Two rows share a version only where each write took the version
+        # two above one row (`rows.version_over`), while that row's version was ahead of
+        # the writer's clock. A name in the IN set instead would cost the set test about
         # three times the time over the same rows read.
         fetch: dict[str, Any] = {
             "org": org,
@@ -499,7 +501,8 @@ async def settle(
     activation and retirement. The ids are the rows' own, as stored.
 
     Returns each retired row's identity tuple, memory_key, memory_id and the version that
-    retired it, for the handler's webhook events; None when nothing was written."""
+    retired it, for the handler's webhook events, a superseded row's with the tags and the
+    sensitivity a subscription's tag filter reads; None when nothing was written."""
     import server.memory.store as memory_repo
 
     activate = list(survivors)
@@ -544,7 +547,8 @@ async def settle(
                 # retired.
                 raise ValueError(f"memory {mid} is on neither side of the write")
             version = version_over(row)
-            superseded.append(memory_change(row, version) | {"tags": row.tags})
+            stated = {"tags": row.tags, "sensitivity": row.sensitivity}
+            superseded.append(memory_change(row, version) | stated)
             return {**superseded_behind(superseded_by, when), **_note(row), "version": version}
 
         # `write_versions_by_ids` mirrors the status onto memory_embeddings, so the losing

@@ -2698,8 +2698,8 @@ class CodeSettings(BaseModel):
     # Token target for MCP search places when the request omits token_budget.
     # A lone place or cursor page can exceed it. 0 = unlimited.
     code_search_places_token_budget: int = Field(default=600, ge=0)
-    # Maximum lines in the full body of the leading search place.
-    # 0 = omit the full body.
+    # Maximum lines of extra source in an MCP search place: a full body, or the excerpt
+    # around a statement of a named function. 0 = no extra source.
     code_search_places_source_max_lines: int = Field(default=30, ge=0)
     # Maximum distinct query words used to select matching lines in search places.
     code_search_places_query_max_words: int = Field(default=32, ge=1)
@@ -4261,8 +4261,9 @@ class KnowledgeSettings(BaseModel):
     # Most vector candidates a search rescores; a shard returns at most this many.
     content_rescore_limit: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Residual standard deviations of the code score's fit to the int8 score that the best
-    # unrescored candidate is given: rescoring stops once that estimate is less than the
-    # 10th rescored score. A calibration of the codes' error against int8.
+    # unrescored candidate is given: rescoring stops once the rounds have sent the search's
+    # fusion depth and that estimate is less than the 10th rescored score. A calibration of
+    # the codes' error against int8.
     content_rescore_margin: Annotated[float, LIVE] = Field(default=4.0, ge=0)
     # Threads a content search's candidate statement runs on, half a 62-vCPU search
     # replica's (docs/architecture/content-shards.md#a-content-search). An estimate until
@@ -5151,6 +5152,11 @@ class KnowledgeSettings(BaseModel):
     # dry run's hash still confirms.
     knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=5_000_000, ge=1
+    )
+    # Rows a held list's page or held_now's count may read where the caller's labels hide
+    # documents of the namespace; past it the list answers 422 held_list_too_large, held_now null.
+    knowledge_source_held_max_rows_to_read: Annotated[int, LIVE] = Field(
+        default=5_000_000, ge=100_000
     )
 
     # Phrases a source or item description on a source card may not contain,
@@ -12163,7 +12169,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the served copies) joined to the window's served rows, the read receipts of the
     # listed keys in the window with at most 50 run rows a key, and the stewardship
     # derivation over at most 500 items (their heads and their stewards' grants);
-    # namespace-sized.
+    # namespace-sized. A call whose label scope is not plain is priced as a shape.
     "namespace.worklist": 3000,
     "observe.crystallize": 2000,
     # Hot path: single insert, no LLM/embedding.
@@ -12752,8 +12758,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # namespace, a list that misses both caches (the holder read, then the aggregate)
     # measured p99 230 ms from one merged part, 410 ms with five recheck parts beside it
     # and 640 ms across six unmerged parts on 16 threads; 300, 540 and 830 ms on 8. On 4
-    # threads six unmerged parts take 1,550 ms, past the budget.
-    "knowledge.source.list": {"unresolved": 1500},
+    # threads six unmerged parts take 1,550 ms, past the budget. "held_labels": a list
+    # whose request holds its store figures back, which includes every list whose held_now
+    # count reads the labels of the documents at every listed source's held addresses
+    # (`held_items.held_counts`), under `knowledge_source_held_max_rows_to_read`. On
+    # clickhouse-local with 8 threads that count measured 180-310 ms at 1 million
+    # documents, 310-840 ms at 10 million when it answers and 400-540 ms when the rows
+    # budget refuses it; at the 5 million-row default, interpolated between the measured
+    # counts, about 1.2 s, beside the list's own 300 ms.
+    "knowledge.source.list": {"unresolved": 1500, "held_labels": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. "for_good": a removal with its documents, which removes the
@@ -12963,6 +12976,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
+    # "matched_served_total": a call whose label scope is not plain, so its served total is
+    # matched to the rows the caller may read (`served.read_sum`), a third FINAL read of
+    # the namespace and its shadow over two scans of the window's ledger; its ranking also
+    # reads the derived shadow when the caller reads one of its label sets. One call of the
+    # memory-row kinds on clickhouse-local (max_threads 8, its 11 statements one at a time,
+    # three runs) over 5M rows in the namespace, 1M in its shadow and 36M ledger rows took
+    # 5.5-5.7 s, the sum 1.0-1.1 s of it, where a call under a plain scope over the same
+    # rows took 3.5 s, its ledger-only sum 36 ms. Priced at the base budget times that
+    # ratio, so both hold to the same size of namespace.
+    "namespace.worklist": {"matched_served_total": 5000},
     # "kinds" of these six: as memory.bulk_set's. memory.move's "webhook_kinds": its
     # source's tombstone announced to a webhook after the hook, as memory.delete's.
     "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},

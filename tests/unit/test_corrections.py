@@ -1589,7 +1589,9 @@ def test_the_live_versions_answer_the_row_a_read_by_id_picks_under_two_names() -
     """Fails when an id the namespace and its derived shadow both hold answers with
     whichever name's row the store returns last. A read by id picks the id's newest
     undeleted row, at one version the namespace's own, and serves it to nobody when it is
-    a `high` row past its retention; the statement returns the namespace's rows first."""
+    a `high` row past its retention. The statement returns the row picked for an id
+    first; the rows here come in the order of their names, from which the fold picks
+    alike."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import reads
 
@@ -1616,7 +1618,7 @@ def test_the_live_versions_answer_the_row_a_read_by_id_picks_under_two_names() -
     assert found == {own_newer: 7, shadow_newer: 6, deleted: 4}
     (sql,) = asked
     assert " ".join(sql.split()).endswith(
-        "HAVING (namespace = {ls_t0:String}) ORDER BY namespace"
+        "HAVING (namespace = {ls_t0:String}) ORDER BY deleted, max(version) DESC, namespace"
         " SETTINGS select_sequential_consistency = 1"
     )
 
@@ -1815,7 +1817,7 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     item = {"item": "i1", "target": {"memory_key": "definition/returns"}}
     written = SimpleNamespace(memory_id="m1", version=1, content_sha256="b" * 64)
     await corrections_apply._promote(row, item, written)
-    await corrections_apply._resolve(row, {"report_id": "r1", "version": 1}, 2)
+    await corrections_apply._resolve(row, {"report_id": "r1", "version": 1}, revision=2)
     rows += emitted
     assert [r.get("single_user", False) for r in rows] == [single_user] * 3
 

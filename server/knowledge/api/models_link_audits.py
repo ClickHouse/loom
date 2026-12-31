@@ -98,7 +98,10 @@ class LinkAuditSample(BaseModel):
 
 class KnowledgeLinksAuditOutput(AudienceEcho):
     """The extractor version's labels, their Wilson 95% interval, the verdict against the
-    precision floor and the authority its links serve at; with sample, the samples drawn."""
+    precision floor and the authority its links serve at; with sample, the samples drawn.
+    The counts, the interval and `labels_to_promote` are of the samples the caller may
+    read; `serving` and `verdict` are the version's, every label counted, as they decide
+    how the version's links serve for every reader."""
 
     source: str
     extractor: str
@@ -106,22 +109,30 @@ class KnowledgeLinksAuditOutput(AudienceEcho):
     # default: a rule Loom ships; deployment: one the profile holds inline. Null for an
     # earlier version, whose origin the profile no longer names.
     origin: Literal["default", "deployment"] | None = None
-    # What its links are read as: strong, or lead wherever links are read.
+    # What its links are read as, from every label of the version, those of samples the
+    # caller may not read too: strong, or lead wherever links are read.
     serving: Literal["strong", "lead"]
+    # The verdict against the floor, from every label of the version, as `serving` is.
     verdict: Literal["passing", "undecided", "below_floor"]
+    # The labelled samples the caller may read, each with its owner and both ends
+    # readable; `serving` and `verdict` may count more.
     labels: int
+    # The samples the caller may read labelled correct, counted as `labels` counts.
     correct: int
+    # The samples the caller may read labelled incorrect, counted as `labels` counts.
     incorrect: int
+    # The samples the caller may read that wait for a label, counted as `labels` counts.
     unlabelled: int
-    # The interval's bounds; null with no label yet.
+    # The interval's bounds over the labels the caller may read; null with none.
     lower_bound: float | None = None
     upper_bound: float | None = None
     floor: float
     min_labels: int
-    # More correct labels after which the version's links serve strong: those that pass
-    # an inline rule, those that lift a shipped rule's share of correct labels to the
-    # floor. Null when they serve strong already, for an earlier version, and when no
-    # number does (a floor of 1.0).
+    # More correct labels the samples the caller may read would need to pass: an inline
+    # rule's verdict, or a shipped rule's share of correct labels at the floor. Null unless
+    # the version's links serve leads, for an earlier version, when the caller's own labels
+    # would serve them strong (an inline rule's pass, or for a shipped rule any labels not
+    # below the floor, none included), and when no number does (a floor of 1.0).
     labels_to_promote: int | None = None
     # The samples the caller may read: every owner and end readable.
     samples: list[LinkAuditSample] = Field(default_factory=list)

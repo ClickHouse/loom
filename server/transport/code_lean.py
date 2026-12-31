@@ -750,7 +750,12 @@ def _lessons_within(out: dict[str, Any], room: int) -> dict[str, tuple[int, int,
     return {"lessons": (0, kept, len(lessons))}
 
 
-def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
+def _search_places(
+    out: dict[str, Any],
+    served: Any,
+    arguments: dict[str, Any],
+    public_import: tuple[str, str] | None,
+) -> None:
     """The reply as places within the budget. Matching lines leave the last places first,
     then the last places do and `has_more` says so. A call that pages keeps its cursor and
     every place, because the cursor continues after the op's page. The lessons take what the
@@ -785,7 +790,7 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             out["has_more"] = True
         if budget and not paging and not arguments.get("bodies") and not out.get("abstain"):
             places = code_place_source.focus_named_function(
-                rows, places, arguments.get("query"), words
+                rows, places, arguments.get("query"), words, public_import=public_import
             )
         out["results"] = places
         carried = {"results": (0, len(places), len(rows))} if len(places) < len(rows) else {}
@@ -1040,6 +1045,7 @@ def lean_code(
     arguments: dict[str, Any] | None = None,
     *,
     followups: frozenset[str] = frozenset(),
+    public_import: tuple[str, str] | None = None,
 ) -> Any:
     """The MCP shape of a code.* result (see module docstring)."""
     if not isinstance(payload, dict) or op_name not in LEAN_CODE_OPS:
@@ -1083,7 +1089,7 @@ def lean_code(
             _search_preview(out)
             return out
         if search_as_places(arguments):
-            _search_places(out, payload.get("results"), arguments or {})
+            _search_places(out, payload.get("results"), arguments or {}, public_import)
             return out
     if op_name == "code.edit_context" and out.get("edit_targets") and out.get("definitions"):
         out = _share_edit_test_source(out)

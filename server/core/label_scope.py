@@ -61,6 +61,7 @@ from server.core import ch_params, collection_tree, naming, per_item_scope, read
 from server.core.hashing import hash_text, sha256_value
 from server.core.per_item_scope import Rows
 from server.core.principals import EVERYONE, PUBLIC
+from server.core.read_envelope import WithheldReason
 from server.core.set_ids import pg_int64
 
 # The migration that adds the columns and the label state tables
@@ -1147,8 +1148,9 @@ class LabelScope:
     shadow the loader read to the id of every set it loaded, and `kept` to those whose
     entries hold a kept entry, readable by the request or not: a keyed write never removes
     a version of one of them in passing (`server.memory.domain.labels.pair_of`), and a set
-    a shadow's `loaded` lacks is read by its id before a pair is split; a past-time read
-    leaves out the rows of those the request does not read (`unkept_and`). `org` and
+    a shadow's `loaded` lacks is read by its id before a pair is split; a past-time read,
+    and the list of deleted documents where it judges an address, leave out the rows of
+    those the request does not read (`unkept_and`). `org` and
     `admit` (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX`
     ids, or of a capped one, apply the same rule in SQL over `loom.label_sets`; without
     `admit` (the sets are not stored in ClickHouse) a term binds the ids the scope holds,
@@ -1188,14 +1190,20 @@ class LabelScope:
     pairs a platform grant admitted the caller on while the scope was built, its gate's and
     its items' checks, which each read that takes the scope notes for the call
     (`request_work.note_platform_access`), so a request whose first read of the scope kept
-    them off notes them where a later one takes it. The condition reads none of
-    `shadows_unread`, `items_unchecked`, `items_past_bound`, `removals_unverified`,
-    `withhold`, `uncounted`, `loaded`, `kept`, `left_out`, `clamped` and `platform_access`,
-    so `cache_key` leaves them out. `kept` decides one term beside the condition,
+    them off notes them where a later one takes it. `withheld` holds the namespaces the
+    audience cut while the scope was built, by the reason each is noted under, which each
+    read that takes the scope notes for the request (`reach.note_withheld`) as its build
+    did; none for a build inside `reach.noted_apart`, whose cuts stay in that block. The
+    condition reads none of `shadows_unread`, `items_unchecked`, `items_past_bound`,
+    `removals_unverified`, `withhold`, `uncounted`, `loaded`, `kept`, `left_out`,
+    `clamped`, `platform_access` and `withheld`, so `cache_key` leaves them out. `kept`
+    decides one term beside the condition,
     `unkept_and`, which only the statements of a read of memory or of a document at a past
-    time add, and nothing caches what those answer (`memory.app.past_time`,
-    `memory.app.changes`, `knowledge.app.past_time`; a list, a search and an ask at a past
-    time take none of their caches), so no cached answer depends on it.
+    time and of the list of deleted documents (`knowledge.store.documents.list_deleted`,
+    which also binds `kept` itself for a request that reads no set of the shadow) add, and
+    nothing caches what those answer (`memory.app.past_time`, `memory.app.changes`,
+    `knowledge.app.past_time`; a list, a search and an ask at a past time take none of
+    their caches), so no cached answer depends on it.
     `kept_person_entries` maps a shadow to the kept person entries its readable sets carry,
     those read on the reader's own rows alone included, which those sets' ids fix: a read
     takes the caller's own kept rows only from a shadow whose sets hold its entry, or a
@@ -1226,6 +1234,7 @@ class LabelScope:
     withhold: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     shadows_only: bool = False
     platform_access: frozenset[tuple[str, str]] = frozenset()
+    withheld: tuple[tuple[str, WithheldReason], ...] = ()
 
     @property
     def narrows(self) -> bool:
@@ -1354,6 +1363,23 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
     for target in scope.targets or ():
         groups.setdefault(tuple(scope.unheld.get(target, ())), []).append(target)
     return groups or {(): []}
+
+
+def keeps_every_row(scope: LabelScope, target: str) -> bool:
+    """Whether `scope` keeps every row of `target` and of its derived shadow, decided by
+    the label state the scope was built from, never by a row: the removals were read and
+    none of the target's lapsed entries is one the request does not hold, the shadow's
+    sets were read whole (not capped, no set unread) and each one the loader found is read
+    under every mode (in `shadows`, carrying no items), and the target's own rows are read.
+    A count over every row of the namespace goes to such a caller alone. A request with no
+    caller (a worker, auth off) has no reader to hide a row from: its plain scope loads no
+    set, and it answers True."""
+    shadow = naming.shadow_of(target)
+    if scope.summary_unread or scope.shadows_unread or scope.shadows_only:
+        return False
+    if scope.unheld.get(target) or shadow in scope.capped or scope.per_item.get(shadow):
+        return False
+    return set(scope.shadows.get(shadow, ())).issuperset(scope.loaded.get(shadow, ()))
 
 
 def without_shadows(scope: LabelScope) -> LabelScope:

@@ -465,10 +465,13 @@ class ValidationError(LoomServerError):
     per-item decision, only for reads of an item other than the one it is read through,
     with `items` naming those items, at most `write_label_max_items`, and `items_total`
     counting them, to a caller every one of their lists admits.
-    `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
-    for an upload its derived source needs a declaration for, `derived_from_mirror` for a
-    mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
-    `source_copy`) for a namespace source's copy whose label names one; the turn goes on.
+    `knowledge.source.worker.put` answers `derivation_required` with cause `derived_source`
+    for an upload its derived source needs a declaration for, and with cause
+    `run_incomplete` for one under the person rules, into a namespace that labels people's
+    writes, whose run, a run it continues or the run it cites lost reads;
+    `derived_from_mirror` for a mirror's copy whose label names or drops a namespace; and
+    `label_too_wide` (cause `source_copy`) for a namespace source's copy whose label names
+    one; the turn goes on.
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
@@ -498,8 +501,10 @@ class DerivationRequiredError(ValidationError):
     namespace that labels people's writes, names that setting in `setting`
     (`label_person_writes`). An entry of a source that carries content built from Loom
     reads that sends neither `labels` nor `derived_from_run` names `cause`
-    `derived_source`. Over MCP the message is `mcp_message`, which names only the fields
-    MCP lists."""
+    `derived_source`. A source's upload under the person rules, into a namespace that
+    labels people's writes, whose run, a run it continues or the run it cites lost reads,
+    names `cause` `run_incomplete`, with its own `next_step`: no resend of that document
+    passes. Over MCP the message is `mcp_message`, which names only the fields MCP lists."""
 
     def __init__(
         self,
@@ -509,10 +514,13 @@ class DerivationRequiredError(ValidationError):
         mcp_message: str = "",
         setting: str = "",
         cause: str = "",
+        next_step: str = "",
     ) -> None:
         extra: dict[str, Any] = {"setting": setting} if setting else {}
         if cause:
             extra["cause"] = cause
+        if next_step:
+            extra["next_step"] = next_step
         super().__init__(
             message, reason="derivation_required", namespaces=list(namespaces), **extra
         )
@@ -538,7 +546,8 @@ class DerivedFromMirrorError(ValidationError):
     documents review text of a decision stored in a mirror drew on beside the decision's
     own, named as `derived_from` names them, at most `write_label_max_items` of them, and
     the count of them all: sent as `items` and `items_total`, and given only for a caller
-    every one of their lists admits."""
+    every one of their lists admits. `next_step` replaces the reason's step for a refusal
+    whose remedy is another (a source's upload whose run lost item reads)."""
 
     def __init__(
         self,
@@ -546,11 +555,14 @@ class DerivedFromMirrorError(ValidationError):
         *,
         namespaces: Sequence[str],
         items: tuple[Sequence[str], int] | None = None,
+        next_step: str = "",
     ) -> None:
         named: dict[str, Any] = {}
         if items is not None:
             names, total = items
             named = {"items": list(names), "items_total": total}
+        if next_step:
+            named["next_step"] = next_step
         super().__init__(
             message, reason="derived_from_mirror", namespaces=list(namespaces), **named
         )
@@ -814,7 +826,10 @@ class ScopeTooLargeError(ValidationError):
     `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
     more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
     (`field` `datasets`) over a namespace whose live sources are more than one read takes,
-    which its `sources` and `kinds` do not narrow."""
+    which its `sources` and `kinds` do not narrow. A `knowledge.source.held` list whose
+    page, read for a caller whose labels hide documents of the namespace, would read more
+    than `knowledge_source_held_max_rows_to_read` rows (`reason` `held_list_too_large`): an
+    operator raises the setting."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -2167,11 +2182,11 @@ class OrgExistsError(LoomServerError):
     wrote or a `backfill` row the host's `loom org admin add` wrote, whose owner claim
     `org.update reissue_owner_claim` issues. Or the org was placed before the directory
     registered it, a placed org has the name under another spelling, or with no router a
-    sign-up names an org in use. Any create or sign-up, and the host's command, also refuse
-    an org that an absorb begun here and not landed brings
-    (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an org the
-    directory holds, though not one an absorb brings until it lands; or create the org under
-    another name."""
+    sign-up names an org in use. Any create or sign-up, the host's command and, with no
+    router, an org admin grant also refuse an org that an absorb begun here and not landed
+    brings (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an
+    org the directory holds, though not one an absorb brings until it lands; or create the
+    org under another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -2816,11 +2831,13 @@ class BackendUnavailableError(LoomServerError):
     a correction answers it when the directory that names the token's person could not be
     read, or when its write fence stayed contended: resend the same call. A list at another
     time answers it when each of its three readings of a page met an erasure the reading
-    before it lacked: resend once the erasures have landed. `cost.summary` answers
-    it when the cost rollup refreshed between its two reads three times running: resend
-    the call. `decision.record` answers it when the store did not answer, or did not
-    confirm a retirement, while it retired the decisions `supersedes` names, once the
-    decision itself was recorded: resend the same call, which supersedes them.
+    before it lacked, and `memory.record.conflicts` when each of its three readings of the
+    erasure ledger named a user the reading before it lacked: resend once the erasures
+    have landed. `cost.summary` answers it when the cost rollup refreshed between its two
+    reads three times running: resend the call. `decision.record` answers it when the
+    store did not answer, or did not confirm a retirement, while it retired the decisions
+    `supersedes` names, once the decision itself was recorded: resend the same call, which
+    supersedes them.
     A read of several memory keys answers it when each of its four fetches lacked the
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
@@ -2871,7 +2888,10 @@ class BackendUnavailableError(LoomServerError):
     With no router, every call in an org answers it while this process has not read the
     deployment's org directory within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, and
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
-    build that would still serve the org: resend once the rollout ends.
+    build that would still serve the org: resend once the rollout ends. Under the ClickHouse
+    authority, in an org that an absorb begun here brings and has not landed, a sign-up
+    with no invitation link and a private save by a person with no own namespace yet
+    answer it with a 60 s wait: send it again once the org lands.
     `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
     with `outbound_hosts_implicit` true while its process has not read the approved live
     source hosts: nothing was checked.
@@ -3033,10 +3053,14 @@ class BackendUnavailableError(LoomServerError):
     refusal is `retryable`. `person.remove` answers it with `reason: "erasure_unfinished"`
     and a 30 s wait when an erasure it started failed, or handed what was left to recovery
     near its deadline: the message names the erasure, whose receipt erasure.status reads,
-    and the release after it did not run. When its erasure fails or refuses before it
-    answers, the wait is the refusal's own, or 1 s when it names none. Send the removal
-    again, for each spelling the message names when it names them; each step repeats
-    harmlessly.
+    and the release after it did not run. It answers `reason: "removal_unfinished"` when
+    another of its steps did not finish: whether the caller reads one of the person's own
+    namespaces could not be read, its erasure failed or refused before it answered (with the
+    refusal's own wait, or 1 s), or the release of one of those namespaces, the second
+    revocation of their grants or read of their namespaces, or the revocation after the
+    releases did not finish; the message names the namespace to release and the revocation a
+    platform admin runs where either is needed. Send the removal again, for each spelling
+    the message names when it names them; each step repeats harmlessly.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
@@ -3137,20 +3161,22 @@ RUN_INCOMPLETE_NEXT_STEP = (
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
     built from could not be read (the record of the run's reads, the label state of a
-    namespace the write read, an item it names, a grant to everyone, a personal
-    collection's owner or the writer's reach on a namespace), so the write's label is
-    unknown and nothing was stored. Retryable after `retry_after_s`, but not when reads a
-    run lost hold it (`run_incomplete`): any content write, a bot's too, whose run, a run
-    it continues, the run it cites or its MCP session's run lost item reads, or read a
-    mirror while items may have gone unrecorded; and a person's write, into a namespace
-    that labels people's writes, whose run, a run it continues or the run it cites lost
-    reads. That one passes only from a new run that neither continues nor cites such a
-    run, and from a new MCP session when the session's own run lost them (its `next_step`,
-    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed
-    `configuration`, which no SDK resends. A write held by its writer's reads within
-    `labels_token_run_window_s` that were not all recorded passes, from any run, only once
-    they have left that window: its retry hint is how long that may take (`held_s`), and
-    its `next_step` says so."""
+    namespace the write read, an item it names, a grant to everyone, a personal collection's
+    owner or the writer's reach on a namespace), so the write's label is unknown and nothing
+    was stored. Retryable after `retry_after_s`, but not when reads a run lost hold it
+    (`run_incomplete`): any content write, a bot's too, whose run, a run it continues, the
+    run it cites or its MCP session's run lost item reads, or read a mirror while items may
+    have gone unrecorded (a source's upload is refused as that one document instead, 422
+    `derived_from_mirror`, so its source's sync goes on); and a person's write, into a
+    namespace that labels people's writes, whose run, a run it continues or the run it cites
+    lost reads (a source's upload under the person rules is refused as that one document,
+    422 `derivation_required` with cause `run_incomplete`). That one passes only from a new
+    run that neither continues nor cites such a run, and from a new MCP session when the
+    session's own run lost them (its `next_step`, `RUN_INCOMPLETE_NEXT_STEP`), so it carries
+    no retry hint and is classed `configuration`, which no SDK resends. A write, a source's
+    upload among them, held by its writer's reads within `labels_token_run_window_s` that
+    were not all recorded passes, from any run, only once they have left that window: its
+    retry hint is how long that may take (`held_s`), and its `next_step` says so."""
 
     def __init__(
         self, message: str, *, run_incomplete: bool = False, held_s: int | None = None

@@ -254,13 +254,15 @@ async def test_a_read_judged_by_a_scope_that_leaves_rows_out_holds_before_it_rea
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """The scope alone decides: the org is never asked."""
+    """The scope alone decides: the org is not asked for it. The check of an address under
+    a native withhold asks the org of its own, before its tags read
+    (`copy_freshness.kept`)."""
     client = world(postgres)
     scope_of(SCOPES[scope])
     asked = org_labels(False)
     counted = await _counted(client, BY_SCOPE[name])
     assert all(held for _store, held in counted), counted
-    assert asked == []
+    assert asked == ([ORG] if BY_SCOPE[name] is _citations else [])
 
 
 @AUTHORITIES

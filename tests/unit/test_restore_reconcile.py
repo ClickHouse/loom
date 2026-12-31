@@ -4569,7 +4569,11 @@ def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
 
 
 def _clickhouse_replay(
-    monkeypatch: pytest.MonkeyPatch, fail: bool, done: list[str] | None = None, **entry: Any
+    monkeypatch: pytest.MonkeyPatch,
+    fail: bool,
+    done: list[str] | None = None,
+    restored_status: str = "in_progress",
+    **entry: Any,
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
     from server.erasure.store import ledger
 
@@ -4587,7 +4591,7 @@ def _clickhouse_replay(
     async def restored(org: str, erasure_id: str, **kw: Any) -> dict[str, Any] | None:
         if not done:
             return None
-        return {"status": "in_progress", "completed_at": None, "done": set(done)}
+        return {"status": restored_status, "completed_at": None, "done": set(done)}
 
     _steps(monkeypatch, order, fail=fail)
     monkeypatch.setattr(ledger, "trusted_row", restored)
@@ -4682,6 +4686,52 @@ def test_a_clickhouse_replay_of_a_namespace_erasure_leaves_out_the_cached_respon
     )
     assert checkpoints[0]["steps_completed"] == ["llm_response_cache.delete"]
     assert "llm_response_cache.delete" not in order
+
+
+def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_a_pending_row_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replay of a user erasure over the row an earlier run of the reconcile left
+    pending, which reads `failed`, runs `llm_response_cache.delete` whatever that row
+    names, once and in saga order: its own pending row lists `memory.retire` alone,
+    `memory.retire` is left out, and the completed row names the step."""
+    order, checkpoints, _ = _clickhouse_replay(
+        monkeypatch,
+        fail=False,
+        done=["llm_response_cache.delete", "memory.retire"],
+        restored_status="failed",
+    )
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == ["memory.retire"]
+    assert pending["current_step"] == 1
+    ran = [n for n in order if n != "bump" and not n.startswith("checkpoint:")]
+    assert ran.count("llm_response_cache.delete") == 1
+    assert "memory.retire" not in ran
+    at = ran.index("llm_response_cache.delete")
+    assert ran[at - 1 : at + 2] == [
+        "graph_links.delete",
+        "llm_response_cache.delete",
+        "ask_precedents.delete",
+    ]
+    assert checkpoints[-1]["status"] == "completed"
+    assert "llm_response_cache.delete" in checkpoints[-1]["steps_completed"]
+
+
+def test_the_census_step_a_reconcile_reads_is_the_step_a_saga_always_runs_again() -> None:
+    """The step name the census of a reconcile reads in a trusted row is one a run of
+    the saga takes out of its checkpoint, as it does the census: over that name and
+    `memory.retire` the run skips `memory.retire` alone."""
+    from server.erasure.app import saga
+    from server.erasure.app.saga_steps import HOLD_WAITS_STEP, steps_for
+
+    checkpointed = {replay._CENSUS_STEP, "memory.retire"}
+    skipped = saga._reopen_checkpointed_steps("org-a", "e-1", checkpointed, None, "user_id")
+    assert asyncio.run(skipped) == {"memory.retire"}
+    # No scope's step table holds the name, and it is not `HOLD_WAITS_STEP`.
+    for scope_type in ("user_id", "namespace", "session", "speaker"):
+        assert replay._CENSUS_STEP not in _names(steps_for(scope_type)), scope_type
+    assert replay._CENSUS_STEP != HOLD_WAITS_STEP
 
 
 def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_the_completion(

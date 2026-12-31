@@ -1147,7 +1147,11 @@ says; then:
    the owed thread purges of a governance pass, that would close a removal record, drop a
    stale-copy entry, or settle an owed purge with nothing purged, at its address (the
    namespace's release or the source's pass fails with the same 409 and runs again after the
-   reconcile); the reconcile publishes it again.
+   reconcile); the reconcile publishes it again. `knowledge.bulk_delete` from a caller who
+   is not served that head, at an address where the caller is served no live document,
+   answers instead, as it does at that address without the head, but neither answers nor
+   retires a chunk there, which stays for whoever is served the head
+   ([labels](../architecture/labels.md#one-current-version-per-key)).
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the
@@ -2068,11 +2072,15 @@ revocations are in force first, each in journal order:
   a new request after a ClickHouse restore. Without the Postgres authority a speaker
   erasure finds the decisions that quote the person again from the preview record its saga
   erases by, since the restore took back the items its saga recorded, and its residue
-  census follows, as does every erasure's, counted as the erasure's own census counts it
-  and bounded at the second the erasure was recorded in: what the person wrote after
-  asking is theirs. Under the Postgres authority one store was restored, and a census
-  would count the person's later writes in the other. The evidence records (a checkpoint,
-  a pack's manifest, a receipt, a restore) change nothing and are never made again;
+  census follows, as does every erasure's, counted as the erasure's own census counts it:
+  the counts that census bounds in time stop at the second the erasure was recorded in
+  ([the residue census](../features/memory/retention-and-erasure.md#the-residue-census)),
+  and every other table is counted for whatever the scope holds. An erasure the restored
+  ledger shows completed before the restore point, its census included, is not counted:
+  its deletes are in the restored store, and what its scope stored after it is not the
+  erasure's. Under the Postgres authority one store was restored, and a census would count
+  the person's later writes in the other. The evidence records (a checkpoint, a pack's
+  manifest, a receipt, a restore) change nothing and are never made again;
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
   whose version was stamped by the time the clear recorded, to the microsecond, so a row
   written later in the same second stays; it weighs each lock at that second: a row a lock

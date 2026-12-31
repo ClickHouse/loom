@@ -39,8 +39,6 @@ _FILES_PER_PASS = 2_000  # not a setting: the pass budget is the operator's boun
 # not a setting: seconds between two looks at a filled namespace, and between two tries of a
 # file that could not be read
 _LOOK_EVERY_S = 24 * 3600
-# not a setting: seconds a path's rows are kept without a file row, which the ingest writes last
-_ORPHAN_GRACE_S = 3600
 
 
 def _due(filled: str) -> bool:
@@ -80,17 +78,12 @@ async def fill_registrations(
                     # the rows of paths without a live file row: a build that has no such
                     # table deleted the file, or the facts were off when it went
                     retired, done = await orphans.retire_orphan_rows(
-                        repo,
-                        org,
-                        ns,
-                        ("code_registrations",),
-                        grace_s=_ORPHAN_GRACE_S,
-                        limit=_FILES_PER_PASS,
+                        repo, org, ns, ("code_registrations",), limit=_FILES_PER_PASS
                     )
                     if retired:
                         logger.info(
-                            "code_ingest: %s: retired the registration facts of %d paths with "
-                            "no file row",
+                            "code_ingest: %s: retired the registration facts of %d path(s) "
+                            "with no file row",
                             cfg.label,
                             retired,
                         )

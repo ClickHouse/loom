@@ -417,7 +417,7 @@ async def _write_next_version(
     row: dict[str, Any], changes: dict[str, Any], started_s: int
 ) -> dict[str, Any]:
     """Write the report's next version with `changes`, as its assignee, the admin whose
-    action it finishes."""
+    action it finishes, and answer it as written (`reports.write_version`)."""
     writer = row["assignee"] or "-"
     next_row = {
         **row,
@@ -426,8 +426,7 @@ async def _write_next_version(
         "updated_at": naive_utc_now(),
     }
     people = {*reports.people_named(row), *reports.people_named(next_row), writer}
-    await reports.write_version(next_row, writer, started_s, people, read=row)
-    return next_row
+    return await reports.write_version(next_row, writer, started_s, people, read=row)
 
 
 def _taken_for(row: dict[str, Any] | None, kinds: Collection[str]) -> dict[str, str] | None:
