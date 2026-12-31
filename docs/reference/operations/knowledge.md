@@ -609,7 +609,7 @@ Soft-delete a document by source_uri: writes its tombstone.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document to soft-delete. |
-| `expected_revision` | `int \| None` | `None` | Delete only this live revision, the `revision` knowledge.get answered; a document at another revision answers `outcome: conflict` with `current` and is kept, as does one below a newer version no read serves yet, whose `note` says so. |
+| `expected_revision` | `int \| None` | `None` | Delete only this live revision, the `revision` knowledge.get answered; a document at another revision answers `outcome: conflict` with `current` and is kept. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -624,7 +624,7 @@ Soft-delete a document by source_uri: writes its tombstone.
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
 | `deleted` | `bool` | True when a live document was tombstoned, or leftover chunks of a deleted or never committed source were retired. |
 | `chunks_tombstoned` | `int` | The chunks the delete retired; 0 when it had none, or when a deleted source was written again while the delete ran. |
-| `note` | `str` | One sentence for the agent when a `conflict` is below a newer version no read serves yet: reading again and deleting again change nothing until it is published. '' otherwise. |
+| `note` | `str` | When the delete names the revision a read serves, or finds no document served, below a newer version no read serves yet: why reading again and sending this call again change nothing until it is published. '' otherwise. |
 
 ## `knowledge.draft_decide`
 
