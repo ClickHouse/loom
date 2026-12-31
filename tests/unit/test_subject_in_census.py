@@ -1623,7 +1623,7 @@ def _hand_spelled_callers(tree: ast.AST, rel: str) -> list[str]:
             ]
             if spelled and (
                 any(_branch_on(call, token, parent) for call in spelled)
-                or all(_names_only(u, parent[u]) for u in uses)
+                or all(parent[u] in spelled or _asks_present(u, parent) for u in uses)
             ):
                 found.append(f"{rel}::{fn.name}:{spelled[0].lineno}")
     return found
@@ -1636,21 +1636,26 @@ def _branch_on(call: ast.Call, token: str, parent: dict[ast.AST, ast.AST]) -> bo
     if not isinstance(cond, ast.IfExp) or call is cond.test:
         return False
     names = [n for n in ast.walk(cond.test) if isinstance(n, ast.Name)]
-    return bool(names) and all(n.id == token and _names_only(n, parent[n]) for n in names)
+    return bool(names) and all(n.id == token and _asks_present(n, parent) for n in names)
 
 
-def _names_only(use: ast.Name, parent: ast.AST) -> bool:
-    """Whether this use of the token asks only whether there is one naming a subject, or
-    spells it with `subject_in`."""
-    if isinstance(parent, ast.Attribute):
-        return parent.attr == "subject"
-    if isinstance(parent, ast.Compare):
-        return all(isinstance(op, (ast.Is, ast.IsNot)) for op in parent.ops)
-    if isinstance(parent, ast.Call):
-        return _called(parent) == "subject_in"
-    if isinstance(parent, (ast.If, ast.IfExp)):
-        return parent.test is use
-    return isinstance(parent, (ast.BoolOp, ast.UnaryOp))
+def _asks_present(use: ast.Name, parent: dict[ast.AST, ast.AST]) -> bool:
+    """Whether this read of the token, or of its `.subject`, asks only whether there is one:
+    compared `is None` or `is not None`, negated with `not`, or tested for truth, alone or
+    under `and` and `or`. Its value is never read."""
+    node: ast.AST = use
+    if isinstance(parent[node], ast.Attribute) and parent[node].attr == "subject":
+        node = parent[node]
+    up = parent[node]
+    if isinstance(up, ast.Compare):
+        return all(isinstance(op, (ast.Is, ast.IsNot)) for op in up.ops) and all(
+            isinstance(r, ast.Constant) and r.value is None for r in up.comparators
+        )
+    while isinstance(up, ast.BoolOp):
+        node, up = up, parent[up]
+    if isinstance(up, ast.UnaryOp):
+        return isinstance(up.op, ast.Not)
+    return isinstance(up, (ast.If, ast.IfExp, ast.While, ast.Assert)) and up.test is node
 
 
 @pytest.mark.parametrize(
@@ -1689,6 +1694,30 @@ def _names_only(use: ast.Name, parent: ast.AST) -> bool:
         (
             "auth = current_auth()\nx = auth.roles\n"
             'return subject_in(auth, org) if auth is not None and wants else ""',
+            False,
+        ),
+        (
+            "auth = current_auth()\nx = auth.roles\n"
+            'return subject_in(auth, org) if auth.subject.startswith("sa:") else ""',
+            False,
+        ),
+        (
+            "auth = current_auth()\nx = auth.roles\n"
+            'return subject_in(auth, org) if auth.subject == "root" else "-"',
+            False,
+        ),
+        (
+            "auth = current_auth()\nreturn auth is not None and subject_in(auth, org) == wants",
+            True,
+        ),
+        (
+            'auth = current_auth()\nif auth.subject.startswith("sa:"):\n'
+            '    return subject_in(auth, org)\nreturn ""',
+            False,
+        ),
+        (
+            'auth = current_auth()\nname = auth.subject or "-"\n'
+            "return subject_in(auth, org) if wants else name",
             False,
         ),
     ],
