@@ -293,7 +293,9 @@ async def _python_entries(
     scripts: dict[str, dict[str, str]] = {}
     if names:
         sources = await _source(repo, org, ns, model, names)
-        commands = package.python_scripts(package.manifest_texts(names, sources))
+        commands = await asyncio.to_thread(
+            package.python_scripts, package.manifest_texts(names, sources)
+        )
         if commands:
             probes = list(dict.fromkeys(p for command in commands for p in command.paths))[:500]
             live = await repo.live_paths_present(org, ns, probes)

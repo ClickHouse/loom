@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import io
+import ast
 import re
-import tokenize
 from collections import Counter
 from typing import Any, NamedTuple
 
@@ -133,66 +132,73 @@ class Command(NamedTuple):
     paths: list[str]
 
 
-def _setup_text(text: str) -> str:
-    """Only expose script groups inside a literal setup(entry_points=...) argument.
-
-    Keep package roots and line numbers for the shared manifest parser.
-    """
-    tokens: list[tokenize.TokenInfo] = []
-    stack: list[str] = []
-    closed_argument = False
-    prev = before = ""
+def _string(node: Any) -> str | None:
+    """Only a single literal can supply a command or source root."""
+    while node is not None and node.type == "parenthesized_expression":
+        if len(node.named_children) != 1:
+            return None
+        node = node.named_children[0]
+    if node is None or node.type != "string":
+        return None
     try:
-        for token in tokenize.generate_tokens(io.StringIO(text).readline):
-            word = token.string
-            if token.type in (tokenize.COMMENT, tokenize.NL):
-                if token.type == tokenize.NL:
-                    tokens.append(token)
-                continue
-            if closed_argument and word not in (",", ")"):
-                return ""
-            closed_argument = False
-            if stack and stack[-1] in ("scripts", "roots"):
-                if token.type != tokenize.STRING and word not in (":", ",", "[", "}"):
-                    return ""
-            if stack and stack[-1] == "items":
-                if token.type == tokenize.STRING:
-                    if prev not in ("[", ","):
-                        return ""
-                elif word not in (",", "]"):
-                    return ""
-            if token.type == tokenize.OP:
-                if word in ("(", "[", "{"):
-                    if word == "(" and prev == "setup":
-                        stack.append("setup")
-                    elif (
-                        stack
-                        and stack[-1] == "setup"
-                        and before in ("entry_points", "package_dir")
-                        and (prev, word) == ("=", "{")
-                    ):
-                        stack.append("scripts" if before == "entry_points" else "roots")
-                    elif stack and stack[-1] == "scripts" and word == "[":
-                        stack.append("items")
-                    else:
-                        stack.append("")
-                elif word in (")", "]", "}") and stack:
-                    closed_argument = stack.pop() in ("scripts", "roots")
-            # A string containing a sample dictionary or a stale group in an
-            # unrelated dictionary cannot establish a command.
-            if token.type == tokenize.STRING and not (
-                stack and stack[-1] in ("scripts", "roots", "items")
-            ):
-                word = re.sub(r"[^\n]", " ", word)
-                token = token._replace(string=word)
-            elif token.type == tokenize.STRING and stack[-1] != "scripts":
-                word = re.sub(r"(?:console|gui)_scripts", "_", word)
-                token = token._replace(string=word)
-            tokens.append(token)
-            before, prev = prev, word
-        return tokenize.untokenize(tokens)
-    except (SyntaxError, tokenize.TokenError, ValueError):
+        value = ast.literal_eval(node.text.decode())
+    except (ValueError, SyntaxError, RecursionError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _setup_argument(lines: list[str], key: str, value: Any) -> None:
+    """Project only literal packaging metadata onto its original line numbers."""
+    if key == "entry_points" and (ini := _string(value)) is not None:
+        parts = ini.split("\n")
+        if len(parts) == value.end_point.row - value.start_point.row + 1:
+            for offset, part in enumerate(parts, value.start_point.row):
+                lines[offset] += part
+        return
+    if value.type != "dictionary":
+        return
+    for pair in value.named_children:
+        if pair.type != "pair":
+            continue
+        name = _string(pair.child_by_field_name("key"))
+        item = pair.child_by_field_name("value")
+        if key == "package_dir" and name is not None and (root := _string(item)) is not None:
+            if not any(c in root + name for c in ("'", '"', "\n", "{", "}")):
+                lines[pair.start_point.row] += f"package_dir={{{name!r}:{root!r}}} "
+        elif name in ("console_scripts", "gui_scripts") and item.type in ("list", "tuple"):
+            for child in item.named_children:
+                script = _string(child)
+                if script and script.isprintable() and not any(c in script for c in ("'", '"')):
+                    lines[child.start_point.row] += f"{name!r}:[{script!r}] "
+
+
+def _setup_text(text: str) -> str:
+    """Read direct setup calls without treating examples or computed expressions as metadata."""
+    try:
+        tree = lang_python.parse_python("setup.py", text.encode()).tree
+    except bounded_parse.ParseTimeout:
         return ""
+    if tree.root_node.has_error:
+        return ""
+    lines = [""] * (text.count("\n") + 1)
+    pending = [tree.root_node]
+    while pending:
+        node = pending.pop()
+        if node.type != "call":
+            if node.type not in ("function_definition", "class_definition", "lambda"):
+                pending.extend(node.named_children)
+            continue
+        fn = node.child_by_field_name("function")
+        if fn is None or fn.text not in (b"setup", b"setuptools.setup"):
+            continue
+        args = node.child_by_field_name("arguments")
+        for arg in args.named_children:
+            if arg.type != "keyword_argument":
+                continue
+            key = arg.child_by_field_name("name").text.decode()
+            if key in ("package_dir", "entry_points"):
+                _setup_argument(lines, key, arg.child_by_field_name("value"))
+    return "\n".join(lines)
 
 
 def _project_scripts(data: dict[str, object]) -> set[tuple[str, str, str]]:
@@ -237,26 +243,63 @@ def _cfg_script_lines(text: str) -> set[int]:
 
 def _package_roots(
     base: str, files: dict[str, str], tables: dict[str, dict[str, object]]
-) -> tuple[str, ...]:
-    """Use the layout parser without pytest's test-only import directories."""
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Keep explicit package mappings separate from roots used for discovery."""
     roots: list[str] = []
+    directories: dict[str, str] = {}
     for path, text in sorted(files.items()):
         if path in tables:
             data = tables[path]
             tool = data.get("tool")
             if isinstance(tool, dict):
                 tool.pop("pytest", None)
+                options = tool.get("setuptools")
+                mapping = options.get("package-dir") if isinstance(options, dict) else None
+                if isinstance(mapping, dict):
+                    directories.update((k, v) for k, v in mapping.items() if isinstance(v, str))
             roots.extend(py_layouts._pyproject_roots(base, data))
         elif path.endswith("setup.cfg"):
             cfg = py_layouts._ini(text)
             if cfg is not None:
                 cfg.remove_section("tool:pytest")
+                for option in ("package_dir", "package-dir"):
+                    for item in (cfg.get("options", option, fallback="") or "").splitlines():
+                        key, sep, value = item.partition("=")
+                        if sep:
+                            directories[key.strip()] = value.strip()
                 roots.extend(py_layouts._setup_cfg_roots(base, cfg))
         else:
+            for match in py_layouts._SETUP_PKGDIR_RE.finditer(text):
+                directories.update(
+                    re.findall(r"""["']([^"']*)["']\s*:\s*["']([^"']*)["']""", match[1])
+                )
             roots.extend(py_layouts.roots_from_manifest(path, text))
-    return tuple(dict.fromkeys(r for r in roots if ".." not in r.split("/")))[
-        : py_layouts.MAX_ROOTS
-    ]
+    clean = tuple(dict.fromkeys(r for r in roots if ".." not in r.split("/")))
+    return clean[: py_layouts.MAX_ROOTS], directories
+
+
+def _command_stems(
+    base: str, layout: py_layouts.Layout, ep: py_layouts.EntryPoint, directories: dict[str, str]
+) -> list[str]:
+    """The longest package-dir prefix wins. A missing mapped file stays missing."""
+    stem = ep.module.replace(".", "/")
+    if directories:
+        prefix = max(
+            (k for k in directories if ep.module == k or ep.module.startswith(k + ".")),
+            key=len,
+            default="",
+        )
+        directory = directories.get(prefix, ".")
+        if directory.startswith("/"):
+            return []
+        root = py_layouts._join(base, directory)
+        if ".." in root.split("/"):
+            return []
+        suffix = stem[len(prefix) :].lstrip("/")
+        return ["/".join(part for part in (root, suffix) if part not in ("", "."))]
+    declared = ("" if r == "." else r for r in layout.roots_for(ep.manifest) if r != base)
+    roots = dict.fromkeys((*declared, base, f"{base}/src" if base else "src"))
+    return [f"{root}/{stem}" if root else stem for root in roots]
 
 
 def python_scripts(manifests: dict[str, str]) -> list[Command]:
@@ -271,7 +314,7 @@ def python_scripts(manifests: dict[str, str]) -> list[Command]:
         projects_toml = {
             p: py_layouts._toml(t) or {} for p, t in files.items() if p.endswith("pyproject.toml")
         }
-        layout.roots = _package_roots(base, files, projects_toml)
+        layout.roots, directories = _package_roots(base, files, projects_toml)
         cfg_lines = {p: _cfg_script_lines(t) for p, t in files.items() if p.endswith("setup.cfg")}
         tables = {p: _project_scripts(data) for p, data in projects_toml.items()}
         counts = Counter((e.manifest, e.group, e.name) for e in layout.entry_points)
@@ -287,15 +330,10 @@ def python_scripts(manifests: dict[str, str]) -> list[Command]:
                 continue
             if not ep.attr or ep.group not in ("console_scripts", "gui_scripts"):
                 continue
-            # Only the package itself, its src layout and its explicit roots
-            # can supply the entry. A sibling root may be outside this directory.
-            declared = ("" if r == "." else r for r in layout.roots_for(ep.manifest) if r != base)
-            roots = dict.fromkeys((*declared, base, f"{base}/src" if base else "src"))
-            stem = ep.module.replace(".", "/")
             paths = [
                 path
-                for root in roots
-                for path in lang_python.module_files(f"{root}/{stem}" if root else stem)
+                for stem in _command_stems(base, layout, ep, directories)
+                for path in lang_python.module_files(stem)
                 if production(path)
             ]
             commands.append(Command(f"{ep.manifest}:{ep.line}", ep.attr.replace(".", "::"), paths))

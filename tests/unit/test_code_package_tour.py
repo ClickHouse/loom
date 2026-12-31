@@ -465,3 +465,72 @@ async def test_weekly_heading_cannot_cut_a_complete_tour(monkeypatch: pytest.Mon
     monkeypatch.setattr(fan_in, "top_under", stats)
     assert await repo.render(budget) == full
     assert "parcel::send" in await repo.render()
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "pyproject.toml": '[project.scripts]\nship = "parcel.cli:send"\n'
+            '[tool.setuptools]\npackage-dir = {"" = "src", parcel = "lib/parcel"}'
+        },
+        {
+            "setup.cfg": "[options]\npackage_dir =\n    =src\n    parcel = lib/parcel\n"
+            "[options.entry_points]\nconsole_scripts =\n    ship = parcel.cli:send"
+        },
+        {
+            "setup.py": 'setup(package_dir={"": "src", "parcel": "lib/parcel"},'
+            ' entry_points={"console_scripts": ["ship = parcel.cli:send"]})'
+        },
+    ],
+)
+def test_named_package_dir_overrides_default_without_falling_through(files: dict[str, str]) -> None:
+    scripts = package.python_scripts(files)
+    other = {"parcel/cli.py", "src/parcel/cli.py"}
+    assert list(package.resolved_scripts(scripts, other | {"lib/parcel/cli.py"})) == [
+        "lib/parcel/cli.py"
+    ]
+    assert not package.resolved_scripts(scripts, other)
+
+
+def test_unrelated_package_dir_does_not_supply_a_command() -> None:
+    scripts = package.python_scripts(
+        {
+            "pyproject.toml": '[project.scripts]\nship = "parcel.cli:send"\n'
+            '[tool.setuptools]\npackage-dir = {other = "lib/other"}'
+        }
+    )
+    assert list(package.resolved_scripts(scripts, {"lib/parcel/cli.py", "parcel/cli.py"})) == [
+        "parcel/cli.py"
+    ]
+
+
+def test_default_package_dir_does_not_fall_back_to_an_uninstalled_module() -> None:
+    scripts = package.python_scripts(
+        {
+            "pyproject.toml": '[project.scripts]\nship = "parcel.cli:send"\n'
+            '[tool.setuptools]\npackage-dir = {"" = "lib"}'
+        }
+    )
+    assert not package.resolved_scripts(scripts, {"parcel/cli.py"})
+
+
+def test_setup_ini_string_keeps_the_original_command_line() -> None:
+    scripts = package.python_scripts(
+        {"setup.py": 'setup(entry_points="""\n[console_scripts]\nship = parcel.cli:send\n""")'}
+    )
+    assert package.resolved_scripts(scripts, {"parcel/cli.py"}) == {
+        "parcel/cli.py": {"parcel.cli::send": "setup.py:3"}
+    }
+
+
+def test_unrelated_dynamic_plugin_keeps_static_commands() -> None:
+    scripts = package.python_scripts(
+        {
+            "setup.py": 'setup(package_dir={"":"lib"}, entry_points={"plug": [item()],\n'
+            ' "console_scripts": [("ship = parcel.cli:send")]})'
+        }
+    )
+    assert package.resolved_scripts(scripts, {"lib/parcel/cli.py"}) == {
+        "lib/parcel/cli.py": {"lib.parcel.cli::send": "setup.py:2"}
+    }
