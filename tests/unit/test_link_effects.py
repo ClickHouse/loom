@@ -594,7 +594,7 @@ async def test_two_effects_on_one_page_compose_into_one_version(
             ObserveEdges(frozenset({"e2"}), {"e2": TargetHead(5, "h5", "-", True)}),
         ]
     }
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     (plan,) = waves.plans
     assert {(r["edge_id"], r["state"]) for r in plan.links} == {
         ("e1", "revised"),
@@ -621,7 +621,7 @@ async def test_effects_past_the_inline_limit_or_kept_by_another_holder_go_to_the
     effects = {
         p: [ObserveEdges(frozenset({f"e{i}"}), {f"e{i}": head})] for i, p in enumerate(pages)
     }
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert [len(w) for w in waves.waves] == [99]
     assert (result.left, result.busy, result.written) == (50, 1, 99)
     assert waves.focused == pages[100:] + [pages[7]]
@@ -636,7 +636,7 @@ async def test_an_observation_of_a_page_that_is_not_live_is_skipped(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert waves.plans[0].links == [] and result.written == 0
 
 
@@ -648,7 +648,7 @@ async def test_an_observation_of_a_page_a_live_document_replaces_is_skipped(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert waves.plans[0].links == [] and waves.plans[0].marks.transitions == []
     assert result.written == 0
 
@@ -839,7 +839,7 @@ async def test_effects_insert_once_per_table_per_wave(store: _Store) -> None:
     pages = _pages(250)
     store.edges = [_edge(f"e{i}", A, page) for i, page in enumerate(pages)]
     effects = await link_effects.source_changes(ORG, [_revised()])
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert store.reads.count("naming derived_from") == 1
     (take,) = store.leases.taken()
     assert take == sorted(_claim(p) for p in pages[:100])
@@ -857,7 +857,7 @@ async def test_bulk_add_source_and_its_page(store: _Store) -> None:
     store.edges = [_edge("e1", A)]
     async with source_claims.holding_sources(ORG, NS, [A, PAGE[1]]):
         effects = await link_effects.source_changes(ORG, [_revised()])
-        result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+        result = await link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
     assert len(store.leases.takes) == 1  # the route's own
     assert (result.written, result.raised, result.busy) == (1, 1, 0)
     assert store.edge("e1")["state"] == "revised"
@@ -876,7 +876,7 @@ async def test_bulk_delete_pages_built_from_each_other(store: _Store) -> None:
     deleted = [LinkItem(k, _doc(k[1], revision=3, sha="h3"), None, None, *ADA) for k in (one, two)]
     async with source_claims.holding_sources(ORG, NS, [one[1], two[1]]):
         effects = await link_effects.source_changes(ORG, deleted)
-        result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+        result = await link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
     assert sorted(effects) == [live, one, two]
     assert store.leases.taken()[1:] == [[_claim(live)]]
     assert result.written == 1
@@ -1111,7 +1111,7 @@ async def test_a_new_replaces_link_closes_every_open_mark_of_its_target_naming_t
     store.edges.append(row)  # the wave's insert
     waves = _Waves()
     waves.install(monkeypatch)
-    result = await link_effects.write_effects(ORG, wave.effects, actor="human:ada")
+    result = await link_effects.write_effects(ORG, wave.effects, actor="human:ada", judged=True)
     (plan,) = waves.plans
     closed = {t.after.cause: t.after for t in plan.marks.transitions}
     assert sorted(closed) == ["code", "source"]
@@ -1132,7 +1132,7 @@ async def test_a_replaced_document_whose_link_ended_keeps_its_marks(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {OLD: [link_effects.CloseReplaced("r9", close)]}
-    result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+    result = await link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
     assert waves.plans[0].marks.transitions == [] and result.closed == 0
 
 
