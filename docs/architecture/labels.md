@@ -5920,14 +5920,18 @@ capture no per-item read attributes that restates a key whose live version is la
 stores the fact and its link in the shadow and its turns in the target. A link of the
 target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
-its reader is served, never through a fact of the namespace that links it. The deep pass
-judges a link by the latest row of its key and turn, the one a merge keeps, or by its
-tombstone where a live row and a tombstone share the whole second of `created_at`, before
-it keeps the links of the hits' memories: a turn two memories of one key link in different
-seconds opens for the memory of the later row alone, merged or not. Two live rows of one
-second tie, and until a merge keeps the one written last the turn opens for the memory of
-the row the read meets first (`deep_evidence._links_sql`). The evidence
-support count that `memory.search` weighs in its confidence (`evidence_support` in
+its reader is served, never through a fact of the namespace that links it. The deep pass,
+the source passages and `memory.evidence` judge a link by the latest row of its key and
+turn, the one a merge keeps, or by its tombstone where a live row and a tombstone share
+the whole second of `created_at`, before they keep the links of the memories they read: a
+turn two memories of one key link in different seconds opens for the memory of the later
+row alone, whether or not the caller is served that row, and a link written again in a
+later second than its tombstone opens, merged or not. A link written again in its
+tombstone's second stays closed until a merge keeps the row written last. Two live rows of
+one second tie, and until a merge keeps the one written last the turn opens for the memory
+of the row the read meets first (`named_memories.latest_links_sql`, read by
+`deep_evidence._links_sql`, `payload._source_links_sql` and `evidence_reads._belief_links`).
+The evidence support count that `memory.search` weighs in its confidence (`evidence_support` in
 `calibration_explanation`) reads the same memories and links, in one statement: the live
 links of the memories the hits name, each counted once, and none of another row of a hit's
 key, such as another writer's row, another person's kept version, a labelled row under a

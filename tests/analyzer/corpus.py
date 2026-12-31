@@ -303,11 +303,11 @@ def _auth_context(claim: str = "listed") -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _label_state_kept() -> Iterator[None]:
-    """The label loader and the check of an org's labelled rows as a drive found them. A
-    drive installs a loader for its statements (`label_scope.install`), which sets that
-    check beside it: left set, it tells every test that runs after the corpus in its
-    process that an org may hold a labelled row."""
+def _label_scope_kept() -> Iterator[None]:
+    """The label scope loader and the check of an org's labelled rows as they were before
+    the combination. A drive that installs a loader (`label_scope.install`) also sets the
+    check that every org may hold labelled rows, which would otherwise reach every later
+    combination, case and test in the process."""
     from server.core import label_scope
 
     kept = label_scope._loader, label_scope._labels_possible
@@ -377,7 +377,7 @@ async def run_case(case: Case) -> CaseRun:
             _settings_applied(setting_values),
             _client_patched(ch),
             _auth_context(claim),
-            _label_state_kept(),
+            _label_scope_kept(),
         ):
             try:
                 await case.drive(ch, combo)
