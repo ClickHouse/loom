@@ -30025,6 +30025,54 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_held_label_writes.py` and `tests/unit/test_held_items.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1148. **A single write over a document its writer is not served that stores its row
+      sends, but for the Postgres confirm reads, the statements a write at an empty
+      address sends, and `knowledge.bulk_add` answers no store part in an org that may
+      hold a labelled row** (no migration, no setting, no wire field;
+      `writes._head_after_removing_unserved`, `writes._prior_counts`,
+      `writes._hidden_lineage_ended`, `source_claims.heads_under_claim`, `document_effects.end_left_behind`,
+      `document_parses.left_behind`, `screening.held_rows`, `screening.retire_unserved`,
+      `WaveReads`, `request_work.withhold_store_parts_in`). N removes that document, under
+      the write's name or the other one, under the write's claim before its row (rule
+      1132), and re-reads the address after, as private work, and reads it whole under the
+      claim as private work when it names a person; right before the store it outdates
+      that document's open drafts, as its delete would, and stores its parse record as a
+      tombstone whose `doc_version` is 0 (`document_parses.LEFT_BEHIND`), both as private
+      work, and a `knowledge.bulk_add` batch stores so the record of each deleted document
+      its rows land over; it places none of that document's held rows again; once its row
+      is in, it retires that document's held rows but those of the values its own screen
+      held, as private work; and it counts the chunks the write supersedes as at an empty
+      address. N reads a record stored so as none, so the write, a retry that applies its
+      links and the reconcile of a row still to publish anchor as over no record, and a
+      `marks.confirm` or a `knowledge.move` before that reconcile keys the text or carries
+      code state as from none: none carries that document's section keys or reads an
+      anchor row or edge because of its record, and the record each writes goes past that
+      record's version. A write whose store is known not to have landed puts the record's
+      `doc_version` back (`EndedLineage.take_back`). The end stores the record last and on
+      its own, so an end that fails before it leaves the record as it was, and the
+      reconcile still runs a delete's effects that did not land. After a store that may
+      have landed, or an insert of that record the end sent and saw fail, the record stays
+      so, and keeps its delete's instant, so a restore within the revive window
+      (`anchoring.revive`) finds what that delete left and sets the record's `doc_version`
+      again; past that window, or when that revive fails, the restored document's parse
+      and its owner's next write over the deleted document both key every section anew. A
+      write whose removal of that document an erasure refuses while the address still
+      reads it live is refused 409 and writes nothing. In an org that may hold a labelled
+      row N answers every `knowledge.bulk_add` with no `ch` or `pg` part in its
+      `Server-Timing`, as rule 1142 has it answer `knowledge.upsert`. N-1 runs that removal
+      and re-read, the whole-row read, the outdating of those drafts and the retirement of
+      those held rows as the request's counted work, sends no chunk count over a hidden
+      document, places the hidden document's held row of a placeholder the new text keeps
+      again, lands above a document under erasure that the address still reads live,
+      answers both parts for a `knowledge.bulk_add`, and its new document takes the section
+      keys of the hidden document's record, which later writes of the document carry on.
+      N-1 reads a record N stored as a tombstone like any other, so a write, a retry, a
+      reconcile or a `marks.confirm` N-1 runs over it carries its section keys too, a move
+      N-1 runs counts the read of its anchor rows, and N-1's restore revives the record as
+      N's does. Each build reads the rows the other writes, so a rollback needs no step.
+      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
