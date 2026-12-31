@@ -744,10 +744,7 @@ async def speaker_preview(
     caller: AuthInfo | None,
     clock: Callable[[], float] = time.monotonic,
 ) -> ErasureSpeakerPreviewOutput:
-    # A preview reads the person's documents, the decisions mined from them and the rows
-    # derived from both whatever the caller is served, and keys each read by what the one
-    # before it found: in an org that may hold a labelled row its store figures are held
-    # back before the first read, whatever the reads find.
+    # Every read below is label-blind and keyed by the one before it: decide first.
     await request_work.withhold_store_parts_in(input.org)
     if input.preview_id:
         return await _continue(input, caller)

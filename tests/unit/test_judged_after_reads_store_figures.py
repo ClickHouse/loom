@@ -1,24 +1,42 @@
-"""Reads that take rows by the names of a scope and judge them after, whose own callers took
-no hold of the request's store figures: the knowledge plane's writers of a session
-(`session_lexical.session_writers`, which `conversation.delete` and every `deletable` flag
-read), the conflict check's first stage (`conflict_candidates.peer_candidates`) and its read
-of the pinned rows outside the writer's scope (`conflicts._foreign_pinned_rows`), and
-`memory.bulk_set`'s read of the keepers an entry folds into (`bulk_set._bulk_identity_dupes`).
+"""Reads whose own callers took no hold of the request's store figures, though what they read
+grows with a row the caller is not served, so `Server-Timing` and the request's ledger row
+would tell that row from no row. Each now decides before it reads, whatever it finds.
 
-Each reads a namespace's rows under its names, its derived shadow's when the scope reads
-one, and applies the label condition to the rows those names prune to, so the rows and
-bytes it reads grow with a row there the caller is not served, and `Server-Timing` and the
-request's ledger row would tell that row from no row. Each now decides before it reads, by
-the scope it reads under (`request_work.withhold_store_parts_under`): a scope whose
-condition reads a label column holds the figures back whatever this replica knows yet of
-the org's labels, and the plain filter holds them back where the org may hold a labelled
-row, since a granule at the edge of a namespace's rows can hold a derived shadow's.
+By the scope it reads under (`request_work.withhold_store_parts_under`), for a read that
+takes rows under a scope's names, its derived shadow's when the scope reads one, and applies
+the label condition to the rows those names prune to, or for a caller that judges what it
+reads by that scope:
+
+- the knowledge plane's writers of a session (`session_lexical.session_writers`, which
+  `conversation.delete` and every `deletable` flag read);
+- the conflict check's first stage (`conflict_candidates.peer_candidates`) and its read of
+  the pinned rows outside the writer's scope (`conflicts._foreign_pinned_rows`);
+- `memory.bulk_set`'s read of the keepers an entry folds into (`bulk_set._bulk_identity_dupes`);
+- a page of session digests (`summary_pages.verified_summary_page`);
+- a report's citations and a stewardship item's heads (`reads.live_revisions`);
+- the stewardship items a list derives (`stewardship.attention`), before its first read.
+
+A scope whose condition reads a label column holds the figures back whatever this replica
+knows yet of the org's labels; the plain filter holds them back where the org may hold a
+labelled row, since a granule at the edge of a namespace's rows can hold a derived shadow's.
+
+By the org check (`request_work.withhold_store_parts_in`), for a read that takes rows
+whatever its caller is served, and whose caller keys what it reads next by what it found:
+
+- the edges of the decisions mined from documents (`decision_sources.edges_of_documents`);
+- a source's decision keys (`decision_moves.source_keys`);
+- a belief-source repair's read of the capture's rows
+  (`projection_failures._retry_belief_sources`);
+- a person's erasure preview (`speaker_preview.speaker_preview`), before its first read;
+- `memory.clear`'s read of every live head of its filter (`lifecycle.bulk_tombstone_scope`),
+  on either authority.
 
 A defect these fail on: a read whose `Server-Timing` differs between two worlds that differ
 by one row the caller is not served; a read under a scope that reads a label set that keeps
 its figures where the org check has seen none; a read under the plain filter that keeps
-them in an org that may hold a labelled row, or holds them back in one that holds none; and
-a first stage that decides only when the index proposed keys.
+them in an org that may hold a labelled row, or holds them back in one that holds none; a
+first stage that decides only when the index proposed keys; and a caller that decides only
+after its first label-blind read.
 """
 
 from __future__ import annotations
@@ -47,7 +65,9 @@ from server.memory.domain.lineage import SUPPORTING_STATES
 from server.memory.store import (
     conflict_candidates,
     decision_sources,
+    lifecycle,
     pg_memory,
+    protection_gate,
     reads,
     summary_pages,
 )
@@ -82,6 +102,10 @@ class _FiguresCH:
             {"read_rows": read, "read_bytes": 4096 * read, "elapsed_ns": 1_000_000}
         )
         return []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        await self.query_all(sql, params)
+        return None
 
 
 def _peer_params() -> dict[str, Any]:
@@ -492,6 +516,42 @@ async def test_a_label_blind_read_whose_finds_key_the_next_reads_decides_first(
     org_labels(False)
     timing, ran = await _timing(ORG_DECIDED[name], hidden=True)
     assert ran and "ch;" in timing
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_clear_decides_before_it_reads_the_heads_of_its_filter(
+    authority: str, org_labels: Callable[[bool], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`memory.clear` reads every live head of its filter whatever the caller is served, on
+    either authority, so the bytes and the time its reads take follow a row the caller is
+    not served, which no count in its answer gives. In an org that may hold a labelled row
+    the request's `Server-Timing` is the same with and without such a row; in one that
+    holds none, the clear keeps its figures."""
+    postgres = authority == "postgres"
+    world: list[bool] = []
+
+    async def no_rule(*_: Any, **__: Any) -> Callable[[Any], bool]:
+        return lambda _head: False
+
+    async def heads_in(*_: Any, **__: Any) -> list[Any]:
+        request_work.note_pg_statement(1.0 + world[-1])
+        return []
+
+    async def clear(ch: _FiguresCH) -> Any:
+        world.append(ch.hidden)
+        return await lifecycle.bulk_tombstone_scope(org=ORG, namespace=NS, user_id="u", ch=ch)
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(protection_gate, "skipper", no_rule)
+    monkeypatch.setattr(pg_memory, "live_heads_in", heads_in)
+    asked = org_labels(True)
+    alone, _ = await _timing(clear, hidden=False)
+    beside, _ = await _timing(clear, hidden=True)
+    assert alone == beside == "app;dur=1"
+    assert set(asked) == {ORG}
+    org_labels(False)
+    timing, _ = await _timing(clear, hidden=True)
+    assert ("pg;" if postgres else "ch;") in timing
 
 
 class _Stop(Exception):

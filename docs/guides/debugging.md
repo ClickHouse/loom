@@ -44,15 +44,21 @@ moved on after the caller's read, its recovery reads the key's head or the key h
 the caller is served, and for a delete of one version of a key of a searchable type
 (`memory.delete_version`, and the deletes `memory.apply` and `memory.set_from_messages` make
 at the version they read), whose put-back of the chunks that version shares reads rows the
-caller may not be served. They are omitted too for a read by key, id, session or
-working-memory block, at a past time too, and for a write's conflict check, under a label
-scope that can leave a row out, and, in an org that may hold a labelled row, for every such
-read, a write's read of a key's head or versions included, a knowledge write by address, or
-a read keyed by what an earlier read found whatever the caller is served (a removal
-preview's decisions, a page of session digests, a list of stewardship items): a namespace's
-rows share storage granules with the rows of the names sorted beside it, a labelled
-shadow's among them ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
-A missing run in a named namespace can still show counts.
+caller may not be served. They are omitted too:
+
+- Under a label scope that can leave a row out, for a read by key, id or working-memory
+  block, at a past time too, for the writers of a session that `conversation.delete` and
+  the `deletable` flags read, for a page of session digests, for a list of stewardship
+  items and for a write's conflict check.
+- In an org that may hold a labelled row, for every such read, a write's read of a key's
+  head or versions, a knowledge write by address, `memory.clear`, and a read keyed by what
+  an earlier read found whatever the caller is served, such as a removal preview's
+  decisions.
+
+A namespace's rows share storage granules with the rows of the names sorted beside it, a
+labelled shadow's among them
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in
+a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a
