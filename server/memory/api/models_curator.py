@@ -183,7 +183,7 @@ class CuratorFinding(BaseModel):
     # For `served_often`, from the read record of the last 7 days: the distinct readers
     # the fact's key was served to, a reader being the user a read named, else the
     # token's subject. Null when they were not counted: the section carries `partial`,
-    # several live rows hold the key, or the record holds too few reads of it. Null for
+    # several facts hold the key, or the record holds too few reads of it. Null for
     # every other code.
     readers: int | None = None
     # For `served_often`: the distinct pairs of reader and session among those reads
