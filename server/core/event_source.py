@@ -71,6 +71,13 @@ ALL_EVENTS = event_source()
 # window as calls it may ask about (`policy_rules.compile_leaf`).
 ARGS_WITHHELD = "args_withheld"
 
+# The `args` entry, valued "true", of a request's row whose request held its store parts
+# back (`request_work.withhold_store_parts`): its statements' cost depends on rows its
+# caller may not be admitted to, so the row keeps none of their figures
+# (`event_args.request_work_columns`) and `cost.summary` counts their compute only for an
+# org admin (`insights.store.usage_measures.compute_sql`).
+STORE_PARTS_WITHHELD = "store_parts_withheld"
+
 
 def not_egress_sql(column: str = "kind") -> str:
     """A WHERE term that leaves out the deployment's outbound host refusal rows (org '',

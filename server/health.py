@@ -160,7 +160,10 @@ def _health_provider_fields(
     assistant_ok, assistant_error = assistant_state()
     judge_ready, judge_unready = answer_judge.readiness()
     from server.core import deployment_config, rmt_carry, secrets_at_rest, settings_overrides
+    from server.identity.app.embedding_endpoint import health_rows
     from server.insights.app import provider_barrier
+
+    routes_failing, rebuild_waits_on = health_rows()
 
     # The gauge passes no read: the last one stands.
     egress_refusals, egress_pending = egress or (_egress.last_refusals(), _egress.last_pending())
@@ -223,6 +226,10 @@ def _health_provider_fields(
             code_tier_failures=tier_health.problem_rows(),
             code_tier_passing_lags=tier_health.passing_lags(),
             code_tier_names="unrestricted" if platform_admin else "none",
+            embedding_routes_failing=routes_failing,
+            embedding_route_rebuild_waits_on=rebuild_waits_on,
+            # An org's name is a tenant's: a platform admin's to read.
+            embedding_route_names=platform_admin,
             code_repos=known_repo_count(),
             code_repos_untriggered=ingest_trigger.untriggered(),
             memory_links_behind=code_link_lag.behind(),

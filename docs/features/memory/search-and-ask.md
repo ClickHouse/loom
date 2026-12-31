@@ -807,6 +807,15 @@ as "Loom does not know". Branch on `abstain_code`, never on the free-text
 `abstain_reason`. If `pending_extraction > 0`, a deferred `memory.set_from_messages` for
 this scope has not run yet, so a thin result is not evidence of absence.
 
+`calibration_explanation` names what `retrieval_confidence` weighs. Its `evidence_support`
+counts the live links from the memories the hits name to their source turns, and no link
+of another row of the same key that the caller is not served. A record hit names the
+memory it cites. A shared hit names the row its copy was promoted from and counts the
+memory of that row's newest version, only where the search reads it and while that version
+in the namespace is live: a restored memory's own links, and after the key is set again
+the new memory's alone. A copy that names no memory counts nothing. A conversation chunk
+and an observation count nothing either: no link is stored under their keys.
+
 ### Where an empty answer looked
 
 An answer that found nothing says where it looked, in one sentence in `searched`:
@@ -1140,11 +1149,15 @@ one runs outside the cache too. A hit that neither quotes nor restates a memory 
 interval between two event dates, which prints the dates alone, and a typed record or a
 session passage with no parent memory) is listed under its own key. A stored answer lists
 each hit of its window under the hit's own key alone, since the read that serves it
-compares that list with the fresh window. So an answer is not stored when its window holds
-an entity summary, or a hit that quotes or names a memory under another key (a chunk with
-a parent memory, a digest of memories it names, an observation, a derived aggregate, the
-note on code that moved, changed or went) while no hit of the window has that memory's
-key.
+compares those rows with the fresh window. So an answer is not stored when its window
+holds an entity summary, or a hit that quotes or names a memory under another key (a chunk
+with a parent memory, a digest of memories it names, an observation, a derived aggregate,
+the note on code that moved, changed or went) while no hit of the window has that memory's
+key. A stored answer also lists each ranked row its window leaves out, under the row's key
+and the keys of the memories it quotes, as a cached response lists it. The read that
+serves a stored answer compares none of those rows. A `user_id` erasure and
+`memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
+namespace such a row is stored in.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

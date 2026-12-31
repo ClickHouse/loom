@@ -150,7 +150,7 @@ async def test_a_source_filter_that_selects_nothing_names_neither_hint(
     when its answer names `prefer` or `rewrite` served otherwise, or names one and not
     the other."""
 
-    async def resolve(_input: Any) -> rewrite_leg.Rewrite:
+    async def resolve(_input: Any, **_kw: Any) -> rewrite_leg.Rewrite:
         raise AssertionError("a search that reads nothing asks no model")
 
     monkeypatch.setattr(rewrite_leg, "resolve", resolve)
@@ -173,7 +173,7 @@ async def test_a_rewrite_an_earlier_page_resolved_asks_no_model_again(
     """Fails when a wider page of a search asks the model for its rewrite again instead
     of reusing the leg its first page resolved, or loses that page's `applied` entry."""
 
-    async def resolve(_input: Any) -> rewrite_leg.Rewrite:
+    async def resolve(_input: Any, **_kw: Any) -> rewrite_leg.Rewrite:
         raise AssertionError("the rewrite was resolved already")
 
     monkeypatch.setattr(rewrite_leg, "resolve", resolve)
@@ -190,7 +190,7 @@ async def test_an_embedding_that_fails_the_search_cancels_its_rewrite(
     """Fails when the rewrite's model call outlives a search its query embedding failed."""
     started, cancelled = asyncio.Event(), asyncio.Event()
 
-    async def resolve(_input: Any) -> rewrite_leg.Rewrite:
+    async def resolve(_input: Any, **_kw: Any) -> rewrite_leg.Rewrite:
         started.set()
         try:
             await asyncio.Event().wait()
@@ -199,7 +199,7 @@ async def test_an_embedding_that_fails_the_search_cancels_its_rewrite(
             raise
         raise AssertionError("unreachable")
 
-    async def embed(_embedder: Any, _text: str) -> list[float]:
+    async def embed(_embedder: Any, _text: str, **_kw: Any) -> list[float]:
         await started.wait()
         raise RuntimeError("embedder down")
 
@@ -236,3 +236,28 @@ def test_a_cursor_digests_prefer_and_rewrite_only_when_they_are_set(
     assert cursor(prefer=[], rewrite="off") == plain
     assert not {"prefer", "rewrite"} & set(digested[-1])
     assert len({plain, cursor(prefer=["recent"]), cursor(rewrite="on")}) == 3
+
+
+async def test_the_querys_vector_and_its_rewrite_name_the_namespaces_the_search_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the query's embedding or the rewrite's is made without the search's
+    reads, so an org's route never carries a query whose namespaces it serves, or carries
+    one it does not."""
+    from server.llm.embedding_route import Reads
+
+    seen: list[Any] = []
+
+    async def embed(_embedder: Any, _query: str, *, reads: Any) -> list[float]:
+        seen.append(("embed", reads))
+        return [1.0]
+
+    async def resolve(_inp: Any, *, reads: Any) -> rewrite_leg.Rewrite:
+        seen.append(("rewrite", reads))
+        return rewrite_leg.NOT_ASKED
+
+    monkeypatch.setattr(knowledge_search, "embed_query", embed)
+    monkeypatch.setattr(rewrite_leg, "resolve", resolve)
+    await _search(monkeypatch, ROWS, CHUNKS)
+    reads = Reads.of("acme", ["team"])
+    assert sorted(seen) == [("embed", reads), ("rewrite", reads)]

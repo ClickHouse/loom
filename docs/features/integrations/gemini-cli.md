@@ -18,7 +18,7 @@ To store a finished transcript, wire a
 ## Install the extension
 
 ```bash
-gemini extensions install https://github.com/ClickHouse/loom --ref v1.4.1
+gemini extensions install https://github.com/ClickHouse/loom --ref v1.5.0
 ```
 
 The command pins a release that contains the extension manifest (`gemini-extension.json`).
