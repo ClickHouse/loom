@@ -1,9 +1,11 @@
-"""None of `namespace.snapshot`'s figures (`Server-Timing`, the ledger row) follows a row
-its caller is not served: a memory head of another label set in the derived shadow, a head
-of the namespace that carries a removal the caller does not hold, another person's head of
-a set the caller reads on their own rows alone, another person's kept head, or an audit row
-whose label the caller's scope does not admit. Each statement of the op is of one of four
-kinds:
+"""None of `namespace.snapshot`'s store figures (the `ch` and `pg` parts of `Server-Timing`,
+the ledger row's `out_ch_*` and `out_pg_*` columns) follows a row its caller is not served:
+a memory head of another label set in the derived shadow, a head of the namespace that
+carries a removal the caller does not hold, another person's head of a set the caller reads
+on their own rows alone, another person's kept head, or an audit row whose label the
+caller's scope does not admit. Its `app` and `handler` time still grows with those rows, as
+a lookup's does; the cases here hold the clock still. Each statement of the op is of one of
+four kinds:
 
 - it reads only what the scope and the rows served name: the scope's own load, the grants,
   the items of the sets the caller reads;

@@ -226,7 +226,10 @@ async def test_served_pages_take_each_head_once_and_move_past_a_page_that_serves
     ends at is not its largest, so the next page repeats a head, or when a page that serves
     no head ends the read: `pg_memory.served_heads_page`, `limit` heads a page, over KEY,
     HIDDEN and OTHER answers each served head once, the page of HIDDEN alone answers no
-    head and HIDDEN's key, and the page after the last head answers no head and no key."""
+    head and HIDDEN's key, and the page after the last head answers no head and no key.
+    The walk reads the table by a scan of its rows alone, whose order is the rows' order on
+    disk, so only the page's own sort puts them in key order: an index scan of the primary
+    key would hand them over in key order whether or not the page sorts."""
     await _head(conn, HIDDEN, HIDDEN_ID, seq=3, reach_removed=list(_EVERY_TERM.unheld["n"]))
     await seal_as_boot(conn)
     # The premise: HIDDEN is live, sorts between KEY and OTHER, and is the one head the
@@ -237,15 +240,27 @@ async def test_served_pages_take_each_head_once_and_move_past_a_page_that_serves
     assert admitted == [True, False, True]
     walked: list[Page] = []
     after: IdentityKey | None = None
-    # Bounded, so a cursor that never reaches None fails the comparison instead of looping.
-    for _ in range(len(pages) + 1):
-        heads, after = await pg_memory.served_heads_page(
-            "o", "n", _EVERY_TERM, after=after, limit=limit
+    async with conn.transaction():
+        for scan in ("enable_indexscan", "enable_indexonlyscan", "enable_bitmapscan"):
+            await conn.execute(f"SET LOCAL {scan} = off")
+        # The premise of the scan: the rows come in the order they were written, KEY and
+        # OTHER before HIDDEN, not in key order.
+        on_disk = await conn.fetch(
+            "SELECT memory_key FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND row->>'tombstoned_at' IS NULL",
+            "o",
+            "n",
         )
-        assert all(h["value"] == f"value of {h['memory_key']}" for h in heads), heads
-        walked.append((sorted(h["memory_key"] for h in heads), after))
-        if after is None:
-            break
+        assert [r["memory_key"] for r in on_disk] == ["k", "j", "m"]
+        # Bounded, so a cursor that never reaches None fails the comparison, not loops.
+        for _ in range(len(pages) + 1):
+            heads, after = await pg_memory.served_heads_page(
+                "o", "n", _EVERY_TERM, after=after, limit=limit
+            )
+            assert all(h["value"] == f"value of {h['memory_key']}" for h in heads), heads
+            walked.append((sorted(h["memory_key"] for h in heads), after))
+            if after is None:
+                break
     assert walked == pages
 
 

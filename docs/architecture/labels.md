@@ -2539,18 +2539,20 @@ memory authority, refuses with 409 `PRECONDITION_FAILED` (`reason:
 run migration 420 does: such a build ignores the label fields, and would restore the row
 into the target without its label.
 
-None of a snapshot's figures (`Server-Timing`, the request's ledger row) follows a row its
-caller's condition leaves out: a row of another label set in the shadow, a row of the
-namespace that carries a removal the caller does not hold, another person's row of a set
-the caller reads on their own rows alone, another person's kept row, or an audit row whose
-label the caller's scope does not admit. Each statement of `namespace.snapshot` is of one
-of four kinds. One reads only what the scope and the rows served name: the scope's own
-load, the grants, the items of the sets the caller reads, the snapshot's own row. One
-reads the namespace and its shadow by their names, whatever the condition leaves out, and
-the request holds its store figures back by its scope and its org, decided before the
-read, as the other scans do ([reading labelled rows](#reading-labelled-rows)), under
-either memory authority. The ClickHouse scan applies the condition after the merge. Under
-Postgres each page takes the next 1,000 heads by key and tests the condition on them alone
+None of a snapshot's store figures (the `ch` and `pg` parts of `Server-Timing`, the ledger
+row's `out_ch_*` and `out_pg_*` columns) follows a row its caller's condition leaves out:
+a row of another label set in the shadow, a row of the namespace that carries a removal
+the caller does not hold, another person's row of a set the caller reads on their own rows
+alone, another person's kept row, or an audit row whose label the caller's scope does not
+admit. Its `app` and `handler` time in `Server-Timing` still grows with those rows, as a
+lookup's does. Each statement of `namespace.snapshot` is of one of four kinds. One reads
+only what the scope and the rows served name: the scope's own load, the grants, the items
+of the sets the caller reads, the snapshot's own row. One reads the namespace and its
+shadow by their names, whatever the condition leaves out, and the request holds its store
+figures back by its scope and its org, decided before the read, as the other scans do
+([reading labelled rows](#reading-labelled-rows)), under either memory authority. The
+ClickHouse scan applies the condition after the merge. Under Postgres each page takes the
+next 1,000 heads by key and tests the condition on them alone
 (`pg_memory.served_heads_page`). A page statement reads at most its 1,000 live heads, and
 the deleted heads among them. A head the condition leaves out sends back nothing but the
 key that ends its page, and a page with no head served still moves the read on. The count
