@@ -765,10 +765,29 @@ async def _complete_facets(run: _AskRun) -> None:
     run.facets, run.facet_added = facets, facet_added
 
 
+def _measured_rows(rows: list[Any]) -> list[Any]:
+    """The rows the similarity cut and the tier router measure: a hit of a plane whose
+    `similarity` is the cosine a search of the ask scored it with, that is no governed
+    definition (served for its term, whatever it scores) and that no leg of the ask read
+    by an identifier, a key, its words or the date of its session (`_unmeasured`). The
+    cut holds these against the best of them and the router reads the first as its top
+    hit; every other row carries the place its leg gave it."""
+    from server.memory.app.search.verdict import _FLAG_COSINE_PLANES
+
+    return [
+        m
+        for m in rows
+        if str(getattr(m, "source", "") or "fact") in _FLAG_COSINE_PLANES
+        and not getattr(m, "governed", None)
+        and not getattr(m, "_unmeasured", False)
+    ]
+
+
 async def _ground_and_cut(run: _AskRun, window_rel_floor: float | None) -> None:
     """Reconcile the synthesis pool with the bound source of record (code
-    grounding), then cut the rows far below the best one's cosine. The cut measures no
-    row the grounding added: each stays where it stands."""
+    grounding), then cut the rows far below the best one's cosine. The cut measures the
+    rows a search of the ask scored by cosine, a governed definition left out
+    (`_measured_rows`): every other row stays where it stands."""
     search_input, _settings = run.search_input, run.settings
     # Grounding: reconcile the synthesis pool against an authoritative external
     # source of record so the answer doesn't drift (stale / wrong / not-yet-true
@@ -796,15 +815,11 @@ async def _ground_and_cut(run: _AskRun, window_rel_floor: float | None) -> None:
     if rel_floor > 0:
         from server.memory.domain.relevance_gate import similarity_floor_cut
 
-        # A governed definition and a row of the bound code index are not measured: the
-        # similarity of neither says whether the row answers the question, so neither is
-        # the best row the others are held against, and neither is cut.
+        # Only the rows a search scored by cosine are measured, a governed definition
+        # left out: no other row is the best one the rest are held against, and none is
+        # cut.
         knee = similarity_floor_cut(
-            [
-                m
-                for m in run.synth_pool
-                if not getattr(m, "governed", None) and getattr(m, "source", "") != "code_index"
-            ],
+            _measured_rows(run.synth_pool),
             rel_floor=rel_floor,
             min_keep=int(_settings.memory_ask_relevance_gate_min_keep or 3),
         )

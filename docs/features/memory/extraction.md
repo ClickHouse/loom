@@ -1577,7 +1577,8 @@ See the [Extraction section](../../reference/configuration.md#extraction) unless
 
 | Setting                                                   | Effect                                                                                                                                        |
 | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                                                                              |
+| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The default provider and model.                                                                                                               |
+| `LOOM_MEMORY_EXTRACT_MODEL`                               | The model that extracts facts from messages. Leave it empty to use `LOOM_LLM_MODEL`. Run `make bench-quick` before changing it.               |
 | `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                                                               |
 | `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped; with none left the check is off and health lists it. |
 | `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                                                                |

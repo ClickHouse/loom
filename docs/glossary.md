@@ -268,7 +268,7 @@ read with `known_as_of` asks what a read with no time field would have returned 
 version row replaces the old one at merge or `FINAL` read time, so every write path must
 carry every column forward. See [ClickHouse](architecture/clickhouse.md).
 
-**Repository group** — a named set of 2 to 16 code namespaces of one org
+**Repository group** — a named set of 2 to 64 code namespaces of one org
 (`code.repo_group.*`, `loom repo-group`), edited by a maintainer of every member.
 See [repository groups](features/code-index/repository-groups.md).
 

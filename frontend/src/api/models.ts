@@ -14,6 +14,7 @@ export const MODEL_JOBS = {
   memory_ask_synth_model: "Memory answers",
   memory_ask_synth_model_cheap: "Low-cost answer tier (optional)",
   memory_ask_mid_model: "Middle answer tier (optional)",
+  memory_extract_model: "Memory extraction",
   profile_consolidation_model: "Profile consolidation",
   reflection_distill_model: "Reflection",
   code_link_revise_model: "Code-linked memory checks",

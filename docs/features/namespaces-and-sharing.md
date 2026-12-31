@@ -1737,10 +1737,14 @@ memories that agents
 [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
 ([below](#changes-agents-ask-for-in-the-worklist)). The `names_replaced` kind is the
 memories that name something a replaced or set-aside decision was about
-([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
+([below](#names-of-a-replaced-decision-in-the-worklist)). The `skill_evidence_changed`
+kind is the published skills whose cited evidence has changed or is gone, settled by
+saving a new draft (`skill.save`) or archiving the skill
+([skills](skills.md#see-which-revisions-were-fetched)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
-sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
+sections, possibly stale terms, published skills whose cited evidence changed, reports,
+answer reports, stale verifications, reviews,
 decisions that wait for review, decisions whose owner left, orphaned decisions, decisions
 whose owner lost access, proposals, kinds and links Loom suggested, changes agents ask for,
 duplicates, learnings, drafted answers, proposed live operations, skill drafts, document
@@ -1799,7 +1803,7 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
+`skill_evidence_changed`, `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
 `entity_suggestion`, `stale_term`, `report`, `answer_report`, `decision_orphaned`,
 `duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
 `channel_pending_notice`, `channel_proposed`, `observed_waiting`,
@@ -2462,7 +2466,11 @@ to a missing-knowledge report that still wait for review: a candidate that is pe
 and holds its text. A decided draft is not listed, and neither is one whose text an
 erasure blanked. It is listed to an admin of the namespace (`listing_role: admin`), the
 role that reads a draft. A writer or a viewer gets the kind in `not_listed` with
-`cause: role`, and learns neither a draft nor a count.
+`cause: role`, and learns neither a draft nor a count. An entry names no document and
+holds no text, so an admin whose label condition leaves out the document a draft cites
+is listed its entry too: `learnings.list` leaves that draft out for them, and
+`learnings.review` answers 404
+([the candidate](../architecture/curator.md#the-candidate)).
 
 Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the key the
 answer would be written under, `ref` the candidate's id, which `learnings.review` takes,

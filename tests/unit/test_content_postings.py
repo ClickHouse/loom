@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import random
@@ -382,6 +383,68 @@ def test_the_recount_runs_on_its_interval_within_its_own_deadline(
     assert spec.behind_interval_seconds == 120
     # The shortest pass still leaves the longest settle wait (600 s) room to read and write.
     assert spec.deadline_seconds() == 900
+
+
+@pytest.mark.parametrize(
+    ("marked", "broken", "refused", "due", "read"),
+    [
+        ({}, set(), [], False, [1, 1, 2, 2, 3, 3]),
+        ({(2, store.UNEMBEDDED)}, set(), [], True, [1, 1, 2, 2]),
+        ({(2, store.RECOUNT)}, set(), [], True, [1, 1, 2]),
+        ({(2, store.RECOUNT), (2, store.UNEMBEDDED)}, set(), ["acme"], False, [1, 1, 2, 2, 3, 3]),
+        ({(2, store.RECOUNT)}, {1}, [], True, [1, 2]),
+        ({(2, store.RECOUNT)}, set(), None, False, []),
+    ],
+    ids=["none", "unembedded", "recount", "org-takes-no-work", "shard-down", "no-org-picked"],
+)
+async def test_the_recount_runs_at_start_only_when_a_namespace_is_marked(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    marked: set[tuple[int, str]],
+    broken: set[int],
+    refused: list[str] | None,
+    due: bool,
+    read: list[int],
+) -> None:
+    """Fails when a start with no mark of an org that takes work on any serving shard still
+    runs a pass, ahead of the due time its last pass set, when a mark a writer left on
+    recovering waits for that due time, when the check reads past the first mark, when a
+    shard that does not answer stops it or is skipped without a warning naming it, or when
+    a process that may pick no org reads a shard."""
+    from server.knowledge.workers import content_recount as worker
+
+    caplog.set_level(logging.WARNING, logger=content_recount.__name__)
+    sent: list[int] = []
+
+    async def marks(c: int, pass_name: str = store.RECOUNT) -> list[store.Mark]:
+        sent.append(c)
+        if c in broken:
+            raise ConnectionError("shard down")
+        return [_mark()] if (c, pass_name) in marked else []
+
+    async def serving_shards() -> list[int]:
+        return [1, 2, 3]
+
+    async def writer_client(shard: int) -> int:
+        return shard
+
+    async def work_refused() -> list[str] | None:
+        return refused
+
+    monkeypatch.setattr(store, "marks", marks)
+    monkeypatch.setattr(content_recount.content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(content_recount.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_recount.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(
+        content_recount.org_registry, "takes_work", lambda org, refused: org not in refused
+    )
+    assert await worker.first_pass_due() is due
+    assert sent == read
+    warned = [r.getMessage() for r in caplog.records if "start check" in r.getMessage()]
+    assert warned == [
+        f"content_recount: shard {s} did not answer the start check: ConnectionError('shard down')"
+        for s in sorted(broken)
+    ]
 
 
 def test_a_recount_steps_through_even_term_ranges_with_its_heavy_terms_in_slices() -> None:

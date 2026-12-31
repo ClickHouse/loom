@@ -62,7 +62,8 @@ def pull_number(run: Record, resolve: Callable[..., int | None]) -> int | None:
     if run["event"] == "dynamic":
         match = re.fullmatch(r"refs/pull/([0-9]+)/head", run["head_branch"] or "")
         return int(match[1]) if match else None
-    if run["event"] != "pull_request":
+    # The close listener is itself a pull_request run for the same head.
+    if run["event"] != "pull_request" or run.get("path") == ".github/workflows/pr-cleanup.yml":
         return None
     linked = run["pull_requests"]
     if linked:
@@ -106,11 +107,17 @@ def cleanup(api: Api, closed: Record | None) -> None:
             print(f"Requested cancellation of run {run_id} for closed PR {number}")
 
 
-if __name__ == "__main__":
+def main(api: Api) -> None:
     event = os.environ["GITHUB_EVENT_NAME"]
     if event == "schedule":
-        cleanup(github, None)
-    elif event == "pull_request_target":
+        cleanup(api, None)
+    elif event == "pull_request":
         payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-        if payload["action"] == "closed":
-            cleanup(github, payload["pull_request"])
+        pr = payload.get("pull_request") or {}
+        source = (pr.get("head") or {}).get("repo") or {}
+        if payload.get("action") == "closed" and source.get("full_name") == REPO:
+            cleanup(api, pr)
+
+
+if __name__ == "__main__":
+    main(github)

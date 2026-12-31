@@ -26,7 +26,8 @@ private one it reads for them, in full to every reader, counted as its last turn
 it, and a private team it withholds or no longer sees (`linear.team_held`) by name to a
 namespace admin alone. A team item is
 projected as its team is, and on a mirrored source one whose team no turn listed as a
-team whose copies admit no one.
+team whose copies admit no one. An update narrowed to an audience answers a mirrored
+source's team items as to a reader no copy admits: none (`update_team_items`).
 
 A mirrored source's counts live in its namespace's mirror. They are read as the catalogue
 reads them (`catalog.read_mirrored`): once the request's mirror plan is prepared, which
@@ -321,6 +322,21 @@ def apply_team_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> lis
         if (shown := listing_visibility.project_item(item, visibility)) is not None:
             out.append(shown)
     return out
+
+
+def update_team_items(
+    src: KnowledgeSource, items: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """`items` of `src`, or the items an update of it added or removed, as that update
+    answers them. A request that is not narrowed is answered them whole. An update
+    narrowed to an audience answers them as a list shows them to a reader who is no admin
+    and whom no copy admits, over no team a turn has listed (`Seen.team_view`): no team
+    item of a mirrored source, and every other item whole. It reads nothing and marks no
+    request."""
+    if not reach.narrowed():
+        return [dict(item) for item in items]
+    view = Seen(frozenset(), "knowledge.source.update").team_view(src, [])
+    return apply_team_items(items, view)
 
 
 def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dict[str, Any]]:
