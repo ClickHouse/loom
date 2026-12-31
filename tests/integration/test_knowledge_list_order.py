@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import httpx
@@ -45,16 +46,26 @@ def _entry(uri: str, at: str | None, text: str = "") -> dict[str, Any]:
         "source_uri": uri,
         "title": uri,
         "content": text or f"The harbour master assigns vessel {uri} a berth.",
+        "labels": [],
     }
     if at is not None:
         entry["source_modified_at"] = at
     return entry
 
 
+def _writer(url: str, mint_test_token: Any, org: str, namespace: str) -> httpx.AsyncClient:
+    """Keep each writer's reads in its own namespace while pagers read both."""
+    mint = partial(mint_test_token, subject=f"author-{namespace}")
+    return document_writer(url, mint, org, [namespace], timeout=120)
+
+
 async def _write(
     c: httpx.AsyncClient, org: str, entries: list[dict[str, Any]], **body: Any
 ) -> None:
-    await _op(c, "knowledge.bulk_add", org, entries=entries, replace=True, **body)
+    answer = await _op(c, "knowledge.bulk_add", org, entries=entries, replace=True, **body)
+    assert [r["source_uri"] for r in answer["written"]] == [e["source_uri"] for e in entries], (
+        answer["outcomes"]
+    )
 
 
 async def _pages(c: httpx.AsyncClient, org: str, **body: Any) -> list[dict[str, Any]]:
@@ -90,15 +101,17 @@ async def test_recent_lists_by_the_documents_date_and_each_order_pages_by_its_cu
     order serves every document once. Fails when `recent` sorts by the write time, when
     the default order changes, or when a page boundary inside equal dates drops a row."""
     org = unique_org("list-order")
-    async with document_writer(
-        control_plane_url, mint_test_token, org, [NS, OTHER], timeout=120
-    ) as c:
+    async with (
+        document_writer(control_plane_url, mint_test_token, org, [NS, OTHER], timeout=120) as c,
+        _writer(control_plane_url, mint_test_token, org, NS) as first,
+        _writer(control_plane_url, mint_test_token, org, OTHER) as second,
+    ):
         # Written in this order, a call each, so the write time orders them the other way.
-        await _write(c, org, [_entry("d-newest", _day(20))])
-        await _write(c, org, [_entry("d-tied", _day(10))])
-        await _write(c, org, [_entry("d-tied", _day(10))], namespace=OTHER)
-        await _write(c, org, [_entry("d-oldest", _day(1))])
-        await _write(c, org, [_entry("d-undated", None)])
+        await _write(first, org, [_entry("d-newest", _day(20))])
+        await _write(first, org, [_entry("d-tied", _day(10))])
+        await _write(second, org, [_entry("d-tied", _day(10))], namespace=OTHER)
+        await _write(first, org, [_entry("d-oldest", _day(1))])
+        await _write(first, org, [_entry("d-undated", None)])
         both = {"namespaces": [OTHER]}
 
         recent = await _op(c, "knowledge.list", org, order="recent", **both)
@@ -179,12 +192,14 @@ async def test_eight_pagers_and_a_writer_see_no_document_twice(
     that order through the writes."""
     org = unique_org("list-order-pagers")
     seeded = {(NS if i % 3 else OTHER, f"vessel-{i:02d}"): _day(1 + i % 6) for i in range(30)}
-    async with document_writer(
-        control_plane_url, mint_test_token, org, [NS, OTHER], timeout=120
-    ) as c:
-        for namespace in (NS, OTHER):
+    async with (
+        document_writer(control_plane_url, mint_test_token, org, [NS, OTHER], timeout=120) as c,
+        _writer(control_plane_url, mint_test_token, org, NS) as first,
+        _writer(control_plane_url, mint_test_token, org, OTHER) as second,
+    ):
+        for namespace, writer in ((NS, first), (OTHER, second)):
             await _write(
-                c,
+                writer,
                 org,
                 [_entry(uri, at) for (ns, uri), at in seeded.items() if ns == namespace],
                 namespace=namespace,
@@ -193,11 +208,13 @@ async def test_eight_pagers_and_a_writer_see_no_document_twice(
         async def write() -> None:
             for n in range(12):
                 await _write(
-                    c, org, [_entry(f"arrival-{n:02d}", f"2024-04-{n + 1:02d}T09:00:00+00:00")]
+                    first, org, [_entry(f"arrival-{n:02d}", f"2024-04-{n + 1:02d}T09:00:00+00:00")]
                 )
                 if n % 2 == 0:  # a new text under the same source date
                     uri = f"vessel-{(1, 2, 4, 5, 7, 8)[n // 2]:02d}"
-                    await _write(c, org, [_entry(uri, seeded[(NS, uri)], f"Vessel {uri} left.")])
+                    await _write(
+                        first, org, [_entry(uri, seeded[(NS, uri)], f"Vessel {uri} left.")]
+                    )
 
         async def page(nth: int) -> list[dict[str, Any]]:
             await asyncio.sleep(nth * 0.1)

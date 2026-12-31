@@ -16,7 +16,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import audit_label, label_scope, naming, pg
+from server.core import audit_label, label_scope, naming, pg, request_work
 from server.core.ch import late_send, query_step_tag, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
@@ -62,7 +62,7 @@ _KIND_ROWS = """
 _LIVE_KIND_ROWS = f"""{_KIND_ROWS}
       AND namespace = {{ns:String}}"""
 _SERVED_KIND_ROWS = f"""{_KIND_ROWS}
-      AND /*label*/"""
+      AND /*rows_label*/"""
 
 # Each key's identities with a live row of the kind under it.
 _LIVE_WRITERS = f"""
@@ -70,7 +70,8 @@ _LIVE_WRITERS = f"""
   """
 
 # Each key's identities whose live decision row is tagged decision:proposed, of the rows
-# the request's label condition admits.
+# the request's label condition admits, rendered on `loom.memory` at `/*rows_label*/`
+# before the records' own condition is filled.
 _PROPOSED_WRITERS = f"""
     SELECT memory_key, agent, user_id, session_id{_SERVED_KIND_ROWS}
       AND has(tags, {{proposed:String}})
@@ -802,7 +803,11 @@ async def active_records_of_key(
     """The key's newest active record under `namespace`'s target and under the target's
     derived shadow (only the writer `identity`'s when it is given), read current; the
     caller judges each by the request's label scope. On ClickHouse alone: under Postgres
-    a record write reads the key's head in its own transaction (`pg_records.write`)."""
+    a record write reads the key's head in its own transaction (`pg_records.write`). What
+    it reads, and what the write does next, follow a record its caller may not be served,
+    so in an org that may hold one the request holds its store figures back
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     names = naming.key_names(namespace)
     ch = ch or _default_client()
     sql = _ACTIVE_RECORDS_OF_KEY.replace("/*writer*/", _OF_WRITER if identity else "")
@@ -1003,7 +1008,9 @@ async def writer_versions(
     time; a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read
     twice is listed twice."""
     params: dict[str, Any] = {"org": org, "ids": sorted(set(writers))}
-    sql = await label_scope.filled(_WRITER_VERSIONS, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _WRITER_VERSIONS, params, org=org, targets=[namespace], table="loom.memory_versions"
+    )
     rows = await query_all_sliced(
         ch or _default_client(), sql, params, "ids", ceiling=_KEY_VERSIONS_MAX
     )
@@ -1045,10 +1052,16 @@ async def active_decision_records(
             "keys": keys,
             "proposed": PROPOSED_TAG,
         }
-        scope = await label_scope.scope(org, [namespace])
+        scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
         if own_rows:
             scope = label_scope.without_shadows(scope)
-        sql = label_scope.fill(_ACTIVE_DECISION_RECORDS, scope, params)
+        rows_label = label_scope.namespaces_sql(scope, params, prefix="lw", table="loom.memory")
+        sql = label_scope.fill(
+            _ACTIVE_DECISION_RECORDS.replace("/*rows_label*/", rows_label),
+            scope,
+            params,
+            table="loom.memory_records",
+        )
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [
         DecisionRecord(
@@ -1468,7 +1481,10 @@ async def _in_scope(
         "anon_reason": ANONYMIZED_REASON,
     }
     sql = sql.replace("/*scope*/", scope_and(scope, params))
-    return await label_scope.filled(sql, params, org=org, targets=[namespace]), params
+    filled = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
+    return filled, params
 
 
 async def decision_namespaces(org: str, *, ch: _CHClient | None = None) -> list[str]:

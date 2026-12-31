@@ -213,6 +213,7 @@ server/knowledge/app/connected_restore.py::_restore_owner::1                    
 server/knowledge/app/connected_restore.py::offline_refusal::1                          logged_only_nonanswer  # the restore CLI's gate: unverified worker standing refuses the cleanup
 server/knowledge/app/content_backups.py::_still_held::1                                logged_only_nonanswer  # the doctor's read of a replaced shard's database, bounded: a service that does not answer holds nothing to remove yet, and the next doctor run reads it again
 server/knowledge/app/content_backups.py::run::1                                        logged_only_nonanswer  # one shard's look in the content backups pass: noted on the pass, and the shard is looked at again at the next pass
+server/knowledge/app/content_capacity.py::status::gather::1                            noted_by_caller  # a shard's chunk read for the capacity status: the shard is named in `Status.unread`, which `loom content status` prints and `findings` reports to `loom doctor` as a shard that did not answer
 server/knowledge/app/content_erasure.py::_drop::2                                      write  # the fresh id's placement rows after a namespace erasure step committed: the step stands, and the fresh id's first writer inserts its row
 server/knowledge/app/content_erasure.py::_end_key_step::1                              write  # the key step's clear after a namespace erasure step failed: the step's own failure is raised, and the next attempt's first hold read clears or marks it again
 server/knowledge/app/content_erasure.py::_finish_shard::1                              logged_only_nonanswer  # one namespace's run of the user erasures a hold kept documents from, in the release leg's part on content shards: noted on the pass, and counted `failed` in its `content_holds` outcome; the other namespaces run, and a wait with no done row waits for a later pass
@@ -229,6 +230,7 @@ server/knowledge/app/content_recount.py::_unembedded_marks::1                   
 server/knowledge/app/content_recount.py::recount::1                                    logged_only_nonanswer  # the content recount worker's read of one shard's marks: noted on the pass, and the shard's namespaces wait for the next pass
 server/knowledge/app/content_recount.py::recount::2                                    logged_only_nonanswer  # one namespace's sweep in the content recount pass: noted on the pass, the steps it read are still checked, and the next pass resumes its sweep from the cursor
 server/knowledge/app/content_restore.py::_drop_lost::1                                 write  # the drop of a replaced shard's database at the end of its restore: a service that does not answer holds nothing anything reads, and the run's report and log send the operator to `loom doctor`, which names what is left once the service answers
+server/knowledge/app/content_restore.py::_set_back::1                                  write  # the moved copy's `dropping` row on the target after a set-back put the namespace back on its source copy: a lost target serves nothing, and the restore that replaces it drops its rows
 server/knowledge/app/content_restore.py::leftover::1                                   answer  # a placement table that does not read is the answer: the database is reported whole and kept, since whether another cell serves from it is not known
 server/knowledge/app/content_restore.py::restore_shard::1                              write  # the fence of a lost shard's placement rows in a whole shard's restore: a service that does not answer takes no write either, and the restored shard serves at a generation above the fence
 server/knowledge/app/content_search.py::_cancel::1                                     logged_only_nonanswer  # a hedge's losing statement not killed after the winner answered; the answer is whole and the statement ends at its own time limit
@@ -609,6 +611,9 @@ server/llm/cache.py::CachedLLMClient._put::2                                    
 server/llm/cache.py::CachedLLMClient.complete::1                                       telemetry  # the saved-cost counter of a hit
 server/llm/cache.py::_record::1                                                        telemetry  # the response-cache metric
 server/llm/cache.py::wrap_scoped::1                                                    cache_fallback  # a client the cache cannot wrap calls the provider uncached
+server/llm/embedding_route.py::_keep_error::1                                          write  # the route's stored last error: a lost one leaves the log line, and the next failure or answer writes it again
+server/llm/embedding_route.py::_read_registry::1                                       logged_only_nonanswer  # the background read of the routed orgs' repositories: a failed one keeps the copy, which past its age bound classifies nothing, so in_scope answers None and the call is held or sent to the deployment as the route's fallback says
+server/llm/embedding_route.py::in_scope::1                                             fail_closed  # an unread restricted or labelled set: the namespace is unclassified, so the call is never routed and is held or sent to the deployment as the route's fallback says
 server/llm/fallback.py::FallbackLLMClient.complete::1                                  full_answer_fallback  # the secondary model answers in full; complete notes fallback_model_answered once it has
 server/llm/fallback.py::FallbackLLMClient.complete::2                                  telemetry  # the fallback metric; the answer and its note stand
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
@@ -638,7 +643,7 @@ server/memory/app/auto_resolution.py::refuse_outranked::1                       
 server/memory/app/auto_resolution.py::unrecorded::1                                    write
 server/memory/app/blacklist.py::add::1                                                 write
 server/memory/app/blacklist_guard.py::_write_hits::1                                   write
-server/memory/app/blacklist_sweep.py::_Tombstoner.tombstone::1                         write  # unread matches stay for the next sweep; an error would say they exist
+server/memory/app/blacklist_sweep.py::_Tombstoner._tombstone::1                        write  # unread matches stay for the next sweep; an error would say they exist
 server/memory/app/blacklist_sweep.py::sweep_pattern::2                                 write
 server/memory/app/bulk_labels.py::_write_keys.one_key::1                               answer  # the failed entry's own result, or the call's error: `write_refused` with the code, or stored with the code of the later step
 server/memory/app/bulk_labels.py::_write_plain::1                                      answer  # each entry's own result says what the batch stored, refused or cannot say, and the code of the step that failed
@@ -711,6 +716,7 @@ server/memory/app/copy_rule_unattended.py::run_unattended::timeout::1           
 server/memory/app/copy_rules.py::_propose::1                                           write
 server/memory/app/copy_rules.py::handle_copy_rule_run::1                               write  # the owner's run record; its proposals are written and answered
 server/memory/app/coverage_sweep_gate.py::_load::1                                     settings
+server/memory/app/curation.py::handle_memory_redact::1                                 write  # a hidden version's redaction; the answer must not reveal a hidden version
 server/memory/app/curation.py::quotes_a_redacted_key::1                                cache_fallback
 server/memory/app/curator_corrections.py::_abandoned::1                                write  # the curator pass's correction step: a cancel that fails leaves the correction open, a later pass cancels it as interrupted, and the pass notes a failed leg
 server/memory/app/curator_corrections.py::_ask::1                                      logged_only_nonanswer  # the curator pass's correction step: the fact gets no plan in this pass, and the pass row's code for the fact says why
@@ -862,6 +868,7 @@ server/memory/app/handlers.py::_retire_searched::1                              
 server/memory/app/handlers.py::_retire_summaries::1                                    write
 server/memory/app/handlers.py::_touch::1                                               write
 server/memory/app/handlers.py::finish_delete_check::1                                  write
+server/memory/app/handlers.py::rerun_delete_check::1                                   fail_closed  # a retry's run before its caller is known to be served the removed version: it answers found=false, as for no check, and the worker runs the check
 server/memory/app/high_fence.py::_settled_fence::1                                     write
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write
@@ -890,7 +897,7 @@ server/memory/app/names_replaced.py::_refresh::1                                
 server/memory/app/names_replaced_worklist.py::list_names_replaced::1                   deadline  # the walk cut at its slice of the op's budget; `capped` says so
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
-server/memory/app/namespace_rollback.py::_roll_back_apart::1                           write  # a page of the rollback, once the call answered, of the derived shadow's keys with a row the caller does not read: the answer and the audit row the caller is served are of what it sees change; a failed page leaves its keys as they were, is logged, and the next page goes on
+server/memory/app/namespace_rollback.py::_roll_back_apart::1                           write  # a page of the rollback, once the call answered, of the derived shadow's keys whose head the caller does not read: the answer and the audit row the caller is served are of what it sees change; a failed page leaves its keys as they were, is logged, and the next page goes on
 server/memory/app/namespace_rollback.py::_roll_back_apart::2                           write  # the same pass's read of the next page: a failure leaves the keys past it as they were and is logged, and the next rollback to the instant writes them
 server/memory/app/namespace_types.py::get_type_config::1                               settings
 server/memory/app/observe.py::_coerce_str::1                                           full_answer_fallback
@@ -978,8 +985,9 @@ server/memory/app/rerank.py::_host_of::1                                        
 server/memory/app/restates.py::_mark_locked::1                                         write  # flags restaters in a task after the response: a failure is logged and recorded as a drop
 server/memory/app/restore.py::_insert_restore::1                                       write
 server/memory/app/restore.py::_mirror_landed::1                                        write
+server/memory/app/restore.py::_record_erasure_reversal::1                              write
 server/memory/app/restore.py::_restore_landed::1                                       write
-server/memory/app/restore.py::handle_memory_restore::1                                 write
+server/memory/app/restore.py::_supersede_other_name::1                                 write  # the version under the other name after a restore; the restored row stands, and reads resolve the pair
 server/memory/app/retrieval/memory_vector_leg.py::_clustered::1                        noted_by_caller  # a failed clustered read of a scope's coded copy: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/memory_vector_leg.py::_graph::1                            noted_by_caller  # a failed read of a scope's graph: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/memory_vector_leg.py::_counted.once::1                     full_answer_fallback  # a failed count of the rows a request's terms keep: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`; a count past its time limit is an answer, which leaves the graph serving with the larger candidate count and the scan behind a short page; a write's conflict read whose count fails ranks the scope by its scan, in full

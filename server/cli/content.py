@@ -1,7 +1,9 @@
 """`loom content`: operate a deployment's content shards. `restore` restores a content shard
 whole into a new shard, or one org's namespaces of a shard in place, from the shard's
 backups and the batch logs written since (`server.knowledge.app.content_restore`,
-docs/architecture/content-shards.md#restore); `shard add` registers a shard, pooled or
+docs/architecture/content-shards.md#restore); `move` moves one namespace to another shard
+while it serves (`server.knowledge.app.content_move`,
+docs/architecture/content-shards.md#moving-a-namespace); `shard add` registers a shard, pooled or
 dedicated to one org, and its warehouse when new (`server.knowledge.app.content_shard_add`);
 `status` prints each shard's load and the orgs past a tenth of a shard's chunks
 (`server.knowledge.app.content_capacity`, docs/architecture/content-directory.md). Postgres
@@ -21,6 +23,7 @@ from server.cli._ch import dry_run_orgs, reads, run_connected, writes
 _PREFIX = "loom content restore: "
 _ADD_PREFIX = "loom content shard add: "
 _STATUS_PREFIX = "loom content status: "
+_MOVE_PREFIX = "loom content move: "
 _NO_SHARDS = "content shards exist only under the Postgres authority"
 
 
@@ -94,6 +97,38 @@ def _add_content_parser(sub: Any) -> None:
         "point each namespace at its restored rows",
     )
     restore.set_defaults(func=_cmd_restore)
+
+    move = csub.add_parser(
+        "move",
+        help="Move content namespace --namespace to shard --to while it serves: its rows "
+        "copied to the target, its writers stopped for the last copy and its checks, its "
+        "reads and writes pointed at the target, and the source copy dropped once a backup "
+        "of the target taken after that holds it. A run started again goes on from its "
+        "last finished step; one that ends before the drop says what it waits for. Dry run "
+        "by default: prints the source and target shards and the step a run goes on after.",
+    )
+    move.add_argument(
+        "--namespace", required=True, metavar="ORG/NAMESPACE", help="the namespace to move"
+    )
+    move.add_argument(
+        "--to",
+        type=int,
+        default=0,
+        help="the target shard (default: the one a new namespace of the org goes to, of "
+        "the others)",
+    )
+    move.add_argument(
+        "--backup",
+        default="",
+        help="where ClickHouse Cloud backs up the target's warehouse: the id of a done "
+        "service backup that started after the flip, which the source copy's drop waits for",
+    )
+    add_apply_flags(
+        move,
+        writes="set the namespace moving, copy its rows, point it at the target and drop the "
+        "source copy",
+    )
+    move.set_defaults(func=_cmd_move)
 
     shard = csub.add_parser("shard", help="Register content shards.")
     ssub = shard.add_subparsers(dest="content_shard_cmd", required=True, metavar="COMMAND")
@@ -213,6 +248,35 @@ def _cmd_restore(args: argparse.Namespace) -> int:
         return run_connected(_run, orgs=orgs, org_free=reads("a dry run reads only"))
     why = "restores a content shard, every org placed on it"
     return run_connected(_run, org_free=reads(why) if args.dry_run else writes(why))
+
+
+def _cmd_move(args: argparse.Namespace) -> int:
+    from server.core import pg
+
+    org, _, namespace = args.namespace.partition("/")
+    if not org or not namespace or args.to < 0:
+        print(_MOVE_PREFIX + "--namespace names <org>/<namespace>, --to a shard", file=sys.stderr)
+        return 2
+    if not pg.enabled():
+        print(_MOVE_PREFIX + _NO_SHARDS, file=sys.stderr)
+        return 2
+
+    async def _run(_ch: Any) -> int:
+        from server.knowledge.app import content_move
+
+        try:
+            if args.dry_run:
+                print(json.dumps(await content_move.plan(org, namespace, args.to), indent=2))
+                return 0
+            report = await content_move.move(org, namespace, args.to, backup=args.backup)
+        except content_move.ShardRefused as e:
+            print(_MOVE_PREFIX + str(e), file=sys.stderr)
+            return 1
+        print(json.dumps(report.as_dict(), indent=2))
+        return 0
+
+    orgs = () if args.dry_run else (org,)
+    return run_connected(_run, orgs=orgs, org_free=reads("a dry run reads only"))
 
 
 def _add_refusal(args: argparse.Namespace) -> str:

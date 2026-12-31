@@ -1157,14 +1157,17 @@ async def idle_clock(request, monkeypatch):
     `live_search.search` takes this fixture, by name or through `budget_clock`: on the
     host's clock a stalled process cuts a source that answers.
 
-    It drives the case's own loop, so a case that takes it runs on a function loop
-    (`pytest.mark.asyncio(loop_scope="function")`): on the session loop those clocks would
-    never move, and a wait for a timer there would never end."""
+    It drives the case's own loop, so a case that takes it is a coroutine function on a
+    function loop (`pytest.mark.asyncio(loop_scope="function")`): on the session loop, or
+    in a plain function under that mark, those clocks would never move, and a wait for a
+    timer there would never end."""
     from tests.unit.clock_fake import ManualClock, idle_time
 
     marker = request.node.get_closest_marker("asyncio")
     if marker is None or marker.kwargs.get("loop_scope") != "function":
         pytest.fail("idle_clock needs pytest.mark.asyncio(loop_scope='function')")
+    if not pytest_asyncio.is_async_test(request.node):
+        pytest.fail("idle_clock needs an async test function, not a plain one under the mark")
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=loop.time())) as clock, monkeypatch.context() as patch:
         patch.setattr(live_search.time, "monotonic", clock.monotonic)
@@ -1187,7 +1190,8 @@ def budget_clock(idle_clock, indexed, monkeypatch):
 
 
 # `idle_clock` in a fresh process, under this suite's loop scopes: an unmarked case there runs
-# on the session loop, as an unmarked case of this file does.
+# on the session loop, as an unmarked case of this file does, and a plain function runs on no
+# loop, whatever mark it carries.
 _IDLE_CLOCK_INI = """
 [pytest]
 asyncio_mode = auto
@@ -1212,6 +1216,11 @@ async def test_waiting_one_second_moves_the_clock_one_second(idle_clock):
 
 async def test_on_the_session_loop(idle_clock):
     pass
+
+
+@pytest.mark.asyncio(loop_scope="function")
+def test_a_plain_function_under_the_mark(idle_clock):
+    pass
 """
 
 
@@ -1227,11 +1236,13 @@ def test_idle_clock_drives_the_loop_and_refuses_a_case_off_the_function_loop(pyt
     )
     # A conftest that fails at import ends the run with no summary line for the outcomes.
     assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
-    result.assert_outcomes(passed=1, errors=1)
+    result.assert_outcomes(passed=1, errors=2)
     result.stdout.fnmatch_lines(
         [
             "*ERROR at setup of test_on_the_session_loop*",
             "*idle_clock needs pytest.mark.asyncio(loop_scope='function')*",
+            "*ERROR at setup of test_a_plain_function_under_the_mark*",
+            "*idle_clock needs an async test function, not a plain one under the mark*",
         ]
     )
 
