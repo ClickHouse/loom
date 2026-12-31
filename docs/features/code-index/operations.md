@@ -1127,7 +1127,8 @@ two matching `lines` of at most 120 characters:
 - `lines` are the lines that hold most of the query's words. A line has its file
   number when the index can map it to source. A comment prepended to a function
   has no number. The source after it keeps its file numbers. Class skeletons and
-  chunks with a split line have no line numbers.
+  chunks marked with `… line continues` have no line numbers. A number locates
+  the matching text even when the index holds only the end of a long line.
 - The first place has `body` in place of `lines` when the source is at most 30 lines
   and it is the only result or its score is at least twice the second's. The body
   must cover the source span line for line and fit alongside every place before

@@ -41,6 +41,7 @@ from server.code.api.models_read import (
 from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES, CodeEditContextInput
 from server.code.app.grep_source import match_revisions
 from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
+from server.code.domain.extract.lang_reference import is_reference_path
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.scope import current_code_scope
 from server.code.domain.symbol_body import retained_source_lines
@@ -714,6 +715,12 @@ def _source_lines(row: dict[str, Any]) -> tuple[list[str], int | None]:
     if not isinstance(body, str) or not body:
         return [], None
     lines = list(StringIO(body, newline="\n"))
+    if (
+        row.get("kind") == "file_header"
+        and is_reference_path(row["path"])
+        and re.fullmatch(r"… \d+ more chars elided \(reference head only\)\n", lines[-1])
+    ):
+        return lines[:-1], None
     if (
         not isinstance(start, int)
         or start < 1

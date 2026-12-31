@@ -10,6 +10,7 @@ import pytest
 import server.transport.lean_results as lr
 from server.code.api.models_search import CodeSearchInput
 from server.code.app.search.shared import page_plan
+from server.code.domain.extract.lang_reference import REFERENCE_HEAD_CHARS, reference_chunk
 from server.code.domain.units import CodeUnit, budget_units, estimate_json_tokens
 from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -163,6 +164,18 @@ def test_a_skeleton_can_have_as_many_lines_as_the_class() -> None:
     place = lean_code("code.search", _reply([row]), {"query": "quota"})["results"][0]
     assert "body" not in place
     assert place["lines"] == ["Quota checks", "class Quota:"]
+
+
+def test_a_reference_head_can_have_as_many_lines_as_the_fixture() -> None:
+    path = "tests/queries/0/0100.reference"
+    text = "filename\u2028".ljust(REFERENCE_HEAD_CHARS, "x") + "\noriginal second line\n"
+    chunk = reference_chunk(path, text.encode())
+    row = _unit(path, chunk.content, start=1, end_line=chunk.end_line, kind=chunk.kind)
+    for budget in (0, 300):
+        args = {"query": "reference filename", "token_budget": budget}
+        place = lean_code("code.search", _reply([row]), args)["results"][0]
+        assert "body" not in place
+        assert place["lines"] == [text[: code_lean.PLACE_LINE_CHARS]]
 
 
 def test_only_source_after_a_function_preface_gets_line_numbers() -> None:
