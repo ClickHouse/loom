@@ -1041,6 +1041,15 @@ async def test_a_precedent_lists_a_row_outside_its_window_under_the_namespace_it
     )
 
 
+def test_a_key_outside_the_window_is_listed_once_under_each_namespace_it_is_stored_in() -> None:
+    """Two ranked rows the window leaves out hold the key `m3`, one stored in `b`: the
+    precedent lists the key under `b` and under `ns`, once each. Fails when a key is
+    listed under the namespace of the first row that holds it alone."""
+    rows = [_hit("m3", excerpt="painted the hallway teal") for _ in range(3)]
+    _stored_in(rows[0], "b")
+    assert synthesis._listed_outside(rows, "ns") == [("b", "m3"), ("ns", "m3")]
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("digest_sources", "no_rows_beside_the_search")
 @pytest.mark.parametrize("kind", ["chunk", "digest"])

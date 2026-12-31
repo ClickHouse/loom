@@ -207,10 +207,10 @@ def schedule_store(
     answer: str,
     cited_keys: list[str],
     window: list[Any],
+    outside: Sequence[tuple[str, str]],
     synth_model: str = "",
     retrieved_at: datetime | None = None,
     scopes: Mapping[str, LabelScope] | None = None,
-    outside: Sequence[tuple[str, str]],
 ) -> None:
     """Write the answer as a precedent, off the request path. The window is
     hashed NOW, after the answer; a memory edited between retrieval and this

@@ -1207,7 +1207,7 @@ async def test_the_read_before_retrieval_reads_the_hashed_rows_of_a_precedent_al
     before retrieval. Both reads of the rows, the store's and the one before retrieval,
     ask for the keys `m1` and `m2` alone, and the read of the last writes for `ns` and its
     shadow. Fails when the read before retrieval reads a row listed under `named` again,
-    or reads the write marks of its namespace."""
+    or reads the write marks of `b`."""
     from tests.unit.test_memory_ask import _hit
 
     fast_env.hits += [
@@ -1228,6 +1228,10 @@ async def test_the_read_before_retrieval_reads_the_hashed_rows_of_a_precedent_al
     assert fast_env.searches == 1 and len(fast_env.llm.calls) == 1
     assert fast_env.evidence_reads == [["m1", "m2"], ["m1", "m2"]]
     assert fast_env.mark_reads == [["ns", "ns~derived"]]
+    reused = fast_env.inserts[-1]
+    assert reused["reuse_count"] == 1
+    for column in ("window_namespaces", "window_keys", "window_sha256"):
+        assert reused[column] == stored[column]
 
 
 @pytest.mark.asyncio
