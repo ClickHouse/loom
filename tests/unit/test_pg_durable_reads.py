@@ -147,6 +147,8 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/decision_moves.py": "a decision's move stops while the journal holds a "
     "version ClickHouse does not hold yet; the versions it copies are read from ClickHouse",
+    "server/memory/app/decision_narrowing.py": "a narrowing waits for journal versions to reach "
+    "ClickHouse before it judges the edits there and copies a decision",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
     "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "
