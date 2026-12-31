@@ -450,6 +450,20 @@ def _refuse_deleted_copies(
             raise SourceDeletedError("the memory was deleted while it was read")
 
 
+def _recheck_first(
+    admission: Admission | None,
+    keys: Sequence[IdentityKey],
+    current: Mapping[IdentityKey, dict[str, Any]],
+) -> None:
+    """With `Admission.heads_first`, hold each checked key to the head its write read
+    before the admission judges the batch: a moved head refuses the commit whatever the
+    review rule, a protection or a required suite would make of it."""
+    if admission is None or admission.recheck is None or not admission.heads_first:
+        return
+    for k in keys:
+        admission.recheck(k, current.get(k))
+
+
 def write_recheck(
     read: Any, row: Mapping[str, Any], *, compare: bool = False, restates: bool = False
 ) -> Callable[[dict[str, Any] | None], None]:
@@ -1827,9 +1841,7 @@ async def commit_versions(
             judged = {s: generation or 0 for s, generation in read.items()}
             # First: the admission would judge the copy over a head its writer reads again.
             _refuse_deleted_copies(admission, current)
-            if recheck is not None and admission is not None and admission.heads_first:
-                for k in check_keys:
-                    recheck(k, current.get(k))
+            _recheck_first(admission, check_keys, current)
             admit(
                 stored,
                 current,
