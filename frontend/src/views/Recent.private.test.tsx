@@ -16,6 +16,10 @@ import { Recent } from "./Recent";
 // of the team's rows: each stands at its date on one page, and the team's counts and the bulk
 // actions leave them out. The real client reads a server that pages as memory.list does.
 
+// A case waits up to 15 s for the rows past the first screen (`mounted`): more than the 5 s
+// a test has by default.
+vi.setConfig({ testTimeout: 30_000 });
+
 const HOME = "person-home";
 const TEAM = "team";
 
@@ -112,6 +116,9 @@ function serve(team: MemoryListEntry[], notes: MemoryListEntry[], pageCap = 1000
 const UNREAD = "Your private notes could not be read just now.";
 const keys = () =>
   [...document.querySelectorAll("[data-card] .list-row-open")].map((el) => el.getAttribute("aria-label"));
+/** The page with `rows` rows on it. It mounts its first twelve at once and the rest in a
+ *  transition, which a loaded host does not finish inside the 3 s a wait has by default. */
+const mounted = (rows: number) => waitFor(() => expect(keys()).toHaveLength(rows), { timeout: 15_000 });
 const card = (key: string) => screen.getByRole("button", { name: key }).closest("[data-card]") as HTMLElement;
 const toolbar = () => screen.getByLabelText("Search and filters");
 const nextPage = async () => {
@@ -189,7 +196,7 @@ describe("Memories with private notes", () => {
     // Page 1 holds the rows of minutes 0 to 490.
     const asked = serve(many(60), [note("my_note", 555)]);
     render(<Recent />);
-    await waitFor(() => expect(keys()).toHaveLength(50));
+    await mounted(50);
     expect(keys()).not.toContain("my_note");
     await nextPage();
     await screen.findByText("my_note");
@@ -215,7 +222,7 @@ describe("Memories with private notes", () => {
     localStorage.setItem("loom_page_size_memories_v1", size);
     serve(many(120), [note("my_note", minutes)], cap);
     render(<Recent />);
-    await waitFor(() => expect(keys()).toHaveLength(Number(size) + 1));
+    await mounted(Number(size) + 1);
     expect(keys().at(-1)).toBe("my_note");
     await nextPage();
     await waitFor(() => expect(keys()).toContain(`team_${size}`));
@@ -247,7 +254,7 @@ describe("Memories with private notes", () => {
     const notes = [note("my_note", 555)];
     serve(many(60), notes);
     render(<Recent />);
-    await waitFor(() => expect(keys()).toHaveLength(50));
+    await mounted(50);
     await nextPage();
     await screen.findByText("my_note");
 
@@ -331,7 +338,7 @@ describe("Memories with private notes", () => {
     const notes = [note("my_note", 555)];
     const asked = serve(many(60), notes);
     render(<Recent />);
-    await waitFor(() => expect(keys()).toHaveLength(50));
+    await mounted(50);
     await nextPage();
     await screen.findByText("my_note");
 
@@ -357,7 +364,7 @@ describe("Memories with private notes", () => {
     const notes = [...SIXTY];
     const asked = serve(many(2), notes);
     render(<Recent />);
-    await waitFor(() => expect(keys()).toHaveLength(52));
+    await mounted(52);
     expect(within(toolbar()).getByText("2 memories, 60 private to you")).toBeInTheDocument();
     const all = screen.getByRole("button", { name: "Show all your private notes" });
     await userEvent.click(all);
@@ -393,6 +400,7 @@ describe("Memories with private notes", () => {
     serve(many(2), SIXTY);
     render(<Recent />);
     const all = await screen.findByRole("button", { name: "Show all your private notes" });
+    await mounted(52);
     await userEvent.click(all);
     expect(all).toHaveAttribute("aria-busy", "true");
     answer();
@@ -416,7 +424,7 @@ describe("Memories with private notes", () => {
   it("counts the notes it holds under a filter the page applies itself", async () => {
     serve(many(2), SIXTY);
     render(<Recent />);
-    await waitFor(() => expect(keys()).toHaveLength(52));
+    await mounted(52);
     await userEvent.type(screen.getByLabelText("Search memories"), "agent:bot");
     expect(await within(toolbar()).findByText("2 matches, 50 private to you")).toBeInTheDocument();
   });
