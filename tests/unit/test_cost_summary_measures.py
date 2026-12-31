@@ -14,6 +14,8 @@ from typing import Any
 import pytest
 
 from server.auth import context
+from server.core import request_work
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.insights.api.models_cost import (
     CostSummaryInput,
     CostSummaryOutput,
@@ -27,6 +29,7 @@ from server.insights.store import usage_measures
 from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.nesting_transports import wire
 
 FROM, TO = date(2026, 3, 1), date(2026, 3, 30)
 
@@ -53,6 +56,7 @@ class _Reads:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.rows = rows
+        self.logged_from: date | None = date(2026, 3, 10)
         monkeypatch.setattr(h, "get_client", lambda: object())
         monkeypatch.setattr(cost_store, "summary_rows", self.summary_rows)
         monkeypatch.setattr(cost_store, "ask_cache_totals", self.cache_totals)
@@ -79,16 +83,18 @@ class _Reads:
         *,
         dims: list[str],
         of_rows: list[dict[str, Any]],
+        org_admin: bool,
         **_: Any,
     ) -> Any:
         self.calls.append(("compute", list(dims)))
+        self.org_admin = org_admin
         assert of_rows == self.rows  # the summary's own rows bound the read
         # A call in every row, counted once in the total.
         return [{**{d: r.get(d) for d in dims}, "compute_cpu_s": 6.0} for r in of_rows], 6.0
 
-    async def compute_from(self, from_date: date, to_date: date, **_: Any) -> date:
+    async def compute_from(self, from_date: date, to_date: date, **_: Any) -> date | None:
         self.calls.append(("compute_from", (from_date, to_date)))
-        return date(2026, 3, 10)
+        return self.logged_from
 
     async def index(self, org: str, namespace: str | None, scope: Any) -> dict[str, int]:
         self.calls.append(("index", namespace))
@@ -228,3 +234,107 @@ def test_a_price_no_measure_of_a_row_holds_puts_no_estimate_on_it(
 def test_the_measures_shape_has_its_own_budget() -> None:
     op = OPERATIONS_BY_NAME["cost.summary"]
     assert op.shape_budgets_p99_ms["measures"] > op.budget_p99_ms
+
+
+@pytest.mark.parametrize(
+    ("org_admin", "group_by", "admin_read"),
+    [
+        pytest.param(True, ["operation"], True, id="org-admin"),
+        pytest.param(False, ["namespace", "day"], False, id="namespace-day-totals"),
+        pytest.param(False, ["operation"], False, id="by-operation"),
+    ],
+)
+def test_only_an_org_admin_reads_the_compute_of_marked_and_held_calls(
+    monkeypatch: pytest.MonkeyPatch,
+    org_admin: bool,
+    group_by: list[GroupDim],
+    admin_read: bool,
+) -> None:
+    """The compute read counts marked calls and calls that held their store parts back
+    only for an org admin of the org. The namespace-day totals, which fold a marked
+    call's ops, tokens and cost in for other callers, fold in none of its compute: its
+    statements' work goes to no other reader, and a held call's depends on rows its caller
+    may not be admitted to, so a viewer could difference such a total around one call. A
+    compute read that follows the marked spend's reach fails the second case."""
+    monkeypatch.setattr(h, "_org_admin", lambda org: org_admin)
+    values = {"namespace": "team-a", "day": FROM, "operation": "memory.ask"}
+    reads = _Reads(monkeypatch, [_row(**{d: values[d] for d in group_by})])
+    _summary(group_by, measures=["compute"])
+    assert reads.org_admin is admin_read
+
+
+@pytest.mark.parametrize("logged_from", [date(2026, 3, 10), None], ids=["logged", "none"])
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_compute_from_is_the_query_logs_first_day_for_every_caller(
+    monkeypatch: pytest.MonkeyPatch, org_admin: bool, logged_from: date | None
+) -> None:
+    """`compute_from` is the first day of the window the query log holds on every replica,
+    or none, whoever reads: nothing of the org's namespaces moves it, so it tells a viewer
+    nothing of a namespace it cannot read."""
+    monkeypatch.setattr(h, "_org_admin", lambda org: org_admin)
+    reads = _Reads(monkeypatch, [_row()])
+    reads.logged_from = logged_from
+    out, _ = _summary([], measures=["compute"])
+    assert (out.compute_from, out.total_compute_cpu_s) == (logged_from, 6.0)
+    assert sorted(c[0] for c in reads.calls if c[0].startswith("compute")) == [
+        "compute",
+        "compute_from",
+    ]
+
+
+# One statement's response summary, as `ch.query_all` folds it into the request's bag.
+_STATEMENT = {"read_rows": "1000", "read_bytes": "64000", "elapsed_ns": "2000000"}
+
+
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
+    monkeypatch: pytest.MonkeyPatch, org_admin: bool
+) -> None:
+    """A summary that reads compute, an org admin's too, holds its store parts back as a
+    second guard behind the private work its compute read runs as: it answers no `ch`
+    part in `Server-Timing`, its ledger row keeps no statement figure, those of its counted
+    ledger read included, and the row says it held its store parts back, so a later compute
+    read leaves the summary out. The same summary without compute answers the part and
+    keeps the figures. A summary that reads compute and reports its ledger read's figures,
+    for any caller, fails the second request."""
+    rows: list[Any] = []
+    op = OPERATIONS_BY_NAME["cost.summary"]
+    wired = wire(monkeypatch, [op], rows)
+    reads = _Reads(monkeypatch, [_row(namespace="n")])
+    monkeypatch.setattr(h, "_org_admin", lambda org: org_admin)
+    summary_rows, compute = reads.summary_rows, reads.compute
+
+    async def summary_read(*a: Any, **kw: Any) -> Any:
+        request_work.note_ch_summary(dict(_STATEMENT))
+        return await summary_rows(*a, **kw)
+
+    async def compute_read(*a: Any, **kw: Any) -> Any:
+        request_work.note_ch_summary(dict(_STATEMENT))
+        return await compute(*a, **kw)
+
+    monkeypatch.setattr(cost_store, "summary_rows", summary_read)
+    monkeypatch.setattr(usage_measures, "compute_rows", compute_read)
+    body = {
+        "org": "o",
+        "namespace": "n",
+        "from_date": str(FROM),
+        "to_date": str(TO),
+        "group_by": [],
+    }
+    plain = wired.post(op, body)
+    assert plain.status_code == 200, plain.text
+    assert "ch;" in plain.headers["Server-Timing"]
+    measured = wired.post(op, {**body, "measures": ["compute"]})
+    assert measured.status_code == 200, measured.text
+    assert measured.json()["total_compute_cpu_s"] == 6.0
+    assert "ch;" not in measured.headers["Server-Timing"]
+    plain_row, measured_row = [r for r in rows if r.operation == "cost.summary"]
+    assert plain_row.args["out_ch_statements"] == "1"
+    assert STORE_PARTS_WITHHELD not in plain_row.args
+    # The share's wait and peak stay on a held row: they do not grow with the statements.
+    figures = {
+        k: v
+        for k, v in measured_row.args.items()
+        if k.startswith(("out_ch_", "out_pg_")) and not k.startswith("out_ch_share_")
+    }
+    assert (figures, measured_row.args[STORE_PARTS_WITHHELD]) == ({}, "true")

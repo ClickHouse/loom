@@ -299,6 +299,36 @@ def test_a_memory_write_lands_its_mark_before_the_answer(monkeypatch: pytest.Mon
     assert landed == [("o", "n")]
 
 
+def test_a_write_key_lands_under_the_writers_tenant_and_quota_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key lands in a task with none of the request's context but its keys: its
+    statement counts in the pools' tenant reserve under the writer's org and against the
+    writer's quota. Fails when it counts under `-`: the keys of every org's writes would
+    then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    landed: list[tuple[str, str, str]] = []
+
+    async def _land(org: str, namespace: str, **k: Any) -> None:
+        landed.append((tenant_pool.current_key(), ch.quota_key_var.get(), ch.current_query_tag()))
+
+    monkeypatch.setattr(namespace_write_marks, "land_key", _land)
+    namespace_write_marks._reset_for_tests()
+
+    async def run() -> None:
+        tenant_pool.set_key("o")
+        ch.set_quota_key("o:alice")
+        ch.set_query_tag("memory.set req-1")
+        with in_request() as tail:
+            namespace_write_marks.observe_insert("loom.memory", [{"org": "o", "namespace": "n"}])
+            await request_tail.settle(tail)
+
+    asyncio.run(run())
+    namespace_write_marks._reset_for_tests()
+    assert landed == [("o", "o:alice", "")]
+
+
 @pytest.mark.parametrize(
     ("window_s", "expected", "tables"),
     [(20, True, [namespace_write_marks.KEYS_TABLE]), (0.0, False, [])],

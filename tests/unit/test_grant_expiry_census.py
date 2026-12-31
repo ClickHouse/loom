@@ -24,6 +24,9 @@ STORE = "server.identity.store.grants"
 
 # Reads that keep an expired row: they rewrite it or hold its name.
 REWRITES = {
+    "server/identity/store/grants.py:grant_spellings_in_org": (
+        "revocation needs every stored spelling, including those with only expired grants"
+    ),
     "server/identity/store/grants.py:live_rows_of": "a person's revocation rewrites its rows",
     "server/identity/app/claim_release.py:_release": "revokes a released namespace's grants",
     "server/identity/app/token_grants.py:_live_grants": "a token's revocation rewrites them",

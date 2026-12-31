@@ -231,7 +231,7 @@ async def _descend(
 
 
 async def _tracker_reads(
-    source: Any, org: str, tracker_ns: str, sub: Subject
+    source: Any, org: str, tracker_ns: str, repo: str, sub: Subject
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     """(rows naming the subject, base aggregates after the merge, qa_ok)."""
     from server.tracker.domain.errors import TrackerUnavailable
@@ -239,11 +239,13 @@ async def _tracker_reads(
     async def _after() -> list[dict[str, Any]]:
         if sub.since is None:
             return []
-        return list(await source.builds_after(org, tracker_ns, sub.since, fb.WINDOW_HOURS))
+        return list(
+            await source.builds_after(org, tracker_ns, sub.since, fb.WINDOW_HOURS, repo=repo)
+        )
 
     try:
         naming, after = await asyncio.gather(
-            source.builds_naming(org, tracker_ns, sub.sha, sub.tracker_pr), _after()
+            source.builds_naming(org, tracker_ns, sub.sha, sub.tracker_pr, repo=repo), _after()
         )
     except TrackerUnavailable as e:
         logger.info("first_build: qa unavailable (%s)", e)
@@ -278,9 +280,11 @@ async def handle_code_first_build(input: Any) -> Any:
     qa_ok = False
     if source is not None and sub.outside and not sub.known and not sub.placed:
         qa_ok = True  # not asked: the answer of a subject no build names
-    elif source is not None and (sub.sha or sub.pr_number):
+    elif source is not None and cfg is not None and (sub.sha or sub.pr_number):
         with code_span("first_build.qa"):
-            naming, after, qa_ok = await _tracker_reads(source, org, tracker_ns, sub)
+            naming, after, qa_ok = await _tracker_reads(
+                source, org, tracker_ns, cfg.remote_repo, sub
+            )
     named, own = fb.split_named(naming, sub.sha, sub.tracker_pr)
     candidates = fb.candidates_of(after)
     contained, nearest = fb.nearest_namespace(sub.branches, siblings, ns)

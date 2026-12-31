@@ -9,7 +9,8 @@ seo:
 Loom deletes no memory unless its writer, the namespace owner or the operator asks. Memory
 has no default lifetime. Data leaves in three ways: a writer's expiry or delete, retention
 an owner or operator configured, and an erasure that removes a scope everywhere Loom keeps
-it.
+it. How a code change flags a memory without deleting it, and how a review fits before
+that, is in [memory lifecycle](./lifecycle.md).
 
 ## What is kept, and for how long
 
@@ -126,8 +127,11 @@ suggestion and the capture by id and holds none of its reason or quote, so the e
 adds nothing the erasure of a user must reach. A redaction of a memory's version
 (`memory.redact`) drops the pending suggestions bound to that version at either end, with
 their reason and quote blanked, and deletes every stored version of a suggestion bound to
-it that still holds either, unless the live row still holds the same text. A redaction
-whose scrub fails is not done, and answers an error.
+it that still holds either, unless the live row still holds the same text. Two versions
+stored without a content hash do not hold the same text, and a suggestion is bound to such
+a version by the placeholder they share: a redaction of one drops the pending suggestions
+bound to any of the memory's, the live row's included. A redaction whose scrub fails is
+not done, and answers an error.
 
 A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
 (`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
@@ -222,7 +226,9 @@ row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of
 memory. With `memory_keys`, an agent's touch leaves each
 [protected memory](conflicts-and-refusal.md#protected-memories) it would end sooner, and
 lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one sweep for a
-namespace on demand, with `dry_run`. An edit to other fields keeps a live expiry.
+namespace on demand, with `dry_run`, over the namespace's rows its caller is served: a row
+a removal entry hides from the caller waits for the `memory_expiry_sweep` worker, and the
+answer neither counts nor names it. An edit to other fields keeps a live expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -684,15 +690,24 @@ under the row's own key deletes those answers with it: a verbatim chunk
 and a namespace-wide copy (its key). Such a step first stamps its rows as deleted
 (`tombstoned_at`), so the retrieval of a `memory.ask` sent after that reads none of them,
 then reads their keys, deletes the answers that list one, deletes the rows, and deletes
-those answers once more. The match is by key within the org.
+those answers once more. The match is by key within the org. A `user_id` erasure also
+deletes every cached model response of the org that lists no key (an empty `window_keys`;
+[which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
+row names no user, so the step that deletes the cached answers by key deletes them after
+those, and the step that deletes the user's memory rows does so again. The census counts
+the ones stored up to the second the erasure was requested in. A replay of the erasure
+after a ClickHouse restore runs the step that deletes the cached answers by key whatever
+the restored checkpoint names ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)).
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
-whose window names a memory row of it or of its derived namespace, and the cached
-`memory.ask` answers asked in it. A `user_id` and a `namespace` erasure each move the
-org's write mark before their first step and again once the steps that delete what an
-answer can quote have run, so an answer stored before then is served only after a fresh
-retrieval ([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed
-write of one is logged and does not fail the erasure.
+that list a row of it or of its derived namespace (a memory row of their window, or a
+ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
+`user_id` and a `namespace` erasure each move the org's write mark before their first step
+and again once the steps that delete what an answer can quote have run, so an answer
+stored before then is served only after a fresh retrieval
+([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed write of
+one is logged and does not fail the erasure.
 
 ### Removing a person
 
@@ -719,9 +734,9 @@ order:
    anything changes: make another one first.
 2. Every spelling of the person is revoked in the org up to the current time, as an org
    admin's `/v1/admin/revoke_subject` does: their sign-in sessions, every token they made,
-   the service accounts they created and their connected accounts. The revocation is never
-   outright, since no request lifts one: whether the person signs in to the org again stays
-   with its identity provider and sign-in settings.
+   the service accounts they created and their connected accounts, all in the org alone.
+   The revocation is never outright, since no request lifts one: whether the person signs
+   in to the org again stays with its identity provider and sign-in settings.
 3. Every grant a spelling holds in the org is revoked, whatever its letter case.
 4. Their own namespaces are erased in one `namespace_list` erasure, external backends
    included: the account namespace named after them, the `personal-…` namespace Loom made
@@ -739,10 +754,29 @@ order:
    `/v1/admin/claim_release` does.
 6. Once the releases ran, or one of them failed, every spelling is revoked again up to the
    current time: until the release the person's password and single sign-on link still
-   signed them in, and this ends a token they got that way after step 2. If this
-   revocation fails, the call answers 503 naming the spellings: send it again, and if it
-   answers 404, a platform admin revokes them (`loom revoke-token --subject --org`). When a
-   release failed too, that 503 also names the namespace to release.
+   signed them in, and this ends a token they got that way after step 2. If this revocation
+   fails, the call answers 503 naming the spellings: send the removal again for each, since
+   a release of the person's account unties their email from them, and a platform admin
+   revokes each spelling that no removal's answer lists in `subjects`
+   (`loom revoke-token --subject --org`). While the email still ties the person, the
+   removal of their handle revokes the email too and can leave the email's own removal a
+   404, which needs no platform admin. When a release failed too, that 503 also names the
+   namespace to release.
+7. The person's grants are revoked again and their namespaces read again: a token they got
+   after step 2 may have registered a namespace, been given a `personal-…` one or been
+   granted one while the call ran. An own namespace this read finds is erased under one more
+   erasure id, released and followed by one more revocation, as in steps 4 to 6, and a
+   shared one is listed in `shared_owned`. When step 5 released the person's account, that
+   release untied their email from them, so each 503 from this step on, and the 403 of a
+   restricted namespace (below), names a removal to send again for each spelling. Other
+   replicas apply step 6's revocation at their next successful refresh, normally within
+   `jwt_revocation_cache_ttl_seconds` (30 s by default) and at most
+   `jwt_revocation_max_stale_seconds` (600 s by default) while their refreshes fail, so
+   until then a token from before it can still make a namespace there after this read: a
+   repeat of the removal sent after that refresh finds it, sent for each spelling the answer
+   lists in `subjects` when step 5 released the account. A sign-in after this step is a new
+   arrival: a repeat of the removal finds the person by what that token made, and
+   deprovisioning them at the identity provider stops it.
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
@@ -755,7 +789,8 @@ nothing. So send the removal again, and unless its answer lists the namespace in
 release it with `/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on
 the Users page). A person's own namespace that is restricted and holds no grant of the
 caller's is refused with 403 before any step: the org admin grants itself access to it, then
-removes the person.
+removes the person. One that step 7 finds is refused before its erasure, and the 403 names
+a removal to send again for each spelling.
 `dry_run: true` answers what the call would revoke and erase, with every count 0, and
 changes nothing; the dashboard lists those namespaces before it asks to confirm.
 
@@ -768,9 +803,9 @@ nothing and hold no grant, a repeat answers 404.
 The answer counts each step (`org_admin_revoked`, `subjects`, `sessions`, `tokens`,
 `grants_revoked`, `released`, `erased_namespaces`) and carries `erasure_ids`, each
 completed: one for the namespace erasure, a second with `erase_rows`, none when the person
-owns no namespace. `erasure.status` reads the receipt of each. `memories_written_left` and
-its `_truncated` flag are read at the call whatever `erase_rows` says, as a `user_id`
-erasure reads them
+owns no namespace, and one more for the own namespaces step 7 finds. `erasure.status` reads
+the receipt of each. `memories_written_left` and its `_truncated` flag are read at the call
+whatever `erase_rows` says, as a `user_id` erasure reads them
 ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account))
 but under the person's verified spellings alone, without the person's own namespaces: what
 the person wrote into shared namespaces stays the org's. The audit row `person.remove`

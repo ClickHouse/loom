@@ -477,11 +477,11 @@ async def waiting_for_worklist(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The `link_suggestion` kind of `namespace.worklist`: the pending suggestions as
-    `memory.suggestions` counts them, and the first `limit` the caller may be shown, in its
-    order. An entry names the suggestion's id, the key it is listed under and a label, from
-    the stored suggestion alone: it holds no text of either row, nor the reason or the
-    quote. The worklist refuses a token narrowed below the namespace, so the page reads
-    the whole namespace."""
+    `memory.suggestions` counts them, and the first `limit` the caller may be shown among
+    the newest `LIST_SCAN`, in its order. An entry names the suggestion's id, the key it is
+    listed under and a label, from the stored suggestion alone: it holds no text of either
+    row, nor the reason or the quote. The worklist refuses a token narrowed below the
+    namespace, so the page reads the whole namespace."""
     held_seen = await capture_review.visible_to(org, namespace)
     # As `memory.suggestions` reads with no filter.
     filters: dict[str, Any] = {"now": naive_utc_now(), "include_held": held_seen is None}
