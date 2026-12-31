@@ -34149,7 +34149,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1135. **A read that scans a namespace and can take a row its caller is not served holds
+1298. **A read that scans a namespace and can take a row its caller is not served holds
       the request's store figures back** (no migration, no setting, no stored form, no
       wire field; `request_work.withhold_store_parts_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
