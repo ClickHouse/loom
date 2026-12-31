@@ -304,12 +304,13 @@ def _complete_after_docstring(
         return
     if len(body | kept.keys()) <= cap:
         yield sorted(body | kept.keys())
-    # A match beside a stronger one can be the only explanation of a special value.
-    required = body | {
-        i
+    # A match can start an explanation that wraps onto a line with no match.
+    visible = {i for i in kept if i in doc and lines[i].strip() not in {'"""', "'''"}}
+    keep_doc = any(
+        i in visible and (specific or rank < PLACE_MATCHING_LINES)
         for rank, (_, i, specific) in enumerate(hits)
-        if i in kept and i in doc and (specific or rank < PLACE_MATCHING_LINES)
-    }
+    )
+    required = body | visible if keep_doc else body
     signature = {i for i in kept if i < doc.start}
     if len(required | signature) <= cap:
         yield sorted(required | signature)

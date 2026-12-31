@@ -434,7 +434,8 @@ def test_docstring_matches_stay_when_the_complete_body_would_displace_them() -> 
 def test_an_explanation_visible_beside_a_matching_line_stays() -> None:
     source = (
         "def apply_quota(request):\n"
-        '    """\n' + "    Examples.\n" * 24 + "    A zero quota means no account limit.\n"
+        '    """\n' + "    Examples.\n" * 24 + "    A zero quota means that\n"
+        "    the account has no limit.\n"
         '    """\n'
         "    quota = request.quota\n"
         "    if not quota:\n"
@@ -442,7 +443,8 @@ def test_an_explanation_visible_beside_a_matching_line_stays() -> None:
     )
     args = {"query": "How does apply_quota treat a zero quota on a request?"}
     lines = _served(args, _quota_places(source))["results"][0]["lines"]
-    assert "36:     A zero quota means no account limit." in lines
+    assert "36:     A zero quota means that" in lines
+    assert "37:     the account has no limit." in lines
 
 
 def test_the_end_of_a_multiline_signature_can_carry_the_only_default(
