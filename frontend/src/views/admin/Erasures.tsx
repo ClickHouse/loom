@@ -53,7 +53,7 @@ import {
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { progressText, shellWord, useExportFile } from "../../lib/useExportFile";
 import { isRecord } from "../../lib/guards";
-import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
+import { holdBadge, holdCountsWithheld, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
 import { FindByEmail } from "./FindByEmail";
 import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
@@ -381,7 +381,7 @@ function ErasuresTable({ rows, onDetails }: { rows: ErasureListRow[] | null; onD
               // The badges wrap in a narrow column, so none is cut off.
               <span className="inline-flex flex-wrap items-center gap-2">
                 <Badge text={r.status} state={ERASURE_STATE[r.status] ?? "neutral"} size="sm" />
-                <HoldBadge waiting={r.waiting_on_holds} withheld={r.counts_withheld === true} />
+                <HoldBadge waiting={r.waiting_on_holds} withheld={holdCountsWithheld(r)} />
                 {r.reversals_count > 0 && (
                   <TipTarget
                     tip={`${r.reversals_count} memor${r.reversals_count === 1 ? "y" : "ies"} restored after the erasure — the "completed" status overstates what's actually erased.`}
@@ -754,7 +754,7 @@ function ErasureDetails({
                 state={ERASURE_STATE[status.status ?? ""] ?? "neutral"}
                 size="sm"
               />
-              <HoldBadge waiting={status.waiting_on_holds} withheld={status.counts_withheld === true} />
+              <HoldBadge waiting={status.waiting_on_holds} withheld={holdCountsWithheld(status)} />
             </span>
           </MetaRow>
           <MetaRow label="Requester">{status.requester && <NameBadge name={actorText(status.requester)} />}</MetaRow>
@@ -799,7 +799,7 @@ function ErasureDetails({
                 // A user erasure's census covers only what is filed under the user id.
                 nothing={status.scope_type === "user_id" ? "Nothing filed under this user id" : "Nothing"}
                 waiting={status.waiting_on_holds ?? []}
-                withheld={status.counts_withheld === true}
+                withheld={holdCountsWithheld(status)}
                 onClose={onClose}
               />
             ) : (
@@ -1211,7 +1211,7 @@ function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () 
 
 /** The badge of an erasure whose documents wait on legal holds: admins of their
  *  namespaces only, since only they are answered the waits; without a count where the
- *  receipt's counts are withheld. */
+ *  receipt withholds its hold counts (`holdCountsWithheld`). */
 function HoldBadge({ waiting, withheld }: { waiting: WaitingOnHold[] | undefined; withheld: boolean }) {
   const badge = holdBadge(waiting, withheld);
   if (!badge) return null;
@@ -1223,7 +1223,7 @@ function HoldBadge({ waiting, withheld }: { waiting: WaitingOnHold[] | undefined
 }
 
 /** Nothing left behind, less the documents legal holds keep: each hold a link to it,
- *  without a count where the receipt's counts are withheld. */
+ *  without a count where the receipt withholds its hold counts (`holdCountsWithheld`). */
 function HeldLeft({
   nothing,
   waiting,

@@ -326,23 +326,27 @@ async def without_soft_deleted(org: str, holders: Sequence[str]) -> list[str]:
 
 async def _live_holders(org: str, holders: Sequence[str]) -> list[str] | None:
     """`without_soft_deleted`'s answer, None, logged and noted as the server's failure,
-    when the directory cannot be read. An id nobody holds reads no directory."""
-    from server.auth.fail_closed import note_answered_unverified
+    when the directory cannot be read, whatever private work the check runs in, such as
+    `decision_mirror.collection_of_id`'s (`fail_closed.keeping_unverified`). An id nobody
+    holds reads no directory."""
+    from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 
     if not holders:
         return []
-    try:
-        gone = await soft_deleted(org)
-    except BackendUnavailableError as e:
-        # The answer is a missing id's and a worker has no request to mark: the log names it.
-        log.warning(
-            "the soft-deleted namespaces of org %s could not be read (%s): "
-            "a memory id held there answers as missing",
-            log_value(org),
-            type(e.__cause__ or e).__name__,
-        )
-        note_answered_unverified()
-        return None
+    with keeping_unverified():
+        try:
+            gone = await soft_deleted(org)
+        except BackendUnavailableError as e:
+            # The answer is a missing id's and a worker has no request to mark: the log
+            # names it.
+            log.warning(
+                "the soft-deleted namespaces of org %s could not be read (%s): "
+                "a memory id held there answers as missing",
+                log_value(org),
+                type(e.__cause__ or e).__name__,
+            )
+            note_answered_unverified()
+            return None
     return [ns for ns in holders if ns not in gone]
 
 

@@ -262,6 +262,51 @@ async def test_an_ids_holders_are_read_once_a_request(monkeypatch: pytest.Monkey
     assert reads == [memory_id]
 
 
+async def test_a_collection_whose_directory_went_unread_marks_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`collection_of_id` runs as private work, and the check of the collection drops a
+    namespace when the soft-deleted ones could not be read (`id_namespace._live_holders`),
+    marking the answer. Fails when that private work drops the mark: the id answers as
+    one no namespace holds, so the answer is the server's."""
+    import server.auth.authz as authz
+    import server.memory.store as memory_repo
+    from server.core import request_work
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import mirrors
+    from server.memory.app import id_namespace
+
+    memory_id = "00000000-0000-0000-0000-00000000000a"
+    directory: list[bool] = []
+
+    async def namespaces_of_id(org: str, mid: str, **_: Any) -> list[str]:
+        return [MIRROR]
+
+    async def home_of(org: str, mirror: str) -> str:
+        return COLLECTION
+
+    async def row_reach(org: str, namespace: str, role: Any) -> bool:
+        return namespace == COLLECTION
+
+    async def soft_deleted(org: str) -> frozenset[str]:
+        if directory:  # read by the request's lookup, then unreadable
+            raise BackendUnavailableError("unreadable", operation="kind_map")
+        directory.append(True)
+        return frozenset()
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", namespaces_of_id)
+    monkeypatch.setattr(mirrors, "home_of", home_of)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(id_namespace, "soft_deleted", soft_deleted)
+    _mirror_of(monkeypatch)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        assert await id_namespace.namespace_for_id(ORG, memory_id, strong=False) is None
+        assert not bag.answered_unverified
+        assert await decision_mirror.collection_of_id(ORG, memory_id) is None
+    assert bag.answered_unverified
+
+
 async def test_a_mirrors_collection_is_read_once_a_request_as_private_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
