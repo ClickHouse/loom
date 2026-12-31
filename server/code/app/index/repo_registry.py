@@ -542,6 +542,10 @@ async def insert_entry(
             "version": time.time_ns(),
         }
     )
+    # An org's embedding route stops carrying the new repository in this process at once.
+    from server.llm import embedding_route
+
+    embedding_route.drop_scope(org)
 
 
 async def retire_operator_entry(cfg: RepoConfig, *, retired_by: str, ch: Any | None = None) -> None:
@@ -608,6 +612,17 @@ async def registered_namespaces(org: str, *, self_service_off_too: bool = False)
 
     with sequential_reads(), decision_reads():
         return await CodeRepo().registered_repository_namespaces(org)
+
+
+async def registered_namespaces_of(orgs: Sequence[str]) -> dict[str, frozenset[str]]:
+    """The registered namespaces of each of `orgs`, self-service on or off, in one read
+    that forces no consistency: for a copy whose refresh interval bounds its staleness. A
+    decision statement: the answer decides where an org's text is embedded."""
+    from server.code.store.index import CodeRepo
+    from server.core.ch import decision_reads
+
+    with decision_reads():
+        return await CodeRepo().registered_repository_namespaces_of(orgs)
 
 
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:

@@ -2150,6 +2150,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "recalculations started; no tenant, no memory."
     ),
     "loom.extraction_policies": "the operator's rules for what extraction stores; no memory.",
+    "loom.org_embedding_endpoints": (
+        "an org's embedding route: its endpoint URL, sealed key, verified models, host "
+        "admission and last error in Loom's own words; no memory."
+    ),
     "loom.sso_links": (
         "auth plane: verified account links and signed issuer/domain evidence; no memory content."
     ),
