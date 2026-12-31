@@ -4953,6 +4953,7 @@
 8974651cf8f4	SELECT count() AS n FROM loom.chunks WHERE (org = {org:String} AND user_id = {uid:String}) AND namespace NOT IN {f_ns:Array(String)}
 897ceb4c0ab3	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 8982fae06fdb	SELECT f AS path, uniqExact(pr_number) AS prs FROM loom.code_pr_history FINAL ARRAY JOIN files AS f WHERE org = {org:String} AND namespace = {ns:String} AND merged_at > now() - INTERVAL {days:UInt32}
+8987138e9eca	SELECT source_uri, title, JSONExtractString(metadata, ?) AS document_id, label_set_id, reach_removed FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {u
 898db6ed880f	ALTER TABLE loom.memory_drops DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 8990bb4ed516	ALTER TABLE loom.knowledge_source_stats DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_syn
 899965c5e31f	DELETE FROM loom.memory_chunk_sources WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND session_id = {session:String} AND memory_key IN {session_keys:Array(String)} S
@@ -6724,7 +6725,6 @@ bb1d386f8cb1	SELECT memory_key, content_sha256, toUnixTimestamp(updated_at) AS a
 bb1f02665429	SELECT namespace AS key, sum(upstream_cost_usd) AS total_cost_usd, count() AS total_calls, uniqExact(operation) AS ops_distinct FROM (SELECT raw.ts AS ts, raw.org AS org, raw.namespace AS namespace, r
 bb3649cd386e	SELECT report_id FROM loom.knowledge_reports FINAL WHERE org = {org:String} AND namespace = {ns:String} AND kind = ? AND state = ? AND JSONExtractString(resolution_action, ?) IN (?, ?) AND JSONExtract
 bb37a186703d	SELECT count() AS n FROM loom.run_reads WHERE org = {org:String} AND (namespace IN {ns:Array(String)} AND (kind = ? OR toStartOfSecond(first_read_at) <= {recorded_at:DateTime}))
-bb3bb52ebb4c	SELECT source_uri, title, JSONExtractString(metadata, ?) AS document_id FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND starts
 bb3c655818da	SELECT src AS source_uri, argMax(kind, rank) AS event_type, argMax(actor, rank) AS actor, argMax(at, rank) AS ts, argMax(dest, rank) AS moved_to FROM ( SELECT ts AS at, actor, event_type AS kind, if(n
 bb3eb94965cb	SELECT agent, user_id, session_id, memory_key, version_now, tombstoned_now, version_at, tombstoned_then, toUInt8(protected_head) AS protected_now, ? AS protected, toUInt8(version_now = ? OR version_at
 bb4566fa0eb8	SELECT namespace, toString(owner_email) AS owner, active, tags, password_hash = ? AS sso FROM loom.namespaces FINAL WHERE org = {org:String} AND contact_email = {ident:String}

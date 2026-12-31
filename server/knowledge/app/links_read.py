@@ -18,14 +18,15 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import batched
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from server.auth import fail_closed, namespace_labels
-from server.core import ch_params
+from server.core import ch_params, label_scope, request_work
 from server.core.error_summary import error_summary
+from server.core.naming import is_shadow
 from server.knowledge.api.models_anchors import (
     DerivedFromIn,
     DerivedFromOut,
@@ -171,23 +172,27 @@ async def titles(org: str, targets: Sequence[Address]) -> dict[Address, str]:
 
 
 class Titled(NamedTuple):
-    """A live document's title, the revision of the row it was read from and that row's
-    class as stored."""
+    """A live document's title, the revision of the row it was read from, that row's
+    class as stored and its version."""
 
     title: str
     revision: int
     source_class: str
+    version: int
 
 
 async def titled(org: str, targets: Sequence[Address]) -> dict[Address, Titled]:
     """The live documents among `targets`, each with its title, the revision of the row
-    it was read from and its class, a read per form field's worth."""
+    it was read from, its class and its version, a read per form field's worth."""
     rows = [
         r for part in ch_params.chunks(targets) for r in await documents.page_documents(org, part)
     ]
     return {
         (r["namespace"], r["source_uri"]): Titled(
-            r["title"], int(r["revision"]), str(r.get("source_class") or "")
+            r["title"],
+            int(r["revision"]),
+            str(r.get("source_class") or ""),
+            int(r.get("version") or 0),
         )
         for r in rows
     }
@@ -200,28 +205,46 @@ def _of_kind(rows: Sequence[LinkRow], kind: Kind) -> list[LinkRow]:
 class _Replacers(NamedTuple):
     """The replacers the reverse read found, as the reader may know of them: those a label
     hides from the reader, which are served as no replacer at all, and of the others the
-    ones the reader reads and the live ones, each with its title."""
+    ones the reader reads and the live ones, each with its title; and the label columns
+    each one the reader reads is noted with (`_row_label`)."""
 
     hidden: frozenset[Address]
     readable: frozenset[Address]
     live: Mapping[Address, str]
+    labels: Mapping[Address, Mapping[str, Any]]
+
+    def note_served(self, edges: Iterable[LinkRow]) -> None:
+        """Note each replacer the reader reads that declares one of `edges`, whose address
+        and title the reply may serve, on the run's record beside the reply's own rows
+        (`request_work.note_served_aside`), with its label columns: a reply whose handler
+        noted no row of its own still records every set its label scopes let in. A
+        replacer the caller then leaves out of its reply stays noted, which records more
+        than the reply shows and never less."""
+        for at in sorted({_declaring(e) for e in edges} & self.readable):
+            request_work.note_served_aside(at[0], **self.labels[at])
 
 
-_NO_REPLACERS = _Replacers(frozenset(), frozenset(), {})
+_NO_REPLACERS = _Replacers(frozenset(), frozenset(), {}, {})
 
 
-async def serve(org: str, links: PageLinks) -> ServedLinks:
+async def serve(org: str, links: PageLinks, *, closes: bool = True) -> ServedLinks:
     """What the reader may know of every edge of `links`: the documents the edges name,
     addresses a page stored, as counted work (`_named`), and the replacers, rows the
     reverse read found, as private work (`_replacers`), at once. A replacer a label hides
     from the reader is left out as if its edge did not exist; another must be live to be
-    a document's replacer."""
+    a document's replacer. One stored in a derived shadow is named under its target. The
+    replacers the reader reads are noted on the run's record (`_Replacers.note_served`):
+    each document's replacer, and with `closes` the replacer of every edge, which a
+    `replaced` close may name; without it no edge's replacer is served."""
     edges = [e for rows in links.declared.values() for e in rows]
     targets = {(e["target_namespace"], e["target_uri"]) for e in edges if e["target_key"]}
     (readable, live), found = await asyncio.gather(
         _named(org, targets), _replacers(org, {_declaring(e) for e in links.naming})
     )
     naming = [e for e in links.naming if _declaring(e) not in found.hidden]
+    chosen = _chosen(naming, found.readable, found.live)
+    of_edge = naming if closes else []
+    found.note_served([*chosen.values(), *of_edge])
     derived = {k: _of_kind(rows, "derived_from") for k, rows in links.declared.items()}
     by_edge = {e["edge_id"]: _served(e, readable, live) for rows in derived.values() for e in rows}
     sources = {
@@ -235,9 +258,9 @@ async def serve(org: str, links: PageLinks) -> ServedLinks:
     return ServedLinks(
         by_edge,
         {k: v for k, v in sources.items() if v},
-        replaced_by=_replaced_by(naming, found.readable, found.live),
+        replaced_by={t: _replacer(e, found.readable, found.live) for t, e in chosen.items()},
         replaces={k: v for k, v in replaces.items() if v},
-        replacer_of_edge={e["edge_id"]: _replacer(e, found.readable, found.live) for e in naming},
+        replacer_of_edge={e["edge_id"]: _replacer(e, found.readable, found.live) for e in of_edge},
     )
 
 
@@ -259,14 +282,16 @@ async def _named(org: str, targets: set[Address]) -> tuple[set[Address], dict[Ad
 async def _replacers(org: str, pages: set[Address]) -> _Replacers:
     """`pages`, the replacers the reverse read found, as the reader may know of them: those
     whose newest row, a deleted one included, a label hides from the reader
-    (`documents.label_hidden`: a derived shadow's row of a set the reader lacks, a row that
-    carries a removal it does not hold); of the others, those the reader reads
-    (`link_targets.readable_rows`) and the live ones, with their titles (`titles`). A
-    hidden one runs no reach check and no titles read, and every statement counts in no
-    part of the request (`item_links_read.uncounted`), since what each read costs follows
-    rows the reader may not read. A label check that fails takes the replacers it was to
-    judge as hidden and marks the answer the server's (`_label_hidden`). Nothing is read
-    for no page.
+    (`documents.label_judged`: a derived shadow's row of a set the reader lacks, a row that
+    carries a removal it does not hold); of the others, those the reader reads and the
+    live ones, with their titles (`titled`). The reach of each is asked as a links read
+    asks it of a row its label check admitted (`link_targets.reached_rows`): a derived
+    shadow's row's through its target, and only for a row the label check kept, so one
+    where it found no row stays unreadable. A hidden one runs no reach check and no
+    titles read, and every statement counts in no part of the request
+    (`item_links_read.uncounted`), since what each read costs follows rows the reader may
+    not read. A label check that fails takes the replacers it was to judge as hidden and
+    marks the answer the server's (`_label_judged`). Nothing is read for no page.
 
     The label check builds the label scope of each replacer's namespace, which only the
     replacer's own edge may have brought into the request, so what those scopes note stays
@@ -288,20 +313,40 @@ async def _replacers(org: str, pages: set[Address]) -> _Replacers:
 async def _judged_replacers(org: str, pages: set[Address]) -> _Replacers:
     by_namespace = link_targets.by_namespace(pages)
     with namespace_labels.judged_apart():
-        hidden_uris = await asyncio.gather(
-            *(_label_hidden(org, ns, uris) for ns, uris in by_namespace.items())
+        judged = await asyncio.gather(
+            *(_label_judged(org, ns, uris) for ns, uris in by_namespace.items())
         )
     hidden = frozenset(
-        (ns, uri) for ns, uris in zip(by_namespace, hidden_uris, strict=True) for uri in uris
+        (ns, uri) for ns, (_, uris) in zip(by_namespace, judged, strict=True) for uri in uris
     )
+    kept = {
+        (ns, uri): row
+        for ns, (rows, _) in zip(by_namespace, judged, strict=True)
+        for uri, row in rows.items()
+    }
     shown = pages - hidden
     if not shown:
-        return _Replacers(hidden, frozenset(), {})
-    readable = frozenset(await link_targets.readable_rows(org, shown))
-    titled, unread = await asyncio.gather(
-        titles(org, sorted(readable)), _live_apart(org, shown - readable)
+        return _Replacers(hidden, frozenset(), {}, {})
+    asked = {a for a in shown if a in kept or not is_shadow(a[0])}
+    readable = frozenset(await link_targets.reached_rows(org, asked))
+    read, unread = await asyncio.gather(
+        titled(org, sorted(readable)), _live_apart(org, shown - readable)
     )
-    return _Replacers(hidden, readable, {**unread, **titled})
+    labels = {a: _row_label(kept.get(a), read.get(a)) for a in readable}
+    return _Replacers(hidden, readable, {**unread, **{a: t.title for a, t in read.items()}}, labels)
+
+
+def _row_label(kept: Mapping[str, Any] | None, read: Titled | None) -> dict[str, Any]:
+    """The label columns a replacer the reader reads is noted with: those the label check
+    read of its row, when that row is the one the reply serves (its title read at the same
+    version, or none read, as for a deleted one, whose address alone is served). Otherwise
+    none, so the record takes what any row of its namespace could carry
+    (`Served.fallback_shadows`, `fallback_targets`): a revision stored between the label
+    check and the titles read, whose title the reply serves, or a namespace whose rows the
+    condition leaves none out, where the label check reads nothing."""
+    if kept is None or (read is not None and read.version != int(kept.get("version") or 0)):
+        return {"label_set_id": None, "reach_removed": None}
+    return {"label_set_id": kept.get("label_set_id"), "reach_removed": kept.get("reach_removed")}
 
 
 async def _live_apart(org: str, addresses: Collection[Address]) -> dict[Address, str]:
@@ -314,27 +359,33 @@ async def _live_apart(org: str, addresses: Collection[Address]) -> dict[Address,
         return await titles(org, sorted(addresses))
 
 
-async def _label_hidden(org: str, namespace: str, uris: list[str]) -> set[str]:
-    """The addresses among `uris`, of `namespace`, whose newest row a label hides from the
-    reader (`documents.label_hidden`), a read per form field's worth of them. A check that
-    fails hides every one of `uris` and marks the answer the server's, as a check that
-    could not be verified does: a replacer it could not judge may be one a label hides,
-    whose failed read must leave the page's links served and no `degraded` entry."""
+async def _label_judged(
+    org: str, namespace: str, uris: list[str]
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """The rows of `uris`, of `namespace`, that the label condition keeps, with their label
+    columns, and apart the addresses whose newest row a label hides from the reader
+    (`documents.label_judged`), a read per form field's worth of them. A check that fails
+    keeps no row, hides every one of `uris` and marks the answer the server's, as a check
+    that could not be verified does: a replacer it could not judge may be one a label
+    hides, whose failed read must leave the page's links served and no `degraded` entry."""
+    kept: dict[str, dict[str, Any]] = {}
     hidden: set[str] = set()
     try:
         for part in ch_params.chunks(uris):
-            hidden |= await documents.label_hidden(org, namespace, part)
+            rows, out = await documents.label_judged(org, namespace, part)
+            kept |= rows
+            hidden |= out
     except Exception:  # noqa: BLE001 — a replacer no check judged is hidden, never fails the page
         fail_closed.note_answered_unverified()
-        return set(uris)
-    return hidden
+        return {}, set(uris)
+    return kept, hidden
 
 
-def _replaced_by(
+def _chosen(
     naming: Sequence[LinkRow], readable: Collection[Address], live: Mapping[Address, str]
-) -> dict[Key, ServedReplacer]:
-    """Each replaced document's replacer: of the live ones with a live edge, one the
-    reader reads first, then the newest edge."""
+) -> dict[Key, LinkRow]:
+    """Each replaced document's replacer, by the edge that names it: of the live ones with
+    a live edge, one the reader reads first, then the newest edge."""
 
     def rank(e: LinkRow) -> tuple[bool, int, str]:
         return ((e["namespace"], e["source_uri"]) in readable, int(e["version"]), e["edge_id"])
@@ -346,17 +397,20 @@ def _replaced_by(
             continue
         if target not in chosen or rank(e) > rank(chosen[target]):
             chosen[target] = e
-    return {t: _replacer(e, readable, live) for t, e in chosen.items()}
+    return chosen
 
 
 def _replacer(
     edge: LinkRow, readable: Collection[Address], live: Mapping[Address, str]
 ) -> ServedReplacer:
+    """The replacer that declares `edge` as the reader may know of it, named as a reply
+    names a row: one stored in a derived shadow under its target (`label_scope.present`),
+    shown with its namespace when that is not the replaced document's."""
     at = (edge["namespace"], edge["source_uri"])
     if at not in readable:
         return ServedReplacer(False)
-    shown = rules.display(*at, edge["target_namespace"])
-    return ServedReplacer(True, at[0], at[1], shown, live.get(at, ""))
+    ns, page = label_scope.present(at[0]), label_scope.present(edge["target_namespace"])
+    return ServedReplacer(True, ns, at[1], rules.display(ns, at[1], page), live.get(at, ""))
 
 
 def _replaces(
@@ -401,11 +455,11 @@ async def replacers(org: str, docs: Sequence[Key]) -> Mapping[Key, ServedReplace
     it (`serve`). One reverse read for all of `docs`, at most `NAMING_MAX` edges; none
     when a read failed, after a degradation note, except a failed label check, which
     keeps the other namespaces' replacers and notes nothing in `degraded`
-    (`_label_hidden`)."""
+    (`_label_judged`)."""
     if not docs:
         return {}
     try:
-        return (await serve(org, PageLinks({}, await _naming(org, docs)))).replaced_by
+        return (await serve(org, PageLinks({}, await _naming(org, docs)), closes=False)).replaced_by
     except Exception as e:  # noqa: BLE001 — a failed links read leaves the replacers out, never the rows
         degradations.partial("knowledge", "links_unread", error_summary(e))
         return {}

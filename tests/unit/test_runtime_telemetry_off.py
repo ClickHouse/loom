@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._inner_run import run_inner
 from tests.unit.tracked_files import tracked
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -50,14 +51,7 @@ def _child(
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]  # Python does not start without it
     if preset is not None:
         env[_SWITCH] = preset
-    done = subprocess.run(
-        [sys.executable, "-c", code],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    done = run_inner([sys.executable, "-c", code], env=env)
     left = sorted(str(p.relative_to(scratch)) for d in (home, tmp) for p in d.rglob("*"))
     return done, left
 
