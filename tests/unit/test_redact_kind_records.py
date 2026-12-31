@@ -61,6 +61,10 @@ _RECORD_TABLES = (
 )
 # A decision's purges: the proposals built on its records go before the version mirror.
 _DECISION_TABLES = (*_RECORD_TABLES[:3], "loom.decision_proposals", _RECORD_TABLES[3])
+# The read of the records' writers, by whose memory rows a record read judges them
+# (`record_query.hidden_records`). Answered with no row, a record is judged by its own
+# removal entries alone.
+_WRITERS = "AS by_label"
 
 
 def _fields(outcome: str) -> dict[str, str]:
@@ -123,7 +127,7 @@ def _ch(
     """The key's two versions, stored under the name `stored`, and the two records of the
     `schema` kind written with them, and the records `beside`; every count twin finds
     `rows_per_table` rows."""
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     ch.on(
         "argMin(record_json, version)",
         [
@@ -241,7 +245,7 @@ async def test_a_record_of_the_targets_version_in_a_shadow_versions_span_stays(
     30 is the key's live head. Fails when the records are matched to the shadow's versions
     alone: version 20's record, stamped inside the span the redacted version and its copy
     then reach, is purged though it states another text."""
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     ch.on(
         "argMin(record_json, version)",
         [
@@ -297,7 +301,7 @@ async def test_a_redaction_keeps_the_record_of_the_keys_head_under_the_other_nam
     shadow holds no live head. Fails when the scrub judges the records by the shadow's
     head alone (none): the target head's record, inside the copy's open span, is
     purged."""
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     ch.on(
         "argMin(record_json, version)",
         [
@@ -389,6 +393,7 @@ async def _count_purged(
     journal: dict[str, list[tuple[int, str, bool]]] | None = None,
     removed: Mapping[str, Sequence[str]] | None = None,
     writer_removed: Sequence[str] | None = None,
+    writer_high: bool = False,
 ) -> tuple[int, list[str]]:
     """`_purge_kind_records` of the `redacted` versions stored under `namespace` (the
     target `team`'s version 10 by default, the first named the target), the key's
@@ -396,8 +401,9 @@ async def _count_purged(
     marked those `scrubbed`, and its decision `records` (id, stamp, outcome), each
     carrying the removal entries `removed` names for it, with the live `heads` by name;
     returns the count and the ids purged. With `writer_removed`, the removal entries the
-    writer's newest memory row at the key carries, which a record read judges its records
-    by (`record_query.hidden_records`). With `journal`, under the Postgres authority,
+    writer's newest memory row at the key carries, and with `writer_high` that row is
+    `high`: a record read judges its records by that row
+    (`record_query.hidden_records`). With `journal`, under the Postgres authority,
     whose journal holds those versions by name, read through `pg_memory.key_versions`."""
     by_name = {
         name: [
@@ -425,14 +431,15 @@ async def _count_purged(
     ch.on("SELECT count() AS n", [{"n": 1}])
     writer = {"org": "acme", "namespace": "team", "agent": "agent-1", "user_id": "u1"}
     writer |= {"session_id": "-", "memory_key": _KEY}
-    # The writer's row at the key, read only for a request whose scope leaves rows out.
+    # The writer of each record, whose row at the key every request's read judges it by.
     ch.on(
-        "FROM loom.memory_records FINAL",
-        lambda _sql, params: [{"rid": rid, **writer} for rid in params["ids"]],
+        _WRITERS,
+        lambda _sql, params: [{"rid": rid, **writer, "by_label": 1} for rid in params["ids"]],
     )
 
     async def label_heads(keys: Any, **_kw: Any) -> dict[Any, dict[str, Any]]:
         row = {"namespace": "team", "reach_removed": list(writer_removed or ())}
+        row["sensitivity"] = "high" if writer_high else ""
         return {k: row for k in keys}
 
     monkeypatch.setattr(record_query, "label_heads_by_identity_keys", label_heads)
@@ -816,6 +823,27 @@ async def test_a_purged_record_its_writers_newer_row_hides_is_not_counted(
     assert purged == (1 if holds else 0, [_rid(11)])
 
 
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_purged_record_of_a_high_row_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """`decision.record` writes X at 10 with record 11; the writer's newest row at the
+    key, Y at 20, is `high`, so no record read serves record 11
+    (`record_query.hidden_records`). An admin redacts version 10: record 11 goes, and
+    `records_deleted` leaves it out under each authority. Fails when the count judges a
+    record by removal entries alone, or under Postgres by none of its writer's row: 1."""
+    team = [(10, "x", False), (20, "y", False)]
+    purged = await _count_purged(
+        monkeypatch,
+        {"team": team},
+        [(_rid(11), 11, "x")],
+        _live(20),
+        writer_high=True,
+        journal={"team": team} if postgres else None,
+    )
+    assert purged == (0, [_rid(11)])
+
+
 async def test_a_record_of_overlapping_calls_stays_with_its_unscrubbed_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -997,7 +1025,7 @@ async def test_a_decision_without_a_record_reads_nothing_more(
 async def test_a_repeat_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """After a purge the record read no longer returns the record: the repeat answers 0
     and issues no delete. A table whose count twin finds no row is not deleted from."""
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     ch.on(
         "argMin(record_json, version)",
         [
@@ -1137,7 +1165,7 @@ async def test_under_postgres_the_journals_versions_bound_a_record(
     """The journal holds a version ClickHouse does not have yet. Its stamp is the same
     wall-clock stamp a record carries, so it ends the redacted version's span: without
     it the record written with the undelivered version would be deleted too."""
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     ch.on(
         "argMin(record_json, version)",
         [
@@ -1203,9 +1231,15 @@ def _postgres_records(
         sent = len(ch.statements(kind="execute"))
         purged.append((org, ns, key, list(ids), list(schemas), sent))
 
+    async def hidden_heads(org: str, ns: str, ids: Any) -> set[str]:
+        # No head's label, as Postgres tests it, hides a record from the request.
+        assert (org, ns) == ("acme", "team")
+        return set()
+
     monkeypatch.setattr(pg_records, "writer_heads", writer_heads)
     monkeypatch.setattr(pg_records, "pending_records", pending_records)
     monkeypatch.setattr(pg_records, "purge_records", purge)
+    monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
     return purged
 
 
@@ -1216,7 +1250,7 @@ async def test_under_postgres_a_record_whose_send_is_pending_is_purged_first(
     in a pending record job, which the redaction reads and scrubs (with its head, in one
     transaction) before any ClickHouse delete. A row of a record a caller linked to a
     memory is its own and is not read."""
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     new = {
         "rid": _NEW,
         "schema": "decision",
@@ -1261,7 +1295,7 @@ async def test_under_postgres_the_journal_is_read_for_the_target_heads_id_alone(
     redacted version's memory id and that of the target's live head: the live head in the
     shadow names no version of the target. Fails when the shadow head's id is asked too,
     which a declassified copy's versions under the target would answer."""
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     old = {
         "rid": _OLD,
         "schema": "decision",
@@ -1316,7 +1350,7 @@ async def test_under_postgres_the_count_takes_the_removals_of_every_copy_of_a_re
     of every copy. Fails when the head's removals are dropped from the read
     (`postgres_removal`), or when the copy written first stands for the record
     (`clickhouse_removal`): 1 for an admin who lacks one of them."""
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     old = {
         "rid": _OLD,
         "schema": "decision",
@@ -1352,6 +1386,10 @@ async def test_under_postgres_the_count_takes_the_removals_of_every_copy_of_a_re
     async def nothing_pending(*_a: Any) -> list[dict[str, Any]]:
         return []
 
+    async def no_hidden_head(*_a: Any) -> set[str]:
+        # The count takes each copy's removal entries from the reads above.
+        return set()
+
     purged: list[list[str]] = []
 
     async def purge(org: str, ns: str, key: str, ids: Any, schemas: Any) -> None:
@@ -1365,6 +1403,7 @@ async def test_under_postgres_the_count_takes_the_removals_of_every_copy_of_a_re
     monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg_records, "pending_records", nothing_pending)
+    monkeypatch.setattr(pg_records, "hidden_heads", no_hidden_head)
     monkeypatch.setattr(pg_records, "purge_records", purge)
     monkeypatch.setattr(label_scope, "scope", scope)
 
@@ -1376,7 +1415,7 @@ async def test_under_postgres_the_count_takes_the_removals_of_every_copy_of_a_re
 async def test_the_record_stamps_keep_each_record_once_at_its_first_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     ch.on(
         "argMin(record_json, version)",
         [{"rid": _NEW, "schema": "decision", "first_version": 21, "last_version": 21,
@@ -1407,7 +1446,7 @@ async def test_the_current_record_stamps_hold_the_fields_of_each_records_latest_
     built from it does. Fails when the current read takes a record's first fields, or under
     Postgres keeps a ClickHouse copy older than the head or a pending row, or loses the
     first version an older copy holds."""
-    ch = RecordingCH()
+    ch = RecordingCH().on(_WRITERS, [])
     ch.on(
         "argMax(record_json, version)",
         [

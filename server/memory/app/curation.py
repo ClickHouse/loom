@@ -1501,9 +1501,9 @@ async def _purge_kind_records(
     of the key's versions an earlier redaction scrubbed (`redaction_lineage.
     records_of_versions`, with `stated_only` those stating their text alone); returns
     how many of them the caller's label scope admits by the removal entries each carries
-    (`label_scope.kept_rows`) and, under ClickHouse, by its writer's newest memory row at
-    the key (`record_query.hidden_records`), as a record read judges it and as
-    memory.delete counts: every record goes, served or not.
+    (`label_scope.kept_rows`) and by its writer's newest memory row at the key
+    (`record_query.hidden_records`), as a record read judges it and as memory.delete
+    counts: every record goes, served or not.
     The records are read and purged under the target of the version's namespace, where
     every record is stored with the row it was written with: a record carries no label
     that names a namespace (`memory.record.write` refuses one), and a write of a kind's
@@ -1543,18 +1543,10 @@ async def _purge_kind_records(
     if not record_ids:
         return 0
     # A record read also judges a record by its writer's newest memory row at the key,
-    # whose removals the record may lack; read before the purge, which leaves none to
-    # judge. Under Postgres the heads read carry that row's removals already.
-    hidden = (
-        set()
-        if pg.enabled()
-        else await record_query.hidden_records(
-            org,
-            home,
-            record_ids,
-            schema_name=schemas[0] if len(schemas) == 1 else "",
-            memory_keys=[target.memory_key],
-        )
+    # which may be `high` and whose removals the record may lack; read before the purge,
+    # which leaves none to judge.
+    hidden = await record_query.hidden_records(
+        org, home, record_ids, schema_names=schemas, memory_keys=[target.memory_key]
     )
     await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
     # A delete moves no write mark: a record read answered before the purge is not reused.
