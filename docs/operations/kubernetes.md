@@ -23,7 +23,7 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 | Service, optional Ingress             | Routes to ready pods only. The readiness probe is `/v1/health/ready`.                                                                                                                                                                  |
 | Secret                                | The keys the Loom pods share (the extractor's and the transcriber's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template.                                                    |
 | ConfigMap `<release>-settings`        | The settings file (`settingsFile`), mounted at `/app/config/loom.yaml` on every pod; each hook Job carries its own copy.                                                                                                               |
-| PodDisruptionBudget                   | One ready pod at a time on node drains and upgrades. A pod that is not ready, including one still in its boot migration, can be evicted without spending the budget ([a drain during boot migration](#a-drain-during-boot-migration)). |
+| PodDisruptionBudget                   | One ready pod at a time on a node drain or a node upgrade. A pod that is not ready, including one in its boot migration, can be evicted without spending the budget ([a drain during boot migration](#a-drain-during-boot-migration)). |
 | Optional HPA                          | CPU-based. Rate-limit shares resize as pods come and go.                                                                                                                                                                               |
 | Optional `<release>-workers`          | A StatefulSet of background workers pods, each with its own cache claim (`workers.enabled`), the only pods that run the [compiler tiers](#compiler-tiers). Off by default: one web pod holds the lease and runs the other workers.     |
 | Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                                                                                                 |
@@ -330,10 +330,9 @@ and its heartbeat keeps renewing the lease. The runner releases the lease in a
 `finally` when the apply returns (`server/core/schema/migrate.py`, `_apply_under_lease`;
 a view that lacks its variant takes the same lease in `_views_under_lease`), if the
 process is still alive. The steps after the files, such as the table settings, run only
-once that lease is released. The kubelet sends SIGKILL once
-`terminationGracePeriodSeconds` has passed since SIGTERM, 95 s by default, the sum of
-the three `shutdown` values. The ready delay is not in front of this SIGTERM, because
-the drain handler is not installed yet. A file waiting on a mutation can sit for
+once that lease is released. The ready delay does not run, so the kubelet sends
+SIGKILL once `terminationGracePeriodSeconds` has passed since this SIGTERM, 95 s by
+default, the sum of the three `shutdown` values. A file waiting on a mutation can sit for
 `LOOM_MIGRATE_MUTATION_WAIT_S` (600 s), longer than that grace period, so the pod is
 killed with the file still unrecorded unless the wait ends first.
 
@@ -349,7 +348,8 @@ Postgres files, which the boot applies first, take no such lease (`server/boot.p
 Pause voluntary disruption of the nodes for the upgrade. Set a disruption budget of
 zero on the node pool, and drain none by hand. Lift the pause once `kubectl rollout
 status` returns and no pod of the release is terminating. A cell with a connection
-budget pauses for the same reason ([on Kubernetes](./postgres.md#on-kubernetes)).
+budget pauses because each evicted pod keeps its Postgres connections for the grace
+period while its replacement starts ([on Kubernetes](./postgres.md#on-kubernetes)).
 
 `configGeneration` orders the release's configurations (`LOOM_CONFIG_GENERATION`, set
 only there): a repository entry's `audience_grants` is stored only from a newer
