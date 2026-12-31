@@ -49,7 +49,6 @@ from server.memory.domain.decision_people import People
 from server.memory.domain.decision_scope import decision_key, item_key
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_WRITER, ITEM_TYPES, origin_of
 from server.memory.store import decision_sample as sample_store
-from server.memory.store import reads
 from server.memory.store.records import DecisionRecord, JudgedRecord
 from tests.unit.test_decision_review import MID, SHA, _World
 from tests.unit.test_decision_review import _decision as review_decision
@@ -598,7 +597,7 @@ def item_lists(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def _head(key: str, **fields: Any) -> SimpleNamespace:
-    """The extractor's live row at `key`, as `heads_by_ids` returns it."""
+    """The extractor's live row at `key`, as `own_heads_by_ids` returns it."""
     agent, user_id, session_id = EXTRACTOR_WRITER
     row = {"sensitivity": "normal", "expires_at": None, **fields}
     return SimpleNamespace(
@@ -694,7 +693,7 @@ def drawn(
         }
         return {ref: stated[ref] for ref in refs if ref in stated}
 
-    async def heads_by_ids(org: str, namespace: str, ids: Sequence[str]) -> dict[str, Any]:
+    async def own_heads_by_ids(org: str, namespace: str, ids: Sequence[str]) -> dict[str, Any]:
         seen["heads_read"].append((namespace, list(ids), codes_only()))
         return {i: seen["heads"][namespace, i] for i in ids if (namespace, i) in seen["heads"]}
 
@@ -755,7 +754,7 @@ def drawn(
     monkeypatch.setattr(app.decision_sample, "mined_candidates", mined_candidates)
     monkeypatch.setattr(app.decision_sample, "people_stated", people_stated)
     monkeypatch.setattr(app.store, "document_candidates", document_candidates)
-    monkeypatch.setattr(app.decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(app.decision_sample, "own_heads_by_ids", own_heads_by_ids)
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
     monkeypatch.setattr(app.item_links_read, "with_keys", with_keys)
     monkeypatch.setattr(app.store, "linked_addresses", linked_addresses)
@@ -1142,7 +1141,7 @@ async def test_a_drawer_its_list_refuses_reads_as_one_with_no_candidate_in_the_m
         (decision_mirror, "active_decision_records"),
         (app.decision_sample, "mined_candidates"),
         (app.decision_sample, "people_stated"),
-        (app.decision_sample, "heads_by_ids"),
+        (app.decision_sample, "own_heads_by_ids"),
         (app.decision_sample, "reviews"),
         (app.store, "insert_rows"),
     ):
@@ -1341,7 +1340,7 @@ async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_l
         return []  # no labelled document
 
     monkeypatch.setattr(app.store, "task_sets", task_sets)
-    monkeypatch.setattr(app.decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(app.decision_sample, "own_heads_by_ids", heads_by_ids)
     monkeypatch.setattr(app.decision_sample, "mined_on_items", no_mined_on)
     monkeypatch.setattr(app.decision_sample, "reviews", REVIEWS)
     monkeypatch.setattr(app, "get", STRATA_GET)
@@ -1589,8 +1588,11 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
         at = datetime(2027, 1, 5)
         return [DecisionRecord(k, "{}", at, False, k, seen["writer"].get(k, MINED)) for k in keys]
 
-    async def heads_by_ids_for_write(org: str, namespace: str, ids: Sequence[str], **_: Any):
+    async def own_heads_by_ids(org: str, namespace: str, ids: Sequence[str], **_: Any):
+        # The store's read of the namespace's own heads, each kept as the caller's label
+        # admits it.
         seen.setdefault("heads", []).append((namespace, list(ids)))
+        label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
         out: dict[str, SimpleNamespace] = {}
         for mid in ids:
             key = mid.removeprefix("id-")
@@ -1611,7 +1613,7 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
                     sensitivity="high" if key in seen["high"] else "",
                     expires_at=seen["high"].get(key),
                 )
-        return out
+        return {mid: head for mid, head in out.items() if label_scope.admits(head, label)}
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         unheld = {t: tuple(seen["unheld"]) for t in targets or ()}
@@ -1632,7 +1634,7 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
     monkeypatch.setattr(app.documents, "admitted_at", admitted_at)
     monkeypatch.setattr(app, "known_documents", known_documents)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
-    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads_by_ids_for_write)
+    monkeypatch.setattr(decision_sample, "own_heads_by_ids", own_heads_by_ids)
     monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     return seen

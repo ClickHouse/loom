@@ -319,7 +319,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(store, "by_ids", w.by_ids)
     monkeypatch.setattr(store, "put_suggestions", w.put_suggestions)
     monkeypatch.setattr(store, "put_rejections", w.put_rejections)
-    monkeypatch.setattr(reads, "heads_by_ids", w.heads_by_ids)
+    monkeypatch.setattr(reads, "own_heads_by_ids", w.heads_by_ids)
     monkeypatch.setattr(reads, "kind_heads", w.kind_heads)
     monkeypatch.setattr(capture_review, "visible_to", w.visible_to)
     monkeypatch.setattr(kind_records, "kinds_open", w.kinds_open)

@@ -70,6 +70,11 @@ describe("the pointer block", () => {
     expect([...DOC_WORDS].sort()).toEqual(intent.doc_words);
     expect(LONG_QUERY_LEXEMES).toBe(intent.long_query_lexemes);
     expect(INTENT_HEAD_LEXEMES).toBe(intent.intent_head_lexemes);
+    const results = [{ path: "tests/probe.py", kind: "function", start_line: 1, end_line: 3 }];
+    for (const { query, tests } of intent.intent) {
+      const block = pointerBlockFor(query, { query, top_k: 3 }, { retrieval_risk: "low", results });
+      expect(Boolean(block), query).toBe(tests);
+    }
   });
 
   it("sends one search on the named code namespace and returns the block", async () => {

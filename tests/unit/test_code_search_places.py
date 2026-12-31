@@ -323,6 +323,57 @@ def test_the_first_place_carries_short_source_only_when_nothing_competes() -> No
     assert "body" not in lean_code("code.search", _reply(rows), query)["results"][0]
 
 
+def test_a_short_body_keeps_priority_over_optional_matching_lines() -> None:
+    rows = [
+        _unit("account.py", "quota=1\n", score=0.08),
+        _unit("limit.py", "def limit():\n    return 42\n"),
+    ]
+    query = {"query": "quota limit"}
+    expected = _served({**query, "token_budget": 0}, rows)["results"]
+    del expected[1]["lines"]
+    # Numbering this one line costs more than keeping the whole definition.
+    budget = estimate_json_tokens(expected)
+    assert _served({**query, "token_budget": budget}, rows)["results"] == expected
+
+
+def test_a_short_body_must_fit_beside_the_other_places() -> None:
+    query = {"query": "quota limit"}
+    line = "    check_quota(account, period, limit, previous_balance, pending_transfers, now)\n"
+    body = "def check_account():\n" + line * 20
+    rows = [
+        _unit("account.py", body, score=0.08),
+        _unit("limit.py", "def limit():\n    return 42\n"),
+    ]
+    full = _served({**query, "token_budget": 0}, rows)["results"]
+    assert full[0]["body"] == body
+    assert full[1]["lines"] == ["10: def limit():"]
+    cost = estimate_json_tokens(full)
+    assert _served({**query, "token_budget": cost}, rows)["results"] == full
+    with_body = [full[0], {k: v for k, v in full[1].items() if k != "lines"}]
+    required = estimate_json_tokens(with_body)
+    for budget in (cost - 1, required):
+        assert _served({**query, "token_budget": budget}, rows)["results"] == with_body
+    for budget in (required - 1, estimate_json_tokens(full[:1]), 200):
+        places = _served({**query, "token_budget": budget}, rows)["results"]
+        assert [p["path"] for p in places] == ["account.py", "limit.py"]
+        assert "body" not in places[0]
+        assert places[0]["lines"] == [f"{i}: {line.strip()}" for i in (11, 12)]
+        assert places[1] == full[1]
+        assert estimate_json_tokens(places) <= budget
+
+
+def test_a_single_short_body_with_long_lines_respects_the_default_places_budget() -> None:
+    body = "def quota():\n    return " + repr("x" * 3000) + "\n"
+    rows = [_unit("quota.py", body)]
+    places = _served({"query": "quota"}, rows)["results"]
+    assert places[0]["lines"] == ["10: def quota():"]
+    assert estimate_json_tokens(places) <= settings.code_search_places_token_budget
+    pointer = [{k: v for k, v in places[0].items() if k != "lines"}]
+    tight = {"query": "quota", "token_budget": estimate_json_tokens(pointer)}
+    assert _served(tight, rows)["results"] == pointer
+    assert _served({"query": "quota", "bodies": "auto"}, rows)["results"][0]["body"] == body
+
+
 def test_a_pasted_issue_matches_lines_by_its_longest_words() -> None:
     issue = " ".join(f"word{i}" for i in range(500)) + " delete_cached_value"
     row = _unit("base.py", SAVE)

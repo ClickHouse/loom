@@ -1,0 +1,24 @@
+name: Retire one pull request check
+
+on:
+  workflow_call:
+    inputs:
+      prefix:
+        type: string
+        required: true
+
+permissions: {}
+
+# Take the same slot as the pull request even when a merge points github.ref at main.
+concurrency:
+  group: ${{ inputs.prefix }}-refs/pull/${{ github.event.number }}/merge${{ inputs.prefix == 'contributor-lab' && '-automatic' || '' }}
+  cancel-in-progress: true
+
+jobs:
+  retire:
+    # The workflow takes its slot before GitHub skips this job. It needs no runner.
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: exit 1

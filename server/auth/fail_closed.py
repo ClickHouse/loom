@@ -9,7 +9,8 @@ or an outage of those reads would leave the SLOs green.
 from __future__ import annotations
 
 import functools
-from collections.abc import Awaitable, Callable, Coroutine, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from typing import Any
 
@@ -65,11 +66,49 @@ async def noting_unverified[T](read: Awaitable[T], *, apart: bool = False) -> tu
     An enclosing `noting_unverified` hears it too. With `apart`, neither it nor the request
     hears it, from `read` or any read nested in it: for a read that answers none of the
     request's rows (a count), whose caller refuses its answer for itself."""
+    with _hearing(apart=apart) as own:
+        return await read, own.noted
+
+
+async def noting_unverified_private[T](
+    work: Coroutine[Any, Any, T], *private: AbstractContextManager[object]
+) -> T:
+    """`work`'s answer, awaited inside the `private` blocks, which run it as private work
+    and so hide the request's bag from `note_answered_unverified`. A check it could not
+    verify still marks the answer the server's once the blocks have exited, whether `work`
+    answers or raises (`keeping_unverified`): a caller that swallows the error answers with
+    less. `work` is an unstarted coroutine, awaited inside the blocks: an awaitable already
+    running, such as a task, would run outside them."""
+    with keeping_unverified(*private):
+        return await work
+
+
+@contextmanager
+def keeping_unverified(*private: AbstractContextManager[object]) -> Iterator[None]:
+    """The block run inside the `private` blocks, which may hide the request's bag from
+    `note_answered_unverified`: a check it could not verify still marks the answer the
+    server's once they have exited, whether the block ends or raises."""
+    heard: _Heard | None = None
+    try:
+        with ExitStack() as blocks:
+            for block in private:
+                blocks.enter_context(block)
+            with _hearing() as heard:
+                yield
+    finally:
+        if heard is not None and heard.noted:
+            note_answered_unverified()
+
+
+@contextmanager
+def _hearing(*, apart: bool = False) -> Iterator[_Heard]:
+    """The innermost `noting_unverified` for the block: it hears what a read awaited
+    inside notes, and an enclosing one hears it too unless `apart`."""
     outer = _heard.get()
     own = _Heard(apart=apart or (outer is not None and outer.apart))
     token = _heard.set(own)
     try:
-        return await read, own.noted
+        yield own
     finally:
         _heard.reset(token)
         if own.noted and outer is not None and not apart:

@@ -30,6 +30,7 @@ import pytest_asyncio
 
 from server.core import secrets_at_rest
 from server.core.datetimes import naive_utc_now
+from server.memory.app.namespace_rollback import drain_passes
 from server.settings import settings
 from tests.integration._resources import grant_rows, unique_org
 from tests.integration.per_item_world import add_people
@@ -347,6 +348,7 @@ async def test_a_rollback_reinstates_a_labelled_and_a_kept_version_with_their_en
     body = {"namespace": ENG, "as_of": as_of.isoformat(), "dry_run": False}
     out = await w.ok("xa", "namespace.rollback", body)
     assert (out["reinstate"], out["remove"]) == (2, 0), out
+    await drain_passes(timeout_s=30)
     for key, (was,) in before.items():
         (head,) = await team.heads(key)
         assert (head["namespace"], head["user_id"]) == (SHADOW, was["user_id"]), key
@@ -375,7 +377,10 @@ async def test_a_rollback_reinstates_a_version_whose_item_is_gone_served_to_nobo
     await w.supersede_p()
     body = {"namespace": ENG, "as_of": as_of.isoformat(), "dry_run": False}
     out = await w.ok("xa", "namespace.rollback", body)
-    assert (out["reinstate"], out["remove"]) == (1, 0), out
+    # Neither version is served to the caller. The separate pass restores the
+    # stored version without reporting the hidden key in the response.
+    assert (out["reinstate"], out["remove"]) == (0, 0), out
+    await drain_passes(timeout_s=30)
     (head,) = await team.heads("pricing")
     assert await team.items_of(int(head["item_set_id"])) == {w.item_p}
     for who in ("l", "r", "xa"):

@@ -152,6 +152,7 @@ def _row(
     agent, user_id, session_id = writer
     return HistoryVersion.from_row(
         {
+            "namespace": "team",
             "memory_id": memory_id,
             "source_class": "",
             "sensitivity": sensitivity,
@@ -164,9 +165,15 @@ def _row(
     )
 
 
+def _named(writer: tuple[str, str, str], value: Any) -> dict[Any, Any]:
+    """`value` for the writer's key under the namespace and its shadow, which
+    `memory.history` judges apart (`past_time.NamedKey`)."""
+    return {(name, (*writer, KEY)): value for name in ("team", "team~derived")}
+
+
 def _guard(anonymized: dict[Any, Any] | None = None, *, began: datetime = BORN) -> HistoryGuard:
     return HistoryGuard(
-        KEY, frozenset(), anonymized or {}, frozenset(), life_began={(*WRITER, KEY): began}
+        KEY, frozenset(), anonymized or {}, frozenset(), life_began=_named(WRITER, began)
     )
 
 
@@ -445,7 +452,7 @@ async def test_a_key_two_writers_hold_serves_the_decision_of_the_newest_row(
     monkeypatch.setattr(decision_versions_read, "versions", versions)
     monkeypatch.setattr(past_time, "refused_texts", refused_texts)
     guard = HistoryGuard(
-        KEY, frozenset(), {}, frozenset(), life_began={(*WRITER, KEY): BORN, (*other, KEY): BORN}
+        KEY, frozenset(), {}, frozenset(), life_began=_named(WRITER, BORN) | _named(other, BORN)
     )
     newer = _row(400, writer=other, memory_id="00000000-0000-0000-0000-000000000002")
     for listed, served, memory_id in (
@@ -500,7 +507,7 @@ async def test_a_version_an_expiry_anonymized_serves_no_statement(
         Version(through + 5, sha256_value(text("Use the stream"))),
     ]
     _Reads(monkeypatch, [v0, v1, v2], [], history)
-    anonymized = {(*WRITER, KEY): (through, bound_time(through), "expired")}
+    anonymized = _named(WRITER, (through, bound_time(through), "expired"))
     out = await _versions(guard=_guard(anonymized))
     assert [(v.version_id, v.statement) for v in out] == [
         ("v0", ""),

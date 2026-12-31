@@ -746,9 +746,9 @@ class ProfilePreview(BaseModel):
     """What a profile change would do to the source's stored items: a sample of them,
     read as the caller may read them, and nothing written."""
 
-    # The items previewed, at most 200: of a mirrored source the copies the caller's
-    # listing of it selects first. An item the caller cannot read is neither listed nor
-    # counted.
+    # The items previewed, at most 200: of a mirrored or observed source the copies the
+    # caller's listing of it selects first. An item the caller cannot read is neither
+    # listed nor counted.
     sampled: int
     # The items with a change, a match, a drop or a refusal, at most 50.
     items: list[PreviewItem] = Field(default_factory=list)
@@ -5050,9 +5050,10 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     # The items this call removed, as the source held them, a Slack source's channel items
     # as its channels are shown.
     removed: list[dict[str, Any]] = Field(default_factory=list)
-    # Slack only: the channels confirm_channels confirmed, each waiting for its notice read
-    # from the next sync pass, and each the propose item offered once a person adds the
-    # app; [] otherwise.
+    # Slack only, [] otherwise: the channels confirm_channels confirmed, on a request
+    # narrowed to an audience those of them its view shows. Each waiting for its notice is
+    # read from the next sync pass, and each the propose item offered once a person adds
+    # the app.
     confirmed: list[str] = Field(default_factory=list)
     # Slack only: the channels of `confirmed` the propose item offered; [] otherwise.
     proposed_channels: list[str] = Field(default_factory=list)

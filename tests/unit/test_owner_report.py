@@ -112,7 +112,9 @@ class _CH:
         # the owner's active rows by memory type, in the namespace `shop`
         self.types: list[tuple[str, int]] = [("semantic", 9), ("preference", 2)]
 
-    async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+    async def query_all(
+        self, sql: str, params: dict | None = None, settings: dict | None = None
+    ) -> list[dict]:
         self.calls.append((sql, params or {}))
         if "memory_usage_totals" in sql:
             return [

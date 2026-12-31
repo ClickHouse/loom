@@ -114,7 +114,7 @@ async def _docs(
 def _embeds(monkeypatch: pytest.MonkeyPatch, entry: content_directory.Entry) -> None:
     """The query's vector: near the zebra document's cluster."""
 
-    async def documents_vector(text: str, model: str) -> list[float]:
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
         assert model == entry.models[0]
         return [float(x) for x in _query(entry, ZEBRA % CLUSTERS, 1)]
 
@@ -333,6 +333,11 @@ def _far(i: int) -> bool:
     return i % CLUSTERS != ZEBRA % CLUSTERS
 
 
+def _near(count: int) -> list[int]:
+    """The first `count` documents in the query's cluster."""
+    return [i for i in range(count * CLUSTERS) if not _far(i)]
+
+
 async def _glossary_search(
     entry: content_directory.Entry,
     query: str,
@@ -353,11 +358,11 @@ async def test_an_alias_finds_a_passage_that_says_only_the_term_within_the_quart
     """A governed definition of Phoenix with the other name `payment migration`: a query for
     payment migration finds a passage that says only Phoenix, glossary-only, with its name,
     and one shard statement carries the name; without the leg it does not. The vector leg
-    fuses only the query's cluster, so a far passage is in neither leg's candidates without
-    the names."""
-    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 3)
+    fuses its 20 best, all in the query's cluster, so a far passage is in neither leg's
+    candidates without the names."""
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 20)
     entry = await _namespace(shards, "cs-alias")
-    texts = {i: f"plain text number {i}" for i in range(12)}
+    texts = {i: f"plain text number {i}" for i in _near(20)}
     texts[6] = "Phoenix ships to every region next week"
     assert _far(6)
     await _vectors(entry, texts)
@@ -421,11 +426,11 @@ async def test_a_name_two_namespaces_in_scope_define_differently_adds_nothing(
 async def test_a_page_of_twenty_serves_at_most_five_glossary_only_passages(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Thirty far passages say only Phoenix; the vector leg fuses the forty near ones. A
-    page of 20 serves 5 of the thirty, at their fused ranks."""
-    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 40)
+    """Thirty far passages say only Phoenix; the vector leg fuses the sixty near ones, three
+    times the page. A page of 20 serves 5 of the thirty, at their fused ranks."""
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 60)
     entry = await _namespace(shards, "cs-quarter")
-    near = [i for i in range(160) if not _far(i)][:40]
+    near = _near(60)
     far = [i for i in range(160) if _far(i)][:30]
     texts = {i: f"plain text number {i}" for i in near}
     texts |= {i: f"Phoenix status report {i}" for i in far}
@@ -445,9 +450,9 @@ async def test_a_page_of_twenty_serves_at_most_five_glossary_only_passages(
 async def test_a_glossary_only_passage_the_caller_cannot_read_is_never_served(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 3)
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 20)
     entry = await _namespace(shards, "cs-alias-narrow")
-    texts = {i: f"plain text number {i}" for i in range(12)}
+    texts = {i: f"plain text number {i}" for i in _near(20)}
     texts[6] = "Phoenix ships to every region next week"
     await _vectors(entry, texts)
     _embeds(monkeypatch, entry)

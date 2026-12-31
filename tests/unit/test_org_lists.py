@@ -281,6 +281,36 @@ async def test_a_retirement_reads_each_version_once_from_its_namespaces_vectors(
     assert handed == [[100], [101, 103]]
 
 
+@needs_ch
+async def test_a_splits_read_of_versions_keeps_to_its_documents_keys(org_shard: OrgShard) -> None:
+    """A split's drop reads the versions of the documents whose first 8 key bytes, read
+    big-endian as the writer buckets cut them, run over its range: the range's ends are
+    in it, the documents past them are not."""
+
+    def vector(first: int, cv: int) -> dict[str, Any]:
+        return {
+            "org_id": ORG,
+            "ns_id": NS,
+            "doc_key": first.to_bytes(8, "big") + bytes(8),
+            "content_version": cv,
+            "chunk": 0,
+            "model": "m",
+            "vector": [1] * DIM,
+            "scale": 1.0,
+        }
+
+    lo, hi = 1 << 63, (1 << 64) - 1
+    org_shard.insert("vectors", [vector(lo - 1, 100), vector(lo, 101), vector(hi, 102)])
+    found, full = await store.namespace_versions(
+        org_shard, ORG, "m", [NS], limit=10, after=None, keys=(lo, hi)
+    )
+    assert [v.content_version for v in found] == [101, 102] and not full
+    found, _ = await store.namespace_versions(
+        org_shard, ORG, "m", [NS], limit=10, after=None, keys=(0, lo - 1)
+    )
+    assert [v.content_version for v in found] == [100]
+
+
 async def _org_leg(
     shard: OrgShard, query: np.ndarray, lists: Sequence[int], scope: Any
 ) -> list[vl.Candidate]:
@@ -821,8 +851,9 @@ async def test_the_masking_pass_takes_a_namespace_out_of_a_model_it_no_longer_se
         return state
 
     async def namespace_versions(
-        c: Any, org_id: int, model: str, ns_ids: Any, *, limit: int, after: Any
+        c: Any, org_id: int, model: str, ns_ids: Any, *, limit: int, after: Any, keys: Any
     ) -> Any:
+        assert keys is None  # the namespace's every document
         asked.append((list(ns_ids), after))
         return pages.pop(0)
 
@@ -855,6 +886,56 @@ async def test_the_masking_pass_takes_a_namespace_out_of_a_model_it_no_longer_se
     assert forgotten == [(SHARD, [NS, NS + 5], "m")]
 
 
+async def test_a_splits_drop_takes_its_documents_out_of_each_model_that_holds_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The members of the moved documents alone, under each model whose sets hold the
+    namespace on the source; its rows and records of the model stay, as its other buckets
+    still serve there."""
+    state = OrgState(
+        ORG,
+        {
+            ("m", 1): _generation(relisted={(SHARD, NS): 4}),
+            ("n", 1): _generation(model="n", relisted={(SHARD, NS): 4, (SHARD, OTHER_NS): 4}),
+            ("x", 1): _generation(model="x", relisted={(SHARD, OTHER_NS): 4}),
+        },
+        {},
+    )
+    holding = {ORG}
+    asked: list[tuple[str, list[int], Any]] = []
+    subtracted: list[tuple[int, str]] = []
+
+    async def holders(org_ids: Any) -> set[int]:
+        return holding & set(org_ids)
+
+    async def read_state(org_id: int) -> OrgState:
+        return state
+
+    async def namespace_versions(
+        c: Any, org_id: int, model: str, ns_ids: Any, *, limit: int, after: Any, keys: Any
+    ) -> Any:
+        asked.append((model, list(ns_ids), keys))
+        return [_version(1)], False
+
+    async def subtract(c: Any, shard: int, names: Any, page: Any, **kw: Any) -> int:
+        subtracted.extend((v.ns_id, kw["step"]) for v in page)
+        return len(page)
+
+    monkeypatch.setattr(store, "holders", holders)
+    monkeypatch.setattr(store, "state", read_state)
+    monkeypatch.setattr(store, "namespace_versions", namespace_versions)
+    monkeypatch.setattr(app, "subtract", subtract)
+    keys = (1 << 63, (1 << 64) - 1)
+    assert await app.take_out(CLIENT, SHARD, _entry(NS, ("m", "n")), keys) == 2
+    assert asked == [("m", [NS], keys), ("n", [NS], keys)]
+    assert subtracted == [(NS, "moved"), (NS, "moved")]
+    # An org whose namespaces no set holds has nothing to take out.
+    holding.clear()
+    asked.clear()
+    assert await app.take_out(CLIENT, SHARD, _entry(NS, ("m",)), keys) == 0
+    assert asked == []
+
+
 async def test_a_change_of_model_deletes_the_old_space_once_no_set_holds_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -883,7 +964,7 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     async def no_marks(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
-    async def placements(c: Any, *, pooled: bool) -> content_masking.Placements:
+    async def placements(c: Any, _shard_id: int, *, pooled: bool) -> content_masking.Placements:
         return content_masking.Placements([_entry(NS, ("m",))], [])
 
     async def get_shard(shard_id: int) -> content_directory.Shard:
@@ -1355,6 +1436,37 @@ async def test_a_writer_starts_its_orgs_check_at_most_once_an_interval(
         app.start_check(entry)
     await asyncio.sleep(0)
     assert started == [("o", ORG), ("o", ORG + 1)]
+
+
+async def test_an_orgs_check_runs_as_the_orgs_own_and_not_the_writers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check belongs to no batch, so its statements carry their own tag and the org's
+    tenant key, and the batch that started it keeps its own. They send no quota key: a
+    content shard meters a select with one as that org's search CPU. Fails when the
+    check counts under the `-` tenant key: the checks of every org would then share the
+    slots the tenant reserve leaves one key."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    checked = asyncio.Event()
+
+    async def take(name: str, **_kw: Any) -> None:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        checked.set()
+
+    monkeypatch.setattr(app.leases, "take", take)
+    team = Entry("o", "team", ORG, NS, (), "active", generation=1, writer_buckets=1)
+
+    async def batch() -> tuple[str, str, str]:
+        ch.set_query_tag("knowledge.write req-1")
+        ch.set_quota_key("o:alice")
+        app.start_check(team)
+        await checked.wait()
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(batch()) == ("knowledge.write req-1", "o:alice", "-")
+    assert seen == [("content_org_lists", "", "o")]
 
 
 def _shards() -> dict[int, content_search._Shard]:

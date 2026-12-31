@@ -203,9 +203,9 @@ describe("callReason", () => {
     expect(callReason("memory.pin", readOf(viewer, rows), viewer, "team")).toMatch(/^Needs writer/);
     const named = token(["WRITER"], ["*", "team"]);
     expect(callReason("memory.pin", readOf(named, rows), named, "team")).toMatch(/^Needs writer/);
-    // A `platform_admin` the token does not wield counts as `writer`, which the `*` claim carries.
-    const held = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: ["WRITER"] };
-    expect(callReason("memory.pin", readOf(held, rows), held, "team")).toBeNull();
+    // A `platform_admin` the token does not wield counts as nothing: whoami lists no role.
+    const held = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: [] };
+    expect(callReason("memory.pin", readOf(held, rows), held, "team")).toMatch(/^Needs writer/);
     expect(callReason("memory.unpin", readOf(held, rows), held, "team")).toMatch(/^Needs admin/);
   });
 

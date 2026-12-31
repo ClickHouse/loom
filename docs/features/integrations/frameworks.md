@@ -453,7 +453,7 @@ A LangChain agent built with `create_agent` runs on LangGraph: pass `LoomStore` 
 as its `store` for long-term memory.
 
 Install the TypeScript SDK and its framework peer with
-`npm install @clickhouse/loom@1.4.1 '@langchain/core@^1.0.0'`.
+`npm install @clickhouse/loom@1.5.0 '@langchain/core@^1.0.0'`.
 The TypeScript retrievers extend `BaseRetriever` from `@langchain/core`, return the same
 documents and take the same options in camelCase, with the memory retriever's user,
 session, run and agent in one `scope`:
@@ -475,7 +475,7 @@ const memories = await new LoomMemoryRetriever(agent, { scope: { userId: "alice"
 `LoomRetriever` searches the namespace's documents (`knowledge.search`) as a LlamaIndex
 `BaseRetriever`, for a query engine, a chat engine or a retriever tool. `LoomMemoryBlock`
 is a long-term memory block for LlamaIndex's `Memory`. Install with
-`pip install 'clickhouse-loom[llamaindex]==1.4.1'` (`llama-index-core` 0.14).
+`pip install 'clickhouse-loom[llamaindex]==1.5.0'` (`llama-index-core` 0.14).
 
 Call the block directly if your application holds the current turn and does not need
 LlamaIndex to manage a short-term chat store. Pass a connected
@@ -655,7 +655,7 @@ is a retriever callable, the shape of DSPy's own `dspy.retrievers.Embeddings`: a
 calls it in `forward` and gets a `dspy.Prediction` whose `passages` are the texts, with
 `sources`, `scores` and `metadata` in the same order, so the program can cite what it used.
 `as_tool()` hands that search to `dspy.ReAct`, and `LoomSaveLesson.as_tool()` hands it the
-save. Install with `pip install 'clickhouse-loom[dspy]==1.4.1'` (`dspy` 3.5.x).
+save. Install with `pip install 'clickhouse-loom[dspy]==1.5.0'` (`dspy` 3.5.x).
 
 ```python
 import dspy
@@ -745,7 +745,7 @@ model keeps and reads long-term memory in Loom during a run. To use the tools wi
 releases allow 0.24 or 0.30.
 
 ```bash
-pip install 'clickhouse-loom[openai-agents]==1.4.1'
+pip install 'clickhouse-loom[openai-agents]==1.5.0'
 ```
 
 Pass a connected [Loom agent](../../reference/python-sdk.md#construction), a model already
@@ -881,7 +881,7 @@ Agents SDK peer and Zod. `@clickhouse/loom` 1.3.0 through 1.4.2 accept `@openai/
 0.22; later releases accept 0.22 or 0.25.
 
 ```bash
-npm install @clickhouse/loom@1.4.1 '@openai/agents@>=0.22.0 <0.23.0' zod@4
+npm install @clickhouse/loom@1.5.0 '@openai/agents@>=0.22.0 <0.23.0' zod@4
 ```
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents` exposes
@@ -963,7 +963,7 @@ agents share the namespace's memory. Set it on the `Crew`, not on an `Agent`: wh
 copies a crew (`kickoff_for_each`, `train`, `test`) it rebuilds each agent's memory as its
 own `Memory`, with a local store, and keeps only the crew's. Agents search documents
 and the code index, and save one fact, with [`loom_tools`](crewai.md). Install with
-`pip install 'clickhouse-loom[crewai]==1.4.1'` (`crewai` 1.15, Python 3.11 to 3.13).
+`pip install 'clickhouse-loom[crewai]==1.5.0'` (`crewai` 1.15, Python 3.11 to 3.13).
 
 Create fresh agents and tasks for each run. Assign tasks only to agents from that run:
 CrewAI updates each agent's crew reference when it starts. Pass the authenticated user's
@@ -1098,7 +1098,7 @@ acts through tools. `LoomRecallPolicy` is a policy that adds the Loom memories m
 latest user message to the prompt, and `loom_tools` returns Loom's agent verbs as AG2 tools,
 the same `AgentTools` as the [OpenAI Agents SDK](#openai-agents-sdk) adapter, so the model
 writes memories with `loom_remember`. Install with
-`pip install 'clickhouse-loom[ag2]==1.4.1'`. In `clickhouse-loom` 1.3.0 through 1.4.2 the
+`pip install 'clickhouse-loom[ag2]==1.5.0'`. In `clickhouse-loom` 1.3.0 through 1.4.2 the
 extra installs `ag2` 1.3.x; later releases allow 1.3.x or 1.4.x. This uses the `ag2` API.
 Use the [AutoGen](#autogen) integration for `autogen_agentchat` agents; neither adapter
 supports the legacy `autogen` API.
@@ -1159,7 +1159,7 @@ Find more projects using AG2 in [Build with AG2](https://github.com/ag2ai/build-
 in `context_providers=[...]`: before each run it adds the Loom memories that match the
 user's input to the run's instructions, and after the run it sends the turn's text to Loom,
 which extracts the facts. Install with
-`pip install 'clickhouse-loom[agent-framework]==1.4.1' 'opentelemetry-api!=1.46.0'`;
+`pip install 'clickhouse-loom[agent-framework]==1.5.0' 'opentelemetry-api!=1.46.0'`;
 `agent-framework-core` 1.26 fails to import on `opentelemetry-api` 1.46.0, which the extra
 excludes only in releases after 1.4.2. In `clickhouse-loom` 1.3.0 through 1.4.2 the extra
 installs `agent-framework-core` 1.26.x; later releases allow 1.26.x or 1.29.x. Agent
@@ -1249,7 +1249,7 @@ across conversations, and the application runs its commands. `AsyncLoomMemoryToo
 memory tool bases and run those commands against Loom: each file is a Loom document, so
 every agent of the namespace reads the same files, `knowledge.search` finds what they say,
 and the files stay in the Loom deployment. Install with
-`pip install 'clickhouse-loom[claude-memory]==1.4.1'`. In `clickhouse-loom` 1.3.0 through
+`pip install 'clickhouse-loom[claude-memory]==1.5.0'`. In `clickhouse-loom` 1.3.0 through
 1.4.2 the extra installs `anthropic` 2.11.x; later releases allow 2.11.x or 2.25.x.
 
 ```python
@@ -1274,7 +1274,7 @@ In TypeScript, `loomMemoryTool(agent, { store }, extras)` returns the SDK's `bet
 (with `extras` such as `cache_control`) over the same documents. `@anthropic-ai/sdk` is an
 optional peer dependency: 1.8.x or 1.11.x in `@clickhouse/loom` 1.3.0 through 1.4.2, and
 1.8.x, 1.11.x or 1.25.x in later releases. Install the SDK and native peer with
-`npm install @clickhouse/loom@1.4.1 '@anthropic-ai/sdk@>=1.11.0 <1.12.0'`:
+`npm install @clickhouse/loom@1.5.0 '@anthropic-ai/sdk@>=1.11.0 <1.12.0'`:
 
 ```ts
 import { loomMemoryTool } from "@clickhouse/loom/integrations/claude-memory";
@@ -1322,7 +1322,7 @@ Give each user their own namespace when users must not read each other's files.
 `memory_service=`. ADK's own memory tools read it: `preload_memory` searches with the
 user's message before each model call and adds the matches to the prompt, and
 `load_memory` lets the model search. A callback saves each turn. Install with
-`pip install 'clickhouse-loom[google-adk]==1.4.1'`. In `clickhouse-loom` 1.3.0 through 1.4.2
+`pip install 'clickhouse-loom[google-adk]==1.5.0'`. In `clickhouse-loom` 1.3.0 through 1.4.2
 the extra installs `google-adk` 2.14.x; later releases allow 2.14.x or 2.17.x.
 
 ```python
@@ -1403,7 +1403,7 @@ sent, and neither is `custom_metadata` or an entry's `author` and `id`.
 | `key_prefix`                 | `adk`    | the prefix of `add_memory`'s keys; an empty one is refused                                     |
 
 The TypeScript service implements ADK's `BaseMemoryService` interface
-(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`; its dependencies need Node 22.17 or
+(`npm install @clickhouse/loom@1.5.0 @google/adk@~2.5`; its dependencies need Node 22.17 or
 later). `@clickhouse/loom` 1.3.0 through 1.4.2 accept `@google/adk` 2.5; later releases
 accept 2.5 or 2.7. It exposes `addSessionToMemory` and `searchMemory`; that interface has no
 individual-memory deletion or event-append method. Both SDKs use the same derived Loom
@@ -1446,7 +1446,7 @@ extracted memories and searchable documents in the user's deployment.
 ## Agno
 
 `LoomMemoryDb` implements Agno's `BaseDb` user-memory methods for one user and store.
-Install with `pip install 'clickhouse-loom[agno]==1.4.1'`. In `clickhouse-loom` 1.3.0
+Install with `pip install 'clickhouse-loom[agno]==1.5.0'`. In `clickhouse-loom` 1.3.0
 through 1.4.2 the extra installs `agno` 3.2.x; later releases allow 3.2.x or 3.3.x. Pass the
 database to a `MemoryManager`; configure the agent's session database separately if needed.
 
@@ -1544,7 +1544,7 @@ refuses a `SyncAgent`. Message history stays with the caller, who passes it to e
 [OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` is an optional peer
 dependency: 1.83.x in `@clickhouse/loom` 1.3.0 through 1.4.2, and 1.83.x or 1.91.x in later
 releases. Its dependencies need Node 22.22 or later. Install with
-`npm install @clickhouse/loom@1.4.1 '@mastra/core@>=1.83.0 <1.84.0'`.
+`npm install @clickhouse/loom@1.5.0 '@mastra/core@>=1.83.0 <1.84.0'`.
 
 ```ts
 import { Agent as MastraAgent } from "@mastra/core/agent";
@@ -1656,7 +1656,7 @@ namespace, and checks that the TypeScript stores read back their own rows marked
 `generateText`, `streamText` and the SDK's agents take as `tools`: the same `AgentTools` as
 the [OpenAI Agents SDK](#openai-agents-sdk) adapter. `ai` 7.x is an optional peer
 dependency (the package is ESM-only). Install with
-`npm install @clickhouse/loom@1.4.1 'ai@>=7.0.0 <8.0.0'`.
+`npm install @clickhouse/loom@1.5.0 'ai@>=7.0.0 <8.0.0'`.
 
 ```ts
 import { generateText, stepCountIs } from "ai";
@@ -1879,7 +1879,7 @@ your configured Strands `model` to the agent.
 For Python, install both SDKs:
 
 ```sh
-pip install 'clickhouse-loom==1.4.1' 'strands-agents==1.68.0'
+pip install 'clickhouse-loom==1.5.0' 'strands-agents==1.68.0'
 ```
 
 ```python
@@ -1900,7 +1900,7 @@ async with Agent(org="acme", namespace="support", agent="assistant") as loom_age
 For TypeScript, use Node.js 22.13.0 or later and install both SDKs:
 
 ```sh
-npm install @clickhouse/loom@1.4.1 @strands-agents/sdk@1.27.0
+npm install @clickhouse/loom@1.5.0 @strands-agents/sdk@1.27.0
 ```
 
 ```ts
@@ -1981,7 +1981,7 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
     )
 ```
 
-Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'`. In `clickhouse-loom` 1.3.0
+Install with `pip install 'clickhouse-loom[pipecat]==1.5.0'`. In `clickhouse-loom` 1.3.0
 through 1.4.2 the extra installs `pipecat-ai` 1.16.x; later releases allow 1.16.x or 1.19.x.
 The package [`pipecat-clickhouse-loom`](../../../integrations/pipecat-clickhouse-loom/README.md)
 publishes this same adapter for a Pipecat community listing. It imports
