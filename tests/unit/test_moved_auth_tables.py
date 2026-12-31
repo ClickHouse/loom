@@ -668,22 +668,53 @@ def test_every_site_naming_a_moved_table_is_listed() -> None:
         assert not stale, f"{table}: MOVED lists sites that no longer name it: {stale}"
 
 
+def _org_links_callers(paths: list[Path]) -> set[str]:
+    """The sites that load `org_links_sql`, by its name, by an import's other name for it or
+    through its module."""
+    found: set[str] = set()
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        if "org_links_sql" not in text:
+            continue
+        tree = ast.parse(text)
+        names = {"org_links_sql"} | {
+            alias.asname
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.name == "org_links_sql" and alias.asname
+        }
+        found |= {
+            f"{path.relative_to(ROOT).as_posix()}:{site}"
+            for site, body in _site_nodes(tree).items()
+            for node in ast.walk(body)
+            if (isinstance(node, ast.Name) and node.id in names)
+            or (isinstance(node, ast.Attribute) and node.attr == "org_links_sql")
+        }
+    return found
+
+
 def test_every_caller_of_the_org_links_statement_is_listed() -> None:
-    """Fails when a site calls `org_links_sql` and names no Postgres function for it."""
-    found = {
-        f"{path.relative_to(ROOT).as_posix()}:{site}"
-        for path in sorted(SERVER.rglob("*.py"))
-        if "org_links_sql" in (text := path.read_text(encoding="utf-8"))
-        for site, node in _site_nodes(ast.parse(text)).items()
-        for call in ast.walk(node)
-        if isinstance(call, ast.Call) and _called(call) == "org_links_sql"
-    }
-    assert found == set(ORG_LINKS_CALLERS)
+    """Fails when the sites that load `org_links_sql` are not those listed with their kind."""
+    assert _org_links_callers(sorted(SERVER.rglob("*.py"))) == set(ORG_LINKS_CALLERS)
 
 
-def _called(call: ast.Call) -> str:
-    func = call.func
-    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+def test_a_caller_of_the_org_links_statement_under_another_name_is_a_site(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(f"{__name__}.ROOT", tmp_path)
+    grants = "server.core.grant_sql"
+    renamed = _module(
+        tmp_path,
+        "renamed.py",
+        f"from {grants} import org_links_sql as links\n\n\ndef read():\n    return links()\n",
+    )
+    passed = _module(
+        tmp_path,
+        "passed.py",
+        "from server.core import grant_sql\n\n\ndef read():\n    return grant_sql.org_links_sql\n",
+    )
+    assert _org_links_callers([renamed, passed]) == {"renamed.py:read", "passed.py:read"}
 
 
 @pytest.mark.parametrize("table", [*sorted(MOVED), "org_links_sql"])
