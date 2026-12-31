@@ -32701,7 +32701,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_rollback_removal_totals.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1196. **The worklist holds the request's store figures back before its citing read, its
+1244. **The worklist holds the request's store figures back before its citing read, its
       ranking and its served sum** (no migration, no setting, no stored form, no wire field;
       `worklist.waiting`, `worklist.ranked`, `served.read_sum`,
       `request_work.scope_and_withhold`, `request_work.withhold_store_parts_under`). Each
