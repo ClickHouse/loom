@@ -10,12 +10,14 @@ the check of what a shared row may cite (`citations.first_unshared`), a write's 
 the documents it cites (`document_reads.readable_heads`), the passages a run at a past
 time was served (`past_time.passages_as_served`) and a get's read of the address's
 drafts. Under a native withhold that reads the tags of the address's rows, counted. With
-the request's label scope of the target, the read takes the tags of every version of the
-one name whose head that scope serves, and of the target whenever the scope admits its
-head (`documents.served_tags`): a document a label hides decides neither whether the
-address is withheld nor anything the request counts. The request's store figures are
-held back by that scope and the org before the first statement
-(`request_work.withhold_store_parts_under`).
+the request's label scope of the target, the read takes the tags of the one name whose
+head that scope serves, and of the target whenever the scope admits its head: every
+version of the target, and those of a shadow the scope reads (`documents.served_tags`). A
+document a label hides decides neither whether the address is withheld nor anything the
+request counts. Under the Postgres authority the heads it judges are the authority's as
+well as ClickHouse's, so a revision committed and not published yet is withheld as it
+will be once published. The request's store figures are held back by that scope and the
+org before the first statement (`documents.judged_scope`).
 
 `namespace.history_coverage` reads where the namespace's document history starts
 (`store.retained_from`) and, for a period, how many keys changed (`store.change_counts`),
@@ -63,6 +65,7 @@ from server.knowledge.store import (
     document_marks,
     document_parses,
     document_removals,
+    document_text,
     pg_documents,
 )
 from server.knowledge.store import documents as documents_repo
@@ -169,14 +172,26 @@ class _CH:
             if "ns" in params:  # the namespace's own rows, whatever they carry
                 return [{"source_uri": r["source_uri"], "tags": r["tags"]} for r in read]
             scope = self.state["scope"]
-            served: dict[str, dict[str, Any]] = {}
-            for r in sorted(read, key=_served_first):  # the head the scope admits served
-                if label_scope.admits(r, scope):
-                    served.setdefault(r["source_uri"], r)
-            judged = {u: list(r["tags"]) for u, r in served.items()}
-            for r in read:  # and the target's, whenever the scope admits its head
-                if r["namespace"] == NS and label_scope.admits(r, scope):
-                    judged[r["source_uri"]] += r["tags"]
+            admitted = [r for r in read if label_scope.admits(r, scope)]
+            served: dict[str, str] = {}
+            for r in sorted(admitted, key=_served_first):  # the head the scope serves
+                served.setdefault(r["source_uri"], r["namespace"])
+            said = {(name, u) for u, name in served.items()}
+            # The target whenever the scope admits its head, and the names the authority's
+            # heads give a say, which the statement takes as parameters.
+            said |= {(NS, r["source_uri"]) for r in admitted if r["namespace"] == NS}
+            said |= {
+                (name, u)
+                for key, name in params.items()
+                if key.startswith("said_n")
+                for u in params[key.replace("said_n", "said_u")]
+            }
+            judged: dict[str, list[str]] = {}
+            for r in read:  # every version of the target, those of a shadow the scope reads
+                if (r["namespace"], r["source_uri"]) in said and (
+                    r["namespace"] == NS or label_scope.admits(r, scope)
+                ):
+                    judged.setdefault(r["source_uri"], []).extend(r["tags"])
             return [{"source_uri": u, "tags": tags} for u, tags in judged.items()]
         assert "FROM loom.documents FINAL" in sql, sql
         found = [dict(rows[(params["ns"], u)]) for u in params["uris"] if (params["ns"], u) in rows]
@@ -414,9 +429,10 @@ def _insert(v: _Version, user: str) -> str:
 
 # The versions at `URI`, and the document `knowledge.get` serves the caller there, by
 # (name, version), None for an address it withholds. A name's head the caller's labels
-# hide gives none of its versions' tags a say; a name whose head the caller is served is
-# judged by every version's tags, an older one its labels hide included, and so is the
-# target whenever the caller's labels admit its head, a deleted one included; a shadow the
+# hide gives none of its versions' tags a say. The target, when its head is the one the
+# caller is served or whenever the caller's labels admit it, a deleted one included, is
+# judged by every version's tags, an older one its labels hide included; a shadow whose
+# head the caller is served, by those of the versions its labels read. A shadow the
 # caller is not served gives its tags no say.
 _VERSIONS: dict[str, tuple[tuple[_Version, ...], tuple[str, int] | None]] = {
     "hidden head over a tagged version": (
@@ -451,6 +467,13 @@ _VERSIONS: dict[str, tuple[tuple[_Version, ...], tuple[str, int] | None]] = {
     "hidden tagged shadow document beside the target's": (
         (_Version(SHADOW, 3, 3, label=OTHER, tags=(WITHHELD,)), _Version(NS, 2, 2)),
         (NS, 2),
+    ),
+    "readable shadow version over a hidden tagged one": (
+        (
+            _Version(SHADOW, 1, 1, label=OTHER, tags=(WITHHELD,)),
+            _Version(SHADOW, 2, 2, label=SHARED),
+        ),
+        (SHADOW, 2),
     ),
 }
 
@@ -635,6 +658,32 @@ async def test_the_drafts_of_an_address_are_withheld_where_its_get_withholds_the
     )
     assert asked == ([URI] if read else [])
     assert tag_reads == ["tags_of" if scope is PLAIN else "served_tags"]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("published", [False, True], ids=["committed", "published"])
+async def test_a_revision_not_published_yet_keeps_its_address_withheld(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
+    """Fails when, under the Postgres authority, a readable revision of the target that is
+    committed but not yet published serves the address while ClickHouse holds a head the
+    caller's labels hide over a version that carries the withheld source's tag: judged
+    by ClickHouse's head alone, the target had no say, and the revision was served where
+    it is withheld once published, and where the label-blind check withholds it. The
+    withhold is judged by the authority's heads as well, with the figures held back."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    versions = [_Version(NS, 1, 1, tags=(WITHHELD,)), _Version(NS, 2, 2, removed=(REMOVED,))]
+    if published:
+        versions.append(_Version(NS, 3, 3))
+    local = LocalCH(ddl("documents"), *(_insert(v, "-") for v in versions))
+    monkeypatch.setattr(documents_repo, "_default_client", lambda: local)
+    world["heads"][(NS, URI)] = pg_documents.Head(_row(NS, 3), owed=not published)
+
+    async def text_at(org: str, namespace: str, at: Any, **_: Any) -> dict[str, Any]:
+        return {u: {} for u in at}  # the head's row holds its text
+
+    monkeypatch.setattr(document_text, "text_at", text_at)
+    assert await _figures(_ordinary_row) == (None, "app;dur=5", {}, True)
 
 
 async def test_a_withhold_check_refuses_a_scope_of_another_target(world: dict[str, Any]) -> None:

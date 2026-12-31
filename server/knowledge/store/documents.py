@@ -637,46 +637,100 @@ async def served_tags(
     ch: _CHClient | None = None,
 ) -> dict[str, list[str]]:
     """{address: tags} of `source_uris` under `scope`, a request's label scope of one
-    target (any other raises `ValueError`): every tag of every version, a deleted one
+    target (any other raises `ValueError`): every tag of the versions, a deleted one
     included, of the names at each address that decide whether a read under that scope
     withholds the document it serves. The first is the name whose head the read serves,
     as `source_claims.served_document` picks it: of the target and the derived shadows
     the scope reads, the name whose head (`FINAL`) the condition admits, a live head
     before a deleted one, then the newest, then the target's. The second is the target,
     whenever the condition admits its head, a deleted one included: a document a labelled
-    revision moved into the shadow is still the target's document. The condition judges
-    heads, never a version on its own: a name whose head the scope hides gives none of
-    its versions a say, and a name's tags are every version's, an older one the scope
-    hides included, as `tags_of` takes them. A shadow document that is not served gives
-    its tags no say. The heads are those ClickHouse holds, as the statements that leave
-    held addresses out read them. An address with no head the scope admits is absent.
-    One statement for each list of addresses a parameter carries; it reads every row of
-    the names in its range twice, hidden ones included."""
+    revision moved into the shadow is still the target's document. A name whose head the
+    scope hides gives none of its versions a say. The target's tags are every version's,
+    an older one the scope hides included, as `tags_of` takes them; a shadow's are those
+    of the versions the condition admits, since a version of another label set there is
+    never served to the caller. The heads judged are those ClickHouse holds, as the
+    statements that leave held addresses out read them, and under the Postgres authority
+    the authority's heads as well (`_said_by_authority`): a name either gives a say has
+    one, so a revision committed but not published yet withholds what it will withhold
+    once published, and what the head it replaces withholds. An address with no head the
+    scope admits is absent. One statement for each list of addresses a parameter
+    carries; it reads every row of the names in its range twice, hidden ones included,
+    and under the Postgres authority each name's heads are read before it."""
     if scope.targets is None or len(scope.targets) != 1:
         raise ValueError(f"served_tags reads one target's names, not {scope.targets!r}")
+    from server.core import pg
+
     client = ch or _default_client()
+    uris = sorted(set(source_uris))
+    target_name = scope.targets[0]
+    said = await _said_by_authority(org, scope, target_name, uris, ch) if pg.enabled() else {}
     target = f"NOT {shadow_name_sql()}"
     out: dict[str, list[str]] = {}
-    for part in ch_params.chunks(sorted(set(source_uris))):
+    for part in ch_params.chunks(uris):
         params: dict[str, Any] = {"org": org, "uris": part, "limit": len(part)}
         names = label_scope.namespaces_sql(scope, params)
+        terms = ""
+        for i, (name, at) in enumerate(sorted(said.items())):
+            params[f"said_n{i}"], params[f"said_u{i}"] = name, [u for u in part if u in at]
+            terms += (
+                f" OR (namespace = {{said_n{i}:String}}"
+                f" AND source_uri IN {{said_u{i}:Array(String)}})"
+            )
         # Each name's head is judged after FINAL resolves it: the name served (the
         # target's on a tie, as `served_document` picks), and the target when admitted.
-        # The outer read takes every version of those names.
+        # The outer read takes every version of the target there and the versions of a
+        # shadow the condition admits.
         rows = await client.query_all(
             "SELECT source_uri, groupUniqArrayArray(tags) AS tags FROM loom.documents "
-            "WHERE org = {org:String} AND (namespace, source_uri) IN (SELECT"
+            "WHERE org = {org:String} AND source_uri IN {uris:Array(String)}"
+            " AND ((namespace, source_uri) IN (SELECT"
             " arrayJoin(judged) AS judged_name, source_uri FROM (SELECT source_uri,"
             " arrayDistinct(arrayPushFront(groupArrayIf(namespace, "
             f"{target}), argMax(namespace, (superseded_at IS NULL, version, {target}))))"
             " AS judged FROM loom.documents FINAL WHERE org = {org:String}"
             f" AND {names} AND source_uri IN {{uris:Array(String)}}"
-            " GROUP BY source_uri LIMIT {limit:UInt32})) "
-            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri LIMIT {limit:UInt32}",
+            f" GROUP BY source_uri LIMIT {{limit:UInt32}})){terms})"
+            f" AND ({target} OR {names}) GROUP BY source_uri LIMIT {{limit:UInt32}}",
             params=params,
         )
         out.update((str(r["source_uri"]), list(r["tags"] or ())) for r in rows)
     return out
+
+
+async def _said_by_authority(
+    org: str,
+    scope: label_scope.LabelScope,
+    target: str,
+    source_uris: list[str],
+    ch: _CHClient | None,
+) -> dict[str, set[str]]:
+    """{name: addresses} under the Postgres authority: at each of `source_uris`, the name
+    whose head a read under `scope`, the request's scope of `target`, serves, and the
+    target whenever the scope admits its head, judged by the heads the authority answers
+    (`head_columns`, a deleted one included) as `served_tags` judges ClickHouse's. A head
+    committed but not published yet is one of them, so it can give its name a say that
+    ClickHouse's head does not. The shadow's read runs uncounted in the request
+    (`_newest`); the target's is counted, after its caller held the request's store
+    figures back."""
+    names = (target, *label_scope.reads_shadows(scope, [target]))
+    found = await asyncio.gather(
+        *(head_columns(org, name, source_uris, _HEAD_REACH, deleted=True, ch=ch) for name in names)
+    )
+    said: dict[str, set[str]] = {}
+    for uri in source_uris:
+        admitted = {
+            name: heads[uri]
+            for name, heads in zip(names, found, strict=True)
+            if uri in heads and label_scope.admits(heads[uri], scope)
+        }
+        ranked = sorted(
+            admitted.items(),
+            key=lambda h: (h[1].get("superseded_at") is None, int(h[1]["version"]), h[0] == target),
+        )
+        if ranked:
+            for name in {ranked[-1][0], target} & admitted.keys():
+                said.setdefault(name, set()).add(uri)
+    return said
 
 
 def held_addresses_sql(

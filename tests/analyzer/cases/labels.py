@@ -16,7 +16,10 @@ statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
+shadow's rows under the scope (`label.list_watermark`). A native withhold's tags read of
+one document's address judges the names whose heads the scope admits, and under the
+Postgres authority those its heads give a say too (`label.served_tags`). The reads of
+memory at a past time
 run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
 version, bounds and reduction statements leave out the other's rows
 (`label.kept.memory_repo.past_time`).
@@ -28,6 +31,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import patch
 
 from server.core import label_scope, naming, per_item_scope
 from server.core.label_scope import LabelScope
@@ -408,6 +412,36 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
 
 
+async def _served_tags(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A native withhold's tags read of one document's address under a scope that leaves
+    a row out and reads a shadow set (`documents.served_tags`): under the ClickHouse
+    authority, and under the Postgres authority, whose heads of the target at one address
+    and of the shadow at the other, committed and not published yet, each give their name
+    a say."""
+    from server.core import pg
+    from server.knowledge.store import documents, pg_documents
+
+    shadow = naming.shadow_of(NS)
+    label = LabelScope(targets=(NS,), shadows={shadow: (3,)}, unheld={NS: ("team#0:everyone",)})
+    uris = ["kb://a.md", "kb://b.md"]
+    held = {
+        NS: {"source_uri": uris[0], "namespace": NS, "label_set_id": 0},
+        shadow: {"source_uri": uris[1], "namespace": shadow, "label_set_id": 3},
+    }
+
+    async def heads(
+        org: str, namespace: str, asked: list[str], *, columns: Any = ()
+    ) -> dict[str, pg_documents.Head]:
+        row = {"version": 2, "superseded_at": None, "reach_removed": [], **held[namespace]}
+        return {row["source_uri"]: pg_documents.Head(row, owed=True)}
+
+    with (
+        patch.object(pg, "enabled", return_value=c["authority"] == "postgres"),
+        patch.object(pg_documents, "heads", heads),
+    ):
+        await documents.served_tags(ORG, label, uris, ch=ch)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -453,6 +487,14 @@ def cases() -> list[Case]:
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
+    out.append(
+        Case(
+            "label.served_tags",
+            "server.knowledge.store.documents",
+            _served_tags,
+            {"authority": ("clickhouse", "postgres")},
+        )
+    )
     for name in _OWN_BASES:
         base = by_name[name]
         out.append(
