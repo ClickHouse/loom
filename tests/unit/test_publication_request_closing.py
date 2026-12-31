@@ -959,11 +959,10 @@ async def test_a_declined_read_at_its_cap_says_so_whatever_it_lists(
 # written after such a copy is the newest row, which a request finds, as is one beside a
 # copy the caller's label scope leaves out; and a kept head that scope leaves out is read by
 # no call of the caller's. A copy at the kept head's own version takes the request off too:
-# the read by id orders the two by version alone and may answer either, and the read that
-# serves such heads gives the tie to the target's (`served_heads_by_ids`), as the read by id
-# does here. Fails too when the heads are read once per request, when the target's heads are
-# read for a row the scope leaves out, or when the namespace's scope is built once per
-# request.
+# the read by id gives a tie in version to the target's row, as the read that serves such
+# heads does (`served_heads_by_ids`). Fails too when the heads are read once per request,
+# when the target's heads are read for a row the scope leaves out, or when the namespace's
+# scope is built once per request.
 async def test_a_declined_request_is_listed_only_where_a_request_finds_its_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1143,7 +1142,7 @@ async def test_a_bound_request_finds_the_rows_its_declined_list_names(
 
     async def scope(org: str, targets: Any) -> LabelScope:
         if targets is None:
-            # The id lookup reads the org's heads before the handler reads each row.
+            # The org-wide scope an id's holder lookup reads the heads under.
             return LabelScope(targets=None)
         checks.append(per_item_scope.current().checks_rows)
         return LabelScope(targets=tuple(targets), shadows={"t~derived": (7,)})

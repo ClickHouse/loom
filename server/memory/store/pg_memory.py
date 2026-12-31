@@ -3925,7 +3925,10 @@ async def head_by_id(
 ) -> dict[str, Any] | None:
     """The head of (`org`, `namespace`) that carries `memory_id`, or None; None too for a
     head the request's label scope leaves out (`label_scope.where_pg`), unless
-    `own_actor`, a write's writer, wrote it in the namespace's derived shadow."""
+    `own_actor`, a write's writer, wrote it in the namespace's derived shadow. Of the
+    namespace's head and its shadow's at one version, the namespace's own, whose name
+    sorts first (the column compares bytes, `COLLATE "C"`), as ClickHouse's read answers
+    that tie (`reads._row_by_id`)."""
     try:
         mid = UUID(memory_id)
     except ValueError:
@@ -3950,7 +3953,8 @@ async def head_by_id(
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired=True)
     row = await pg.fetchrow(
         _counted_pick(
-            f"SELECT * FROM loom.memory_current WHERE {where} ORDER BY version DESC LIMIT 1"
+            f"SELECT * FROM loom.memory_current WHERE {where} "
+            "ORDER BY version DESC, namespace LIMIT 1"
         ),
         *args,
     )
