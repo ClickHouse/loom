@@ -18,6 +18,12 @@ This repo carries the SQL for:
 
 Under the Postgres authority the allowlist is Postgres's, read and written by key
 (`server/memory/store/pg_conflict_allowlist.py`): a remove deletes the pair there.
+
+The Review queue's scans (`list_conflicted`, `conflicted_keys`, `count_review`,
+`count_conflict_backlog`) read the namespace by its names and apply the label condition after
+the merge, so the rows and bytes they read grow with a row their caller is not served. Each
+holds the request's store figures back by the scope it reads under before its first statement
+(`request_work.withhold_store_parts_under`).
 """
 
 from __future__ import annotations
@@ -27,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import ch_params, label_scope, pg, pg_registry
+from server.core import ch_params, label_scope, pg, pg_registry, request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -62,10 +68,12 @@ async def list_conflicted(
     Every located row is returned, so the caller's cursor is that of the located page.
     `value` is None for a high row, whose value is not fetched, and for a row whose
     located version the fetch did not return (merged away under a newer version of its
-    key, or erased, between the two statements); a stored empty value is `''`."""
+    key, or erased, between the two statements); a stored empty value is `''`. The
+    request's store figures are held back by the label scope before the locate."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, table="loom.memory"),
@@ -207,10 +215,12 @@ async def count_review(
     (row, peer) of a conflicted row is grouped under its unordered pair, and a conflicted
     row with no link keeps a group of its own (`LEFT ARRAY JOIN`): a group of two rows is
     a pair both name, and each conflicted row in no such pair is one conflict more. The
-    proposals, which have no links, share one group that counts them."""
+    proposals, which have no links, share one group that counts them. The request's store
+    figures are held back by the label scope before the read."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
+    label = await request_work.decided_scope(org, [namespace])
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     proposed = "status = 'proposed'"
     if visible_to is not None:
         proposed += f" AND {VISIBLE_PROPOSAL_SQL}"
@@ -268,13 +278,15 @@ async def count_conflict_backlog(
     read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
     Only the rows the namespace's label scope admits count; a mark joins to such a row.
     The scope is `label` when given (`mentor.brief`'s, resolved for the reach its caller's
-    profile is counted under), else the request's.
+    profile is counted under), else the request's; the request's store figures are held
+    back by it before the read.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     if label is None:
         label = await label_scope.scope(org, [namespace])
     label = label_scope.without_requested(label)
+    await request_work.withhold_store_parts_under(org, label)
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
     key = label_scope.key_sql(label, params, table="loom.memory")
     scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
@@ -355,10 +367,12 @@ async def conflicted_keys(
 ) -> list[str]:
     """The conflicted memory keys of the namespace, inside its label scope: one FINAL read
     of the key columns for the cards' conflict chips. The row listing reads the value
-    column too (49.5 MB for 2.3 kB of answer on a namespace of large values)."""
+    column too (49.5 MB for 2.3 kB of answer on a namespace of large values). The request's
+    store figures are held back by the label scope before the read."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
+    label = await request_work.decided_scope(org, [namespace])
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT memory_key

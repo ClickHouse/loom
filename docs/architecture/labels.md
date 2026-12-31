@@ -1255,8 +1255,9 @@ of a neighbouring namespace (`team-eu` beside `team`), which the caller may not 
 org that may hold a labelled row the org check holds the read's figures back anyway; in an
 org that holds none, nothing holds them back for those rows.
 
-The scans of `memory.list`, of the counts of a namespace's rows, of `namespace.worklist` and
-of `memory.search`, which have no key or id to find, read by the names alone too: the label
+The scans of `memory.list`, of the counts of a namespace's rows, of `namespace.worklist`, of
+the Review queue's conflicts and of `memory.search`, which have no key or id to find, read by
+the names alone too: the label
 condition sits in the statement's `WHERE` after the merge, and no label column is in the
 table's sort key, so the rows and bytes each reads grow with each row the condition leaves
 out. A namespace with one hidden row reads one more row than the same namespace without it,
@@ -1277,7 +1278,13 @@ read (`curator_citing.stale_citing`) on a call that counts the changed-evidence 
 call cancelled during that read or failing after it holds back what it counted; its ranking
 (`worklist.ranked`), which a `count_only` call reads too, and its served sum
 (`served.read_sum`, under the condition it sums by, with no requested version) decide on
-their own as well. Every vector leg of a search, the main one of each namespace, a
+their own as well. The Review queue's conflict reads, whose `status = 'conflicted'` is not in
+the sort key either, each decide before their first statement: `conflicts.list`'s page
+(`conflicts.list_conflicted`, whose locate scans the namespace), its keys
+(`conflicted_keys`), its counts (`count_review`, which `memory.health`'s conflicted count, the
+counts `conflicts.resolve` answers and the worklist's open conflicts read too) and its backlog
+split (`count_conflict_backlog`, which `mentor.brief` reads under the scope it resolved for
+its caller's profile). Every vector leg of a search, the main one of each namespace, a
 sub-query's, a set phrase's and the reads of other namespaces, loads its scope through
 `retrieval.label.labelled`, which decides for each statement of the leg: the fact, chunk,
 lexical, record and recency reads and the index, statistics and count reads beside them. The
