@@ -34919,6 +34919,53 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_aliases_held_by_principal.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1325. **A write is judged beside no row that carries a lapsed removal entry** (no
+      migration, setting, stored form or wire field; `label_scope.beside_write`, with
+      `LabelScope.lapsed_held` from `namespace_labels._scope`, `pg_admission.absorb` and
+      `bulk_set._bulk_identity_dupes`). A write whose writer holds a removal entry that
+      lapsed in its target (the gate admits the writer to the removed namespace) is
+      answered differently by build when a row carrying that entry is near it. N weighs no
+      such row: the conflict check, the pinned-peer refusal, a batch entry's keepers and
+      the rows a Postgres commit's gap adds leave it out, so the write lands as it would
+      without that row. N-1 weighs it, so the same write can merge into it, be refused by
+      it when it is pinned, or be stored as its duplicate or in conflict with it, as before
+      the upgrade. While the removals are unread, N weighs no row that carries a removal,
+      and N-1 one whose entries the writer holds. Each build reads the rows the other
+      writes, and a row N-1 stored as the duplicate of, or in conflict with, such a row
+      keeps its status and links after the upgrade, as does a row judged beside one that a
+      later lapse hides. In a namespace with such an entry, N's peer reads for a writer
+      that holds it carry the removal condition a writer that lacks it already sends, so
+      they scan rather than ask the namespace's graph or clusters for keys
+      (`conflicts._indexed_keys`), and N's keeper read names no readable shadow. A rollback
+      needs no step. `tests/unit/test_write_verdict_readable_peers.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1326. **Work over a document its writer is not served runs apart from the request** (no
+      migration, no setting, no wire field; `labels.unserved_apart`,
+      `document_effects.end_left_behind`, `EndedLineage.take_back`,
+      `screening.retire_unserved`, `source_claims.heads_under_claim`,
+      `writes._over_unserved`, `writes._publish_under_claim`). On N a write over a head
+      under its own name that its caller is not served reads that head whole under the
+      claim when its version moved or it names a person, ends what it left, takes that end
+      back and retires its held rows with copies of the request's memos and a note list of
+      its own, and logs what those steps log from no request, a failed take-back's or
+      retirement's line included, which names no error where the request's diagnostics
+      withhold lines. A `knowledge.bulk_add` batch does the same for those steps and for
+      the removal of the live heads it stores over that its caller is not served and the
+      read of their addresses after it, and logs a head that stays from no request; a
+      draft's publish reads the document beside it that its author was not served the same
+      way. N-1 runs the same steps as the same private work, but that work fills the
+      request's memos, its notes reach the request's `degraded`, and its lines carry the
+      request id. So while both builds serve, a request N-1 serves can log a line with its
+      id, note a `degraded` note, or fill a memo that lets a later read of the request skip
+      a statement, each of which depends on a document its caller cannot read; in an org
+      that may hold a labelled row both builds hold the store figures back, and a skipped
+      statement shows in the ledger row's compute, which counts the statements tagged with
+      the request's id. Nothing is stored differently, so a rollback needs no step.
+      `tests/unit/test_hidden_head_write_work.py` and
+      `tests/unit/test_hidden_head_draft_publish.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1325. **A source purge's counts and holds go only to a request that reads every copy, in its
       receipt, its queue entry and a legal hold's count** (no migration, no setting, no
       stored form; `context.reads_every_copy`, `removals.uncounted_receipt`,

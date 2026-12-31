@@ -87,6 +87,10 @@ VALUE = "The release branch is cut on Mondays."
 # A scope that reads the shadow's label set 1, beside a row of set 2 it does not read.
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
 PLAIN = LabelScope(targets=(NS,))
+# A removal entry whose rule lapsed, which the caller holds: a write is judged beside no
+# row that carries it (`label_scope.beside_write`).
+LAPSED = "finance#0:default_label"
+HOLDS_A_LAPSED_ENTRY = LabelScope(targets=(NS,), lapsed_held={NS: (LAPSED,)}, org=ORG)
 
 
 class _FiguresCH:
@@ -205,6 +209,11 @@ async def _revisions(ch: Any) -> Any:
 
 Read = Callable[[Any], Awaitable[Any]]
 
+# The scope under which each read leaves out a row it reads: one that reads a label set,
+# and for the keeper read, which reads only the namespace's own rows, one that holds a
+# lapsed removal entry.
+LEAVES_OUT: dict[str, LabelScope] = {"bulk_set._bulk_identity_dupes": HOLDS_A_LAPSED_ENTRY}
+
 READS: dict[str, Read] = {
     "session_lexical.session_writers": _session_writers,
     "conflict_candidates.peer_candidates": _first_stage,
@@ -275,12 +284,12 @@ async def test_a_row_the_scope_leaves_out_leaves_the_figures_as_no_row(
     org_labels: Callable[[bool], list[str]],
     scope_of: Callable[[LabelScope], None],
 ) -> None:
-    """Under a scope that reads a label set, the figures are held back before the read's
-    first statement, and the request's `Server-Timing` is the same with and without the
-    shadow's row of another set, even where this replica's check of the org has seen no
+    """Under a scope that leaves out a row the read reads (`LEAVES_OUT`), the figures are
+    held back before the read's first statement, and the request's `Server-Timing` is the
+    same with and without that row, even where this replica's check of the org has seen no
     labelled row yet."""
     asked = org_labels(False)
-    scope_of(READS_A_SET)
+    scope_of(LEAVES_OUT.get(name, READS_A_SET))
     alone, held = await _timing(READS[name], hidden=False)
     beside, held_beside = await _timing(READS[name], hidden=True)
     assert alone == beside == "app;dur=1"
@@ -416,7 +425,7 @@ async def test_under_postgres_the_keeper_read_holds_before_the_undelivered_revis
     monkeypatch.setattr(pg_memory, "unpublished_keepers", no_unpublished)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
     org_labels(False)
-    scope_of(READS_A_SET)
+    scope_of(HOLDS_A_LAPSED_ENTRY)
     for hidden in (False, True):
         work = request_work.RequestWork()
         with request_work.bind(work):
@@ -445,36 +454,45 @@ _HIDDEN = (
     f"('{ORG}', '{SHADOW}', 'a', 'u', 's-old', 'kept', generateUUIDv4(), '{VALUE}', "
     f"'{sha256_value(VALUE)}', 2, 2, ['{NS}'], 'active', 'human:ana')"
 )
+# The namespace's row under the batch's identity holding the entry's bytes and carrying
+# the lapsed entry.
+_LAPSED_ROW = (
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+    "memory_id, value, content_sha256, version, reach_removed, status, actor) VALUES "
+    f"('{ORG}', '{NS}', 'a', 'u', 's-old', 'kept', generateUUIDv4(), '{VALUE}', "
+    f"'{sha256_value(VALUE)}', 2, ['{LAPSED}'], 'active', 'human:ana')"
+)
 _MERGED = "OPTIMIZE TABLE loom.memory FINAL"
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize(
-    ("scope", "possible", "merged"),
-    [(READS_A_SET, False, False), (PLAIN, True, True)],
-    ids=["a scope that reads a set", "the plain filter, the parts merged"],
+    ("scope", "possible", "merged", "hidden"),
+    [(HOLDS_A_LAPSED_ENTRY, False, False, _LAPSED_ROW), (PLAIN, True, True, _HIDDEN)],
+    ids=["a scope that holds a lapsed entry", "the plain filter, the parts merged"],
 )
 async def test_the_keeper_read_reads_more_rows_beside_a_row_the_scope_leaves_out(
     scope: LabelScope,
     possible: bool,
     merged: bool,
+    hidden: str,
     org_labels: Callable[[bool], list[str]],
     scope_of: Callable[[LabelScope], None],
 ) -> None:
     """Why the figures are held back: run on clickhouse-local over the production table,
-    the keeper read reads more rows with the shadow's row of set 2 holding the entry's
-    bytes than without it, and answers no keeper either way. Under a scope that reads set
-    1 the names take the shadow's rows, the hidden row in a part of its own; under the
-    plain filter, once the parts merge, the shadow's first rows share the namespace's last
-    granule."""
+    the keeper read reads more rows with a row holding the entry's bytes it leaves out
+    than without it, and answers no keeper either way. Under a scope that holds a lapsed
+    entry the names take the namespace's row carrying it, in a part of its own; under the
+    plain filter, once the parts merge, the shadow's first rows, its row of set 2 among
+    them, share the namespace's last granule."""
     org_labels(possible)
     scope_of(scope)
     ch = RecordingCH(strict=False)
     await _keepers(ch)
     (call,) = ch.calls
     read = {}
-    for case, rows in {"no row": [], "a hidden row": [_HIDDEN]}.items():
+    for case, rows in {"no row": [], "a hidden row": [hidden]}.items():
         with tempfile.TemporaryDirectory() as path:
             setup = [ddl("memory"), *_OTHER_ROWS, *rows, *([_MERGED] if merged else [])]
             answer, read[case] = rows_read(call.sql, call.params, path=Path(path), setup=setup)
