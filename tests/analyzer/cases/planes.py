@@ -4475,9 +4475,12 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Disclosures list's page of a target's disclosure audit rows, first and past its
     cursor, the first boot's read of the item sets every disclosure names under the
-    Postgres memory authority, and the rollback doctor's read of the registered sources
-    that turned disclosure off: counted against ClickHouse's registry, and under the
-    Postgres memory authority the controls rows alone, since the registry is there."""
+    Postgres memory authority, the labelled lists' reads of the live rows behind their
+    entries (a page's cited items by key under the caller's label scope, a declared
+    list's writes by the id their audit rows name, a memory and a document each), and the
+    rollback doctor's read of the registered sources that turned disclosure off: counted
+    against ClickHouse's registry, and under the Postgres memory authority the controls
+    rows alone, since the registry is there."""
     from unittest.mock import patch
 
     from server.cli import doctor_rollback
@@ -4488,6 +4491,11 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await declassify.disclosures(ORG, NS, since=_DT, cap=50)
     await declassify.disclosures(ORG, NS, since=_DT, cap=50, before=(_DT, "h1"))
     await declassify.disclosed_sets(ch)
+    bound: dict[str, Any] = {}
+    condition = await label_scope.where(bound, org=ORG, targets=[NS])
+    cited = [("knowledge", NS, "kb://a"), ("memory", NS, "k")]
+    await declassify.heads(ORG, cited, condition, bound)
+    await declassify.write_heads(ORG, NS, memory_ids={_UUID}, uris={"kb://a"})
 
     def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         ch.calls.append(("query_all", sql, dict(params), None))
