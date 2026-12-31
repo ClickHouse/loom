@@ -57,10 +57,11 @@ the summary out. They are omitted too for a read by key, id or working-memory bl
 past time too, and for the read of the document `knowledge.get` serves at an address (in
 `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` or
 `knowledge.citations.check`, among others), under a label scope that can leave a row there
-out, and, in an org that may hold a labelled row, for every such read, a write's read of a key's head or
-versions and a change request's settling included, or a knowledge write by address: a
-namespace's rows share storage granules with the rows of the names sorted beside it, a
-labelled shadow's among them
+out, for a list, a count or a search that scans a namespace under a label scope that can
+leave a row out, and, in an org that may hold a labelled row, for every such read and
+scan, a write's read of a key's head or versions and a change request's settling included,
+or a knowledge write by address: a namespace's rows share storage granules with the rows
+of the names sorted beside it, a labelled shadow's among them
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run
 in a named namespace can still show counts.
 
@@ -90,7 +91,7 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`, 
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
-a blacklist sweep, a compute summary, a label scope, or a read at a key or a knowledge
+a blacklist sweep, a compute summary, a label scope, or a read, a scan or a knowledge
 write by address in an org that may hold a labelled row (above) is a held request, over
 HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
 `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,

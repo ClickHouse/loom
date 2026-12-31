@@ -6049,6 +6049,7 @@ aa4473b48ab7	DELETE FROM loom.entity_summaries WHERE (org = {org:String} AND use
 aa464657bfe0	SELECT c.namespace AS namespace, c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding,
 aa4ba250b9df	SELECT count() AS n FROM loom.run_checks WHERE org = {org:String} AND namespace = {ns:String}
 aa546aac2549	SELECT count() AS n FROM loom.documents WHERE org = {org:String} AND user_id = {uid:String} AND superseded_at <= {cut:DateTime}
+aa5f81d04463	/* content:org_lists_leaves */ SELECT list, sumForEachMergeIf(sums, level = {fine:UInt8}) AS sums, sumIf(size, level = {fine:UInt8}) AS size, anyIf(centre, level = {centre_level:UInt8}) AS centre, any
 aa656c61ecb5	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 aa6eb8b78321	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
 aa713e13010b	SELECT * FROM loom.memory_embeddings FINAL PREWHERE (org, namespace, agent, user_id, session_id, memory_key) IN arrayZip( {o:Array(String)}, {n:Array(String)}, {a:Array(String)}, {u:Array(String)}, {s
