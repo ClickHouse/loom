@@ -34238,7 +34238,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_event_ref_reads.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1296. **`stewardship.get`, `stewardship.assign` and `stewardship.review` hold the
+1301. **`stewardship.get`, `stewardship.assign` and `stewardship.review` hold the
       request's store figures back before they read their target's rows** (no migration,
       no setting, no stored form, no wire field; `stewardship._target_events` calls
       `request_work.withhold_store_parts_under` with the request's scope of the namespace
