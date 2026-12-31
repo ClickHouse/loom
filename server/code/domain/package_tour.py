@@ -1,0 +1,265 @@
+"""Connect a package entry to a definition and a test through indexed call sites."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from typing import NamedTuple
+
+from server.code.domain.draft_doc import code
+from server.code.domain.extract import lang_python, py_layouts
+from server.code.domain.index.package_entries import is_ci_or_docs_path
+from server.code.domain.index.test_conventions import is_test_unit_path
+from server.code.domain.index.test_gate import is_test_named, is_test_path
+from server.code.domain.orientation import Excerpts, Row
+from server.code.domain.units import estimate_tokens, reply_chars
+
+PYTHON_FILES = r"(^|/)(pyproject\.toml|setup\.cfg|setup\.py)$"
+_SUPPORT = re.compile(
+    r"(^|/)(fixtures?|samples?|examples?|bench(marks?)?|node_modules|dist|build/lib|\.venv)/"
+)
+
+
+def production(path: str) -> bool:
+    return (
+        path.endswith(".py")
+        and path.isprintable()
+        and not is_test_path(path)
+        and not is_ci_or_docs_path(path)
+        and not py_layouts.is_vendored(path)
+        and not _SUPPORT.search(path)
+        and path.rsplit("/", 1)[-1] != "setup.py"
+    )
+
+
+def python_scripts(manifests: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Probe the same source roots and package modules as the import resolver."""
+    layout = py_layouts.layout_from_texts(manifests, ())
+    candidates: dict[str, dict[str, str]] = {}
+    for ep in layout.entry_points[:24]:
+        if not ep.attr or ep.group not in ("console_scripts", "gui_scripts"):
+            continue
+        roots = layout.roots_for(ep.manifest)
+        base = ep.manifest.rpartition("/")[0]
+        for path in lang_python.import_candidates(ep.manifest, ep.module, roots):
+            if not production(path) or (base and not path.startswith(base + "/")):
+                continue
+            qn = f"{lang_python.module_scope(path)}::{ep.attr.replace('.', '::')}"
+            candidates.setdefault(path, {})[qn] = f"{ep.manifest}:{ep.line}"
+            if len(candidates) == 160:
+                return candidates
+    return candidates
+
+
+def resolved_scripts(
+    candidates: dict[str, dict[str, str]], present: set[str]
+) -> dict[str, dict[str, str]]:
+    """Use the first live candidate for each declaration in import resolution order."""
+    chosen: dict[str, dict[str, str]] = {}
+    seen: set[str] = set()
+    for path, bindings in candidates.items():
+        if path in present:
+            for name, declaration in bindings.items():
+                if declaration not in seen:
+                    chosen.setdefault(path, {})[name] = declaration
+                    seen.add(declaration)
+    return chosen
+
+
+def entry_symbols(
+    paths: list[str], outlines: dict[str, list[Row]], scripts: dict[str, dict[str, str]]
+) -> list[Row]:
+    """Prefer a declared command, then a public function or method in a library."""
+    entries = []
+    for path in paths:
+        for row in outlines.get(path, []):
+            if row["tier"] != "treesitter" or row["path"] != path:
+                continue
+            name = row["name"]
+            declared = scripts.get(path, {}).get(row["qualified_name"])
+            if declared or (not name.startswith("_") and row["qualified_name"].count("::") <= 2):
+                entries.append({**row, "manifest": declared})
+    entries.sort(key=lambda s: (not s["manifest"], s["name"] != "main", s["kind"] != "function"))
+    return entries[:300]
+
+
+def unique_spans(rows: list[Row]) -> dict[str, Row]:
+    """A build variant or repeated definition can give one id several targets."""
+    counts = Counter(r["symbol_id"] for r in rows)
+    return {
+        r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1 and r["tier"] == "treesitter"
+    }
+
+
+class Route(NamedTuple):
+    entry: Row
+    site: Row
+    target: Row
+    test: Row
+    use: Row
+
+
+def _inside(site: Row, symbol: Row) -> bool:
+    return bool(
+        site["tier"] == "treesitter"
+        and site["confidence"] >= 0.9
+        and site["path"] == symbol["path"]
+        and symbol["start_line"] <= site["line"] <= symbol["end_line"]
+    )
+
+
+def routes(
+    entries: list[Row],
+    sites: list[Row],
+    targets: dict[str, Row],
+    uses: list[Row],
+    tests: dict[str, Row],
+) -> list[Route]:
+    """A test must call one end of this exact edge. Neither a name nor a directory is a link."""
+    tested: dict[str, tuple[Row, Row]] = {}
+    for use in uses:
+        test = tests.get(use["from_symbol_id"])
+        if (
+            test
+            and _inside(use, test)
+            and is_test_named(test["path"])
+            and is_test_unit_path(test["path"])
+            and test["path"].isprintable()
+            and test["path"].endswith(".py")
+            and test["name"].startswith("test")
+        ):
+            tested.setdefault(use["to_symbol_id"], (test, use))
+    by_id = unique_spans(entries)
+    found: list[Route] = []
+    for site in sites:
+        src, dst = site["from_symbol_id"], site["to_symbol_id"]
+        caller, target = by_id.get(src), targets.get(dst)
+        example = tested.get(src) or tested.get(dst)
+        if (
+            caller
+            and target
+            and src != dst
+            and example
+            and target["kind"] in ("function", "method")
+            and production(target["path"])
+            and _inside(site, caller)
+        ):
+            found.append(Route(caller, site, target, *example))
+    found.sort(
+        key=lambda r: (
+            not r.entry["manifest"],
+            r.entry["name"] != "main",
+            r.use["to_symbol_id"] != r.entry["symbol_id"],
+            r.entry["path"] == r.target["path"],
+            r.entry["kind"] != "function",
+            r.entry["path"].count("/"),
+            r.entry["path"],
+            r.site["line"],
+        )
+    )
+    return found
+
+
+def _loc(row: Row) -> str:
+    return f"{row['path']}:{row['start_line']} {row['name']}"
+
+
+def _quote(source: Excerpts, path: str, number: int) -> str:
+    line = source.get(path, {}).get(number, "").strip()
+    if not line or not line.isprintable() or len(line) > 150:
+        return ""
+    return f"{number} {line}"
+
+
+def _lines(
+    route: Route, source: Excerpts, compact: bool, token_budget: int
+) -> tuple[str, list[str], str] | None:
+    entry, site, target, test, use = route
+    called = entry if use["to_symbol_id"] == entry["symbol_id"] else target
+    call = _quote(source, entry["path"], site["line"])
+    usage = _quote(source, test["path"], use["line"])
+    definition = _quote(source, target["path"], target["start_line"])
+    if (
+        not call
+        or not usage
+        or not definition
+        or not _quote(source, entry["path"], entry["start_line"])
+    ):
+        return None
+    lead = f"- {code(_loc(entry))} calls {code(str(site['line']) + ' → ' + _loc(target))}"
+    link = f"- {code(_loc(test))} calls {code(called['name'])} at {code(usage)}"
+    if compact:
+
+        def fits(lines: list[str]) -> bool:
+            return (
+                not token_budget
+                or reply_chars("\n".join(["## Indexed calls", *lines])) <= 4 * token_budget
+            )
+
+        if fits([lead, f"  {code(call)}", link]):
+            return lead, [f"  {code(call)}"], link
+        origin = code(f"{entry['path']}:{site['line']} {entry['name']}")
+        lead = f"- {origin} → {code(_loc(target))}"
+        link = f"- {code(test['path'] + ':' + str(use['line']))} → {code(called['name'])}"
+        if fits([lead, link, code(usage)]):
+            return lead, [link], code(usage)
+        if fits([lead, link]):
+            return lead, [], link
+        return None
+    nearby = []
+    for row, key in ((entry, site["line"]), (target, target["start_line"])):
+        label = "implementation" if row is target else "entry candidate"
+        if row is entry and entry["manifest"]:
+            label = f"command declared at {code(entry['manifest'])}"
+        nearby.append(f"- {code(_loc(row))} ({label})")
+        first = row["start_line"]
+        for line in sorted({first, key, key + 1, key + 2}):
+            if line <= row["end_line"] and (snippet := _quote(source, row["path"], line)):
+                nearby.append(f"  {code(snippet)}")
+    # An assertion inside the same test can explain the example without
+    # implying that every call in its body was executed.
+    for n in range(use["line"] + 1, min(use["line"] + 9, test["end_line"] + 1)):
+        snippet = _quote(source, test["path"], n)
+        if snippet.partition(" ")[2].startswith("assert "):
+            link += f"\n  {code(snippet)}"
+            break
+    return lead, nearby, link
+
+
+def render(
+    candidates: list[Route], source: Excerpts, *, compact: bool, token_budget: int
+) -> list[str]:
+    """Budget a complete path at a time. The count map also checks its original byte cost."""
+    paths: list[str] = []
+    nearby: list[str] = []
+    tests: list[str] = []
+    lines: list[str] = []
+    for route in candidates:
+        parts = _lines(route, source, compact, token_budget)
+        if not parts:
+            continue
+        path, body, test = parts
+        if compact:
+            return ["## Indexed calls", path, *body, test]
+        proposed = [
+            "## Runtime tour",
+            "Static calls from indexed source. Test calls show usage. Coverage is unknown.",
+            "### Main paths",
+            *paths,
+            path,
+            "### Entry points and nearby code",
+            *nearby,
+            *body,
+            "## Test examples",
+            *tests,
+            test,
+        ]
+        if token_budget and estimate_tokens("\n".join(proposed)) > token_budget:
+            continue
+        lines = proposed
+        paths.append(path)
+        nearby.extend(body)
+        tests.append(test)
+        if len(paths) == 4:
+            break
+    return lines

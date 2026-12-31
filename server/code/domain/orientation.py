@@ -42,7 +42,14 @@ def source(path: str) -> bool:
 def ranked_entries(rows: list[Row], callers: list[Row]) -> list[str]:
     """Try only conventional source entries already named by the file rankings."""
     paths = [str(r["scope_path"]) for r in rows] + [str(r["path"]) for r in callers]
-    return list(dict.fromkeys(p for p in paths if re.fullmatch(ENTRY_FILES, p) and source(p)))[:4]
+    entries = list(dict.fromkeys(p for p in paths if re.fullmatch(ENTRY_FILES, p) and source(p)))[
+        :4
+    ]
+    if entries:
+        return entries
+    from server.code.domain.package_tour import production
+
+    return list(dict.fromkeys(p for p in paths if production(p)))[:24]
 
 
 def roots(

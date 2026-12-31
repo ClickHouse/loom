@@ -420,10 +420,13 @@ async def _map_example(
     ]
     original = "\n".join(entries)
     # Skip the graph read when there is little room even for the paths and test.
-    if len(original) - len("\n".join(compact)) < 160:
+    labels = "\n".join(compact)
+    savings = len(original) - len(labels)
+    if savings < 160:
         return []
     try:
-        example = await reading_list(repo, org, ns, model, 0, ranked=roots)
+        room = min(savings - 1, reply_chars(original) - reply_chars(labels) - 2)
+        example = await reading_list(repo, org, ns, model, max(1, room // 4), ranked=roots)
     except Exception as exc:  # noqa: BLE001 — the ranked files still answer
         degradations.partial("code_index", "entry_modules_dropped", exc)
         return []

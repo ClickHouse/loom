@@ -1,4 +1,4 @@
-"""Read a bounded TypeScript or JavaScript tour at the map's indexed head."""
+"""Read a bounded repository tour at the map's indexed head."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from server.code.app.index import gitrepo
 from server.code.app.index.mirrors import present_dir
 from server.code.app.search.entries import declared_entries, repository_name
 from server.code.domain import orientation as tour
+from server.code.domain import package_tour as package
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
@@ -196,7 +197,7 @@ async def reading_list(
         if ranked is None:
             lines = await _read_tour(repo, org, ns, model, token_budget)
         else:
-            lines = await _ranked_example(repo, org, ns, model, ranked)
+            lines = await _ranked_example(repo, org, ns, model, ranked, token_budget)
         if not await _publishing(repo, org, ns):
             return lines
     degradations.partial("code_index", "tour_index_updating")
@@ -204,9 +205,11 @@ async def reading_list(
 
 
 async def _ranked_example(
-    repo: CodeRepo, org: str, ns: str, model: str, entries: list[str]
+    repo: CodeRepo, org: str, ns: str, model: str, entries: list[str], token_budget: int
 ) -> list[str]:
-    """Use a direct test import without walking the whole package graph."""
+    """Use a direct test link without walking the whole package graph."""
+    if entries and package.production(entries[0]):
+        return await _package_tour(repo, org, ns, model, token_budget, entries)
     links = await _test_imports(repo, org, ns, entries)
     tests = tour.examples(links, [], entries, {})
     if not tests:
@@ -220,7 +223,7 @@ async def _read_tour(repo: CodeRepo, org: str, ns: str, model: str, token_budget
     declared = tuple(await declared_entries(repo, org, ns, model))
     entries = await _roots(repo, org, ns, declared)
     if not entries:
-        return []
+        return await _package_tour(repo, org, ns, model, token_budget, None)
     paths, imports = await _walk(repo, org, ns, entries)
     outlines, _ = await repo.outline_rows_for_paths(
         org,
@@ -255,4 +258,120 @@ async def _read_tour(repo: CodeRepo, org: str, ns: str, model: str, token_budget
         excerpts,
         usage,
         token_budget=token_budget,
+    )
+
+
+async def _python_entries(
+    repo: CodeRepo, org: str, ns: str, model: str, ranked: list[str] | None
+) -> list[tour.Row]:
+    if ranked is None:
+        files, _ = await repo.list_files(org, ns, glob_re=r"\.py$", limit=400)
+        paths = [r["path"] for r in files if package.production(r["path"])]
+        paths.sort(
+            key=lambda p: (
+                not p.endswith(("__main__.py", "/__init__.py", "/cli.py")),
+                p.count("/"),
+                p,
+            )
+        )
+        paths = paths[:48]
+    else:
+        present = await repo.live_paths_present(org, ns, ranked)
+        paths = [path for path in ranked if path in present]
+        if not paths:
+            return []
+    manifests, _ = await repo.list_files(org, ns, glob_re=package.PYTHON_FILES, limit=12)
+    names = [r["path"] for r in manifests]
+    scripts: dict[str, dict[str, str]] = {}
+    if names:
+        sources = await _source(repo, org, ns, model, names)
+        scripts = package.python_scripts(
+            {
+                p: "\n".join(lines[i] for i in sorted(lines))
+                for p, lines in sources.items()
+                if p in names and lines and min(lines) == 1 and max(lines) == len(lines)
+            }
+        )
+        if scripts:
+            live = await repo.live_paths_present(org, ns, list(scripts))
+            scripts = package.resolved_scripts(scripts, live)
+            if ranked is None:
+                paths = list(dict.fromkeys([*scripts, *paths]))[:64]
+    if not paths:
+        return []
+    outlines, _ = await repo.outline_rows_for_paths(
+        org, ns, paths, kinds=("function", "method"), max_rows=2500
+    )
+    return package.entry_symbols(paths, outlines, scripts)
+
+
+async def _package_routes(
+    repo: CodeRepo, org: str, ns: str, entries: list[tour.Row]
+) -> list[package.Route]:
+    ids = list(dict.fromkeys(r["symbol_id"] for r in entries))
+    if not ids:
+        return []
+    sites = _parser_rows(
+        await repo.edges_for_symbols(
+            org,
+            ns,
+            ids,
+            direction="callees",
+            edge_kinds=["calls"],
+            min_confidence=0.9,
+            per_match=12,
+            limit=1200,
+        )
+    )
+    if not sites:
+        return []
+    targets = list(dict.fromkeys(r["to_symbol_id"] for r in sites))[:500]
+    # A call can resolve to a variable with a callable type. Its declaration
+    # does not locate the function that runs.
+    rows = await repo.symbols_by_ids(org, ns, targets, collapse=False)
+    spans = package.unique_spans(_parser_rows(rows))
+    ends = list(dict.fromkeys(ids + list(spans)))[:500]
+    uses = _parser_rows(
+        await repo.edges_for_symbols(
+            org,
+            ns,
+            ends,
+            direction="callers",
+            edge_kinds=["calls"],
+            tests_only=True,
+            min_confidence=0.9,
+            per_match=8,
+            limit=1000,
+        )
+    )
+    if not uses:
+        return []
+    callers = list(dict.fromkeys(r["from_symbol_id"] for r in uses))[:500]
+    tests = package.unique_spans(await repo.symbol_spans_by_ids(org, ns, callers, source_only=True))
+    return package.routes(entries, sites, spans, uses, tests)
+
+
+async def _package_tour(
+    repo: CodeRepo, org: str, ns: str, model: str, token_budget: int, ranked: list[str] | None
+) -> list[str]:
+    entries = await _python_entries(repo, org, ns, model, ranked)
+    routes = await _package_routes(repo, org, ns, entries)
+    selected: dict[str, package.Route] = {}
+    for route in routes:
+        selected.setdefault(route.entry["symbol_id"], route)
+        if len(selected) == (4 if ranked else 10):
+            break
+    if not selected:
+        return []
+    paths = list(
+        dict.fromkeys(
+            r["path"]
+            for route in selected.values()
+            for r in (route.entry, route.target, route.test)
+        )
+    )
+    live = await repo.live_paths_present(org, ns, paths)
+    source = await _source(repo, org, ns, model, [p for p in paths if p in live])
+    return package.render(
+        list(selected.values()), source, compact=ranked is not None, token_budget=token_budget
     )
