@@ -1489,7 +1489,8 @@ The other labelled tables follow the same placement:
   caller reads tombstones every author's live row of the old edge, not only the caller's
   (`upstream_settle._repoint`), under a label state read whole too; `memory.move` makes the
   opposite choice and keeps an edge while a row at the old key rests on it, one its caller
-  cannot read included (`move._old_key_held`). Each name's line of a row is ended under its
+  cannot read included (`move._old_key_held`).
+- Each name's line of a row is ended under its
   own name alone (`upstream.standing_lines`): a version there that no read serves, a delete
   or a status such as a same-key supersession's or a move's, is judged where it lands in
   the row's versions. One that lands while the row's newest version under the other name is
@@ -5135,7 +5136,8 @@ tombstoned one included.
   beside the other name's would leave the address two current documents. A removal is
   not undone, though: a write over hidden documents under both names whose second removal
   is refused (a hold placed since, holds the store cannot read, a head moved there), or
-  whose row then fails to store, leaves the first removed. A legal hold that covers the
+  whose row then fails to store, leaves the first removed.
+- A legal hold that covers the
   hidden document, by its address or its source tags, refuses the write 422
   `row_key_held`. So does a hold on a source tag the write drops from a head under the
   name it lands in that the caller is not served, live or deleted, and a hidden kept
