@@ -2769,7 +2769,7 @@ async def _draft_under_claim(
     drafted = isinstance(stored, drafts.DraftStored) and stored.outcome == "draft"
     if drafted and head is not None and any(d is head for d in unserved):
         try:
-            await _head_after_removing_unserved(org, ns, uri, head, [head], holds, scope=p.scope)
+            await _head_after_removing_unserved(org, ns, head, [head], holds, scope=p.scope)
         except HeadMoved:  # no draft written: answered as a write that stores its row
             if body.expected_revision is None:
                 raise
