@@ -12,16 +12,18 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import random
 import re
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, grant_cache, naming
+from server.core import content_directory, content_load, content_placement, grant_cache, naming
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
@@ -358,11 +360,18 @@ def test_a_namespaces_writer_leases_name_each_bucket() -> None:
 
 class _Conn:
     """A transaction's connection over registry rows: the statements `_pick` and
-    `register_shard` send."""
+    `register_shard` send. `loads` holds the totals recorded on a shard's row, by shard;
+    a shard with none was never metered."""
 
-    def __init__(self, shards: Sequence[Shard] = (), warehouses: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        shards: Sequence[Shard] = (),
+        warehouses: Sequence[str] = (),
+        loads: Mapping[int, content_load.Load] | None = None,
+    ) -> None:
         self.shards = list(shards)
         self.warehouses = set(warehouses)
+        self.loads = loads or {}
         self.inserted: list[tuple[Any, ...]] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -370,7 +379,7 @@ class _Conn:
             return [vars(s) for s in self.shards if s.warehouse == args[0]]
         assert "kind = 'pooled'" in sql
         return [
-            vars(s)
+            {**vars(s), **_load_row(self.loads.get(s.shard))}
             for s in self.shards
             if s.state == "active" and (s.org == args[0] or s.kind == "pooled")
         ]
@@ -418,17 +427,159 @@ async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
     assert await content_directory.serving_shards() == [1, 3]
 
 
+Load = content_load.Load
+HOUR = datetime(2001, 2, 3, 4, tzinfo=UTC)
+
+
+def _load_row(load: Load | None) -> dict[str, Any]:
+    if load is None:
+        return {"metered_hour": None, "stored_bytes": 0, "written_bytes": 0, "search_cpu_us": 0}
+    return {"metered_hour": load.hour, **{k: v for k, v in vars(load).items() if k != "hour"}}
+
+
+@pytest.fixture
+def no_shard_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shard choice reads Postgres alone: a candidate's ClickHouse is never reached."""
+
+    async def refused(*args: Any) -> Any:
+        raise AssertionError("the shard choice reached a content shard")
+
+    monkeypatch.setattr(content_directory.ch, "content_shard_client", refused)
+
+
+@pytest.fixture
+def seeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Placement's draw from a fixed seed, so each count below is the same every run."""
+    monkeypatch.setattr(content_load, "_RANDOM", random.Random(0))
+
+
+async def _picks(conn: _Conn, org: str = "initech", times: int = 400) -> Counter[int]:
+    return Counter([(await content_directory._pick(conn, org, None)).shard for _ in range(times)])
+
+
+@pytest.mark.usefixtures("no_shard_reads", "seeded")
 async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
     conn = _Conn(SHARDS)
     assert (await content_directory._pick(conn, "acme", None)).shard == 3
-    # Never another org's dedicated shard: an org with none goes to a pooled one.
-    assert (await content_directory._pick(conn, "initech", None)).shard == 1
-
-
-async def test_with_no_metering_place_takes_the_first_pooled_shard() -> None:
-    assert (await content_directory._pick(_Conn(SHARDS), "initech", None)).shard == 1
+    # Never another org's dedicated shard: an org with none goes to a pooled one, either
+    # of the two while none is metered.
+    assert set(await _picks(conn)) == {1, 2}
     with pytest.raises(ShardRefused, match="no active content shard"):
         await content_directory._pick(_Conn(), "initech", None)
+
+
+@pytest.mark.usefixtures("no_shard_reads", "seeded")
+async def test_place_reads_the_totals_recorded_on_the_candidates_rows() -> None:
+    """Of the pooled shards, or of an org's dedicated shards, the less used takes more of
+    the namespaces: by stored bytes, written bytes or search CPU."""
+    loads = {1: Load(HOUR, stored_bytes=1 << 29), 2: Load(HOUR, stored_bytes=1 << 28)}
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[2] > picks[1] > 0
+    # Shard 2 holds less, but takes nine tenths of the writes.
+    loads[2] = Load(HOUR, stored_bytes=1 << 28, written_bytes=900)
+    loads[1] = Load(HOUR, stored_bytes=1 << 29, written_bytes=100)
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[1] > picks[2] > 0
+    # And the search CPU counts as the writes do.
+    loads[2] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=10)
+    loads[1] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=90)
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[2] > picks[1] > 0
+    dedicated = (*SHARDS, _shard(5, "dedicated", "acme", "w2"))
+    loads[3] = Load(HOUR, stored_bytes=1 << 29)
+    loads[5] = Load(HOUR, stored_bytes=1 << 28)
+    picks = await _picks(_Conn(dedicated, loads=loads), "acme")
+    assert picks[5] > picks[3] > 0 and set(picks) == {3, 5}
+
+
+DRAWS = 10_000
+
+
+def _choose(candidates: Sequence[tuple[int, int, Load | None]], seed: int = 0) -> Counter[int]:
+    rng = random.Random(seed)
+    return Counter([content_load.by_free_capacity(candidates, rng) for _ in range(DRAWS)])
+
+
+def _drawn_by_use(candidates: Sequence[tuple[int, int, Load | None]], uses: list[float]) -> None:
+    """Each candidate takes its weight's share of the draws, within 0.02, its weight
+    1 / (use + 0.1) with `uses` worked out by hand from the candidates' totals."""
+    weights = [1 / (u + 0.1) for u in uses]
+    picks = _choose(candidates)
+    for (shard, _, _), weight in zip(candidates, weights, strict=True):
+        assert abs(picks[shard] / DRAWS - weight / sum(weights)) < 0.02, (shard, picks)
+
+
+def test_each_measure_counts_against_its_fair_share_however_many_candidates() -> None:
+    """A shard's use is its largest share of the stored bytes, written bytes and search
+    CPU, over its share of the target bytes: ten shards half full and a new one, which
+    takes more than its tenth while it carries its share of the writes and less once it
+    carries 40% of them; with two, a shard's bytes and writes weigh alike."""
+    half = Load(HOUR, stored_bytes=50, written_bytes=6)
+    old = [(n, 100, half) for n in range(1, 11)]
+    # 50 of 500 stored bytes and 6 of 66 written, over 100 of 1,100 target bytes.
+    _drawn_by_use([*old, (11, 100, Load(HOUR, written_bytes=6))], [1.1] * 10 + [1.0])
+    _drawn_by_use([*old, (11, 100, Load(HOUR, written_bytes=40))], [1.1] * 10 + [4.4])
+    # 50 of 100 is fuller than 60 of 1,000: each one's bytes over its target's share.
+    _drawn_by_use([(1, 100, Load(HOUR, 50)), (2, 1000, Load(HOUR, 60))], [5.0, 0.6])
+    # Nine tenths of the writes against 60 of the 70 stored bytes: about even.
+    busy = Load(HOUR, stored_bytes=10, written_bytes=9)
+    _drawn_by_use([(1, 100, busy), (2, 100, Load(HOUR, 60, written_bytes=1))], [1.8, 12 / 7])
+    cpu = Load(HOUR, stored_bytes=10, search_cpu_us=9)
+    _drawn_by_use([(1, 100, cpu), (2, 100, Load(HOUR, 60, search_cpu_us=1))], [1.8, 12 / 7])
+
+
+def test_two_shards_whose_use_is_close_split_an_hours_creations() -> None:
+    """With two candidates, the same totals all hour: neither takes every namespace, and a
+    shard at a tenth of its target that took 96% of the hour's writes takes about as many
+    as one at 95% of its target that took 4%."""
+    close = [(1, 1000, Load(HOUR, 500, 10)), (2, 1000, Load(HOUR, 499, 10))]
+    _drawn_by_use(close, [1000 / 999, 1.0])
+    written = Load(HOUR, stored_bytes=10, written_bytes=96)
+    stored = Load(HOUR, stored_bytes=95, written_bytes=4)
+    _drawn_by_use([(1, 100, written), (2, 100, stored)], [1.92, 2 * 95 / 105])
+
+
+def test_a_shard_past_its_target_is_passed_over_while_another_has_room() -> None:
+    """Shard 1, full, is the less used by its shares, since the others take every write."""
+    full = Load(HOUR, stored_bytes=100)
+    busy = Load(HOUR, stored_bytes=90, written_bytes=99)
+    assert set(_choose([(1, 100, full), (2, 100, busy), (3, 100, busy)])) == {2, 3}
+    # With none under its target, all are drawn from: 100 and 150 of 250 stored bytes.
+    _drawn_by_use([(1, 100, full), (2, 100, Load(HOUR, stored_bytes=150))], [0.8, 1.2])
+
+
+def test_an_hours_creations_spread_over_the_shards_the_least_used_taking_most() -> None:
+    """The same totals all hour: each shard takes a share by its use, the most used the
+    smallest; shards alike take alike."""
+    loads = [(n, 100, Load(HOUR, stored_bytes=10 * n)) for n in range(1, 5)]
+    _drawn_by_use(loads, [0.4, 0.8, 1.2, 1.6])
+    _drawn_by_use([(n, 100, Load(HOUR)) for n in range(1, 4)], [0.0] * 3)
+
+
+def test_a_shard_never_metered_counts_as_its_fair_share() -> None:
+    """Neither empty nor full: a shard the worker has not yet metered takes more than one
+    over its share and less than one under it; with no shard metered, each is as likely
+    as the next."""
+    over, under = Load(HOUR, written_bytes=9), Load(HOUR, written_bytes=1)
+    _drawn_by_use([(1, 100, None), (2, 100, over), (3, 100, under)], [1.0, 1.8, 0.2])
+    _drawn_by_use([(n, 100, None) for n in range(1, 4)], [1.0] * 3)
+
+
+def test_a_shard_whose_totals_trail_the_newest_by_over_an_hour_is_left_out() -> None:
+    """The worker records the totals of a shard it reaches, so one that stopped answering
+    keeps its last record, however low: left out once it trails the newest by more than
+    an hour, while one an hour behind, which the pass has not reached yet, and one never
+    metered stay. When every record is as old, all stay."""
+    live = Load(HOUR, stored_bytes=1000)
+    stale = Load(HOUR - timedelta(hours=2), stored_bytes=1)
+    behind = Load(HOUR - timedelta(hours=1), stored_bytes=1)
+    assert _choose([(1, 2000, stale), (2, 2000, live)]) == {2: DRAWS}
+    assert set(_choose([(1, 2000, behind), (2, 2000, live)])) == {1, 2}
+    # Left out of the sums too: shard 2 is the one metered candidate, at its fair share, so
+    # it takes as many as shard 3, never metered.
+    picks = _choose([(1, 2000, stale), (2, 2000, live), (3, 2000, None)])
+    assert picks[1] == 0 and abs(picks[2] - picks[3]) < 0.04 * DRAWS
+    assert set(_choose([(1, 2000, stale), (2, 2000, stale)])) == {1, 2}
 
 
 async def test_place_and_a_move_refuse_another_orgs_dedicated_shard() -> None:
@@ -1026,7 +1177,9 @@ CALLER_ROLES = {
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
-    ("server/knowledge/app/content_cutover.py", "cutover_namespace"): "writer",
+    ("server/knowledge/app/content_capacity.py", "_org_chunks"): "writer",
+    ("server/knowledge/app/content_shard_add.py", "add"): "writer",
+    ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",
@@ -1034,10 +1187,16 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_holds.py", "_read_back"): "writer",
     ("server/knowledge/app/content_holds.py", "kept_source_keys"): "writer",
     ("server/knowledge/app/content_holds.py", "apply_rule"): "writer",
+    ("server/knowledge/app/content_holds.py", "_rule_on_source_copy"): "writer",
     ("server/knowledge/app/shard_reads.py", "_held_keys"): "search",
     ("server/knowledge/app/content_search.py", "held_on"): "search",
     ("server/knowledge/store/shard_segments.py", "_held"): "search",
     ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
+    ("server/knowledge/app/content_move_abort.py", "drop_aborted"): "writer",
+    ("server/knowledge/app/content_move.py", "_check_target"): "writer",
+    ("server/knowledge/app/content_move.py", "_open"): "writer",
+    # The source writer service's endpoint, which the target reads it at.
+    ("server/knowledge/app/content_move.py", "_reach"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
     ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
@@ -1047,8 +1206,10 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_restore.py", "_restore_database"): "writer",
     ("server/knowledge/app/content_restore.py", "restore_org"): "writer",
     ("server/knowledge/app/content_restore.py", "restore_shard"): "writer",
+    ("server/knowledge/app/content_restore.py", "_set_back"): "writer",
     ("server/knowledge/app/content_sync.py", "_embedding_backlog"): "writer",
     ("server/knowledge/app/content_term_stats.py", "_turn"): "writer",
+    ("server/knowledge/app/content_writer.py", "_send_to_source_copies"): "writer",
     ("server/knowledge/app/content_writer.py", "_heads"): "writer",
     ("server/knowledge/app/embed_drain.py", "_spent"): "writer",
     ("server/knowledge/app/embed_drain.py", "_turn"): "writer",
@@ -1102,6 +1263,8 @@ RAW_CLIENTS = {
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
     ("server/knowledge/app/content_search.py", "_fresh_client"),
+    # A shard's registration makes its tables before the shard is registered.
+    ("server/knowledge/app/content_shard_add.py", "add"),
 }
 
 
@@ -1156,13 +1319,17 @@ def test_a_shard_client_is_made_from_an_endpoint_only_where_its_role_was_resolve
     assert set(_server_calls(_RAW)) == RAW_CLIENTS
 
 
-def test_only_a_restore_applies_the_shard_schema() -> None:
-    """Of the server, only a shard's restore imports the shard schema's runner, for the
-    database it restored from a backup an older build may have taken; no boot makes a
-    content database, and the switch to content shards adds its caller."""
+def test_only_a_restore_and_a_registration_apply_the_shard_schema() -> None:
+    """Of the server, only a shard's restore, for the database it restored from a backup an
+    older build may have taken, and a shard's registration, for the database it registers,
+    import the shard schema's runner; no boot makes a content database, and the switch to
+    content shards adds its caller."""
     importers = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
         if re.search(r"\bimport content_migrate\b|schema\.content_migrate\b", path.read_text())
     }
-    assert importers == {"server/knowledge/app/content_restore.py"}
+    assert importers == {
+        "server/knowledge/app/content_restore.py",
+        "server/knowledge/app/content_shard_add.py",
+    }

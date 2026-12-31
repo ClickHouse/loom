@@ -39,7 +39,7 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.domain.search_sql import _build_where, names_key_sql
+from server.memory.domain.search_sql import EMBEDDINGS, _build_where, names_key_sql
 from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
 from server.memory.store.past_time import (
     _COUNTED,
@@ -195,7 +195,7 @@ def as_of_set(
                AND (head_differs OR head_passes)
         )
         """
-    return AsOfSet(label_scope.fill(sql, label, params), params)
+    return AsOfSet(label_scope.fill(sql, label, params, table="loom.memory_versions"), params)
 
 
 def vector_leg(
@@ -269,8 +269,8 @@ def stored_vectors(
         "held": [(*key, sha) for key, sha in held],
         "leg_limit": len(held),
     }
-    names_key = label_scope.key_sql(label, params, alias="e")
-    names = label_scope.namespaces_sql(label, params, alias="e")
+    names_key = label_scope.key_sql(label, params, alias="e", table=EMBEDDINGS)
+    names = label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS)
     sql = f"""
         SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                e.memory_key AS memory_key, e.content_sha256 AS sha,
@@ -430,7 +430,7 @@ def words_leg(
         LIMIT 1 BY {_KEY_COLS}
         LIMIT {{leg_limit:UInt32}}
         """
-    return label_scope.fill(sql, label, params), params
+    return label_scope.fill(sql, label, params, table="loom.memory_versions"), params
 
 
 @dataclass(frozen=True, slots=True)

@@ -349,7 +349,8 @@ async def test_a_directory_holding_another_org_or_an_earlier_run_is_refused(monk
     with pytest.raises(load.SharedStack, match=load.ORG):
         await load.register(load.Stack("w:1", "s:1", "db", 1 << 40))
     assert asked == [(load.ladder_orgs(), False), (load.ladder_orgs(), True)]
-    assert load.ladder_orgs()[1:] == [load.neighbour(k) for k in range(1, 9)]
+    neighbours = [load.neighbour(k) for k in range(1, 9)]
+    assert load.ladder_orgs()[1:] == [*neighbours, load.ANSWERS_ORG]
 
 
 @pytest.mark.parametrize(("count", "databases"), [(1, ["db"]), (3, ["db_0", "db_1", "db_2"])])

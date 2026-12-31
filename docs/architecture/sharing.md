@@ -493,6 +493,12 @@ surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refu
 with `audience_unsupported`: the primer is the caller's own. A bot registered with
 `require_audience` gets each of these surfaces without its profile.
 
+The stored answer of a keyed call is kept for the audience it was answered for. A call
+sent again with its idempotency key replays it while the audience is sent the same and,
+for a person, resolves to the same person and narrows the read as it did; a call that
+differs in one of them answers 409 `IDEMPOTENT_CONFLICT` and writes nothing
+([idempotency](../reference/http-api.md#idempotency)).
+
 | Refusal                         | When                                                                                                                                                       |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 400 `audience_conflict`         | The field and the header name different audiences                                                                                                          |
@@ -657,11 +663,19 @@ hidden value:
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
   passage around a quote spells it; a form shorter than three characters is not looked
   for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
-  whole word is read in the text served, a heading's as it is cleaned; the passage around
-  a quote of an item that holds such a spelling is also read in the stored words it was
-  cut from, and reads `masked` whole where it does not read as those words do once masked
-  and compared, where they cannot be placed, and where they run past 16,384 characters.
-  When the item's values are more than one read takes, its texts read `masked` whole;
+  spelling stands on whole words as a quote of a citation check does: where it starts or
+  ends on a letter, a digit or an underscore, the character beside it in the text is none
+  of those, and an end on punctuation or a symbol needs no word edge. A character of a
+  script written without spaces between words (Han ideographs, hiragana, katakana and its
+  half-width forms, Thai, Lao, Khmer, Myanmar) is a word by itself, so a spelling is found
+  beside one and anywhere in such text, as is the part of a value on a cut side. A whole
+  word is read in the text served, a heading's as it is cleaned; the passage around a
+  quote of an item that holds such a spelling is also read in the stored words it was cut
+  from, and reads `masked` whole where it does not read as those words do once masked and
+  compared, where they cannot be placed, and where they run past 16,384 characters. A text
+  that holds a spelling and, counted together, more than 137,468 distinct characters of
+  those scripts and private-use characters reads `masked` whole, and when the item's
+  values are more than one read takes, its texts read `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the

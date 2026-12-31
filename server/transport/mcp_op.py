@@ -701,6 +701,11 @@ _INSTEAD: dict[str, str] = {
         "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
     "org.sso.get": _ORG_TRUST_READ,
+    # The dashboard sets no embedding route.
+    "org.set_embedding_endpoint": _credential_instead(
+        "an org admin sets the org's embedding endpoint and its key through the API or an SDK"
+    ),
+    "org.embedding_endpoint": _ORG_TRUST_READ,
     "org.sso.delete": _org_admin_change("removes the org's sign-in connection"),
     "org.issuers.get": _ORG_TRUST_READ,
     "org.issuers.set": _org_admin_change("registers the org's token issuers"),

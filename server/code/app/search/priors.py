@@ -340,34 +340,62 @@ def _is_long(tokens: list[str]) -> bool:
     return 0 < cap < len(tokens)
 
 
-def _intent_lexemes(tokens: list[str]) -> frozenset[str]:
+_CI_REPORT = re.compile(
+    r"^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)"
+    r"|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )"
+    r"[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))",
+    re.IGNORECASE | re.ASCII,
+)
+_CI_TOPIC = re.compile(
+    r"^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|"
+    r"(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|"
+    r"suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|"
+    r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)"
+)
+
+
+def _intent_head(tokens: list[str]) -> frozenset[str]:
     """Those of a question's lexemes (`tokens`) that can say what it asks for: all of
     them, or the first `_INTENT_HEAD_LEXEMES` when the question is long enough to be an
     issue body. The length is the question's own: a request's `extra_terms`, which the
     long question trim counts with it, say nothing of what is asked."""
-    if _is_long(tokens):
-        tokens = tokens[:_INTENT_HEAD_LEXEMES]
-    return frozenset(tokens)
+    return frozenset(tokens[:_INTENT_HEAD_LEXEMES] if _is_long(tokens) else tokens)
+
+
+def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
+    if "ci" in tokens and not _is_long(tokens) and (report := _CI_REPORT.match(query)):
+        # Only the matched occurrence names the setting. A second CI reference,
+        # even inside an identifier, can still ask for the job itself.
+        end = report.end()
+        rest = code_tokens(query[: end - 2] + query[end:])
+        if not any(_CI_TOPIC.match(word) for word in rest):
+            return frozenset(tokens) - {"ci"}
+    return _intent_head(tokens)
 
 
 def asks_for_tests(query: str) -> bool:
     """True when `query` asks for test or CI code (see `_TEST_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(code_tokens(query)) & _TEST_INTENT_TOKENS)
+    return bool(_intent_lexemes(query, code_tokens(query)) & _TEST_INTENT_TOKENS)
 
 
 def asks_for_docs(query: str) -> bool:
     """True when `query` asks for documentation (see `_DOC_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(code_tokens(query)) & _DOC_INTENT_TOKENS)
+    return bool(_intent_lexemes(query, code_tokens(query)) & _DOC_INTENT_TOKENS)
 
 
 def asks_for_implementation(query: str, intent: frozenset[str] | None = None) -> bool:
     """Explicit requests for a file or auxiliary code keep their order."""
     if intent is None:
-        intent = _intent_lexemes(code_tokens(query))
+        intent = _intent_lexemes(query, code_tokens(query))
     return not (
         intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _LOCK_INTENT | _BENCH_INTENT)
         or query_names_file(query)
     )
+
+
+def package_lookup_allowed(query: str) -> bool:
+    """A CI observation can change the order without paying for manifest reads."""
+    return asks_for_implementation(query, _intent_head(code_tokens(query)))
 
 
 def is_orientation_query(query: str) -> bool:
@@ -408,8 +436,8 @@ def _apply_fusion_signals(
     unaffected. Default cap 0 = the prior is not computed."""
     if not ranked:
         return ranked
-    tokens = code_tokens(query)  # read once, for the keywords and for both intents
-    q_tokens, intent = frozenset(tokens), _intent_lexemes(tokens)
+    tokens = code_tokens(query)
+    q_tokens, intent = frozenset(tokens), _intent_lexemes(query, tokens)
     test_intent = bool(intent & _TEST_INTENT_TOKENS)
     if intent & _DOC_INTENT_TOKENS:
         prose_penalty = 1.0
@@ -664,7 +692,8 @@ def _function_report(table: dict[str, float] | None, tokens: list[str]) -> bool:
 def preview_caller_boost_allowed(query: str, table: dict[str, float] | None) -> bool:
     """Caller counts cannot undo the report's function order or rank tests by usage."""
     tokens = code_tokens(query)
-    intent = _intent_lexemes(tokens)
+    # Like package entries, caller counts require a separate lookup.
+    intent = _intent_head(tokens)
     if intent & _TEST_INTENT_TOKENS:
         return False
     return not _function_report(table, tokens) or bool(intent & _DOC_INTENT_TOKENS)
@@ -682,8 +711,8 @@ def _apply_kind_prior(
     label = next((k for k, v in _KIND_PRIOR_TABLES.items() if v is table), "custom")
     if not ranked:
         return ranked, f"kind_prior={label}"
-    tokens = code_tokens(query)  # read once: the length, both intents and the kind word
-    intent = _intent_lexemes(tokens)
+    tokens = code_tokens(query)
+    intent = _intent_lexemes(query, tokens)
     report = not reranked and _function_report(table, tokens)
     functions_first = report and not intent & _DOC_INTENT_TOKENS
     if not functions_first and query_names_file(query):

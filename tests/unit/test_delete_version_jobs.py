@@ -28,7 +28,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import ch as ch_core
-from server.core import governance_journal, jobs, pg, rmt_carry
+from server.core import governance_journal, jobs, naming, pg, rmt_carry
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryDeleteVersionOutput
@@ -141,6 +141,8 @@ def tombstones(monkeypatch: pytest.MonkeyPatch) -> list[list[jobs.Spec]]:
 
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    # A recovery's head read (`handlers._strong_head`).
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     return caused
 
 
@@ -315,9 +317,12 @@ async def test_a_refused_tombstone_owes_its_job_to_the_replacement_tombstone(
 async def test_a_retry_runs_the_check_of_an_open_job(
     monkeypatch: pytest.MonkeyPatch, ch: RecordingCH, found: bool, withdraw: bool
 ) -> None:
-    """The lookup binds the name of the call's own choice. Fails when a retry looks its
-    check up under a name that holds no choice: it would run, or answer for, the open
-    check of the other choice's removal of the version."""
+    """The lookup binds the name of the call's own choice, under the namespace and under
+    its derived shadow whatever the first finds, and runs the namespace's check. Fails
+    when a retry looks its check up under a name that holds no choice: it would run, or
+    answer for, the open check of the other choice's removal of the version. Fails too
+    when a check found under the namespace skips the shadow's lookup: the statements sent
+    would tell where a check the caller may not be served is filed."""
     own = _check(refuse_value=not withdraw)
     looked: list[tuple[Any, ...]] = []
     ran: list[dict[str, Any]] = []
@@ -327,8 +332,9 @@ async def test_a_retry_runs_the_check_of_an_open_job(
 
     async def fetchrow(sql: str, *args: Any) -> Any:
         looked.append((sql, *args))
-        spec = pg_delete_checks.job(own)
-        return {"namespace": "ns", "payload": spec.payload} if found else None
+        # With `found`, each name holds an open job of the version: the namespace's runs.
+        spec = pg_delete_checks.job({**own, "namespace": args[-1]})
+        return {"namespace": args[-1], "payload": spec.payload} if found else None
 
     async def rerun(check: dict[str, Any], **kw: Any) -> Any:
         ran.append(check)
@@ -338,10 +344,14 @@ async def test_a_retry_runs_the_check_of_an_open_job(
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
     out = await handlers._delete_version_locked(_delete(withdraw_version=withdraw), _identity())
-    ((sql, *args),) = looked
-    assert args == ["org", pg_delete_checks.dedup_key(own), "ns"]
-    assert args[1] != pg_delete_checks.dedup_key(_check(refuse_value=withdraw))
-    assert "state IN ('ready', 'running')" in sql and "ORDER BY created_at, id LIMIT 1" in sql
+    names = ["ns", naming.shadow_of("ns")]
+    assert [args for _sql, *args in looked] == [
+        ["org", pg_delete_checks.dedup_key({**own, "namespace": name}), name] for name in names
+    ]
+    other = _check(refuse_value=withdraw)
+    for sql, *args in looked:
+        assert args[1] != pg_delete_checks.dedup_key({**other, "namespace": args[2]})
+        assert "state IN ('ready', 'running')" in sql and "ORDER BY created_at, id LIMIT 1" in sql
     if found:
         assert out == STANDS and ran == [{**own, "done": 0}]
     else:
@@ -884,6 +894,7 @@ async def test_an_owed_check_writes_inside_its_deletes_journal_path(
 
     monkeypatch.setattr(memory_repo, "fetch_version_rows", versions)
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", tombstoned)
     monkeypatch.setattr(memory_repo, "record_delete_check", recorded)
     monkeypatch.setattr(handlers, "_after_checked", above)

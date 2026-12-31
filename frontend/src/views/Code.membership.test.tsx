@@ -60,8 +60,8 @@ it("Request access to all records each request that waits", async () => {
   // The next visit says how each was decided.
   await waitFor(() =>
     expect(JSON.parse(localStorage.getItem(pendingKey("alice", "dev")) || "null")).toEqual([
-      "code-app-main::viewer",
-      "code-app-dev::viewer",
+      expect.stringMatching(/^code-app-main::viewer::request::.+/),
+      expect.stringMatching(/^code-app-dev::viewer::request::.+/),
     ]),
   );
   useStore.setState({ whoami: null });

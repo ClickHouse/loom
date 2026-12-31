@@ -430,7 +430,6 @@ UNLABELLED: dict[str, str] = {
         "memory.update_by_id revises it in the namespace"
     ),
     "memory.import_curated": "stores a curated file's memories in the namespace",
-    "memory.import_evidence": "stores raw evidence and digests in the namespace",
     "memory.move": (
         "moves a memory to a new key in the namespace under its row's label; a value, tags "
         "or entities override is stored under that label with none from the mover's reads"
@@ -485,6 +484,17 @@ IN_NAMESPACE: dict[str, str] = {
     "memory.record.write": (
         "stores a record with its label's removals; refuses a label that names a namespace "
         "or a person, and record text per-item reads attribute"
+    ),
+}
+
+# Ops that store content a client carries in from outside the request (an evidence bundle)
+# and take no `labels`: each row is labelled from what the caller's runs read, as an ingest
+# write's implicit `labels: []` is, and stored in the derived shadow when the label names a
+# namespace or a person; text per-item reads attribute is refused.
+CALLER_READS: dict[str, str] = {
+    "memory.import_evidence": (
+        "stores raw chunks under the label of its runs' reads, in the derived shadow when it "
+        "names a namespace or a person; digests take none, being served only with their rows"
     ),
 }
 
@@ -610,19 +620,22 @@ def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
         kind, _, name = why.partition(":")
         if kind == "op":
             assert name in OPERATIONS_BY_NAME, where
-            assert _marked(name) or name in {**UNLABELLED, **IN_NAMESPACE, **TURNS}, (
-                f"{where}: {name}"
-            )
+            assert _marked(name) or name in {
+                **UNLABELLED,
+                **IN_NAMESPACE,
+                **CALLER_READS,
+                **TURNS,
+            }, f"{where}: {name}"
         elif kind == "worker":
             assert DERIVATION_CENSUS[name][0] != "no_content", where
 
 
 def test_every_op_that_takes_content_is_marked_or_listed() -> None:
-    listed = {**NOT_STORING, **UNLABELLED, **IN_NAMESPACE, **DERIVES, **TURNS}
+    listed = {**NOT_STORING, **UNLABELLED, **IN_NAMESPACE, **CALLER_READS, **DERIVES, **TURNS}
     missing = _unaccounted(ALL_OPERATIONS, listed)
     assert missing == [], "mark stores_content or ingest, or list the op with its reason"
     assert all(why for why in listed.values())
-    registries = (NOT_STORING, UNLABELLED, IN_NAMESPACE, DERIVES, TURNS)
+    registries = (NOT_STORING, UNLABELLED, IN_NAMESPACE, CALLER_READS, DERIVES, TURNS)
     assert len(listed) == sum(map(len, registries)), "listed twice"
     assert not [n for n in listed if n not in OPERATIONS_BY_NAME or _marked(n)]
     assert set(TURNS) == {op.name for op in ALL_OPERATIONS if op.stores_turns}

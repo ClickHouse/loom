@@ -4,7 +4,8 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { loadPath, useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
+import { membershipToken } from "../lib/sharedReads";
 import { memoryReadLimits } from "../lib/readScope";
 import { reviewBadge, reviewBadgeLabel, settles } from "../api/reviewWork";
 import { runsBadgeLabel } from "../api/runsNeedYou";
@@ -355,10 +356,10 @@ export function Sidebar() {
   // outputs.
   const memoryHere = isMemoryNamespace(namespaceHere, roleRead.rows);
   const review = reviewEntry(whoami, roleRead, memoryHere);
-  const pollsBadges = review === "counted";
-  // The worklist, agents and health require the whole namespace.
-  const { readScope } = memoryReadLimits(storedToken(), whoami);
-  const wholeNamespace = !readScope;
+  const token = membershipToken();
+  const pollsBadges = token !== undefined && review === "counted";
+  // A blocked session read cannot establish access to the whole namespace.
+  const wholeNamespace = token !== undefined && !memoryReadLimits(token, whoami).readScope;
 
   // How many of the viewer's runs need them, across the namespaces they read.
   useRunsBadge(wholeNamespace && whoami ? identity : null, myNamespaces);
