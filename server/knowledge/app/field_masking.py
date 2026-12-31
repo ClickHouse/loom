@@ -657,7 +657,8 @@ async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[I
     keys = sorted(set(keys))
     if not keys:
         return {}
-    masking = await masking_for(org, {ns for ns, _ in keys})
+    with keeping_unverified():
+        masking = await masking_for(org, {ns for ns, _ in keys})
     if masking.empty():
         return {}
     hiding = [k for k in keys if masking.names(k[0])]
@@ -717,8 +718,7 @@ async def _page(
     counts: Counter[str] = Counter()
     # A place a nested model records is where an item is stored: it names that item,
     # and no copy an answer shows at the same address.
-    with keeping_unverified():
-        items = await _items(org, {stored.get(k, k) for k in refs} | places, counts)
+    items = await _items(org, {stored.get(k, k) for k in refs} | places, counts)
     return _Walk(items, counts, stored) if items else None
 
 
@@ -1258,8 +1258,7 @@ async def refuse_classed_items(org: str, items: Iterable[Item], op: str) -> None
     over `items`, when one of them holds a value of a field class the caller does not
     read: a value computed across items cannot be masked by the values of any one of
     them. A class hidden with every role read decides first."""
-    with keeping_unverified():
-        found = await _items(org, items, Counter())
+    found = await _items(org, items, Counter())
     classes = sorted({(m.unverified, c) for m in found.values() for c in m.value_classes})
     if classes:
         unverified, cls = classes[0]
@@ -1323,8 +1322,7 @@ async def masked_texts(
     try:
         if not (await org_classes(org)).by_namespace:
             return [MaskedText(t) for _, t in texts]
-        with keeping_unverified():
-            walk = _Walk(await _items(org, (key for key, _ in texts), counts), counts)
+        walk = _Walk(await _items(org, (key for key, _ in texts), counts), counts)
     except FieldClassesUnavailable as e:
         if not written:
             raise

@@ -34435,8 +34435,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step's mark through a mirror read's private work** (no migration, no setting, no
       stored form, no wire field; `fail_closed.keeping_unverified` in `readable._gated`,
       `facet_reads.counts`, `facet_reads.query`, `field_masking.refuse_hidden`,
-      `field_masking.refuse_classed_items`, `field_masking.masked_texts`,
-      `field_masking.mask_live_results`, `field_masking._page` and
+      `field_masking._items`, `field_masking.mask_live_results` and
       `link_graph._markdown`). Rule 1304 keeps the gate's label step's mark at the checks
       it names; N keeps it at these too: the checks of the namespaces a read names or
       covers (`readable`) and the role checks that decide which field classes a read shows
@@ -34451,8 +34450,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       such mirrored reads counted as server failures grows as N replicas take over; it
       stays where it was in an org whose label reach is always read. Both builds answer
       the same body and write the same data rows; only the ledger row's `status_class`
-      differs. A rollback needs no step. `tests/unit/test_gate_label_marks_kept_reads.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      differs. A rollback needs no step. `tests/unit/test_gate_label_marks_kept.py` checks
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
