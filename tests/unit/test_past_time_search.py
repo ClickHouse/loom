@@ -497,7 +497,7 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     labelled = _as_of(_LABELLED, window_fallback=window_fallback)
     sql, params = labelled.sql, labelled.params
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
-    assert "FROM loom.memory FINAL" in heads and params["now_s"] == 0
+    assert "FROM loom.memory FINAL" in heads
     assert "maxIf(version, tombstoned_at IS NULL AND (" in heads
     assert "OR live_head > held" in sql and "maxIf(version, (" in sql
     for gone in ("AS anonymized_read", "AS high_read", "AS consolidated_read"):
@@ -509,6 +509,7 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     assert ("OR due" in sql) == (window_fallback is not None)
     assert params.get("w_fallback") == window_fallback
     assert ("w_ns" in params) == (window_fallback is not None)
+    assert params.get("now_s") == (None if window_fallback is None else 0)
     plain = _as_of(window_fallback=window_fallback)
     assert "loom.memory FINAL" not in plain.sql and "now_s" not in plain.params
 
@@ -516,7 +517,17 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize(
     ("namespace_days", "org_days", "fallback"),
-    [(45, 10, 30), (0, 10, 30), (0, 0, 30), (0, 0, 0), (None, 10, 30), (None, 0, 0)],
+    [
+        (45, 10, 30),
+        (0, 10, 30),
+        (0, 0, 30),
+        (0, 0, 0),
+        (None, 10, 30),
+        (None, 0, 30),
+        (None, 0, 0),
+        (0, 0, -1),
+        (None, 10, -1),
+    ],
 )
 def test_the_window_the_as_of_set_judges_is_the_window_the_guards_judge(
     monkeypatch: pytest.MonkeyPatch,
@@ -528,8 +539,8 @@ def test_the_window_the_as_of_set_judges_is_the_window_the_guards_judge(
     head today by are those of the window the guards of a read judge it by
     (`app.past_time._window`, over the namespace's directory row), 0 for none: the
     namespace's days, else its org's default, else the deployment's, and the deployment's
-    for a namespace with no directory row. None (no row) for `namespace_days` registers
-    none."""
+    for a namespace with no directory row; a deployment's value below 0 sets no window.
+    None (no row) for `namespace_days` registers none."""
     from server.memory.store import past_time as store_past_time
     from server.memory.store.past_time import Registration
 
@@ -547,7 +558,9 @@ def test_the_window_the_as_of_set_judges_is_the_window_the_guards_judge(
             f" created_at) VALUES ('o', 'n', '', {namespace_days}, '2026-01-01 00:00:00')"
         )
     params: dict[str, Any] = {"org": "o", "ns": "n"}
-    days = store_past_time._registered_window_sql(params, "n", fallback)
+    deployment = reads.window_fallback()
+    assert deployment is not None
+    days = store_past_time._registered_window_sql(params, "n", deployment)
     judged = clickhouse_local.run(setup, f"SELECT {days} AS days", params)
     rows = clickhouse_local.run(setup, store_past_time._DIRECTORY_LEG_SQL, params)
     registration = (

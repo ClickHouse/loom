@@ -463,9 +463,9 @@ def _window(registration: Registration | None, now: datetime) -> Window | None:
 
 def window_fallback() -> int | None:
     """The days of the retention window in force where neither the namespace nor its org
-    sets one (`_window`): `retention_memory_days`, 0 for none; None under the Postgres
-    authority, where no memory window applies."""
-    return None if pg.enabled() else int(settings.retention_memory_days)
+    sets one (`_window`): `retention_memory_days`, 0 for none, as a value at or below 0
+    is; None under the Postgres authority, where no memory window applies."""
+    return None if pg.enabled() else max(0, int(settings.retention_memory_days))
 
 
 async def window_days(org: str, namespace: str) -> int | None:
@@ -1863,8 +1863,8 @@ async def read_ranked(
 
     `now` is the instant the head check and the retention window judge each key at, the
     read's own by default: a search sends the second its as-of set judged the readable
-    heads today at (`store.past_time_search.HeadsToday`), so every key the check answers
-    for here was a candidate the set kept.
+    heads today at (`store.past_time_search.HeadsToday`), so the window removes here no
+    head the set judged it keeps.
 
     The caller has waited at the Postgres authority's barrier. The statements run under
     the ceilings of a caller-shaped read. A store or a ledger that fails fails the

@@ -276,9 +276,9 @@ def as_of_set(
         return AsOfSet(label_scope.fill(sql, label, params), params)
     # The readable heads today of each key, as the head check reads them: the newest that
     # is not a delete, and whether the retention window removes any.
-    params["now_s"] = int(today.now_s)
     days, due = "", ""
     if today.window_fallback is not None:
+        params["now_s"] = int(today.now_s)
         window = _registered_window_sql(params, search.query.namespace, today.window_fallback)
         days = f"\n            WITH {window} AS w_days"
         removed = _window_due_sql("created_at", "expires_at", "w_days")

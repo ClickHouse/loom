@@ -71,8 +71,8 @@ class _Version:
     """One version of a key of agent `a`: its name, label set and removals, its text and
     the second value of its text's stored vector, when it was recorded (or its stamp),
     when it is stated to hold from, whether it is a delete, its status, its sensitivity,
-    its tags, the reason it was redacted at its record time ('' for none), and when it
-    expires (None for never)."""
+    its tags, the reason it was redacted at its record time ('' for none), when it
+    expires (None for never), and its life's first write."""
 
     namespace: str
     key: str
@@ -88,6 +88,7 @@ class _Version:
     tags: tuple[str, ...] = ()
     redaction: str = ""
     expires_at: datetime | None = None
+    first_write: datetime = _WRITTEN
 
     @property
     def sha(self) -> str:
@@ -116,7 +117,7 @@ def _row(v: _Version) -> str:
     return (
         f"('{ORG}', '{v.namespace}', 'a', '-', '-', '{v.key}', 'semantic', '{v.text}',"
         f" {record_bound_ns(v.at)}, {set_id}, {list(entries)}, {list(v.removed)},"
-        f" {_at(_WRITTEN)}, {_at(v.at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, v.key)}',"
+        f" {_at(v.first_write)}, {_at(v.at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, v.key)}',"
         f" {_at(v.valid_at)}, {_at(v.at if v.deleted else None)}, '{v.status}', '{v.sha}',"
         f" '{v.sensitivity}', {list(v.tags)}, {_at(v.at if v.redaction else None)},"
         f" '{v.redaction}', {_at(v.expires_at)})"
@@ -517,12 +518,20 @@ async def test_a_search_about_a_world_time_after_2106_judges_the_head(
 # When the readable head today of a key whose history is behind was written, and when a
 # head that expires is past its expiry: after `_LATER`, before `_NOW`.
 _TODAY = datetime(2026, 1, 20, tzinfo=UTC)
-# The retention window of a case that asks for one: no key's life has passed it, so it
-# removes only a head past its own expiry.
+# The retention window of a case that asks for one: it has passed no life first written
+# at `_WRITTEN`, and has passed one first written at `_LONG_AGO`.
 _WINDOW_DAYS = 365
-# What the head check answers for the readable head today of the key `m` in each shape:
-# the history lacks it, or the retention window removes it.
-_HEAD_CHECKS = ("pending", "retention_window")
+_LONG_AGO = datetime(2024, 12, 1, tzinfo=UTC)
+# The shapes of the readable head today of the key `m`, each with the gap the head check
+# counts it in: a newer version the history lacks; the version the history holds, past
+# its own expiry, or of a life the window has passed; a delete the history lacks, past
+# its own expiry.
+_HEAD_CHECKS = {
+    "pending": "pending",
+    "expired": "retention_window",
+    "aged": "retention_window",
+    "deleted": "retention_window",
+}
 
 
 def _gap(answer: Any, reason: str) -> int | None:
@@ -537,14 +546,18 @@ def _answered_first(
     monkeypatch: pytest.MonkeyPatch, way: str, check: str, **fields: Any
 ) -> tuple[_Version, _Version]:
     """A version of `m` the reader reads, with `fields`, and the readable head of `m`
-    today that the head check answers `check` for: a newer version the history lacks, or
-    that version itself past its own expiry under the retention window, which the case
-    then puts in force."""
+    today of the shape `check` (`_HEAD_CHECKS`). A shape the retention window removes
+    puts the window in force."""
+    today = "harbor crane mike, today"
     if check == "pending":
         readable = _readable(way, **fields)
-        return readable, _readable(way, at=_TODAY, text="harbor crane mike, today")
+        return readable, _readable(way, at=_TODAY, text=today)
     monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
-    readable = _readable(way, expires_at=_TODAY, **fields)
+    if check == "deleted":
+        readable = _readable(way, **fields)
+        return readable, _readable(way, at=_TODAY, text=today, deleted=True, expires_at=_TODAY)
+    aged = {"first_write": _LONG_AGO} if check == "aged" else {"expires_at": _TODAY}
+    readable = _readable(way, **aged, **fields)
     return readable, readable
 
 
@@ -562,13 +575,15 @@ async def test_a_hidden_deciding_version_leaves_the_head_check_of_the_readable_h
 ) -> None:
     """A key whose head at the time asked is a hidden version, or a hidden delete, above
     one the reader reads, and whose readable head today the history lacks or the
-    retention window removes, is counted in that gap as in the namespace without the
-    hidden version, about the record alone and about a world time the head starts by:
-    the head check answers for a key before the label check, from the readable head
-    today. The answer and the statements the request counts, with their parameters, are
-    that namespace's. Fails when the set the legs rank leaves the key out for its hidden
-    deciding version: the namespace without it ranks the key for its readable version,
-    and the head check counts it."""
+    retention window removes (past its own expiry, of a life the window has passed, or a
+    delete), is counted in that gap as in the namespace without the hidden version, about
+    the record alone and about a world time the head starts by: the head check answers
+    for a key before the label check, from the readable head today. The answer and the
+    statements the request counts, with their parameters, are that namespace's. Fails
+    when the set the legs rank leaves the key out for its hidden deciding version: the
+    namespace without it ranks the key for its readable version, and the head check
+    counts it. The life's shape fails when the set tests the window on another column
+    than the head's first write, and the delete's when it tests live heads alone."""
     readable, today = _answered_first(monkeypatch, way, check)
     hidden = _hidden(way, at=_BETWEEN, deleted=deleted)
     answer, counted = await _search(
@@ -578,7 +593,7 @@ async def test_a_hidden_deciding_version_leaves_the_head_check_of_the_readable_h
         clickhouse, (readable,), (today,), world_time=world_time
     )
     assert _hits(answer_without) == _WITHOUT_M
-    assert _gap(answer_without, check) == 1
+    assert _gap(answer_without, _HEAD_CHECKS[check]) == 1
     assert answer == answer_without
     assert counted == counted_without
 
@@ -592,7 +607,7 @@ async def test_a_hidden_deciding_version_leaves_the_head_check_of_the_readable_h
     ],
     ids=["high", "anonymized", "consolidated"],
 )
-@pytest.mark.parametrize("check", _HEAD_CHECKS)
+@pytest.mark.parametrize("check", ["pending", "expired"])
 @pytest.mark.parametrize("way", HIDDEN)
 async def test_a_hidden_version_that_may_only_leave_a_key_out_leaves_the_head_check(
     clickhouse: Any,
@@ -618,12 +633,12 @@ async def test_a_hidden_version_that_may_only_leave_a_key_out_leaves_the_head_ch
         clickhouse, (readable,), (today,), world_time=False
     )
     assert _hits(answer_without) == _WITHOUT_M
-    assert _gap(answer_without, check) == 1
+    assert _gap(answer_without, _HEAD_CHECKS[check]) == 1
     assert answer == answer_without
     assert counted == counted_without
 
 
-@pytest.mark.parametrize("check", _HEAD_CHECKS)
+@pytest.mark.parametrize("check", ["pending", "expired"])
 @pytest.mark.parametrize("way", HIDDEN)
 async def test_a_hidden_head_today_leaves_a_key_whose_hidden_version_decides_out(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, check: str

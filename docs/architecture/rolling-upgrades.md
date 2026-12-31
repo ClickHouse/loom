@@ -29081,7 +29081,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       serves it. For such a caller N's as-of set reads the label columns of every
       version, and with `as_of` their start columns too, reads the scope's heads today
       from `loom.memory FINAL`, with more rows, bytes, memory and time (measured in the
-      change), binds `now_s`, outside the Postgres authority `w_ns` and `w_fallback`, and
+      change), binds `now_s`, `w_ns` and `w_fallback` outside the Postgres authority, and
       `w_s` for an `as_of` inside the DateTime range; for a caller with nothing to leave
       out it is N-1's statement. `memory.history`
       on N checks a version below a hidden delete alone against every refusal, as a
