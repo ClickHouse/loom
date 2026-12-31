@@ -226,10 +226,13 @@ async def select_candidates(
 # ReplacingMergeTree(created_at) keyed (org, namespace, memory_key, evidence_id), with no
 # memory id in its key. A key repeats across users, agents and sessions, and a capture links
 # every row of a key it wrote or adopted to the same turns, so a later row of another memory
-# of the key replaces a memory's link to a turn. `LIMIT 1 BY` over the key after
-# `ORDER BY created_at DESC` is the merge, on the granules the terms' keys select, and the
-# memory and tombstone filters sit outside it: a link whose latest row names another memory,
-# or is a tombstone, opens nothing before a merge, as after it.
+# of the key replaces a memory's link to a turn. The inner query is the merge: `LIMIT 1 BY`
+# over the key after `ORDER BY created_at DESC`, on the granules the terms' keys select. The
+# memory and tombstone tests sit outside it, so a link whose latest row names another memory,
+# or is a tombstone, opens nothing, before a merge as after it, when that row's second is
+# later. `created_at` is whole seconds: a tombstone wins a tie (`tombstoned_at IS NOT NULL
+# DESC`), as in the evidence support count, and of two live rows of one second the read
+# keeps the first it meets until a merge keeps the one written last.
 # The link table has no identity or label columns, so the read keeps the links of the memory
 # rows of the terms (`memory_terms`) stored under the hits' name (`ns`) whose newest version
 # the request's label condition admits, since a record can cite a memory its reader may not
@@ -246,40 +249,41 @@ def _links_sql(
     # Whether a link's memory is held reads the class and attestation of every version the
     # terms read, so only an ask whose pool holds rows out reads it.
     held = "held" if held_out else "false"
-    terms = " UNION ALL ".join(
+    term_reads = " UNION ALL ".join(
         f"""
                 SELECT (memory_key, mid) AS memory, {own} AS own, {held} AS held
-                FROM ({memories_sql(of, named, held=held_out)}
+                FROM ({memories_sql(kind_terms, named, held=held_out)}
                 )"""
-        for own, of in (("true", by_key), ("false", by_id))
-        if of
+        for own, kind_terms in (("true", by_key), ("false", by_id))
+        if kind_terms
     )
     return f"""
         WITH (
             SELECT (groupUniqArrayIf(memory, own), groupUniqArrayIf(memory, NOT own),
                     groupUniqArrayIf(memory, held))
-            FROM ({terms}
+            FROM ({term_reads}
             )
         ) AS memories,
         memories.1 AS own_memories, memories.2 AS cited_memories, memories.3 AS held_memories
-        SELECT namespace, memory_key, toString(memory_id) AS memory_id, own_key, memory_held,
+        SELECT namespace, memory_key, toString(link_memory) AS memory_id,
+               has(own_memories, (memory_key, link_memory)) AS own_key,
+               has(held_memories, (memory_key, link_memory)) AS memory_held,
                support_type, char_start, char_end, toString(evidence_id) AS evidence_id
         FROM (
-            SELECT namespace, memory_key, memory_id, support_type, char_start, char_end,
-                   evidence_id, tombstoned_at,
-                   has(own_memories, (memory_key, memory_id)) AS own_key,
-                   has(cited_memories, (memory_key, memory_id)) AS cited,
-                   has(held_memories, (memory_key, memory_id)) AS memory_held
+            SELECT namespace, memory_key, memory_id AS link_memory, support_type, char_start,
+                   char_end, evidence_id, tombstoned_at
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}}
               AND namespace IN {{linked:Array(String)}}
               AND memory_key IN (
                 SELECT arrayJoin(arrayMap(m -> m.1, arrayConcat(own_memories, cited_memories)))
               )
-            ORDER BY namespace, memory_key, evidence_id, created_at DESC
+            ORDER BY namespace, memory_key, evidence_id, created_at DESC,
+                     tombstoned_at IS NOT NULL DESC
             LIMIT 1 BY namespace, memory_key, evidence_id
         )
-        WHERE tombstoned_at IS NULL AND (own_key OR cited)
+        WHERE tombstoned_at IS NULL
+          AND (own_key OR has(cited_memories, (memory_key, link_memory)))
 """
 
 

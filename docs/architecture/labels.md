@@ -4412,8 +4412,11 @@ target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
 its reader is served, never through a fact of the namespace that links it. The deep pass
 judges a link by the latest row of its key and turn, the one a merge keeps, before it keeps
-the links of the hits' memories: a turn two memories of one key link opens for the memory
-of that row alone, merged or not (`deep_evidence._links_sql`). The evidence
+the links of the hits' memories, and by its tombstone where a live row and a tombstone
+share the whole second of `created_at`: a turn two memories of one key link in different
+seconds opens for the memory of the later row alone, merged or not. Two live rows of one
+second tie, and until a merge keeps the one written last the turn opens for the memory of
+the row the read meets first (`deep_evidence._links_sql`). The evidence
 support count that `memory.search` weighs in its confidence (`evidence_support` in
 `calibration_explanation`) reads the same memories and links, in one statement: the live
 links of the memories the hits name, each counted once, and none of another row of a hit's

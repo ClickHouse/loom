@@ -769,7 +769,7 @@ async def _fetch(ch: _FakeCH, search: MemorySearchInput, *hits: _MemorySearchHit
     return [t.content for t in turns]
 
 
-async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_key() -> None:
+async def test_fetch_keeps_the_links_of_the_hits_rows_not_of_every_row_of_their_key() -> None:
     """The token reads the whole namespace, so only the rows the search served keep
     another user's row of the same key out."""
     ch = _FakeCH([])
@@ -777,12 +777,17 @@ async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_
     sql, params = ch.calls[0]
     named, cited, links = _link_parts(sql)
     assert "(agent, user_id, session_id, memory_key) IN {rows:" in named and not cited
-    # The latest row of each key and turn is picked first, among the rows of the terms'
-    # keys, and only then are the links of the terms' memories kept.
-    picked, kept = links.split("LIMIT 1 BY namespace, memory_key, evidence_id")
-    assert "AND memory_key IN (" in picked and "own_key OR cited" not in picked
-    assert "has(own_memories, (memory_key, memory_id)) AS own_key" in picked
-    assert kept.strip().endswith("WHERE tombstoned_at IS NULL AND (own_key OR cited)")
+    # The latest row of each key and turn is picked first, among every row of the terms'
+    # keys, a tombstone winning a tie of one second, and only then are the links of the
+    # terms' memories kept.
+    outer, rest = links.split("FROM (", 1)
+    picked, kept = rest.split("LIMIT 1 BY namespace, memory_key, evidence_id")
+    assert "AND memory_key IN (" in picked and "has(" not in picked
+    assert "created_at DESC,\n                     tombstoned_at IS NOT NULL DESC" in picked
+    assert "has(own_memories, (memory_key, link_memory)) AS own_key" in outer
+    assert " ".join(kept.split()) == (
+        ") WHERE tombstoned_at IS NULL AND (own_key OR has(cited_memories, (memory_key, link_memory)))"
+    )
     assert "FROM loom.memory\n" not in links
     # Whether a link's memory is held is read from the same rows, in the same read.
     assert "true AS own, held AS held" in named and "argMax((source_class = " in named
