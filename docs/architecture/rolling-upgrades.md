@@ -32670,7 +32670,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_mark_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1240. **`namespace.rollback` reads a batch again when a head of its keys moved between
+1243. **`namespace.rollback` reads a batch again when a head of its keys moved between
       the batch's read and its write** (no migration, no setting, no wire field; no
       stored row changes shape). In an apply that writes each key only over the head its
       plan read, the call's writes of a name whose rows the caller may not read whole and
