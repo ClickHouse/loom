@@ -345,6 +345,25 @@ def test_a_description_cut_inside_a_code_span_ends_before_the_span() -> None:
     assert e is not None and e.description == lead + " `max_threa…"
 
 
+def test_a_description_cut_by_length_has_no_full_stop_before_its_ellipsis() -> None:
+    """Fails when the cut at 240 characters keeps a full stop before the "…", at a stop
+    inside a token and at one before the bracket of a code span the cut falls inside, or
+    when a description that fits loses its own."""
+
+    def described(text: str) -> str:
+        chunk = f'    DECLARE(UInt64, max_x, 0, R"(\n{text}\n)", 0) \\\n'
+        d = sf.parse_declaration(chunk, "max_x", path="p", chunk_start=1)
+        assert d is not None
+        return d.description
+
+    lead = "Limits " + "word " * 45 + "four"
+    assert len(lead + " v1.") == 240
+    assert described(lead + " v1.2 of the reader and more") == lead + " v1…"
+    lead = "Limits " + "word " * 44 + "as"
+    assert described(lead + ".(`max_threads_for_the_query` allows)") == lead + "…"
+    assert described("Limits the threads of one query.") == "Limits the threads of one query."
+
+
 def test_plain_string_descriptions_and_alias_declarations_are_found() -> None:
     """Shapes from the 248 CI-randomized settings: three declared with a
     plain C string instead of R"(...)", one reachable only as the alias of a

@@ -37,6 +37,7 @@ NOT_CARRIED: Mapping[str, str] = {
     "task_leases": "a task's lease, held by a process of the source",
     "idempotency": "the replays of the source's requests, keyed across its orgs",
     "embedding_cache": "a cache of embeddings, filled again here",
+    "org_embedding_endpoints": "the target must admit the host and verify the route itself",
     "llm_response_cache": "a cache of model answers, keyed by the source's root secret",
     "oauth_state": "the source's sign-in sessions and refresh grants: people sign in again",
     "instance_transfers": "the source's own instance transfers",

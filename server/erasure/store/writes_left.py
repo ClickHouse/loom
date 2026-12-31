@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core import pg
+from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED
 from server.core.pg_registry import folded, folded_or_wide
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, USER
 from server.core.repo_base import _CHClient, _default_client
@@ -89,6 +90,7 @@ async def memories_written_left(
                 "lim": NAMESPACES_MAX + 1,
                 **shown_params,
             },
+            settings=MEMORY_FINAL_SKIPS_RESERVED,
         )
     counts = [(str(r["namespace"]), int(r["n"])) for r in rows]
     return counts[:NAMESPACES_MAX], len(counts) > NAMESPACES_MAX
