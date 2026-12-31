@@ -1372,20 +1372,23 @@ hit's in its target's derived shadow, whose name the link worker writes on the r
 links, while the hit names the target. So a labelled hit takes its code state from its own
 row's links and head, never from those of the target's row at the same identity (the
 shared version beside a person's kept one), and the target's `code_change_policy` decides
-whether code that is gone leaves it out, since a shadow has none of its own. The link
-table carries no label column, and the read finds the links at the hits' keys through the
-key's index in every namespace and repository before the hits' identities narrow them: the
-rows and bytes it reads grow with the links at those keys of other namespaces' memories, a
-derived shadow's among them. The links it keeps that the answer leaves out, those into
-repositories the caller may not read and those of another memory id at the same identity,
-decide whether `served_heads`, `readable_namespaces` and `code_change_policies` run after
-it. Reading links only into repositories the caller may read would leave the shadow's
-links at the key in the read, so the read keeps every repository and holds instead. In an
-org that holds no labelled row the request holds nothing back: there the rows and bytes
-the read takes still grow with the links at the hits' keys of namespaces the caller does
-not read, and whether `served_heads`, `readable_namespaces` and `code_change_policies` run
-still tells a served memory's link into a repository the caller may not read, or another
-memory id's link at its identity, from none.
+whether code that is gone leaves it out, since a shadow has none of its own. It finds them
+by the ids of the memories served at those identities, read from `loom.memory` by its sort
+key under the request's scope of the hits' targets, and then reads their links through the
+`memory_id` index. The link table carries no label column, and the read takes the link of
+another namespace's memory stored under a hit's key only when that memory shares the id or
+links code beside a hit's link: a derived shadow's kept version and a copy restored into
+another namespace keep the memory id, so the index finds their links before the hits'
+identities narrow them, and the table sorts by repository and path before the memory's
+namespace, so a granule the read takes for a hit's link holds the links of every namespace
+to the code beside it. The links it keeps that the answer leaves out, a hit memory's links
+into repositories the caller may not read, decide whether `served_heads`,
+`readable_namespaces` and `code_change_policies` run after it. Reading links only into
+repositories the caller may read would leave the kept version's links in the read, so the
+read keeps every repository and holds instead. In an org that holds no labelled row the
+request holds nothing back: there the rows and bytes the read takes still grow with a
+restored copy's links and with the links beside a hit's, and whether those reads run still
+tells a served memory's link into a repository the caller may not read from none.
 The change read of `memory.changes`, and of the counts of a period that
 `namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
 namespace's version range and tests the condition on the rows its granules hold, so the rows
@@ -3913,6 +3916,20 @@ version's namespace) is left out and counted whatever that version's label, so t
 says nothing of where such a version lies, in the shadow or in the namespace behind a
 removal entry, only what a read of it already answers. Such a row matched to a version
 the caller is served, and every other such row, is judged by the label the plan gave it.
+
+The plan's read of the stored versions finds each payload row's version wherever it lies,
+in a namespace the caller cannot read and under a label it is not served too, and the
+reads after it follow what it found: the reach check of each namespace that holds one, the
+item sets of a matched version's label in a shadow, and the caller's label scope of a
+matched kind's row's namespace. So a restore that matches a payload's memories to stored
+versions holds its store figures back (`request_work.withhold_store_parts`), decided by the
+payload alone before that read (`snapshot_rows._by_version`). Neither the `ch` and `pg`
+parts of `Server-Timing` nor the ledger row's `out_ch_*` and `out_pg_*` columns tell a
+version the caller may not read from none, or where it lies. Two channels still grow with
+those reads: the request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on
+the ledger row) and the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`, whose
+peak can follow how many namespaces hold a match, as their reach checks run up to 16 at
+once (`authz.REACH_CHECKS_AT_ONCE`).
 
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was
