@@ -29684,7 +29684,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_assigned_switch_plan.py` and `tests/unit/test_decision_narrowing.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1131. **A copy of a decision's or another kind's row refuses a label stored apart, and a
+1139. **A copy of a decision's or another kind's row refuses a label stored apart, and a
       run hands a refused write's place to a deferred candidate** (no migration; no wire
       field removed). A copy keeps its source's type and tags. N refuses `memory.copy_to`
       and `memory.cross_promote` of a decision's, requirement's, hypothesis's or
