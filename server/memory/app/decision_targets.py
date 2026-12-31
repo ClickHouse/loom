@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Final, Literal, NamedTuple, cast
 
 from server.auth.authz import row_in_scope
+from server.core import request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
@@ -308,7 +309,8 @@ async def reader_view(
     active record, else its last record, and only when the identity that wrote it is in
     the read scope too: a key's one active record may be another identity's than the row
     the reader holds, and no older text is served in its place. One read round per
-    namespace, the namespaces concurrently."""
+    namespace, the namespaces concurrently; the records are read whoever wrote them, so
+    a narrowed reader's request holds its store figures back (`_hold_narrowed`)."""
     wanted = list(dict.fromkeys(refs))
     reader = _caller_scope(scope)
     if reader is None:
@@ -330,7 +332,8 @@ async def reader_states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
     left and its successor are the caller's own, whatever rows outside its scope hold the
     key. The record fields (`KeyState`) are read whoever wrote the record: a caller serves
     none of them. A scope that does not resolve, or a namespace without the grant, reads
-    nothing. The namespaces concurrently."""
+    nothing. The namespaces concurrently; a narrowed reader's request holds its store
+    figures back, as `reader_view`'s does (`_hold_narrowed`)."""
     reader = _caller_scope(None)
     if reader is None:
         return {}
@@ -338,6 +341,7 @@ async def reader_states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
     async def states(ns: str, keys: list[str]) -> dict[Ref, KeyState]:
         if not await row_in_scope(org, ns, Role.VIEWER):
             return {}
+        _hold_narrowed(reader)
         return {(ns, k): s for k, s in (await key_states(org, ns, keys, scope=reader)).items()}
 
     found: dict[Ref, KeyState] = {}
@@ -353,6 +357,7 @@ async def _namespace_view(
 ) -> dict[Ref, ReaderView]:
     if not await row_in_scope(org, namespace, Role.VIEWER):
         return {}
+    _hold_narrowed(scope)
     rows, active, history = cast(
         tuple[dict[str, list[ScopedRow]], list[DecisionRecord], dict[str, RecordHistory]],
         await gather_or_cancel(
@@ -462,7 +467,13 @@ async def _resolve_in(
     authorities. A key whose writer's rows all left takes its state over those rows alone
     (`key_states` under `scope`), as a reader's is read (`reader_states`): how it left and
     its successor are the writer's, whatever rows outside its scope hold the key. Under a
-    narrowed scope the namespace's read looks up no successor, which no answer takes."""
+    narrowed scope the namespace's read looks up no successor, which no answer takes, and
+    the request holds its store figures back before it (`_hold_narrowed`): it reads every
+    user's rows at the keys, so the ladder's rows and bytes, its state statement and the
+    moves read follow rows the writer does not read. Its result decides the answer and
+    the stored state of a linked key, so it runs as counted work, not private work, which
+    would also hide the request's bag from what the read notes there."""
+    _hold_narrowed(scope)
     found = await _read(
         org, namespace, keys, scope=WHOLE_NAMESPACE, now=None, successors=not scope.narrowed
     )
@@ -543,6 +554,17 @@ async def lapsed_since(
     return await upstream_reads.decision_lapses_since(
         org, namespace, cursor, until=until, limit=limit
     )
+
+
+def _hold_narrowed(scope: ReadFilters) -> None:
+    """Hold the request's store figures back (`request_work.withhold_store_parts`) before
+    a namespace's decision reads under `scope` when it is narrowed to a user or a session:
+    the key's records are read whoever wrote them, and a write judges liveness over every
+    user's rows, so the rows and bytes read, and the statements a write's moves read sends,
+    follow rows outside the scope. Decided by the scope alone, before the reads, whatever
+    they find; a scope that reads the whole namespace keeps its figures where labels allow."""
+    if scope.narrowed:
+        request_work.withhold_store_parts()
 
 
 def _caller_scope(scope: ReadFilters | None) -> ReadFilters | None:
