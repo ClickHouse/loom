@@ -18,8 +18,9 @@ A defect these fail on: a worklist, a capture expiry or a recall-echo check whos
 differ with a hidden row read beside the namespace's rows; one that sends a statement
 before the request holds its figures where the org may hold a labelled row, or under a
 scope that reads a label set; one that holds them in an org with no labelled row under the
-plain filter; and a recall-echo check that drops a fact for a key only a row the caller is
-not served holds.
+plain filter; a recall-echo check that drops a fact for a key only a row the caller is
+not served holds; and a recall-echo check, or a worklist call that reads nothing, whose
+scope load notes the shadow's readable sets as admitted, so a bot run's record takes them.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from server.identity.app import namespace_worklist
 from server.memory.api.models_bulk import MemorySetFromMessagesOutput
 from server.memory.app import capture_review, pipeline, run_reads, worklist
 from server.memory.app.pipeline_state import WorkflowState
+from server.memory.domain.worklist import Caller
 from server.memory.store import proposals
 from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -441,6 +443,52 @@ async def test_a_bot_run_records_no_set_the_recall_echo_lookup_s_scope_lets_in(
         state = await _echo_step()
         assert state.skipped_recall_echo == 1 and state.extracted_facts == []
         await run_reads.record_reply(rec, op, NS, served, MemorySetFromMessagesOutput())
+    assert _recorded(run_store) == [(NS, 0)]
+    assert served.admitted == {}, served.admitted
+    assert work.store_parts_withheld
+
+
+async def _viewer(org: str, namespace: str) -> Caller:
+    return Caller("viewer", "")
+
+
+# Count-only calls that count no kind: one names no kind the server knows, the other a kind
+# whose listing role is above the caller's.
+NOTHING_COUNTED = {
+    "an unknown kind": (["no_such_kind"], None),
+    "a kind above the caller's role": (["duplicate"], _viewer),
+}
+
+
+@pytest.mark.parametrize("call", sorted(NOTHING_COUNTED))
+async def test_a_bot_run_records_no_set_a_worklist_call_that_reads_nothing_lets_in(
+    call: str,
+    run_store: Any,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bot's count-only `namespace.worklist` that counts no kind sends no read that takes
+    the namespace's scope, so the handler's load to decide the hold is the only one, under
+    a scope that reads set 1 of the shadow, whose entry names `hr`. Fails when that load
+    notes the shadow's readable sets for the run's record: a reply that noted no row then
+    falls back on every set its label scopes let in, and the run records `hr`. The call
+    still holds the request's store figures back."""
+    kinds, caller = NOTHING_COUNTED[call]
+    if caller is not None:
+        monkeypatch.setattr(namespace_worklist, "caller_on", caller)
+    monkeypatch.setitem(SETS, SHADOW, ((1, ("hr#0",)),))
+    monkeypatch.setattr(ch_mod, "get_client", lambda: run_store)
+    scope_of(READS_A_SET)
+    _labels(monkeypatch, True)
+    op = OPERATIONS_BY_NAME["namespace.worklist"]
+    with _request() as work, request_work.collect_served() as served:
+        rec = await run_reads.recording(op, _bot(), ORG, SimpleNamespace(org=ORG), NS)
+        assert rec is not None
+        out = await namespace_worklist.handle_namespace_worklist(
+            NamespaceWorklistInput(org=ORG, namespace=NS, count_only=True, kinds=kinds)
+        )
+        assert out.kinds == [] and out.items == []
+        await run_reads.record_reply(rec, op, NS, served, out)
     assert _recorded(run_store) == [(NS, 0)]
     assert served.admitted == {}, served.admitted
     assert work.store_parts_withheld

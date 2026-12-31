@@ -1319,18 +1319,20 @@ its shadow's first rows, so what each reads grows with a row the caller is not s
 reads of the other tables that store a shadow's rows beside its target's. Its handler
 decides once, before its first statement, under the request's scope of the namespace
 (`request_work.withhold_store_parts_under`), whichever kinds the call counts or lists. The
+scope it takes to decide notes no shadow set on the run's record
+(`request_work.uncollected`), and each read that serves a row takes the scope again. The
 recall-echo check of an extraction (`pipeline._existing_keys_named`) looks up the keys a
 fact names across the namespace's writers, and decides under the request's scope before it
 reads. It takes the scope's condition too, so a fact is dropped as an echo only for a key
 the caller is served a row at: a target row that carries a removal they do not hold, or a
 shadow row of a set they do not read, keeps the fact, as no row at the key does. It serves
-no row, so it notes no shadow its scope lets in on the run's record
-(`request_work.uncollected`). Capture expiry's read of the writer's waiting captures (`proposals.capture_queue`), which a
+no row, so its scope notes no shadow set on the run's record either. Capture expiry's read
+of the writer's waiting captures (`proposals.capture_queue`), which a
 `memory.set_from_messages` extracted in its request makes before the capture writes, takes
 the namespace's proposals by their writer whatever its caller reads, so it holds the
-figures back where the org may hold a labelled row (`request_work.withhold_store_parts_in`).
-In an org that holds no labelled row each keeps its figures. A queued extraction's replay
-runs in no request, so nothing of it is counted.
+figures back where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`). In an org that holds no labelled row each keeps
+its figures. A queued extraction's replay runs in no request, so nothing of it is counted.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only

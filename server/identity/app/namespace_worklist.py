@@ -15,7 +15,9 @@ reads of the other tables. Once parts merge, the granule at the edge of the name
 rows can hold its derived shadow's rows, so what those statements read grows with a row the
 caller is not served. The call holds its store figures back once, by the request's label
 scope of the namespace and the org, before its first statement
-(`request_work.withhold_store_parts_under`).
+(`request_work.withhold_store_parts_under`). The scope it takes to decide notes no shadow
+set on a run's record (`request_work.uncollected`): each read that serves a row takes the
+scope again.
 """
 
 from __future__ import annotations
@@ -79,10 +81,12 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             field="upstream_key",
         )
     caller = await caller_on(input.org, input.namespace)
-    # Decided before the first read, whatever the kinds read and whatever they find.
-    await request_work.withhold_store_parts_under(
-        input.org, await label_scope.scope(input.org, [input.namespace])
-    )
+    # Decided before the first read, whatever the kinds read and whatever they find. The
+    # scope taken to decide notes nothing as served: a read that serves a row takes it
+    # again from the request's memo, and a call that reads nothing serves nothing.
+    with request_work.uncollected():
+        scope = await label_scope.scope(input.org, [input.namespace])
+        await request_work.withhold_store_parts_under(input.org, scope)
     # A count asked right after a decision (`fresh`) reads sequentially, so whichever
     # replica answers holds the decision.
     with sequential_reads() if input.fresh else nullcontext():
