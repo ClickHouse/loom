@@ -165,17 +165,14 @@ class _World:
     ) -> None:
         """A memory written at `commit` about `name` of `path`."""
         d = await _defined(commit, path, name)
-        # the row and its links name one identity: a link is of the row that holds it
-        who = {"namespace": "agent-a", "agent": "a", "memory_key": mid}
-        self.heads.setdefault(
-            mid, {"mid": mid, "sha": "s", "user_id": "-", "session_id": "-"} | who
-        )
+        # the row and its links are at one place, its name and id
+        self.heads.setdefault(mid, {"mid": mid, "sha": "s", "namespace": "agent-a"})
         self.links.append(
             store.link_row(
                 org="o",
                 code_namespace=CNS,
+                namespace="agent-a",
                 memory_id=mid,
-                **who,
                 path=path,
                 qualified_name=d.qualified_name,
                 anchored_commit=commit,

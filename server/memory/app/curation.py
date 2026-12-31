@@ -1792,13 +1792,12 @@ async def _live_link_inputs(org: str, head: MemoryRow | None) -> str:
 
     if head is None:
         return ""
-    # in the head shape the link worker hashes, so the two can only agree; of the head's
-    # own identity, never another row of its id (a kept version, a restored copy)
-    mine = (head.namespace, head.agent, head.user_id, head.session_id, head.memory_key)
+    # in the head shape the link worker hashes, so the two can only agree; at its place
+    place = (head.namespace, str(head.memory_id))
     rows = [
         h
-        for h in await code_links.memory_heads(org, [str(head.memory_id)])
-        if code_links.head_memory(h) == (*mine, str(head.memory_id))
+        for h in await code_links.memory_heads(org, [head.memory_id])
+        if code_links.place_of(h) == place
     ]
     return inputs_now(org, rows[0]) if rows else ""
 

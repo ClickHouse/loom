@@ -119,13 +119,11 @@ def _ranges_rename_nothing_across_files(monkeypatch):
 
 
 def _full(link: dict[str, Any]) -> dict[str, Any]:
-    """A link row with every column: `link` over the table's defaults, made from the row
-    `_row` gives its memory id unless `link` names another identity."""
-    made_from = {"namespace": "agent-a", "agent": "a", "memory_key": link.get("memory_id", "")}
+    """A link row with every column: `link` over the table's defaults, at the namespace
+    `_row` stores its memory in unless `link` names another."""
     return (
         code_links.store.LINK_COLS
-        | {"fingerprint_version": fingerprint_version()}
-        | made_from
+        | {"fingerprint_version": fingerprint_version(), "namespace": "agent-a"}
         | link
     )
 
@@ -4361,6 +4359,7 @@ def _file_link_world(
             "anchored_path": path,
             "anchored_commit": "c1",
             "checked_commit": "c1",
+            "namespace": memory["namespace"],
             "memory_id": memory["mid"],
             "version": 1,
         }
@@ -5539,7 +5538,6 @@ async def test_an_unlinkable_memory_is_never_linked_and_its_links_are_tombstoned
     held = _full(
         {
             "memory_id": "held",
-            "memory_key": memory("held")["memory_key"],
             "code_namespace": "code-r",
             "inputs_hash": code_link_reads.memory_inputs(memory("held"), "code-r"),
             "suggestion": "rewrite",

@@ -19,7 +19,7 @@ import time
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple
 
 from server.code.domain.anchor import local_name
 from server.code.domain.lesson import copied_class
@@ -40,6 +40,7 @@ from server.memory.domain.lemmatize import snowball_stem_tokens
 from server.memory.domain.recall import query_tokens
 from server.memory.domain.use_guidance import UseGuidance, at_code_state
 from server.memory.store import code_links
+from server.memory.store.code_links import MemoryPlace
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -272,58 +273,44 @@ async def _confirmed_omissions(
     focused: set[str],
     timeout_s: float | None,
     source: SourceSpans | None,
-) -> set[tuple[str, str]]:
+) -> set[tuple[str, MemoryPlace]]:
     """Path reads miss pending links. Check only the rows being considered for omission,
-    each by the links of its own row (`_of_hit`): another row of its id, such as a
-    person's kept version, decides nothing of it."""
-    omitted: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for path, hit in candidates:
-        mid = str(hit.get("memory_id") or "")
-        if path in focused and mid and _excludes_other_symbol(hit, path, symbols[path]):
-            omitted[path, mid].append(hit)
+    each (path, place) by the links of its place (`code_links.place_of`)."""
+    omitted = {
+        (path, code_links.place_of(hit))
+        for path, hit in candidates
+        if path in focused
+        and hit.get("memory_id")
+        and _excludes_other_symbol(hit, path, symbols[path])
+    }
     if not omitted or not trunk_ns or (timeout_s is not None and timeout_s <= 0):
         return set()
     try:
         async with asyncio.timeout(timeout_s):
-            links = await code_links.for_memories(org, sorted({mid for _, mid in omitted}))
+            links = await code_links.for_memories(org, sorted({mid for _, (_, mid) in omitted}))
     except Exception as error:  # noqa: BLE001 — without confirmation, keep the lessons
         logger.debug("Scope check unavailable for code lessons: %s", type(error).__name__)
         return set()
-    by_id: dict[str, list[code_links.LinkRow]] = defaultdict(list)
+    resolved: dict[tuple[str, MemoryPlace], list[str]] = defaultdict(list)
+    uncertain: set[MemoryPlace] = set()
     for link in links:
-        if link["code_namespace"] == trunk_ns:
-            by_id[link["memory_id"]].append(link)
-
-    def outside(path: str, hit: dict[str, Any]) -> bool:
-        resolved: list[str] = []
-        for link in _of_hit(hit, by_id[str(hit["memory_id"])]):
-            if not link["complete"] or not code_change.located(link):
-                return False
-            if source is not None and not source.excludes(
-                link["path"], link["checked_commit"], link["start_line"], link["end_line"]
-            ):
-                return False
-            if link["path"] == path:
-                resolved.append(link["qualified_name"])
-        return _outside_scope(resolved, path, symbols[path])
-
+        if link["code_namespace"] != trunk_ns:
+            continue
+        place = code_links.place_of(link)
+        if not link["complete"] or not code_change.located(link):
+            uncertain.add(place)
+        elif source is not None and not source.excludes(
+            link["path"], link["checked_commit"], link["start_line"], link["end_line"]
+        ):
+            uncertain.add(place)
+        else:
+            resolved[(link["path"], place)].append(link["qualified_name"])
     return {
-        (path, mid)
-        for (path, mid), hits in omitted.items()
-        if all(outside(path, hit) for hit in hits)
+        (path, place)
+        for path, place in omitted
+        if place not in uncertain
+        and _outside_scope(resolved.get((path, place), []), path, symbols[path])
     }
-
-
-# The columns of a link's row a path read's row may carry: its id, and those of its
-# identity the read serves (a served row names no user or session).
-_ROW_COLUMNS = ("namespace", "agent", "user_id", "session_id", "memory_key")
-
-
-def _of_hit(hit: dict[str, Any], links: list[code_links.LinkRow]) -> list[code_links.LinkRow]:
-    """Of `links`, those of a path read's row `hit` by the identity columns it carries:
-    the row's own, never another row's of its id."""
-    named = [(c, str(v)) for c in _ROW_COLUMNS if (v := hit.get(c)) is not None]
-    return [a for a in links if all(cast(dict[str, Any], a)[c] == v for c, v in named)]
 
 
 async def lessons_for_paths(
@@ -422,7 +409,7 @@ async def lessons_for_paths(
         key = (label_scope.present(str(hit["namespace"])), str(hit["memory_key"]))
         if key in seen:
             continue
-        if (path, str(hit.get("memory_id") or "")) in omitted:
+        if hit.get("memory_id") and (path, code_links.place_of(hit)) in omitted:
             left.add(key)
             continue
         stale = str(hit.get("memory_id")) in superseded

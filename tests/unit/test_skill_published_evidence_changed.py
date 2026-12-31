@@ -346,6 +346,7 @@ async def test_event_check_clears_after_confirmation_and_verification(
     )
     refs = [
         {
+            "namespace": NOTES,
             "memory_id": mid,
             "code_namespace": "code/app",
             "ref": "42",

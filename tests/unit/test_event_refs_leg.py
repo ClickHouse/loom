@@ -64,9 +64,6 @@ def _old(head: dict[str, Any], cns: str, ref: str, **fields: Any) -> dict[str, A
             org="o",
             namespace=head["namespace"],
             memory_id=head["mid"],
-            agent=head["agent"],
-            user_id=head["user_id"],
-            session_id=head["session_id"],
             memory_key=head["memory_key"],
             code_namespace=cns,
             ref=ref,
@@ -282,10 +279,7 @@ async def test_a_head_the_leg_does_not_read_loses_its_refs(
     change: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     head = _head()
-    # the ref is of the row's own identity, an observation's key included
-    fake = FakeStore(
-        monkeypatch, [_old(head, "code-widgets", "12", memory_key=(head | change)["memory_key"])]
-    )
+    fake = FakeStore(monkeypatch, [_old(head, "code-widgets", "12")])
     await _extract(head | change)
     assert fake.live() == [] and fake.dropped() == [("code-widgets", "12")]
 

@@ -6,13 +6,13 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
-from server.core import governance_journal, label_scope, pg, pg_registry
+from server.core import governance_journal, label_scope, naming, pg, pg_registry
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
@@ -1029,44 +1029,48 @@ async def revision_page(shares: Sequence[pg_memory.LinkShare]) -> pg_memory.Link
     return replace(page, heads=[_pg_head(h) for h in page.heads])
 
 
-# A memory as a link names it: its identity without the org, then its memory_id. A link
-# is of the stored row that holds both, never of every row that holds the id: a person's
-# kept version in the derived shadow, or a copy restored under another agent, keeps the
-# id of the row beside it, and can share its text, files, repository and user.
+# A memory as a link names it: its identity without the org, then its memory_id.
 LinkedMemory = tuple[str, str, str, str, str, str]
 
 
-def linked_memory(a: LinkRow) -> LinkedMemory:
-    """The memory link `a` was made from, as `heads_by_identity` reads it."""
+def linked_memory(a: Mapping[str, Any]) -> LinkedMemory:
+    """The memory link or ref `a` was made from, as `heads_by_identity` reads it."""
     return (
-        a["namespace"],
-        a["agent"],
-        a["user_id"],
-        a["session_id"],
-        a["memory_key"],
-        a["memory_id"],
+        str(a["namespace"]),
+        str(a["agent"]),
+        str(a["user_id"]),
+        str(a["session_id"]),
+        str(a["memory_key"]),
+        str(a["memory_id"]),
     )
 
 
-def head_memory(head: Mapping[str, Any]) -> LinkedMemory:
-    """The memory a stored row holds (a head in `_HEADS`' columns, or any row with its
-    identity and its id as `mid`), as `linked_memory` names a link's."""
-    return (
-        str(head["namespace"]),
-        str(head["agent"]),
-        str(head["user_id"]),
-        str(head["session_id"]),
-        str(head["memory_key"]),
-        str(head["mid"]),
-    )
+# Where the link table tells a memory apart: the name it is stored under, then its id. The
+# sort keys of the links and the refs hold no writer, user, session or key, so the rows of
+# one id under one name (a copy restored into the namespace under another agent) share
+# their links, while a person's kept version in the derived shadow holds its own.
+MemoryPlace = tuple[str, str]
 
 
-def by_memory(links: Sequence[LinkRow]) -> dict[LinkedMemory, list[LinkRow]]:
-    """`links` by the memory each was made from (`linked_memory`)."""
-    out: dict[LinkedMemory, list[LinkRow]] = defaultdict(list)
-    for a in links:
-        out[linked_memory(a)].append(a)
+def place_of(row: Mapping[str, Any]) -> MemoryPlace:
+    """The place of a link or a ref (its `memory_id`), or of a stored row (its `mid`)."""
+    return str(row["namespace"]), str(row["mid"] if "mid" in row else row["memory_id"])
+
+
+def by_place[R: Mapping[str, Any]](rows: Iterable[R]) -> dict[MemoryPlace, list[R]]:
+    """`rows` by their place (`place_of`)."""
+    out: dict[MemoryPlace, list[R]] = defaultdict(list)
+    for r in rows:
+        out[place_of(r)].append(r)
     return out
+
+
+def other_place(place: MemoryPlace) -> MemoryPlace:
+    """The place of the same id under the other name of its namespace: a target's derived
+    shadow, or a shadow's target."""
+    namespace, mid = place
+    [other] = (n for n in naming.key_names(namespace) if n != namespace)
+    return other, mid
 
 
 async def heads_by_identity(
@@ -1248,14 +1252,14 @@ async def link_states(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live links of these memories of `namespaces`, the names their rows live in (a
-    shadow row's links carry the shadow's), each as its `mid`, code_namespace,
-    qualified_name, state and inputs_hash."""
+    shadow row's links carry the shadow's), each as its `namespace` and `mid`, its place
+    (`place_of`), code_namespace, qualified_name, state and inputs_hash."""
     if not memory_ids:
         return []
     return await query_all_sliced(
         ch or _default_client(),
         # `mid`, not `memory_id`: an alias of that name would shadow the column below
-        "SELECT toString(memory_id) AS mid, code_namespace, qualified_name, "
+        "SELECT namespace, toString(memory_id) AS mid, code_namespace, qualified_name, "
         f"CAST(state AS String) AS state, inputs_hash {_LIVE}"
         + _by_index(
             "org = {org:String} AND namespace IN {ns:Array(String)}"
