@@ -247,21 +247,26 @@ def test_a_leak_count_refused_for_want_of_grants_is_repairable(
 
 
 @pytest.mark.parametrize(
-    "table", [t for t in boundary.TABLES if t.removed_at], ids=lambda t: t.name
+    ("table", "column"),
+    [
+        *((t, t.removed_at) for t in boundary.TABLES if t.removed_at),
+        *((t, boundary.LABEL_COLUMN) for t in boundary.TABLES if t.labels == "head"),
+    ],
+    ids=lambda v: v if isinstance(v, str) else v.name,
 )
 def test_a_missing_removal_column_stops_reports_until_repaired(
-    monkeypatch: pytest.MonkeyPatch, ready: None, table: boundary.Table
+    monkeypatch: pytest.MonkeyPatch, ready: None, table: boundary.Table, column: str
 ) -> None:
     monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
     monkeypatch.setattr(app.store, "own_version", _returns(boundary.ENTITY_VERSION - 1))
     monkeypatch.setattr(app.store, "count_rows", _returns(0))
     monkeypatch.setattr(app.store, "read_refused", _failing("Code: 497. DB::Exception: denied"))
     monkeypatch.setattr(app, "_signed_only", _returns(True))
-    grants = boundary.allowed_columns() - {(table.name, table.removed_at)}
+    grants = boundary.allowed_columns() - {(table.name, column)}
     monkeypatch.setattr(app.store, "own_grants", _returns(grants))
     problem, repairable, detail = asyncio.run(app._probe())
     assert repairable and "lacks its grants" in problem and table.name in problem
-    assert table.removed_at in detail
+    assert column in detail
     monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
     assert asyncio.run(app._probe()) == ("", False, "")
 

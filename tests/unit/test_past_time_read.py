@@ -1556,7 +1556,7 @@ async def test_bounds_and_heads_are_one_statement() -> None:
     )
     blank = {"last_delete": 0, "next_above": 0, "next_found_above": 0,
              "next_served_above": 0, "high": 0, "anonymized_through": 0,
-             "anonymized_at": None}  # fmt: skip
+             "anonymized_at": None, "turns": []}  # fmt: skip
     rows = [
         {**key_cols, "head": 0, "newest": 7, **blank, "next_above": 9, "first_write": created,
          "newest_state": ("abc", "active"), "head_tombstoned_at": None,
@@ -1637,7 +1637,7 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
     )
     blank = {"last_delete": 0, "next_above": 0, "next_found_above": 0, "next_served_above": 0,
              "high": 0, "anonymized_through": 0, "anonymized_at": None, "first_write": created,
-             "head_tombstoned_at": None, "head_expires_at": None}  # fmt: skip
+             "head_tombstoned_at": None, "head_expires_at": None, "turns": []}  # fmt: skip
     legs = [
         {**key_cols, "head": 0, "newest": version, **blank, "newest_state": ("abc", "active")},
         {**key_cols, "head": 1, "newest": version, **blank, "newest_state": ("", "active")},
@@ -2821,6 +2821,7 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
         limit=11,
         since_s=1_700_000_000,
         margin_s=60,
+        world=None,
     )
     # The fence's leg is the store's own text, with the ledger's shared predicate: the
     # users of the erasures unfinished since the read's start, less the clock margin.
@@ -3961,6 +3962,7 @@ async def test_a_cut_ladder_names_the_lowest_version_it_lists(
             "readable": 1,
             "deleted": 0,
             "status": "active",
+            "counts_from": stamp,
         }
 
     monkeypatch.setattr(store, "LADDER_VERSIONS", 2)

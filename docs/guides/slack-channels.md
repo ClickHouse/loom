@@ -398,8 +398,9 @@ loom knowledge source update --namespace eng --name eng-slack --backfill-days 40
 prints the notice and the command to run once it is posted, ending in
 `--members-notified`. Over HTTP, send `backfill_days` to `knowledge.source.update`; a wider
 one without `members_notified: true` is answered `BAD_CONFIG` `members_not_notified`, with
-`detail.notice` and each channel to post it in (`detail.channels`). The answer carries the
-stored `backfill_days` and `read_floor_days`.
+`detail.notice` and each channel to post it in (`detail.channels`; on a request narrowed to
+an audience, the ids the call sent). The answer carries the stored `backfill_days` and
+`read_floor_days`.
 
 Each channel keeps the time reading started (`read_from`), so its window moves by the
 difference. A wider window is read over the next daily reads, down to the new floor; under

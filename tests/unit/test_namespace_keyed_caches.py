@@ -295,7 +295,7 @@ async def test_a_listing_row_shows_the_published_status_its_warm_up_read(
     ]
 
 
-async def test_the_ledger_reads_a_key_share_long_past_its_ttl(
+async def test_a_key_share_stays_cached_long_past_its_ttl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = {"t": 1000.0}
@@ -312,7 +312,7 @@ async def test_the_ledger_reads_a_key_share_long_past_its_ttl(
     monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
     assert await key_axis.key_axis_auto("o", "ns", ch=_Share(), settings_obj=s) is True
     clock["t"] += 86_400
-    assert key_axis.key_axis_auto_cached("o", "ns", s) == (True, 0.5)
+    assert key_axis._KEY_AXIS_AUTO.get(("o", "ns"))[1] == 0.5
 
 
 async def test_a_found_calibration_and_a_miss_keep_their_own_ttls(

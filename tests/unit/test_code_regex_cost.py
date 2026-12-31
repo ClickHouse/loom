@@ -31,6 +31,7 @@ import sys
 import time
 import types
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -90,8 +91,11 @@ _UNITS = (
 )
 
 
-def _patterns() -> list[tuple[str, re.Pattern]]:
-    seen: dict[tuple[object, int], tuple[str, re.Pattern]] = {}
+type _Pattern = re.Pattern[str] | re.Pattern[bytes]
+
+
+def _patterns() -> list[tuple[str, _Pattern]]:
+    seen: dict[tuple[object, int], tuple[str, _Pattern]] = {}
     for pkg in _PACKAGES:
         root = importlib.import_module(pkg)
         for info in pkgutil.iter_modules(root.__path__):
@@ -107,12 +111,12 @@ def _words(src: str) -> list[str]:
     return list(dict.fromkeys(re.findall(r"[A-Za-z_]{3,}", re.sub(r"\\.", " ", src))))
 
 
-def _openers(p: re.Pattern) -> list[str]:
+def _openers(p: _Pattern) -> list[str]:
     """The literal text each of a pattern's alternatives starts with (`{%`, `${{`,
     `@Controller(`), past its anchors and lookarounds: a unit that is not one is refused
     at its first character, so a pattern that rescans from each opener looks linear."""
-    from re import _constants as c
-    from re import _parser as parser
+    c = importlib.import_module("re._constants")
+    parser = importlib.import_module("re._parser")
 
     def lead(items: list[tuple[object, object]]) -> list[str]:
         text = ""
@@ -137,7 +141,7 @@ def _openers(p: re.Pattern) -> list[str]:
     return list(dict.fromkeys(lead(list(parser.parse(src, p.flags & ~re.U)))))[:8]
 
 
-def _units(p: re.Pattern) -> list[str]:
+def _units(p: _Pattern) -> list[str]:
     src = p.pattern if isinstance(p.pattern, str) else p.pattern.decode("latin-1")
     words = _words(src)
     out = list(_UNITS)
@@ -153,7 +157,7 @@ def _text(unit: str, n: int, as_bytes: bool) -> str | bytes:
     return text.encode() if as_bytes else text
 
 
-def _cost(p: re.Pattern, text: str | bytes) -> float:
+def _cost(p: re.Pattern[Any], text: str | bytes) -> float:
     t0 = time.process_time()  # CPU time: a loaded host stretches wall time, not this
     for _ in p.finditer(text):
         pass
@@ -184,10 +188,10 @@ def test_the_scan_finds_the_patterns() -> None:
 
 
 @pytest.mark.parametrize("name,pattern", _ALL, ids=[n for n, _ in _ALL])
-def test_a_pattern_costs_linear_time(name: str, pattern: re.Pattern) -> None:
+def test_a_pattern_costs_linear_time(name: str, pattern: _Pattern) -> None:
     as_bytes = isinstance(pattern.pattern, bytes)
     over = functools.partial(_over, floor=_FLOOR_S)
-    slow = []
+    slow: list[tuple[str, float, float | None]] = []
     for unit in _units(pattern):
 
         def cost(n: int, unit: str = unit) -> float:
@@ -239,7 +243,7 @@ _PREFIXES = ("a", "- a", "a:a", "a = a", "export default a", "'a", "# a")
 _SEPS = ("", " a", "a=", "a(", "a ", "#a ")  # after an opener: `*a=`, `@if(`, `{#if `
 
 
-def _composites(p: re.Pattern) -> list[tuple[str, str, str]]:
+def _composites(p: _Pattern) -> list[tuple[str, str, str]]:
     """(prefix, the unit repeated after it, the end)."""
     src = p.pattern if isinstance(p.pattern, str) else p.pattern.decode("latin-1")
     words = _words(src)
@@ -300,7 +304,7 @@ def test_slow_tells_a_load_spike_from_a_step_over_linear() -> None:
 
 
 @pytest.mark.parametrize("name,pattern", _ALL, ids=[n for n, _ in _ALL])
-def test_a_run_after_a_prefix_costs_linear_time(name: str, pattern: re.Pattern) -> None:
+def test_a_run_after_a_prefix_costs_linear_time(name: str, pattern: _Pattern) -> None:
     as_bytes = isinstance(pattern.pattern, bytes)
     slow = []
     for pre, unit, end in _composites(pattern):
@@ -364,9 +368,10 @@ def test_every_bounded_walk_is_a_walk() -> None:
 # says which step a shape is judged on. `KNOWN_SLOW` holds the shapes still over linear,
 # each a follow-up fix.
 _REGISTRY_CHILD = f"""
-import faulthandler, json, resource, sys
+import faulthandler, json, sys
 faulthandler.dump_traceback_later({_WALK_DEADLINE_S * 3}, exit=True)
-resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+from tests.unit.code_fixtures import set_parse_memory_guard
+set_parse_memory_guard(3 << 30)
 from tests.unit.lane_walks import registry_cost
 diagnostics = {{}}
 timed = registry_cost(sys.argv[1], diagnostics=diagnostics)
@@ -421,15 +426,16 @@ def test_judged_step_tells_a_cache_step_from_growth_over_linear() -> None:
     assert judged({1: [(0.01, "other")]}) is None
     # One N run about twice as fast as the two after it, as timed on a runner: the first
     # pair reads 8 to 10 times, the other two under 5.
-    for fast_n in (
+    fast_runs: tuple[dict[int, list[Run]], ...] = (
         {1: [0.047, 0.086, 0.087], 4: [0.397, 0.396, 0.398]},
         {1: [0.058, 0.113, 0.106], 4: [0.498, 0.486, 0.492]},
         {1: [0.033, 0.065, 0.076], 4: [0.338, 0.319, 0.365]},
         {1: [0.011, 0.019, 0.019], 4: [0.091, 0.091, 0.100], 16: [(0.001, "stopped")]},
-    ):
+    )
+    for fast_n in fast_runs:
         assert judged(fast_n) == ("N", False)
     # the step from 4N to 16N likewise: the 4N runs timed next to the later 16N ones count
-    fast_4n = {1: [0.01], 4: [0.1, 0.1, 0.1, 0.2], 16: [0.9, 0.85]}
+    fast_4n: dict[int, list[Run]] = {1: [0.01], 4: [0.1, 0.1, 0.1, 0.2], 16: [0.9, 0.85]}
     assert judged(fast_4n) == ("4N", False)
     # quadratic growth is 16 times on every pair, whichever run was fast
     assert judged({1: [0.01, 0.02, 0.02], 4: [0.32, 0.33, 0.34]}) == ("N", True)
@@ -441,7 +447,11 @@ def test_judged_step_tells_a_cache_step_from_growth_over_linear() -> None:
     # 50 ms at 4N is not over, though it grew most: two of the three are not.
     assert judged({1: [0.007, 0.003, 0.015], 4: [0.060, 0.045, 0.060]}) == ("N", False)
     # And one over 2 s at 16N is over, though it grew least: two of the three are.
-    spiked = {1: [0.01], 4: [0.12, 0.12, 0.12, 0.12, 0.4], 16: [1.0, 0.95, 2.1]}
+    spiked: dict[int, list[Run]] = {
+        1: [0.01],
+        4: [0.12, 0.12, 0.12, 0.12, 0.4],
+        16: [1.0, 0.95, 2.1],
+    }
     assert judged(spiked) == ("4N", True)
     sizes: list[int] = []
     times = {1: 0.01, 4: 0.1, 16: 0.4}

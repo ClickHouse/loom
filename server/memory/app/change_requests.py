@@ -92,6 +92,7 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.worklist import CHANGE_REQUEST, Caller, Entry
 from server.memory.store import change_requests as store
 from server.memory.store import history, reads, refusals
+from server.memory.store.pg_memory import ContendedBeforeCommitError
 from server.memory.store.rows import MemoryRow, key_in_namespace
 from server.observability import audit, invocation
 from server.operations.base import Role
@@ -732,8 +733,14 @@ async def _accept(
     input: ChangeRequestDecideInput, group: Group, head: MemoryRow, text: str
 ) -> None:
     """Write the suggested `text` (JSON) over `head` as the person's own revision, which
-    keeps the pin and the protection. A pin on another row of the key or a lock refuses it
-    as it refuses any edit of theirs, and the change keeps waiting."""
+    keeps the pin and the protection and takes their label joined with the row's
+    (`update.revise_fetched_row`). A pin on another row of the key, a lock or a label the
+    row cannot carry refuses it as it refuses any edit of theirs, and the change keeps
+    waiting. A memory changed since the person read it answers `MEMORY_MOVED` (not found
+    for one deleted since), whether the revision in place found it (409) or `memory.set`,
+    writing a revision whose label only the derived shadow carries, did (503
+    `ADMISSION_CONTENDED`, `write._refuse_moved_revision`); a 503 over the version they
+    read is left as it is, for a resend to read again."""
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app.update import revise_fetched_row
 
@@ -758,9 +765,17 @@ async def _accept(
             ),
             head,
             op="memory.change_request_decide",
+            labelled=True,
         )
     except PreconditionFailedError as e:
         raise await _moved_now(input) from e
+    except ContendedBeforeCommitError as e:
+        now = await _head(input.org, input.namespace, input.memory_id)
+        if now is None:
+            raise NotFoundError("no live memory has that id in the namespace") from e
+        if int(now.version) == input.if_version:
+            raise
+        raise _moved(now) from e
     if not out.updated:
         raise NotFoundError("no live memory has that id in the namespace")
 

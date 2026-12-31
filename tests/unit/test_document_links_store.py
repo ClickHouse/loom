@@ -8,9 +8,10 @@ the reverse table's rows (an ended or re-targeted edge read as live) or a key co
 a tuple comparison the primary index cannot prune; a reverse read whose key list outgrows
 a form field, or that reads more than its limit across statements; a document's edge read
 that takes fewer edges than the document can hold, whose next write links an unread
-target again; a version that drops a column, which reads back as its default; an insert
-whose retry never reaches the reverse view; a UUID cursor that cannot be compared as
-text."""
+target again; a read-on read whose keys are cut after the edges are checked, or compared
+past its cursor as a tuple, or whose edges at its keys keep a scrubbed or colliding edge;
+a version that drops a column, which reads back as its default; an insert whose retry
+never reaches the reverse view; a UUID cursor that cannot be compared as text."""
 
 from __future__ import annotations
 
@@ -55,6 +56,8 @@ async def _every_read(ch: RecordingCH) -> None:
     await store.of_documents(ORG, [(NS, URI)], ch=ch)
     await store.of_documents(ORG, [(NS, URI)], include_ended=True, ch=ch)
     await store.naming(ORG, [(NS, SOURCE)], kind="derived_from", limit=10, ch=ch)
+    await store.reverse_keys(ORG, [(NS, SOURCE)], kind="derived_from", per_target=101, ch=ch)
+    await store.edges_at(ORG, {(NS, SOURCE): [(NS, URI, EDGE)]}, kind="derived_from", ch=ch)
     await store.indexed_keys(ORG, [_row()], ch=ch)
     await store.next_org(ORG, ch=ch)
     await store.slice_end(ORG, key, 100, ch=ch)
@@ -65,7 +68,7 @@ async def _every_read(ch: RecordingCH) -> None:
 async def test_every_read_binds_its_values_and_carries_a_limit() -> None:
     ch = RecordingCH(strict=False)
     await _every_read(ch)
-    assert len(ch.calls) == 7
+    assert len(ch.calls) == 9
     for s in ch.calls:
         for value in (ORG, NS, URI, SOURCE, EDGE):
             assert value not in s.sql, (value, s.sql)
@@ -110,12 +113,81 @@ async def test_a_documents_edge_read_takes_every_edge_it_can_hold() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_per_target_read_caps_each_target_alone() -> None:
-    ch = RecordingCH(strict=False)
-    await store.naming(ORG, [(NS, SOURCE)], kind="derived_from", limit=202, per_target=101, ch=ch)
+async def test_a_read_on_read_takes_its_keys_before_any_edge_is_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keys come from the reverse table's own newest versions, the first `per_target` of
+    each target key in key order, past the cursor compared column by column; each target
+    gets the keys of its target key, a colliding one too."""
+    other = (NS, "kb/other.md")
+    key = rules.target_key(ORG, NS, SOURCE)
+
+    def keys(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {
+                "target_namespace": NS,
+                "target_key": key,
+                "namespace": NS,
+                "source_uri": u,
+                "edge_id": uuid.UUID(EDGE),
+            }
+            for u in ("kb/a.md", "kb/b.md")
+        ]
+
+    ch = RecordingCH().on(f"FROM {store.TARGETS_TABLE} FINAL", keys)
+    monkeypatch.setattr(rules, "target_key", lambda org, ns, uri: key)  # the two collide
+    after = (NS, "kb/0.md", EDGE)
+    got = await store.reverse_keys(
+        ORG, [(NS, SOURCE), other], kind="derived_from", per_target=2, after=after, ch=ch
+    )
     (s,) = ch.calls
-    assert "LIMIT {each:UInt32} BY target_namespace, target_uri" in s.sql
-    assert (s.params["each"], s.params["limit"]) == (101, 202)
+    sql = " ".join(s.sql.split())
+    assert f"FROM {store.TARGETS_TABLE} FINAL" in sql and store.TABLE + " " not in sql
+    assert (
+        "ORDER BY target_namespace, target_key, kind, namespace, source_uri, edge_id"
+        " LIMIT {each:UInt32} BY target_namespace, target_key LIMIT {n:UInt32}"
+    ) in sql
+    assert "tombstoned_at IS NULL" in sql
+    assert (
+        "(namespace > {a0:String} OR (namespace = {a0:String} AND (source_uri > {a1:String}"
+        " OR (source_uri = {a1:String} AND edge_id > {a2:UUID}))))"
+    ) in sql
+    assert not re.search(r"\(namespace, source_uri(, edge_id)?\)\s*>", sql)
+    assert (s.params["each"], s.params["n"], s.params["keys"]) == (2, 2, [(NS, key)])
+    assert (s.params["a0"], s.params["a1"], s.params["a2"]) == after
+    taken = [(NS, "kb/a.md", EDGE), (NS, "kb/b.md", EDGE)]
+    assert got == {(NS, SOURCE): taken, other: taken}
+
+
+@pytest.mark.asyncio
+async def test_the_edges_at_taken_keys_are_the_live_ones_naming_each_target() -> None:
+    """One statement binds every key as one table; an edge whose newest version names
+    another address (scrubbed, or a colliding key) or sits at a key taken for another
+    target gives nothing, and no key reads nothing."""
+    assert await store.edges_at(ORG, {(NS, SOURCE): []}, kind="derived_from") == []
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    rows = [
+        dict(_row(edge_id=first)),
+        dict(_row(edge_id=second, target_uri="kb/elsewhere.md")),
+        dict(_row(edge_id=second, source_uri="kb/other.md")),
+    ]
+    keys = {
+        (NS, SOURCE): [(NS, URI, first), (NS, URI, second)],
+        (NS, "kb/x.md"): [(NS, "kb/other.md", second)],
+    }
+    ch = RecordingCH().on(f"FROM {store.TABLE} FINAL", rows)
+    got = await store.edges_at(ORG, keys, kind="derived_from", ch=ch)
+    assert [(e["source_uri"], e["edge_id"]) for e in got] == [(URI, first)]
+    (s,) = ch.calls
+    sql = " ".join(s.sql.split())
+    assert "(namespace, source_uri, edge_id) IN (SELECT tupleElement(p, 1) AS namespace" in sql
+    assert "tombstoned_at IS NULL" in sql and s.params["n"] == 3
+    many = {(NS, SOURCE): [(NS, f"kb/{i:05}.md", EDGE) for i in range(3_000)]}
+    ch = RecordingCH(strict=False)
+    await store.edges_at(ORG, many, kind="derived_from", ch=ch)
+    (s,) = ch.calls
+    bound = [p for p in s.params if p.startswith("at")]
+    assert len(bound) > 1 and all(ch_params.fits(s.params[p]) for p in bound)
 
 
 @pytest.mark.asyncio

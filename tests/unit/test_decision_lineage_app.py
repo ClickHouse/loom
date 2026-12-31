@@ -522,12 +522,12 @@ async def test_a_restore_leaves_a_decision_another_writer_holds(
     assert fake.written == [([M2], {"state": "live", "judged_version": {key: 43}})]
 
 
-async def test_a_restore_never_touches_a_refused_or_marked_edge_and_counts_readable_rows(
+async def test_a_restore_never_touches_a_refused_or_marked_edge_or_an_unreadable_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a refused edge's row or a privacy-marked one is restored (the first
     must stay rejected, the second is purged), or when a decision in a namespace the
-    caller may not read is counted (it is still restored)."""
+    caller may not read is restored or counted: the cascade revives it (R3)."""
     gone = {"tombstoned_at": datetime.now(UTC), "source_trace": "decision_cascade:deleted"}
     refused = _row("decision:refused", memory_id=M1, **gone)
     marked = _row("decision:marked", memory_id=M3, **gone)
@@ -539,8 +539,8 @@ async def test_a_restore_never_touches_a_refused_or_marked_edge_and_counts_reada
     ]
     fake = _Restore(monkeypatch, edges, [refused, marked, hidden])
     assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (0, 0, 0)
-    assert fake.restored == ["decision:hidden"]
-    assert fake.audited == [("secret", [M4])]
+    assert fake.restored == []
+    assert fake.audited == []
 
 
 async def test_a_refusal_is_replaced_and_a_failure_counts_in_none(
