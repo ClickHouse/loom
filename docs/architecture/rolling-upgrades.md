@@ -16941,24 +16941,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      An answer lists the rows as they are, so for such a file it can name a registration
      that moved or is gone. The `file` row of a path names the blob its facts were read
      from. N's ingest pass looks once in 24 hours for files whose `file` row names another
-     blob and reads them again, and tombstones the rows of paths without a live
-     `code_files` row that are older than an hour. So a rollback needs no step, and after
-     the next upgrade the rows are right within a day. `facts_version` states the rules a
-     file was read under, 0 when its facts could not be read: a build takes its own version
-     or a higher one as read, and reads a lower one again. When N and N-1 both write the
-     table and N raised the version, N-1 leaves N's rows alone, a file N-1 indexes gets
-     N-1's version, and N's next look reads it again. Below version 3 a C or C++ row names
-     its file's own function without the path. Until the fill step reads the file again, an
-     answer leaves out such a registration of a function in a namespace or a class. That
-     of any other function reads as a bare name, which can be a function of another file:
+     blob and reads them again, and tombstones the rows of a path without a live
+     `code_files` row once its newest row there is older than twice
+     `LOOM_CODE_INGEST_MAX_PASS_SECONDS`. So a rollback needs no step, and after the next
+     upgrade the rows are right within a day. `facts_version` states the rules a file was
+     read under, 0 when its facts could not be read: a build takes its own version or a
+     higher one as read, and reads a lower one again. When N and N-1 both write the table
+     and N raised the version, N-1 leaves N's rows alone, a file N-1 indexes gets N-1's
+     version, and N's next look reads it again. Below version 3 a C or C++ row names its
+     file's own function without the path. Until the fill step reads the file again, an
+     answer leaves out such a registration of a function in a namespace or a class. That of
+     any other function reads as a bare name, which can be a function of another file:
      `static` functions of several files with one name and the same parameters are one row
      of the index, which then gets the registrations of all of them as certain. An erasure
-     or a repository retire that N-1 runs purges the table too: `code_index.purge` reads
-     the code tables from `system.columns` at run time.
+     or a repository retire that N-1 runs purges the table too: `code_index.purge` reads the
+     code tables from `system.columns` at run time.
      `tests/unit/test_registrations_ingest.py` checks the version rule,
      `tests/unit/test_code_tombstone_file.py` the delete step and
-     `tests/integration/test_code_registrations_live_ch.py` the look; the mixed-version
-     gate does not check this rule.
+     `tests/integration/test_code_registrations_live_ch.py` the look; the mixed-version gate
+     does not check this rule.
 
 719. **Sources write links by their profiles** (no migration; rows of kinds `profile`
      and `trust` in `loom.knowledge_source_rules`; wire change): N writes a source's
@@ -32499,6 +32500,89 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       answer the same body and write the same rows. A rollback needs no step.
       `tests/unit/test_judged_after_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
+
+1235. **`memory.ask`'s deep pass opens a link only while its latest row names the memory a
+      hit names** (no migration, no setting, no wire field; no stored row changes shape;
+      `deep_evidence._links_sql`). The link table keeps one row per key and turn. N picks
+      the latest row of each key and turn before it keeps the links of the hits' memories,
+      a tombstone winning a tie of one second, so a turn two memories of one key link in
+      different seconds opens for the memory of the later row alone, before a merge as
+      after it. N-1 keeps the hits' links first and picks the latest of those, so until a
+      merge it also opens every turn whose link to a hit's memory a later row of another
+      memory replaced. While both serve, such an ask can read several turns more on N-1,
+      and its answer and `deep_chars` follow the build that served it. The pass writes
+      nothing, so a rollback needs no step.
+      `tests/unit/test_deep_evidence_replaced_links.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1236. **A write in a request counts a live replaces edge only when the caller's label
+      scope admits its declaring document** (no migration, no setting, no stored form, no
+      wire field; `link_targets.replacing`, `namespace_labels.each_scope_apart`,
+      `document_links.declaring_namespaces`, `document_links.naming` with
+      `declared_under`, `anchoring._replaced`, `link_effects.plan_links`,
+      `link_effects.write_effects` with `judged`). For a write's own planning and effects
+      in a request N counts an edge only when the caller's label scope over its declaring
+      document's own namespace admits that document; N-1 counts every live edge. So a
+      write whose only replacer its writer cannot read opens the code marks and raises the
+      source part on N that it opens and raises with no replacer, and its effects observe
+      a page such a replacer replaces and close no mark for it; on N-1 the write opens and
+      raises none, and its effects skip the page and close the target's marks. N reads the
+      edges as private work and holds what its scope builds note, a read of a mirror
+      included, so the store parts of its `Server-Timing` and its ledger row carry none of
+      them, but the unverified mark of a build that failed
+      (`namespace_labels.each_scope_apart`); N-1 counts its read. The follow leg, the links leg and a worker's parse count
+      every live edge on both builds, inside a request too, where N's read counts in none
+      of its work and N-1's counts. The links leg of either build closes the marks a write
+      on N left open because its writer could not read the replacer. A rollback needs no
+      step, and no operator step is needed.
+      `tests/unit/test_replacers_the_writer_reads.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1237. **A `replaced` close names its writer only to a reader of the replacer, and the
+      document check counts it under no closer** (no migration, no setting, no stored
+      form, no wire field, no statement; `marks_read._names_closer`,
+      `check_rules.precision`). N serves a `replaced` close's `by`, `by_kind` and
+      `by_channel`, on a mark and on each part, only when the read's links read served
+      the close's edge as one whose replacer the reader reads, and `''` otherwise: a
+      replacer a label hides, one the reader cannot read, an edge the read did not serve,
+      and a mark row's own record of the close. A replacer stored in a derived shadow
+      is served `readable: false` even to a reader who holds its set, a known gap of
+      the replacer's reach check, so its close names no writer to that reader either,
+      which fails closed. N-1 serves the writer on every `replaced` close. N's document
+      check counts a `replaced` close in no `closer` bucket of
+      `repositories[].precision`; N-1 counts it under the kind of the replacer's writer.
+      Both read the same rows with the same statements, so while both serve, a history's
+      `replaced` closes and a repository's closer buckets follow the build that served
+      the request. A rollback needs no step. `tests/unit/test_links_read.py`,
+      `tests/unit/test_marks_read.py` and `tests/unit/test_check_rules.py` check N's
+      side; the mixed-version gate does not check this rule.
+
+1238. **The worklist's, the recall-echo check's and capture expiry's scans of a namespace
+      hold the request's store figures back, and a recall echo names only a key the
+      caller is served** (no migration, no setting, no stored form, no wire field;
+      `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`,
+      `pipeline._existing_keys_named`). Each scans the namespace by its names with no key,
+      or with a key whose writer it does not name. N decides before the first statement
+      that can read a row the caller is not served: a `namespace.worklist` once, before the
+      ranking statement (`worklist.ranked`) and the reads beside it, and the recall-echo
+      check of a `memory.set_from_messages` before its key lookup, each under the
+      request's scope of the namespace; and capture expiry's read of the writer's waiting
+      captures (`proposals.capture_queue`), which takes them whatever its caller reads,
+      by the org check. Such a request then carries no `ch` or `pg` part in
+      `Server-Timing` and no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms` in its ledger row, under a scope that reads a label column and,
+      under any other, in an org that may hold a labelled row. N-1 counts them, so while
+      both builds serve, the figures N-1 reports grow with a row the caller is not served: a
+      shadow row merged beside the namespace's rows, or a row of it that carries a removal
+      they do not hold. N's recall-echo lookup takes the request's label condition: a fact
+      that names a key is dropped as an echo only where the caller is served a row at it,
+      a shadow row of a set they read included. N-1 looks the key up in the target alone
+      with no label condition, so it drops a fact for a target row that carries a removal
+      its caller does not hold, and keeps one whose key only a readable shadow row holds.
+      While both serve, whether such a fact is written follows the build that extracted
+      it. A queued extraction's replay runs with no caller, under the plain filter, on
+      both. A rollback needs no step. `tests/unit/test_worklist_scan_store_figures.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 1235. **The curator's pass counts the findings `curator.status` lists, and a write
       target the report does not read leaves no finding out** (no migration, no setting,

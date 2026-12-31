@@ -937,17 +937,16 @@ async def _retire_orphans(
     from server.embedding.embedder import get_embedder
 
     size = max(1, int(settings.code_reconcile_heal_per_pass))
-    grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
     try:
         with query_tag("code_ingest.orphans"):
             if await _retire_spent(budget, keep, position, result, cfg, "retire@orphans"):
                 return
             retired_facets, done = await orphans.retire_orphan_rows(
-                repo, cfg.org, cfg.namespace, orphans.FACET_TABLES, grace_s=grace_s, limit=size
+                repo, cfg.org, cfg.namespace, orphans.FACET_TABLES, limit=size
             )
             if retired_facets:
                 logger.info(
-                    "code_ingest: %s: retired the facet rows of %d paths with no file row",
+                    "code_ingest: %s: retired the facet rows of %d path(s) with no file row",
                     cfg.label,
                     retired_facets,
                 )
@@ -957,12 +956,7 @@ async def _retire_orphans(
             if await _retire_spent(budget, keep, position, result, cfg, "retire@oversize"):
                 return
             oversize = await orphans.oversize_leftovers(
-                repo,
-                cfg.org,
-                cfg.namespace,
-                model=get_embedder().model_name,
-                grace_s=grace_s,
-                limit=size,
+                repo, cfg.org, cfg.namespace, model=get_embedder().model_name, limit=size
             )
             if oversize:
                 where = f"retire@0/{len(oversize)}"
