@@ -80,8 +80,8 @@ A write that would drop a held document's `source:<name>` tag (`knowledge.add`,
 `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`,
 and a `knowledge.move` whose copy replaces a deleted document at its destination) is
 refused like a delete, since the hold would stop covering it. Each checks before it
-claims the source and again under the claim. A `knowledge.upsert`, or a
-`knowledge.bulk_add` entry written alone, checks a document its caller isn't served
+claims the source and again under the claim. A `knowledge.add`, a `knowledge.upsert`,
+or a `knowledge.bulk_add` entry written alone checks a document its caller isn't served
 against the target's holds, which it reads before it claims the address whatever the
 address holds, and reads again under the claim once it reaches its commit
 ([one current version per key](labels.md#one-current-version-per-key)). Such a write that
@@ -215,15 +215,16 @@ that reports revoked access is recorded while the holds are unread: the copies i
 gone are retired with the source's other copies, a retirement that keeps every copy the
 holds might cover. The funnel refuses the tombstone with the same 503; the internal
 callers keep the document. A namespace with more than 200 active holds, which the server
-never writes, also reads as unreadable. A `knowledge.upsert` over the wire, and each
-`knowledge.bulk_add` entry written alone, reads the target's holds before its claim
-whatever its address holds, and again under the claim once it reaches its commit; a
-`knowledge.bulk_add` call's batch, when the caller's label scope leaves out rows of the
-target, reads them before its claims and under them whatever its addresses hold. So a
-hold on a document the caller isn't served is decided after the statements of a write at
-an empty address ([one current version per key](labels.md#one-current-version-per-key)):
-while the holds can't be read, more than 200 of them included, every such write answers
-503 and stores nothing.
+never writes, also reads as unreadable. A `knowledge.add`, a `knowledge.upsert` over the
+wire, and each `knowledge.bulk_add` entry written alone read the target's holds before
+the claim whatever the address holds, and again under the claim once the write reaches
+its commit; a `knowledge.bulk_add` call's batch, when the caller's label scope leaves out
+rows of the target, reads them before its claims and under them whatever its addresses
+hold. So a hold on a document the caller isn't served is decided after the statements of
+a write at an empty address
+([one current version per key](labels.md#one-current-version-per-key)): while the holds
+can't be read, more than 200 of them included, every such write answers 503 and stores
+nothing.
 
 ## What a hold defers
 

@@ -603,6 +603,7 @@ server/knowledge/app/writes.py::_beside::1                                      
 server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers each entry to write `refused` with MODEL_CALL_REFUSED, which put_batch answers over_budget as a put does; nothing is written
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
+server/knowledge/app/writes.py::_relabel_held::1                                       write  # the held rows of a document relabelled in place, taken to its new label: the relabelled head stands, the failure is logged, and a row left under its old label keeps its decision from a reader the new label alone admits, whose write screens that value by the policy, so it serves fewer readers, never more
 server/knowledge/app/writes.py::_remove_hidden::1                                      write  # a hidden document's removal; the delete answers as without it
 server/knowledge/app/writes.py::_supersede_other_name::1                               write  # the published revision stands; reads resolve the two names by the served document
 server/knowledge/app/writes.py::handle_knowledge_bulk_add_op::gather::1                answer  # a failed entry's error is raised first (`_raise_failed`); what is left is refusals of rows that are committed, one of which the call raises
@@ -896,7 +897,7 @@ server/memory/app/loom_search/parked.py::park_live::1                           
 server/memory/app/loom_search/plan.py::_linked_knowledge::1                            noted_by_caller  # the knowledge section raises it, and note_dropped() notes the leg
 server/memory/app/loom_search/plan.py::_prepare_knowledge::1                           noted_by_caller  # the knowledge section raises it, and note_dropped() notes the leg
 server/memory/app/loom_search/plan.py::_tracker::1                                     noted_by_caller  # the tracker section raises it, and note_dropped() notes the leg
-server/memory/app/move.py::_redirect_source::1                                         write
+server/memory/app/move.py::_restamp_redirect::1                                        write  # the mirror restamp of a moved row's redirect: the move stands, the failure is logged, and the narrowed vectors are retired, or the move raises
 server/memory/app/move_to_team.py::_index::1                                           write  # the search document of a note moved to the team: the move stands and answers, the failure is logged, and the row is queued for the embedding worker
 server/memory/app/names_replaced.py::_refresh::1                                       logged_only_nonanswer  # the replaced-decision list's build, behind the reads in its own context: a failed first build is kept unread, which _namespace_marks notes as names_replaced_unread, a list held before still answers, and the build is due again after REFRESH_S
 server/memory/app/names_replaced_worklist.py::list_names_replaced::1                   deadline  # the walk cut at its slice of the op's budget; `capped` says so

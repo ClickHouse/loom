@@ -76,10 +76,12 @@ import { useCardSection } from "./section";
  * memory row names its key, its writer and its steward, and says how often its key was
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
- * answer, but for the scan of the suggestions' list read (below), named where List all
- * lists none of a count above it: the card adds and subtracts none, compares only the
- * suggestions' count and the limit of its own List all with the number of that kind's
- * rows, and that count with the scan, and shows a null as words, never 0.
+ * answer but four: the rows the card shows of a kind and those it holds back, which it
+ * counts, the scan of the suggestions' list read (below), named where a read lists none
+ * of a count above it, and the most orphaned decisions a purge takes, named where their
+ * count is capped. The card compares only the suggestions' count and the limit of its own
+ * List all with the number of that kind's rows, and that count with the scan, and shows a
+ * null as words, never 0.
  * Neither carries a value. A conflict, a fact whose evidence changed or a stale
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
@@ -962,7 +964,8 @@ function useQuestionTexts(
  *  show beside List all, which reads that kind alone in the scope the card's answer names:
  *  the answer that lands replaces the section's entry, rows and the fields a row reads from
  *  its answer, and a read that fails replaces nothing. The read is the section's own state
- *  and is stopped when the section leaves. */
+ *  and is stopped when the section leaves. Suggestions of which the answer lists none have
+ *  no List all, which would examine the same ones: the section says what the count holds. */
 export function KindSection({
   kind: first,
   namespace,
@@ -1002,7 +1005,8 @@ export function KindSection({
   // With no served read recorded, a count of 0 is not the row's own.
   const served = answer.served_recorded ? periodOf(answer) : null;
   const more = useShowMore(rows, FIRST_ROWS, ROWS);
-  // List all, or Retry, stands under the rows until an answer lands.
+  // List all, or Retry, stands under the rows until an answer lands, but for suggestions
+  // of which the answer lists none (below).
   const offered = k.truncated && all === null;
   // The five-row fold opens where List all cannot bring the rest: a failed read, or a
   // reason that is settled. A role still loading keeps the fold, so a card restored at
@@ -1048,22 +1052,42 @@ export function KindSection({
     );
   };
   const total = totalWords(k);
-  // What stands under a List all answer of the suggestions, the kind whose count holds
-  // what no list shows the caller. List all asked for the op's largest limit; the first
-  // answer names no limit, so the card never reads it so.
-  // - Short of that limit, under a count the list read scans whole: the rows are every one
-  //   a read shows the caller, and the kind says what else its count includes.
+  // What stands under the suggestions, the kind whose count holds what no list shows the
+  // caller. A read examines the newest suggestions, up to the scan, and lists the first the
+  // caller may be shown, up to its limit. One that lists none examined them all, at any
+  // limit. One that lists some ended before its limit only where the card knows the limit:
+  // List all asked for the op's largest, and the first answer names none.
+  // - Ended, under a count the list read scans whole: the rows are every one a read shows
+  //   the caller, and the kind says what else its count includes.
   // - No row, under a count above the scan: the read examined its newest suggestions and
   //   may show none, and one the caller may be shown can wait past them. The kind says so
-  //   and links to the tab, which reads on. The cut line would name rows to settle.
+  //   and links to the tab, which reads on. The cut line would name rows to settle, and
+  //   List all would examine the same suggestions.
   // - Any other answer with more counted is cut: settling its rows lists the rest.
-  const listedAll = !!spec?.unlisted && all !== null;
+  const suggestionsKind = !!spec?.unlisted;
+  const ended = rows.length === 0 || (all !== null && rows.length < WORKLIST_MAX_LIMIT);
   const scannedWhole = k.total <= SUGGESTIONS_SCAN;
-  const shortWithinScan = listedAll && rows.length < WORKLIST_MAX_LIMIT && scannedWhole;
-  const noRowAboveScan = listedAll && rows.length === 0 && !scannedWhole;
+  const shortWithinScan = suggestionsKind && ended && scannedWhole;
+  const noRowAboveScan = suggestionsKind && rows.length === 0 && !scannedWhole;
+  // Every row a read shows the caller is listed: what else the count holds.
+  const countLine =
+    spec?.unlisted && (!k.truncated || shortWithinScan) && k.total > rows.length ? countIncludes(spec.unlisted) : null;
+  // The one line a kind draws on what its count holds that no list shows. The heading is
+  // read with it: a List all answer of no row takes the region that said how many rows show
+  // and hands the focus to the heading. An answer of no row over a count above the scan is
+  // cut while the op's largest limit stays within the scan, so the two lines never stand
+  // together (tests/unit/test_worklist_card_kinds.py holds the limit).
+  const unlistedId = `${id}-unlisted`;
   return (
     <section aria-labelledby={id} className="space-y-1.5" data-kind={k.kind}>
-      <SectionHeading id={id} level={level} label={label} {...countOf(k)} focusable />
+      <SectionHeading
+        id={id}
+        level={level}
+        label={label}
+        {...countOf(k)}
+        focusable
+        describedBy={countLine || noRowAboveScan ? unlistedId : undefined}
+      />
       <p className="text-xs text-text-muted">{k.reason}</p>
       {/* What the List all answer left out, where the card does not already say it. */}
       {all !== null && <DegradedNotes notes={listOf(all.degraded).filter((note) => !shownNotes.includes(note))} />}
@@ -1095,17 +1119,18 @@ export function KindSection({
           Show the other {rows.length - shown.length} listed
         </Link>
       )}
-      {/* Every row a read shows the caller is listed: what else the count holds. */}
-      {spec?.unlisted && (!k.truncated || shortWithinScan) && k.total > rows.length && (
-        <p className="text-xs text-text-muted" data-unlisted>
-          {countIncludes(spec.unlisted)}
+      {countLine && (
+        <p id={unlistedId} className="text-xs text-text-muted" data-unlisted>
+          {countLine}
         </p>
       )}
       {/* Where the suggestions past the scan are read. The sentence names the tab, for a card
           whose links are off. */}
       {noRowAboveScan && (
         <div className="flex flex-wrap items-center gap-x-3 text-xs text-text-muted" data-past-scan>
-          <p data-unlisted>{newestNotShown(SUGGESTIONS_SCAN)}</p>
+          <p id={unlistedId} data-unlisted>
+            {newestNotShown(SUGGESTIONS_SCAN)}
+          </p>
           {linked && (
             <Link
               component="button"
