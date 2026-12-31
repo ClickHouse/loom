@@ -320,6 +320,7 @@ NOT_STORING: dict[str, str] = {
     "org.domain.add": _ORG,
     "org.domain.remove": _ORG,
     "org.domain.verify": _ORG,
+    "org.embedding_endpoint": _READS,
     "org.export_ontology": _READS,
     "org.issuers.delete": _ORG,
     "org.issuers.set": _ORG,
@@ -330,6 +331,10 @@ NOT_STORING: dict[str, str] = {
     "org.plan_ontology": _READS,
     "org.public_grants": _READS,
     "org.register_ontology": "stores an org layer's term in loom.namespace_ontology",
+    "org.set_embedding_endpoint": (
+        "stores an org's embedding route in loom.org_embedding_endpoints, which holds no "
+        "memory content"
+    ),
     "org.set_inherited_ontology": (
         "stores the org layer's choices over seed terms in loom.namespace_ontology"
     ),

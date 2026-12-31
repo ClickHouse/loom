@@ -2257,7 +2257,7 @@ async def _unreadable_delete(client: _SettingsRecorder) -> None:
     head = {**_HEAD.model_dump(), "namespace": shadow, "label_set_id": 7}
     entries = ["docs#0", label_scope.kept_entry("ana")]
     answers: dict[str, Rows] = {
-        "SELECT DISTINCT agent, user_id, session_id, memory_key": [head],
+        "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key": [head],
         "PREWHERE (org, namespace, agent, user_id, session_id, memory_key)": [head],
         "SELECT label_set_id, input_namespaces": [{"label_set_id": 7, "input_namespaces": entries}],
         "namespace IN {shadows:Array(String)}": [
@@ -2635,6 +2635,7 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     """What decides whether a narrowing waits for a source's decisions and what a split
     copies or leaves: whether a decision holds an edge from the source's documents, a
     writer's own edit, read from the key's memory versions and its records in any state,
+    the records at a mirror key a copy waits on,
     the mirror's keys a stopped move of the decision whole left its ids at, which the run
     removes, and the mirror's decision a part is copied into, by its served head and its
     edges."""
@@ -2645,6 +2646,8 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     read = n._Read("k", _HEAD, [], [], frozenset(), plan)
     # No record states the head's text: it reads as an edit.
     assert await n._edits(change, read) == (True, False)
+    # Nor at the mirror's key a copy waits on, where a pending send would.
+    assert await n._stated_unlanded(change, n._Target("k", [], _HEAD, {})) == set()
     own = n._Own({"00000000-0000-4000-8000-00000000000a"}, {"00000000-0000-4000-8000-00000000000b"})
     assert await n._keys_moved_to(change, own) == set()
     assert await n._served_head("acme", ("team-items", *EXTRACTOR_WRITER, "k")) is None
@@ -2664,7 +2667,7 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
         patch.setattr(n, "recorded_key", recorded)
         patch.setattr(n, "_served_head", served)
         patch.setattr(n, "_records", no_records)
-        target = await n._target(change, read, plan.parts[0], [])
+        target = await n._target(change, read, plan.parts[0], [], set())
     assert (target.head, target.edges) == (_HEAD, {})
 
 
@@ -2672,11 +2675,17 @@ async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     """Whether a decision sample lists a precision item, or releases a claim on it: the
     read of the sampled rows by id, which locates their keys and reads those keys' heads."""
     read = client.query_all
-    located = {"agent": "loom-decisions", "user_id": "-", "session_id": "-", "memory_key": "k"}
+    located = {
+        "namespace": "policies",
+        "agent": "loom-decisions",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+    }
 
     async def rows(sql: str, params: Any = None, **kwargs: Any) -> list[dict[str, Any]]:
         await read(sql, params, **kwargs)
-        return [located] if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql else []
+        return [located] if "SELECT DISTINCT namespace, agent" in sql else []
 
     mid = "00000000-0000-0000-0000-000000000001"
     with pytest.MonkeyPatch.context() as patch:
@@ -3401,6 +3410,54 @@ async def _rolling_version_heads(client: _SettingsRecorder) -> None:
         _ASSIGNED, "docs", "tag", [_ROLLED], EMPTY, _OPEN_BUDGET, rolling_sweep.Tally()
     )
     assert len(client.sent) == 1
+
+
+async def _viewer_compute(client: _SettingsRecorder) -> None:
+    """A compute read by a caller who is not an org admin: the org's ledger retention, read
+    in three statements, and the compute statement, whose left-out scan names the held and
+    marked calls. Their answers decide which calls the caller reads the compute of. The
+    query log's first day, which decides none, is stood in for."""
+    from server.insights.api.models_cost import CostSummaryInput
+    from server.insights.app import cost as cost_app
+    from server.insights.store import cost as cost_store
+    from server.insights.store import usage_measures
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        # The namespaces' bounds, an aggregate with no GROUP BY, answer one row.
+        return [{"days": 0, "lengthened": None}] if "minIf(retention_days" in sql else []
+
+    async def no_log_read(*_a: Any, **_k: Any) -> None:
+        return None
+
+    day = date(2026, 3, 30)
+    inp = CostSummaryInput(
+        org="acme", namespace="team-a", from_date=day, to_date=day, measures=["compute"]
+    )
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", day, day, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(pg, "enabled", lambda: False)
+        patch.setattr(cost_app, "_org_admin", lambda org: False)
+        patch.setattr(usage_measures, "compute_from", no_log_read)
+        await cost_app._compute(
+            inp,
+            [{}],
+            dims=[],
+            where=where,
+            params=params,
+            groups=None,
+            ch=client,  # type: ignore[arg-type]
+        )
+    # The recorder keeps each statement's first 120 characters.
+    statements = " ".join(sql for sql, _ in client.sent)
+    for read in ("minIf(retention_days", "SELECT table_name,", "compute_cpu_s"):
+        assert read in statements, read
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -5268,6 +5325,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "connected source cover": _source_cover,
+    # The org's ledger retention and the left-out scan a viewer's compute read is bounded by.
+    "viewer's compute read": _viewer_compute,
 }
 
 

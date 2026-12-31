@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from server.core import audit_label, label_scope, org_quota, pg, pg_lease
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -372,8 +372,11 @@ async def _bulk_identity_dupes(
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
             # A row the caller's label scope leaves out is no keeper, as it is no peer of
-            # memory.set's conflict check: the entry lands and names no hidden key.
-            label = await label_scope.scope(input.org, [input.namespace])
+            # memory.set's conflict check: the entry lands and names no hidden key. Nor is
+            # a version a publication request lets in, which no write is judged beside.
+            label = label_scope.without_requested(
+                await label_scope.scope(input.org, [input.namespace])
+            )
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
@@ -401,7 +404,7 @@ async def _bulk_identity_dupes(
                 SELECT namespace, argMax(content_sha256, version) AS head_sha, session_id,
                        memory_key, toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags/*newest_label*/
+                       argMax(tags, version) AS head_tags/*newest_label*//*newest_writer*/
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -421,7 +424,9 @@ async def _bulk_identity_dupes(
             # there, and a readable shadow's row carries labels the entry would not.
             _rows = [
                 r
-                for r in await ch.query_all(label_scope.fill(sql, label, params), params=params)
+                for r in await ch.query_all(
+                    label_scope.fill(sql, label, params, table="loom.memory"), params=params
+                )
                 if r["namespace"] == input.namespace
             ]
             if pg.enabled():
@@ -460,7 +465,8 @@ async def _keepers_on_the_authority(
     on the authority still has one of `statuses`, is not past its end, holds those bytes and
     is one the caller's label scope (`label`) admits: an entry is never dropped as a copy of
     a value rewritten, deleted or ended since, which ClickHouse may not hold yet, nor of a
-    row the caller cannot read."""
+    row the caller cannot read. The heads are read whatever `label` admits, so it decides
+    the request's store figures first (`request_work.withhold_store_parts_under`)."""
     keys = [
         (
             input.org,
@@ -472,6 +478,7 @@ async def _keepers_on_the_authority(
         )
         for r in rows
     ]
+    await request_work.withhold_store_parts_under(input.org, label)
     heads = await pg_memory.heads_by_keys(keys)
     return [
         # The authority's id, type and tags.

@@ -101,6 +101,30 @@ export function fitCodeResult(result: Record<string, unknown>, limit: number): s
     const rows = data[key];
     if (Array.isArray(rows)) data[key] = rows.slice();
   }
+  // Try later search leaders without displacing any source already in the reply.
+  function restoreMatches(rows: Record<string, unknown>[], start: number, text: string): string {
+    const original = (result.data as { results: Record<string, unknown>[] }).results;
+    for (let i = start; i < rows.length; i++) {
+      const row = original[i];
+      if (!row.body || row.elided) continue;
+      if (!(row.via === "symbol" || row.via === "definition" || row.lexical_rank === 1 || row.vector_rank === 1))
+        continue;
+      // A wrapper alone can suggest a behavior its missing implementation rejects.
+      const hidden = new Set(rows.filter((r, index) => index !== i && r.elided && r.symbol).map((r) => r.symbol));
+      const callees = (row.callees ?? []) as { name: string }[];
+      if (callees.some((call) => hidden.has(call.name))) continue;
+      const pointer = rows[i];
+      rows[i] = row;
+      cut.omitted_bodies -= 1;
+      const trial = dump(out);
+      if (trial.length <= limit) text = trial;
+      else {
+        rows[i] = pointer;
+        cut.omitted_bodies += 1;
+      }
+    }
+    return text;
+  }
   for (const key of ["results", "definitions"]) {
     const rows = (data[key] ?? []) as Array<Record<string, unknown>>;
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -109,7 +133,8 @@ export function fitCodeResult(result: Record<string, unknown>, limit: number): s
         rows[i] = { ...row, body: "", elided: true };
         cut.omitted_bodies += 1;
         text = dump(out);
-        if (text.length <= limit) return text;
+        if (text.length <= limit)
+          return key === "results" && i + 1 < rows.length ? restoreMatches(rows, i + 1, text) : text;
       }
     }
   }
