@@ -33470,7 +33470,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_code_lesson_links_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1265. **A labelled hit that a search annotates, a session start lists or `memory.ask` grounds
+1272. **A labelled hit that a search annotates, a session start lists or `memory.ask` grounds
       takes its code state from its own row's links in the derived shadow** (no migration,
       no setting, no stored form, no wire field; `code_link_reads._identity` names the hit's
       row by the namespace it is stored under, and a labelled memory takes its target's
