@@ -446,7 +446,7 @@ def _made_before(
     ],
     ids=("another model", "retires one", "switches to another"),
 )
-async def test_a_row_a_stopped_copy_made_under_another_model_takes_the_runs(
+async def test_a_stopped_copys_row_is_set_to_the_runs_model_alone(
     monkeypatch: pytest.MonkeyPatch, models: tuple[str, ...], retired: tuple[str, ...]
 ) -> None:
     """Fails when a namespace refused under one served model keeps that model in its

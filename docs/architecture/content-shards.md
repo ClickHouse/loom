@@ -1567,8 +1567,8 @@ yet. For a namespace it:
 
 1. makes its directory row, which names the served embedder's vectors cut to the content
    width (`settings.content_provider_model()`), whatever `content_embedding_model` names, or
-   sets a row a stopped copy made that names anything but that model alone (another model, a
-   switch, or a retired model) to that model alone, and inserts its `placement` row;
+   sets a row a stopped copy made to that model alone when it names anything else (another
+   model, a switch, or a retired model), and inserts its `placement` row;
 2. copies its documents in address order, `content_cutover_page_documents` at a time. A
    document's head becomes a head at epoch 0 at main's version, `live`, or `deleted` for a
    deleted document, written at its commit's time. It holds the chunks it serves: those of

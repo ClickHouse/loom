@@ -6,9 +6,9 @@ release runs it at boot, under the migration lock, while the deployment serves n
 For a namespace it:
 
 1. makes its directory row, naming the served embedder's vectors cut to the content width
-   (`settings.content_provider_model()`), or sets a row a stopped copy made that names
-   anything but that model alone (another model, a switch, or a retired model) to that model
-   alone, and inserts its `placement` row;
+   (`settings.content_provider_model()`), or sets a row a stopped copy made to that model
+   alone when it names anything else (another model, a switch, or a retired model), and
+   inserts its `placement` row;
 2. copies its documents a page of `content_cutover_page_documents` at a time, each head at
    its own version and every version main keeps below the one it serves as heads at epoch
    0 (`content_cutover.copied_versions`), with their segments, vectors, postings and access
@@ -202,9 +202,9 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
 async def _place(org: str, namespace: str) -> tuple[Entry, bool]:
     """The namespace's directory row, and whether this call made it; its `placement` row
     inserted either way, as a stopped copy may have made the row without it. A row a stopped
-    copy made that names anything but the run's model (`content_provider_model`) alone
-    (another model, a switch, or a retired model) is set to the run's model alone: the copy
-    starts again from nothing, so it copies what main holds under the model served now."""
+    copy made is set to the run's model (`content_provider_model`) alone when it names
+    anything else (another model, a switch, or a retired model): the copy starts again from
+    nothing, so it copies what main holds under the model served now."""
     model = settings.content_provider_model()
     async with pg.transaction() as conn:
         made = await content_directory.place(conn, org, [namespace], models=(model,))
