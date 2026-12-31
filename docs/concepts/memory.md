@@ -19,6 +19,8 @@ payments team owns the billing service". Loom stores each claim as a row in
 from and whether anyone vouched for it. This page covers the row, how a write is judged
 against what is stored, and how rows change over time.
 [Retrieval and ranking](retrieval-and-ranking.md) covers how rows are found.
+How a saved memory stays, goes stale, is reviewed and is removed is in
+[memory lifecycle](../features/memory/lifecycle.md).
 
 ## Working memory and long-term memory
 
@@ -1539,16 +1541,16 @@ same second as either counts as one the resting memory saw.
 
 ## Time
 
-| Column            | Axis   | Meaning                                                                                 |
-| ----------------- | ------ | --------------------------------------------------------------------------------------- |
-| `valid_at`        | world  | When the fact became true, as the writer stated it. `NULL` = unknown.                   |
-| `valid_to`        | world  | When the fact stopped being true. A read drops a row past its `valid_to`.               |
-| `temporal_anchor` | world  | The date the fact is about (an event date), set by extraction.                          |
-| `created_at`      | record | When Loom wrote the row.                                                                |
-| `version`         | record | The stamp of the write, in nanoseconds, which a read at a record time compares.         |
-| `invalid_at`      | record | When Loom retired the row (supersession).                                               |
-| `tombstoned_at`   | record | When the writer deleted it.                                                             |
-| `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
+| Column            | Axis   | Meaning                                                                                      |
+| ----------------- | ------ | -------------------------------------------------------------------------------------------- |
+| `valid_at`        | world  | When the fact became true, as the writer stated it. `NULL` = unknown.                        |
+| `valid_to`        | world  | When the fact stopped being true. Search drops a row past it. `memory.get` still returns it. |
+| `temporal_anchor` | world  | The date the fact is about (an event date), set by extraction.                               |
+| `created_at`      | record | When Loom wrote the row.                                                                     |
+| `version`         | record | The stamp of the write, in nanoseconds, which a read at a record time compares.              |
+| `invalid_at`      | record | When Loom retired the row (supersession).                                                    |
+| `tombstoned_at`   | record | When the writer deleted it.                                                                  |
+| `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry.      |
 
 A read with no time field returns the current state. A read with a time field answers
 from the version history, about one clock or both:

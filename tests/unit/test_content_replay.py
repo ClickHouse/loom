@@ -67,7 +67,7 @@ def _log(
     hv = cb.head_version(epoch, batch)
     if rows is None:
         rows = {"heads": [_head(DOC_A, hv, hv)]} if kind == replay.BATCH else {}
-    return Log(7, 9, 0, hv, kind, prev_landed, cb.payload(rows), written)
+    return Log(7, 9, "acme", 0, hv, kind, prev_landed, cb.payload(rows), written)
 
 
 def _versions(found: list[replay.Batch]) -> list[int]:

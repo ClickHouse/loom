@@ -1334,6 +1334,7 @@
  "memory_extract_coverage_sweep_min_chars": 40,
  "memory_extract_declared_source_class": false,
  "memory_extract_existing_short_limit": 8,
+ "memory_extract_model": "",
  "memory_extract_observation_date_default": "request_time",
  "memory_extract_profile": "balanced",
  "memory_extract_session_captures": true,

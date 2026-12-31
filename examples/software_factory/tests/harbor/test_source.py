@@ -1,6 +1,7 @@
 """Source identities include common dependencies and exclude environment payloads."""
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,31 @@ class SourceIdentity(unittest.TestCase):
             first["relative_files"]["bench/bootstrap.py"],
             second["relative_files"]["bench/bootstrap.py"],
         )
+
+    def test_controller_reads_a_linked_worktree_that_another_user_owns(self):
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        linked = Path(other.name).resolve() / "linked"
+        source._git(self.root, "worktree", "add", "-q", "--detach", str(linked))
+        commit = source._git(self.root, "rev-parse", "HEAD").decode().strip()
+        run = subprocess.run
+        commands = []
+
+        def foreign(command, **kwargs):
+            # Git's own test switch makes the checkout look owned by another user.
+            commands.append(command)
+            kwargs["env"] = {**kwargs["env"], "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+            return run(command, **kwargs)
+
+        with patch.object(source.subprocess, "run", side_effect=foreign):
+            identity = source.controller_identity(linked)
+        self.assertEqual(identity["commit"], commit)
+        self.assertFalse(identity["dirty"])
+        # Only the worktree's own path is trusted, never a wildcard or the shared Git directory.
+        self.assertTrue(commands)
+        for command in commands:
+            safe = [arg for arg in command if arg.startswith("safe.directory=")]
+            self.assertEqual(safe, [f"safe.directory={linked}"])
 
     def test_server_bytes_are_verified_without_sending_environment_payloads(self):
         expected = {

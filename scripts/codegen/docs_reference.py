@@ -63,13 +63,13 @@ if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
 from scripts.codegen.common import prose, write_atomic  # noqa: E402
-from scripts.codegen.page_summary import first_sentence  # noqa: E402
 from scripts.codegen.sdk_py_admin_gen import render_admin_routes_table  # noqa: E402
 from server.core.errors import (  # noqa: E402
     CLASS_BY_CODE,
     UNVERIFIED_CODES,
     error_class,
 )
+from server.core.sentence_cut import first_sentence  # noqa: E402
 from server.operations.arguments import PerItemInput  # noqa: E402
 
 if TYPE_CHECKING:
