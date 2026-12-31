@@ -14,7 +14,8 @@ From a checkout, `loom lite` starts one process once chdb-core is at or above th
 The engine is chDB and starts its own Keeper. Data stays in `~/.loom/lite`.
 
 Once both packages are published, these commands install the embedded engine (`chdb-core`)
-automatically.
+automatically. A fresh install takes the newest compatible Pillow wheel, at least
+13.0.0, for the local text embedder. Reinstall Lite to pick up a later wheel.
 
 With Node.js 22.15 or later in the 22 series, or 23.11 or later, run
 

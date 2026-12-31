@@ -52,6 +52,12 @@ def test_every_org_table_of_postgres_has_one_absorb_class() -> None:
         assert len(reason) >= 20, reason
 
 
+def test_an_absorb_leaves_the_sources_embedding_routes_behind_on_both_stores() -> None:
+    assert "org_embedding_endpoints" in cc.NOT_CARRIED
+    assert "org_embedding_endpoints" in cp.LEFT_BEHIND
+    assert "org_embedding_endpoints" not in cp.sealed_columns()
+
+
 def test_the_hourly_tables_are_the_carried_tables_partitioned_by_an_hour() -> None:
     """A carried table partitioned by range of a time has its partitions for the copied
     rows' hours added first (`HOURLY`): a row of an hour this deployment holds no

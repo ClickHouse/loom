@@ -1,6 +1,6 @@
 {
   "name": "clickhouse-loom",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "displayName": "ClickHouse Loom",
   "description": "ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. Shared long-term memory, document search and a code index for Cursor from a self-hosted server, over MCP, with the loom, loom-memory, loom-code and loom-status skills that say when to recall, save and ask the code index.",
   "author": {

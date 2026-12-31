@@ -4004,7 +4004,7 @@ async def scoped_heads_by_ids(
     if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
         return []
     args: list[Any] = [[UUID(mid) for mid in memory_ids], org]
-    names = label_scope.pg_key(label, label_scope.binder(args))
+    names = label_scope.pg_key(label, label_scope.binder(args), table="loom.memory")
     rows = await pg.fetch(
         _counted_pick(
             "SELECT * FROM loom.memory_current "
@@ -4754,7 +4754,11 @@ async def status_at_version(key: IdentityKey, memory_id: str, version: int) -> s
     args: list[Any] = [org, namespace, agent, user_id, session_id, memory_key]
     args += [UUID(memory_id), version]
     admitted = await label_scope.where_pg(
-        args, org=org, targets=[target_of(namespace)], row=_PAYLOAD_ROW
+        args,
+        org=org,
+        targets=[target_of(namespace)],
+        row=_PAYLOAD_ROW,
+        table="loom.memory_versions",
     )
     r = await pg.fetchrow(
         f"SELECT coalesce({_PAYLOAD_ROW}->>'status', 'active') AS status "
