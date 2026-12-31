@@ -101,6 +101,7 @@ from server.core.ch import (
 )
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
+from server.core.label_scope import LabelScope
 from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name, shadow_of, target_of
 from server.core.read_envelope import WithheldReason
@@ -916,17 +917,22 @@ async def kept(
     uris: Sequence[str],
     *,
     strict: bool = False,
+    scope: LabelScope | None = None,
     ch: Any = None,
 ) -> list[str]:
     """`uris` in order, without those `held` leaves out (`Withheld.hides_address`). The
     tags of the addresses that are no copy address are read once for the list
     (`documents.tags_of`, a decision statement), and only while a native withhold applies
-    in the namespace (`Withheld.needs_tags`). A tags read that fails leaves every such
-    address out and notes `source_withhold_unread`. With `strict`, for a caller to whom a
-    missing address means a deleted document, an address left out because something was
-    not read raises `StampsUnread` instead: a copy address where the stamps were not read,
-    any other where the withhold cards, their sources' registrations or clocks rows, or
-    the tags were not."""
+    in the namespace (`Withheld.needs_tags`): of every row at them, or with `scope`, the
+    request's label scope of the namespace, of the rows it admits, under the namespace and
+    the derived shadow sets it reads, for a reader that serves an address only a row that
+    scope admits (`source_claims.served_document`), so a row the caller's labels hide
+    withholds no address of theirs. A tags read that fails leaves every such address out
+    and notes `source_withhold_unread`. With `strict`, for a caller to whom a missing
+    address means a deleted document, an address left out because something was not read
+    raises `StampsUnread` instead: a copy address where the stamps were not read, any
+    other where the withhold cards, their sources' registrations or clocks rows, or the
+    tags were not."""
     asked = list(uris)
     native = [uri for uri in asked if not is_copy_address(uri)]
     if strict and held.refuses(namespace, asked):
@@ -935,7 +941,7 @@ async def kept(
     if native and held.needs_tags(namespace):
         try:
             with query_tag("copy_withheld_tags"), decision_reads():
-                tags = await documents.tags_of(org, namespace, native, ch=ch)
+                tags = await documents.tags_of(org, namespace, native, scope=scope, ch=ch)
         except Exception as e:  # tags that cannot be read leave the addresses out, or refuse
             if strict:
                 raise StampsUnread("the documents' tags were not read") from e
@@ -1007,9 +1013,17 @@ async def waiting_counts(
     return {"sources_withheld": len(due), "sources_delete_at": int(min(due).timestamp())}
 
 
-async def hidden(org: str, namespace: str, source_uri: str, *, ch: Any = None) -> bool:
-    """Whether a read of the one document at `source_uri` leaves it out."""
-    return not await served(org, namespace, [source_uri], ch=ch)
+async def hidden(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    scope: LabelScope | None = None,
+    ch: Any = None,
+) -> bool:
+    """Whether a read of the one document at `source_uri` leaves it out; `scope` as
+    `kept` takes it."""
+    return not await served(org, namespace, [source_uri], scope=scope, ch=ch)
 
 
 async def served(
@@ -1018,14 +1032,15 @@ async def served(
     source_uris: Iterable[str],
     *,
     strict: bool = False,
+    scope: LabelScope | None = None,
     ch: Any = None,
 ) -> list[str]:
     """`source_uris` in order, without the addresses a read of the namespace leaves
     out: a read that takes its addresses from here answers those as addresses that
     hold nothing. What is withheld is read once for the list (`withheld_for`, then
-    `kept`, which `strict` is passed to), and not at all for no address."""
+    `kept`, which `strict` and `scope` are passed to), and not at all for no address."""
     uris = list(source_uris)
     if not uris:
         return []
     held = await withheld_for(org, [(namespace, uri) for uri in uris], ch=ch)
-    return await kept(held, org, namespace, uris, strict=strict, ch=ch)
+    return await kept(held, org, namespace, uris, strict=strict, scope=scope, ch=ch)

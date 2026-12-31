@@ -592,20 +592,35 @@ async def head_columns(
 
 
 async def tags_of(
-    org: str, namespace: str, source_uris: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    scope: label_scope.LabelScope | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, list[str]]:
     """{address: tags} of `source_uris`: every tag any stored row of the address carries,
     of any version, a deleted one included, as `held_addresses_sql` reads them, so a read
-    that holds addresses alone leaves out what a statement leaves out. An address with no
-    row is absent. One statement for each list of addresses a parameter carries."""
+    that holds addresses alone leaves out what a statement leaves out. With `scope`, the
+    rows that scope's condition keeps (`label_scope.namespaces_sql`), each version judged
+    by its own label columns: the namespace's own rows less those carrying a removal the
+    request does not hold, and the rows of the derived shadow sets it reads, for a reader
+    that serves the address only a row that scope admits. An address with no row is
+    absent. One statement for each list of addresses a parameter carries."""
     client = ch or _default_client()
     out: dict[str, list[str]] = {}
     for part in ch_params.chunks(sorted(set(source_uris))):
+        params: dict[str, Any] = {"org": org, "uris": part, "limit": len(part)}
+        if scope is None:
+            params["ns"] = namespace
+            names = "namespace = {ns:String}"
+        else:
+            names = label_scope.namespaces_sql(scope, params)
         rows = await client.query_all(
             "SELECT source_uri, groupUniqArrayArray(tags) AS tags FROM loom.documents "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
+            f"WHERE org = {{org:String}} AND {names} "
             "AND source_uri IN {uris:Array(String)} GROUP BY source_uri LIMIT {limit:UInt32}",
-            params={"org": org, "ns": namespace, "uris": part, "limit": len(part)},
+            params=params,
         )
         out.update((str(r["source_uri"]), list(r["tags"] or ())) for r in rows)
     return out

@@ -1255,6 +1255,25 @@ that stored it (`grant_cache.org_value`); until then that replica's answers keep
 figures, as for an org with no labelled row. Private work counts no statement and holds
 nothing back.
 
+A read of one document at an address (`knowledge.get` at the present time,
+`knowledge.outline` and the chunks `knowledge.synthesize` reads of a document) first asks
+whether the namespace withholds the address (`copy_freshness.hidden`), then reads the
+document `source_claims.served_document` serves (below). Under a native withhold that check
+reads the tags of the rows at the address (`documents.tags_of`), and a withheld source's
+tag on one of them leaves the address out. Each of these readers takes the request's label
+scope of the target first and passes it to the check, whose tags read keeps only the rows
+that scope admits, under the target and the derived shadow sets it reads: a document the
+caller's labels hide withholds no address of theirs, and a document they read in the
+shadow that carries a withheld source's tag withholds its address, as one under the target
+does. The tags read still reads a hidden row in its range, and an address left out answers
+before the document read, so each reader holds the request's store figures back by that
+scope and the org before its first statement (`document_reads._serving_scope`,
+`request_work.withhold_store_parts_under`); `knowledge.get` holds before it starts its
+reads of the address side by side. The other callers of the check read the tags of every
+row of the target at the address, and the statements that leave the held addresses out
+(`documents.held_addresses_sql`) take the target's rows alone, a row the caller's labels
+hide among them.
+
 A read of a document by address that serves the caller reads the target's head at each
 address whatever label columns it carries, counted in the request, and judges it by the
 request's scope of the target after the read: `source_claims.served_document`
@@ -1699,7 +1718,10 @@ The other labelled tables follow the same placement:
   The reads at keys hold the request's store figures back
   (`request_work.withhold_store_parts_under`), so those bytes grow in the `ch` part of
   `Server-Timing` only for a statement whose request keeps its figures, such as the
-  change read. On a shadow read whole, and on one read short (`capped`) under the
+  change read. `namespace.history_coverage` reads, counted and under the condition, where
+  the document history starts (`store.retained_from`) and a period's change counts, so it
+  holds them back at its start, by the request's scope of the namespace and the org,
+  whatever its reads find. On a shadow read whole, and on one read short (`capped`) under the
   Postgres memory authority, which keeps the sets in Postgres, the term binds the loaded
   kept sets the request does not read in as many parameters as they take, tested with
   `has` (`ch_params.one_of_unfolded`), so `label_set_id` is read whether the list is

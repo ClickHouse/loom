@@ -30251,6 +30251,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_filter_candidates_sql.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1157. **A read of one document at an address judges a native withhold by the rows its
+      caller's label scope admits and holds the request's store figures back before its
+      first statement, and `namespace.history_coverage` holds them back at its start** (no
+      migration, no setting, no stored form, no wire field; `document_reads._serving_scope`,
+      `copy_freshness.kept` with a scope, `documents.tags_of`). On N, `knowledge.get` at the
+      present time, `knowledge.outline` and the chunks `knowledge.synthesize` reads of a
+      document take the request's label scope of the target, hold the request's store
+      figures back by it and the org, and, while a native withhold applies, read the tags
+      of the rows at the address that scope admits, under the target and the derived
+      shadow sets it reads. N-1 reads the tags of every row of the target there: a hidden
+      document that carries a withheld source's tag answers the address as missing where N
+      serves the document the caller reads, a document the caller reads in the shadow that
+      carries such a tag is served where N answers missing, and an address left out on a
+      tag keeps its figures. `namespace.history_coverage` on N holds its figures back by
+      the request's label scope of the namespace and the org; N-1 counts them, so they
+      grow with versions the condition leaves out. While both serve, a request's answer and
+      figures follow the build that served it. A rollback needs no step.
+      `tests/unit/test_withheld_address_figures.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

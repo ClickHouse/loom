@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
-from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg
+from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg, request_work
 from server.core.background import gather_pair_or_cancel
 from server.core.cursors import (
     decode_bound_cursor,
@@ -1086,20 +1086,22 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     chunks whose text the original hid are left out unless a person asked for them. The
     document is the one `knowledge.get` serves at the address, under the namespace or its
     derived shadow (`source_claims.served_document`), and its sections are those of its
-    chunks under the name it is stored under. The outline notes no row on the run's
-    record, so its record takes every set its label scopes admit (`run_reads`), those of
-    the document's marks included."""
+    chunks under the name it is stored under. Whether the namespace withholds the address
+    is judged by the rows the request's label scope admits (`_serving_scope`). The outline
+    notes no row on the run's record, so its record takes every set its label scopes admit
+    (`run_reads`), those of the document's marks included."""
     # served: hidden_text.served
     from server.knowledge.app import source_access, source_claims, source_documents
     from server.knowledge.store import chunks as knowledge_repo
 
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
+    scope = await _serving_scope(input.org, input.namespace)
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
     # A withheld document is not read: the outline goes on as for an address that holds
     # nothing.
-    if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
+    if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri, scope=scope):
         doc = await source_claims.served_document(input.org, input.namespace, input.source_uri)
     if doc is not None:
         listed, anchors, marks = await asyncio.gather(
@@ -1300,9 +1302,12 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 async def _current_answer(
     input: KnowledgeGetInput, keep: frozenset[str] | None
 ) -> KnowledgeGetOutput:
-    """Read the current document and the marks, rules and drafts that apply to it."""
+    """Read the current document and the marks, rules and drafts that apply to it. The
+    marks, drafts and own reads start side by side, each at the address, so the request's
+    store figures are held back before any of them (`_serving_scope`)."""
     from server.knowledge.app import source_access
 
+    await _serving_scope(input.org, input.namespace)
     key = (input.namespace, input.source_uri)
     persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
@@ -2165,6 +2170,21 @@ async def known_documents(
     return known
 
 
+async def _serving_scope(org: str, namespace: str) -> label_scope.LabelScope:
+    """The request's label scope of `namespace`'s target, by which a read of one document
+    at an address is served (`source_claims.served_document`), with the request's store
+    figures held back by it and the org before the read's first statement
+    (`request_work.withhold_store_parts_under`). The read first asks whether the namespace
+    withholds the address (`copy_freshness.hidden`): under a native withhold, the tags of
+    the rows there that this scope admits decide, so a row the caller's labels hide
+    withholds nothing, though the tags read still reads it, and an address left out
+    answers before the document read holds anything back. In an org with no labelled row
+    the plain filter keeps the figures."""
+    scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    await request_work.withhold_store_parts_under(org, scope)
+    return scope
+
+
 async def ordinary_read(input: KnowledgeGetInput) -> tuple[KnowledgeGetOutput, DocumentRow | None]:
     """Read an ordinary document for mining without preparing a mirror leg: the answer,
     and the row it serves (None for none), whose label columns label what is mined from
@@ -2182,11 +2202,13 @@ async def ordinary_row(input: KnowledgeGetInput) -> DocumentRow | None:
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound or a
-    document of a native source withheld past its deletion bound, which is not read."""
+    document of a native source withheld past its deletion bound, which is not read. The
+    withhold is judged by the rows the request's label scope admits (`_serving_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
 
-    if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
+    scope = await _serving_scope(input.org, input.namespace)
+    if await copy_freshness.hidden(input.org, input.namespace, input.source_uri, scope=scope):
         return None
     # A get right after an add must see it. The keyed reads are the ones writes share, so
     # the label condition is applied to the rows they return: the newest the request
@@ -2741,12 +2763,13 @@ async def served_chunks(
     a hidden-text reason is led by its label for the model. Empty for a document chunked
     under another model, until `loom rechunk`, and for a copy of an assigned source nobody
     verified within the bound or a document of a native source withheld past its deletion
-    bound."""
+    bound, judged by the rows the request's label scope admits (`_serving_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo
 
-    if await copy_freshness.hidden(org, namespace, source_uri):
+    scope = await _serving_scope(org, namespace)
+    if await copy_freshness.hidden(org, namespace, source_uri, scope=scope):
         return [], 0
 
     served, listed = await gather_pair_or_cancel(

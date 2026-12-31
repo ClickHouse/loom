@@ -200,7 +200,7 @@ def test_a_get_shows_a_shadow_documents_hold_to_an_admin_of_the_target(
     async def get_one(org: str, namespace: str, uri: str, **_: Any) -> DocumentRow | None:
         return doc if (namespace, uri) == (SHADOW, doc.source_uri) else None
 
-    async def shown(*_: Any) -> bool:
+    async def shown(*_: Any, **__: Any) -> bool:
         return False
 
     async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
