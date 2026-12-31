@@ -46,6 +46,7 @@ from collections.abc import (
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Any, Final, NamedTuple
 
 from server.auth import aliases, authz, machines
@@ -2072,26 +2073,26 @@ async def step_rewrite(run: SpeakerRun) -> int:
     retitled notes, each document recorded with a turn removed is recorded again with no
     turn removed (`_record_kept`) when its head is the revision just above the one
     recorded, has nothing left to change and holds a turn the record names as removed.
-    Page by page: each page's documents are recorded before its writes."""
+    Page by page: each live page reads the legal holds after its load, each deleted page
+    before it records a removal, and a page's documents are recorded before its writes."""
     written = names = 0
     for ns in run.namespaces:
-        held = await legal_holds.held_set(run.org, ns)
         sel = await run.selection(ns)
         if run.mirror(ns):
             # Its sources' rules and name-only matches are the home namespace's.
-            written += await _rewrite_versions(run, ns, sel, held)
+            written += await _rewrite_versions(run, ns, sel)
             await _record_kept(run, ns, sel)
             continue
         # The listed documents the live pages found no head of: the deleted pages judge
         # those with none at all.
         not_live: set[str] = set()
         async for page in listed_pages(run, ns):
-            written += await rewrite_page(run, ns, sel, page, held, not_live)
-        written += await _rewrite_versions(run, ns, sel, held)
+            written += await rewrite_page(run, ns, sel, page, not_live)
+        written += await _rewrite_versions(run, ns, sel)
         # Before `_retitle_notes`, which reads the records' `retitled`.
         await _record_kept(run, ns, sel)
         async for page in listed_pages(run, ns):
-            await _remove_deleted(run, ns, sel, page, held, not_live)
+            await _remove_deleted(run, ns, sel, page, not_live)
         await _retitle_notes(run, ns)
         # While the namespace's selection is the one cached.
         names += await name_only_count(run, ns)
@@ -2101,9 +2102,7 @@ async def step_rewrite(run: SpeakerRun) -> int:
     return written
 
 
-async def _rewrite_versions(
-    run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], held: HeldSet
-) -> int:
+async def _rewrite_versions(run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]]) -> int:
     """`speaker.rewrite` over the documents past the listed ones, a page of
     `version_pages` at a time: each live head that holds the person rewritten, each
     deleted one removed for good, and each document whose head holds none of their turns,
@@ -2114,8 +2113,8 @@ async def _rewrite_versions(
     written = 0
     async for page in version_pages(run, ns):
         not_live: set[str] = set()
-        written += await rewrite_page(run, ns, sel, page, held, not_live)
-        await _remove_deleted(run, ns, sel, sorted(not_live), held, not_live)
+        written += await rewrite_page(run, ns, sel, page, not_live)
+        await _remove_deleted(run, ns, sel, sorted(not_live), not_live)
     return written
 
 
@@ -2248,13 +2247,17 @@ async def rewrite_page(
     ns: str,
     sel: Mapping[str, tuple[str, ...]],
     page: Sequence[str],
-    held: HeldSet,
     not_live: set[str],
+    *,
+    held: HeldSet | None = None,
 ) -> int:
     """`page`'s live documents in `ns` rewritten without the person's turns, participants
     and the titles that name them, each recorded before its write; a held one is listed
     and waits for its hold, and one that names them no more is recorded gone. Adds the
-    addresses with no live head to `not_live`. Answers the documents written."""
+    addresses with no live head to `not_live`. Answers the documents written. The holds
+    are the namespace's active ones, read after the page's load. `held` is the set a
+    caller recorded these documents' outcomes from, which the page then judges them by;
+    a caller that recorded nothing from a hold read hands none."""
     loaded = await speaker_documents.load_current(run.org, ns, page)
     not_live.update(u for u in page if u not in loaded)
     held_docs = await legal_holds.held_documents(run.org, ns, list(loaded), held=held)
@@ -2410,7 +2413,6 @@ async def _remove_deleted(
     ns: str,
     sel: Mapping[str, tuple[str, ...]],
     page: Sequence[str],
-    held: HeldSet,
     not_live: set[str],
 ) -> int:
     """Each deleted document of a page holding the person's turns: a privacy removal
@@ -2421,7 +2423,9 @@ async def _remove_deleted(
     that names them by a name alone is kept as a live one is, since another person may
     share the name, and only the rows below it go. A document whose head ClickHouse does
     not hold at its version fails the step (`_refuse_unpublished`), whether the read
-    answers no row of it or an older deleted one."""
+    answers no row of it or an older deleted one. The page reads the namespace's active
+    holds before it records a removal: a held document is listed and waits for its hold,
+    and the removal covers addresses with the set that read answered."""
     loaded = await speaker_documents.load_deleted(run.org, ns, page)
     plans: dict[str, Plan] = {}
     unread = [u for u in page if u in not_live and u not in loaded]
@@ -2438,7 +2442,7 @@ async def _remove_deleted(
     await _record_gone(run, ns, named, deleted=False)
     if not plans:
         return 0
-    held_docs = await legal_holds.held_documents(run.org, ns, sorted(plans), held=held)
+    held, held_docs = await legal_holds.held_now(run.org, ns, sorted(plans))
     waits = {u: held_docs[u] for u in plans if held_docs.get(u)}
     await _hold_waits(
         run,
@@ -3626,11 +3630,14 @@ async def erase_released(
     good, and every row of a document recorded `erased` with no head left purged. Below
     any other deleted head, such as one written during the hold, one an `erased` record
     does not name, or a mirror's that names the person by a name alone, only the rows go
-    (`_release_deleted`). ReleaseLeft for those still held, with a head ClickHouse does
-    not hold at its version (`speaker_documents.unpublished_heads`), written again as
-    their removal ran, deleted or purged as their rewrite ran, conflicted twice, leaky,
-    still holding the person, or with a decision not confirmed purged. Decision
-    statements: a short read reports a document erased with the person still stored."""
+    (`_release_deleted`). The holds are read for each page judged and again beside each
+    purge call below the live heads and of the documents with no head left
+    (`_release_below`, `_release_headless`). ReleaseLeft for those held at either read,
+    with a head ClickHouse does not hold at its version
+    (`speaker_documents.unpublished_heads`), written again as their removal ran, deleted
+    or purged as their rewrite ran, conflicted twice, leaky, still holding the person,
+    or with a decision not confirmed purged. Decision statements: a short read reports a
+    document erased with the person still stored."""
     with decision_reads():
         await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
 
@@ -3744,13 +3751,9 @@ async def _erase_released(
                 left.add(uri)
             elif uri in erased:
                 headless.append(uri)
-    below = await speaker_documents.version_heads(
-        org, namespace, [u for u in clean if u not in left]
+    left |= await _release_below(
+        org, namespace, [u for u in clean if u not in left], erasure_id=erasure_id
     )
-    res = await speaker_documents.purge_older_versions(
-        org, namespace, below, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
-    )
-    left |= set(res.left)
     left |= await document_residue(
         org,
         namespace,
@@ -3760,7 +3763,7 @@ async def _erase_released(
         mirror=mirror,
         erased=recorded_erased,
     )
-    left |= await _release_headless(org, namespace, headless, erasure_id=erasure_id)
+    left |= await _release_headless(org, namespace, headless, row_of, erasure_id=erasure_id)
     if left:
         raise hold_waits.ReleaseLeft(sorted(left))
 
@@ -3833,19 +3836,57 @@ async def _release_deleted(
     return left
 
 
-async def _release_headless(
+async def _release_below(
     org: str, namespace: str, uris: Sequence[str], *, erasure_id: str
 ) -> set[str]:
+    """The versions below the heads of the documents a release call finished, purged in
+    calls of at most PURGE_BATCH addresses, each right after a read of the holds by
+    address for exactly its addresses: one a hold covers at that read keeps its versions.
+    Answers the addresses left: those held, and those a purge left."""
+    left: set[str] = set()
+    for part in batched(uris, speaker_decisions.PURGE_BATCH):
+        heads = await speaker_documents.version_heads(org, namespace, list(part))
+        held = await legal_holds.held_documents(org, namespace, list(part))
+        res = await speaker_documents.purge_older_versions(
+            org,
+            namespace,
+            {u: rev for u, rev in heads.items() if u not in held},
+            pass_id=erasure_id,
+            actor=speaker_text.SPEAKER_ERASURE_ACTOR,
+        )
+        left |= {*held, *res.left}
+    return left
+
+
+async def _release_headless(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    row_of: Mapping[str, dict[str, Any]],
+    *,
+    erasure_id: str,
+) -> set[str]:
     """Every row of the released `erased` documents with no head left, as
-    `speaker.purge_versions` purges them: the addresses left, all of them while any row
-    remains."""
-    if not uris:
-        return set()
-    res = await speaker_documents.purge_headless(
-        org, namespace, uris, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
-    )
-    residue = await speaker_documents.erased_residue(org, namespace, uris)
-    return set(uris) if res.left or any(residue.values()) else set()
+    `speaker.purge_versions` purges them, in calls of at most PURGE_BATCH addresses, each
+    right after a read of the namespace's holds: an address a hold covers at that read, by
+    the address, by the source its wait row names (`row_of`) or by the source tags of a
+    head written at the address since, keeps every row. Answers the addresses left: those
+    held, and all of a call's while any row of them remains."""
+    left: set[str] = set()
+    for part in batched(uris, speaker_decisions.PURGE_BATCH):
+        held = await legal_holds.held_set(org, namespace)
+        tagged = await legal_holds.held_documents(org, namespace, list(part), held=held)
+        free = [
+            u
+            for u in part
+            if u not in tagged and not held.covers(row_of[u].get("source_name") or None, u)
+        ]
+        res = await speaker_documents.purge_headless(
+            org, namespace, free, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
+        )
+        residue = await speaker_documents.erased_residue(org, namespace, free)
+        left |= set(part) if res.left or any(residue.values()) else set(part) - set(free)
+    return left
 
 
 async def _release_rewrite(

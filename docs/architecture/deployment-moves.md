@@ -410,6 +410,10 @@ instead of replacing:
   of the orgs' rows from before the absorb. The term statistics are keyed by the numeric
   org ids of the source's content directory, which stays behind, and the same id can be
   another org's here. A KeeperMap table holds only leases and is skipped.
+- **Embedding routes.** The source's host approvals apply only there. An absorb leaves
+  `org_embedding_endpoints` behind in both ClickHouse and Postgres. An org admin sets
+  the [embedding route](embedding-routes.md) again here, subject to this deployment's
+  host checks.
 - **Appending.** The orgs are new here: a first pass refuses one this deployment holds an
   account, namespace or memory of (`held_orgs`), or rows of in any table the absorb
   copies, the SLI roll-up's included (`held_rows`, such as a ledger row of a token minted

@@ -1,13 +1,17 @@
 """namespace.audit — how a namespace is being used.
 
 Each finding fires on a fake ClickHouse that answers by the substring that
-identifies its SQL; a failing check lands in `skipped`; `healthy` is "no
-critical"; shares are bounded; samples never carry a value.
+identifies its SQL; a failing check lands in `skipped`; `healthy` is no
+critical finding with every rule that could find one run (`VERDICT_RULES`);
+shares are bounded; samples never carry a value.
 """
 
 from __future__ import annotations
 
+import ast
 import inspect
+import re
+import textwrap
 import uuid
 from datetime import datetime
 from typing import Any
@@ -16,6 +20,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.hashing import sha256_value_json
+from server.identity.api.models_findings import ReportCoverage
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput, NamespaceAuditOutput
 from server.identity.app import namespace_audit as na
 from server.identity.domain.read_scope import honours_read_scope
@@ -148,13 +153,24 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     assert all(f.count == 0 and f.share == 0.0 and f.samples == [] for f in out.findings)
     assert out.skipped == []
     assert out.window_seconds == 7 * 86400 and out.summary.get_search_ratio == 0.0
-    # every read is scoped to the namespace (a read of the memory tables by the request's
-    # label condition) and binds the caller's values, never interpolates them
-    assert all(
-        "{org:String}" in s and ("{ns:String}" in s or "(namespace = {ls_t0:String})" in s)
-        for s in ch.sqls
-    )
-    assert all(p["org"] == "o" and p["ns"] == "ns" for p in ch.params)
+    # every read is scoped to the namespace and binds the caller's values, never
+    # interpolates them: the call ledger and the scan ceiling's count by the plain filter,
+    # each memory table by the label condition under that table's parameter names (the
+    # rows and their history `ls_`, the vectors `lv_`). How each table's condition renders
+    # where the two differ is the own-only case on clickhouse-local below.
+    rows, vectors = "(namespace = {ls_t0:String})", "(namespace = {lv_t0:String})"
+    scope_of = {
+        "loom.agent_events": "namespace = {ns:String}",
+        "loom.memory": rows,
+        "loom.memory_versions": rows,
+        "loom.memory_embeddings": vectors,
+    }
+    for sql, p in zip(ch.sqls, ch.params, strict=True):
+        read = [t for t in scope_of if re.search(rf"\bFROM {re.escape(t)}\b", sql)]
+        scopes = ["namespace = {ns:String}"] if M_SCAN in sql else [scope_of[t] for t in read]
+        assert "{org:String}" in sql and read and all(s in sql for s in scopes), sql
+        assert p["org"] == "o" and p["ns"] == "ns"
+        assert M_SCAN in sql or p["ls_t0"] == p["lv_t0"] == "ns"
     # the audit's own reads bind its parameters; the scan ceiling's count is the store's
     own = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_SCAN not in sql]
     assert all(p["win"] == 7 * 86400 for p in own)
@@ -279,6 +295,8 @@ async def test_hand_rolled_index_rows_finding_and_scan_cap(monkeypatch: pytest.M
     assert "hand_rolled_index_rows" not in [f.code for f in out2.findings]
     assert out2.skipped == ["hand_rolled_index_rows: 20001 live rows exceed the 20000-row scan cap"]
     assert not any(M_INDEX in s for s in ch2.sqls)
+    # The scan cannot grade critical: the report is incomplete and its findings decide.
+    assert out2.coverage.complete is False and out2.healthy is True
 
 
 # ---------------------------------------------------------------------------
@@ -508,6 +526,7 @@ async def test_a_failing_check_is_skipped_not_raised_and_the_rest_return(
     codes = [f.code for f in out.findings]
     assert "unembedded_rows" not in codes and "version_churn" not in codes
     assert len(codes) == len(na.FINDING_CODES) - 2
+    # Neither skipped check can grade critical, so the findings decide.
     assert out.healthy is True
 
 
@@ -525,10 +544,14 @@ async def test_a_failing_summary_read_is_skipped_and_checks_still_run(
     ]
     assert out.summary.gets == 0 and out.summary.live_rows == 10
     assert len(out.findings) == len(na.FINDING_CODES) - 1
+    # `exact_key_store` grades by the ledger summary's counts.
+    assert out.healthy is False
 
 
 @pytest.mark.asyncio
-async def test_healthy_is_false_only_on_criticals(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_warnings_alone_are_healthy_and_one_critical_finding_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # warnings alone: healthy
     out, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_OVER: _value_rows(3, 1, ["a"])})
     assert out.warnings >= 1 and out.criticals == 0 and out.healthy is True
@@ -536,6 +559,75 @@ async def test_healthy_is_false_only_on_criticals(monkeypatch: pytest.MonkeyPatc
     out2, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_DOUBLE: _value_rows(9, 1, ["a"])})
     assert out2.criticals == 1 and out2.healthy is False
     assert out2.criticals + out2.warnings + out2.infos == len(out2.findings)
+
+
+# The read each rule of `VERDICT_RULES` fails by; the projection fails by its wait.
+_VERDICT_READS = {
+    "summary_live": M_LIVE,
+    "summary_ledger": M_LEDGER,
+    "exact_key_store": M_HOT,
+    "double_encoded_values": M_DOUBLE,
+}
+
+
+@pytest.mark.parametrize("rule", na.VERDICT_RULES)
+@pytest.mark.asyncio
+async def test_a_skipped_rule_the_verdict_rests_on_answers_not_healthy(
+    monkeypatch: pytest.MonkeyPatch, rule: str
+) -> None:
+    """The two checks that can grade critical, the summary reads their counts and shares
+    come from and the wait for the projection: with one of them skipped the report holds
+    no critical finding and does not answer healthy."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    by_marker: dict[str, Any] = {M_LIVE: _live(10, 1)}
+    if rule == pg_validation.PROJECTION:
+
+        async def behind(*_: object, **__: object) -> bool:
+            raise ProjectionBehindError("behind")
+
+        monkeypatch.setattr(pg_validation, "admit", behind)
+    else:
+        by_marker[_VERDICT_READS[rule]] = RuntimeError("read failed")
+    out, _ = await _run(monkeypatch, by_marker)
+    assert rule in out.coverage.rules_skipped
+    assert out.criticals == 0 and out.healthy is False
+
+
+@pytest.mark.asyncio
+async def test_double_encoded_rows_are_not_healthy_while_the_live_summary_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nine of ten live rows double-encoded grade critical against the live summary's row
+    count. With that read failed the share has no population and the finding grades
+    warning: the report holds no critical finding and does not answer healthy."""
+    double = _value_rows(9, 1, ["a"])
+    out, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_DOUBLE: double})
+    assert _finding(out, "double_encoded_values").severity == "critical"
+    assert out.criticals == 1 and out.healthy is False
+    out, _ = await _run(monkeypatch, {M_LIVE: RuntimeError("read failed"), M_DOUBLE: double})
+    assert _finding(out, "double_encoded_values").severity == "warning"
+    assert "summary_live" in out.coverage.rules_skipped
+    assert out.criticals == 0 and out.healthy is False
+
+
+def test_verdict_rules_name_every_check_that_can_grade_critical() -> None:
+    """A check grades critical by the constant or by the `critical_share` it passes on.
+    Those checks are the finding codes of `VERDICT_RULES`: a check that learns to grade
+    critical joins the tuple, or a report that skipped it would answer healthy."""
+
+    def grades_critical(code: str) -> bool:
+        source = textwrap.dedent(inspect.getsource(getattr(na._Audit, code)))
+        return any(
+            (isinstance(node, ast.Constant) and node.value == "critical")
+            or (isinstance(node, ast.keyword) and node.arg == "critical_share")
+            for node in ast.walk(ast.parse(source))
+        )
+
+    grading = {code for code in na.FINDING_CODES if grades_critical(code)}
+    assert grading == set(na.VERDICT_RULES) & set(na.FINDING_CODES)
+    assert grading == {"exact_key_store", "double_encoded_values"}
 
 
 @pytest.mark.asyncio
@@ -775,6 +867,29 @@ def test_cli_table_renders_from_a_sample_output() -> None:
     assert lines[-1] == "  skipped: version_churn: TimeoutError"
 
 
+def _not_judged_output() -> NamespaceAuditOutput:
+    """A report with no critical finding whose `exact_key_store` did not run."""
+    return _sample_output().model_copy(
+        update={
+            "findings": [],
+            "skipped": ["exact_key_store: telemetry_unavailable"],
+            "coverage": ReportCoverage(
+                rules_run=[], rules_skipped=["exact_key_store"], complete=False
+            ),
+            "healthy": False,
+            "criticals": 0,
+        }
+    )
+
+
+def test_cli_table_reads_not_judged_with_no_critical_finding() -> None:
+    lines = na.render_table(_not_judged_output()).splitlines()
+    assert lines[0].endswith("window 3d, NOT JUDGED (0 critical, 0 warning, 0 info)")
+    assert lines[-1] == "  skipped: exact_key_store: telemetry_unavailable"
+    healthy = _not_judged_output().model_copy(update={"healthy": True, "skipped": []})
+    assert "window 3d, healthy (0 critical" in na.render_table(healthy).splitlines()[0]
+
+
 def test_cli_registers_audit_namespace_with_a_window_in_days() -> None:
     import argparse
 
@@ -792,7 +907,7 @@ def test_cli_registers_audit_namespace_with_a_window_in_days() -> None:
         parser.parse_args(["audit-namespace", "--org", "o"])
 
 
-def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
+def test_cli_command_prints_the_table_or_json_and_exits_1_when_not_healthy(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import argparse
@@ -801,12 +916,12 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
     from server.cli import reports as cli
     from server.identity.app import namespace_audit as handler_mod
 
-    sample = _sample_output()
+    reports = [_sample_output()]
     calls: list[NamespaceAuditInput] = []
 
     async def fake_handle(inp: NamespaceAuditInput) -> NamespaceAuditOutput:
         calls.append(inp)
-        return sample
+        return reports[-1]
 
     class _Client:
         connected = False
@@ -827,6 +942,11 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["healthy"] is False and parsed["summary"]["gets"] == 6606
     assert [f["code"] for f in parsed["findings"]] == ["exact_key_store", "double_encoded_values"]
+    # A report with no critical finding whose deciding rule did not run exits 1 too.
+    reports.append(_not_judged_output())
+    args.json = False
+    assert cli._cmd_audit_namespace(args) == 1
+    assert "NOT JUDGED (0 critical" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -1387,14 +1507,18 @@ async def test_writes_with_no_ledger_skip_the_ledger_checks_instead_of_passing_t
     assert out.coverage.complete is False
     # coordination_as_memory still runs its key-segment arm, which reads no ledger.
     assert "coordination_as_memory" in codes
+    # `exact_key_store` could grade critical and did not run.
+    assert out.criticals == 0 and out.healthy is False
 
     # A ledger that has the window's calls: every check runs and the gap reads clean.
     out, _ = await _run(monkeypatch, {M_LIVE: live, M_LEDGER: {"ledger_calls": 9}})
     assert _finding(out, "telemetry_unavailable").count == 0
     assert "exact_key_store" in {f.code for f in out.findings}
+    assert out.healthy is True
     # A quiet namespace has nothing to count: no gap either.
     out, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_LEDGER: {"ledger_calls": 0}})
     assert _finding(out, "telemetry_unavailable").severity == "info"
+    assert out.healthy is True
 
 
 @pytest.mark.asyncio
@@ -1654,6 +1778,120 @@ async def test_a_held_model_call_is_a_backlog_and_an_empty_row_is_neither() -> N
     assert [s["memory_key"] for s in _finding(audit, "unembedded_rows").samples] == ["failed/row"]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_backlog_row_is_paired_with_the_vector_of_its_own_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads label set 7 of the derived shadow, so the backlog reads the rows
+    and the vectors of both names. Each key is held under both names and has a vector
+    under one of them alone. Fails when the anti-join pairs the rows on their identity
+    without the namespace: the row of either name would read as embedded by the other's
+    vector, and the backlog would be empty."""
+    from server.core.naming import shadow_of
+
+    shadow = shadow_of("ns")
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    def row(key: str, namespace: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, value, version, created_at, updated_at, label_set_id) VALUES ('o', "
+            f"'{namespace}', 'bot', '-', '-', '{key}', 'semantic', 'v', 1, "
+            "now() - INTERVAL 30 MINUTE, now() - INTERVAL 30 MINUTE, "
+            f"{7 if namespace == shadow else 0})"
+        )
+
+    def vector(key: str, namespace: str) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
+            f"status, version, label_set_id) SELECT 'o', '{namespace}', 'bot', '-', '-', "
+            f"'{key}', 'm', 3072, v, v, 'active', 1, {7 if namespace == shadow else 0} "
+            "FROM (SELECT arrayWithConstant(3072, toBFloat16(0)) AS v)"
+        )
+
+    rows = [
+        # the shadow's row is embedded, the namespace's is not
+        row("shadow/embedded", "ns"),
+        row("shadow/embedded", shadow),
+        vector("shadow/embedded", shadow),
+        # the namespace's row is embedded, the shadow's is not
+        row("target/embedded", "ns"),
+        vector("target/embedded", "ns"),
+        row("target/embedded", shadow),
+    ]
+    monkeypatch.setattr(label_scope, "_loader", load)
+    audit = await na.new_audit(_inp(), ch=_LocalCH(["memory", "memory_embeddings"], rows))
+    await audit.summary_live()
+    await audit.index_backlog()
+    backlog = _finding(audit, "index_backlog")
+    assert backlog.count == 2
+    assert sorted(s["memory_key"] for s in backlog.samples) == [
+        "shadow/embedded",
+        "target/embedded",
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_set_read_on_the_callers_own_rows_reads_each_table_by_its_own_writer_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads set 8 of the derived shadow on its own rows alone
+    (`LabelScope.own_only`). The rows' condition finds the writer in `actor`; the vectors'
+    table names no writer, so its condition finds it on the memory row of the vector's key.
+    The caller's row with no vector is a backlog and its given-up vector is unembedded; the
+    other writer's are neither. Fails when the audit renders one table's condition for the
+    other: the vectors' reads then name a column their table lacks."""
+    from server.core.naming import shadow_of
+
+    shadow = shadow_of("ns")
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets, org="o", own_only={shadow: frozenset({8})}, own_actor="me"
+        )
+
+    def row(key: str, actor: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, value, version, created_at, updated_at, label_set_id, actor) VALUES "
+            f"('o', '{shadow}', 'bot', '-', '-', '{key}', 'semantic', 'v', 1, "
+            f"now() - INTERVAL 30 MINUTE, now() - INTERVAL 30 MINUTE, 8, '{actor}')"
+        )
+
+    def given_up(key: str) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
+            "embed_last_error, embed_failed_at, status, version, label_set_id) SELECT 'o', "
+            f"'{shadow}', 'bot', '-', '-', '{key}', 'm', 0, v, v, 'ValueError: too long', "
+            "now(), 'active', 1, 8 FROM (SELECT arrayWithConstant(3072, toBFloat16(0)) AS v)"
+        )
+
+    rows = [
+        row("mine/pending", "me"),
+        row("mine/failed", "me"),
+        given_up("mine/failed"),
+        row("theirs/pending", "other"),
+        row("theirs/failed", "other"),
+        given_up("theirs/failed"),
+    ]
+    monkeypatch.setattr(label_scope, "_loader", load)
+    audit = await na.new_audit(_inp(), ch=_LocalCH(["memory", "memory_embeddings"], rows))
+    await audit.summary_live()
+    await audit.summary_embeddings()
+    await audit.index_backlog()
+    await audit.unembedded_rows()
+    assert (audit.summary.live_rows, audit.summary.unembedded_rows) == (2, 1)
+    assert [s["memory_key"] for s in _finding(audit, "index_backlog").samples] == ["mine/pending"]
+    unembedded = _finding(audit, "unembedded_rows")
+    assert [s["memory_key"] for s in unembedded.samples] == ["mine/failed"]
+
+
 def test_the_backlog_grace_is_validates_default() -> None:
     from server.identity.api.models_namespace_catalog import NamespaceValidateInput
 
@@ -1681,6 +1919,8 @@ async def test_a_window_within_the_ledger_lag_skips_the_telemetry_check(
     )
     assert "telemetry_unavailable: window within the ledger lag" in out.skipped
     assert "telemetry_unavailable" not in {f.code for f in out.findings}
+    # The ledger checks run, so the findings decide.
+    assert out.healthy is True
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1857,8 +2097,8 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres, a wait for ClickHouse to publish the namespace's commits that runs
-    out does not fail the report: it reads what ClickHouse holds, sequentially, and names
-    the projection in `skipped` and `coverage`."""
+    out does not fail the report: it reads what ClickHouse holds, sequentially, names
+    the projection in `skipped` and `coverage`, and does not answer healthy."""
     from server.core.ch import sequential_reads_active
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
@@ -1879,6 +2119,7 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     assert seen == [True]
     assert "projection" in out.coverage.rules_skipped and not out.coverage.complete
     assert any(s.startswith("projection: PROJECTION_BEHIND: ") for s in out.skipped)
+    assert out.healthy is False
 
 
 @pytest.mark.asyncio

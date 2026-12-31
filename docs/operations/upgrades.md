@@ -351,6 +351,46 @@ column once and writes only the index files. A build issued while the previous r
 serves changes nothing it reads: its lexical statement gives the same rows with or without
 the index.
 
+## Exact key reads of memory
+
+Migration 542 adds the bloom filter index `memory_key_bloom` on `loom.memory.memory_key`.
+A read by exact key that names no identity, such as `run.list`'s check of a run's
+recalled keys or a write's check of whether its key is free, then reads the granules that
+hold the key instead of every granule of its namespace that `memory_key_ngram` keeps
+([skip indexes](../architecture/clickhouse.md#text-indexes-and-lexical-search)). The
+migration changes metadata only: inserts and merges build the index into every new part,
+whichever build writes it. Parts written before it stay without it until it is built, out
+of band, a partition at a time; until then a read by key answers the same rows and reads
+those parts as before the upgrade:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table memory --index memory_key_bloom --yes
+```
+
+Each partition's build is one mutation, the
+`MATERIALIZE INDEX memory_key_bloom IN PARTITION ID '<partition>'` row in
+`system.mutations`: `parts_to_do` shows how far it has got, and `is_done` is 1 once it has
+run. It reads the partition's `memory_key` column and writes each part's skip index files
+again. On 2 million rows, from a local disk with the data in the page cache, the build
+took about 4 s, read 28 MiB and wrote 33 MiB: about 2 s per million rows, longer from
+object storage.
+
+The run checks each part with an `EXPLAIN` that reads the part's `memory_key_bloom`, about
+1.8 bytes a row (1.5% of the table there): roughly one statement per part a pass, three
+for a part without the index. A run makes two passes, the plan and each partition's check
+after its build. On those 2 million rows, a pass over 86 parts took 0.3 s and read
+3.6 MiB. A mutation of `loom.memory` renames every part it applies to, those whose rows it
+leaves alone included, and builds no skip index into them, so a probe can find no part
+while an erasure step runs: the run then lists that partition's parts again every
+`--poll-s` for up to `--settle-s`, and counts a part still not found as lacking the index.
+
+A mutation of `loom.memory` issued meanwhile, an erasure step among them, changes the
+building partition's parts only once its build ends, so an erasure of rows in that
+partition waits up to one partition's build time. An erasure step that waits past
+`LOOM_ERASURE_MUTATION_WAIT_S` fails, and the `erasure_recovery` worker resumes its saga.
+A stopped run leaves its partition's mutation running, and the next run waits for it
+instead of issuing another.
+
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
@@ -1368,6 +1408,20 @@ change that stores one answers 503 `OVERLOADED`, reason `rollout_incomplete`, un
 live replica runs migration 500 ([rolling upgrades](../architecture/rolling-upgrades.md),
 rule 1009). Before a rollback below it, give each such binding a spec without a link table
 with `tracker.source.set_mapping`.
+
+## Tracker build history
+
+[`code.first_build`](../features/code-index/history-and-prs.md#first-build) reads
+`repo` from the tracker's build history. A physical view can expose the column before
+the upgrade. Older replicas ignore it and still read the whole view. Wait for every
+replica to upgrade before relying on repository filtering.
+
+An older replica rejects the whole source if its mapping or Loom `store_spec` names
+`repo` on a build table. Add the entry only after every replica supports it. Until
+then, upgraded replicas answer `tracker_unavailable` for build lookups that need it.
+Before rolling back, remove the entry from the source configuration or use
+`tracker.source.set_mapping` on an upgraded replica to save the mapping or spec
+without it. The physical column can stay.
 
 ## Tracker store switching
 
@@ -4849,19 +4903,20 @@ question's line and readers (migration 468), the release whose link target check
 removals (migration 475), the release that leaves a person's kept version beside the
 shared version of its key (migration 477), the release that reads a source's disclosure
 option (migration 483), the release that stores a conversation turn drawn from per-item
-reads in its thread's derived shadow (migration 499) and the release that erases the turns
-a capture stores with its facts in a derived shadow (migration 507). A build below
-migration 427 serves a row whose label carries items to every reader its other entries
-admit; a build below the derived release serves a thread title, a link, a facet or a
-derivation record that carries removals to every reader of its namespace; a build below
-the block release reads a block under its namespace alone; a build below the writing
-release stores a bot's write without the label its reads call for; a build below the
-reading release serves labelled rows to every reader of the namespace. The lines below say
-what a build below each later release does. A target at or above migration 507 gets the
-target line alone. Before any rollback, run the check on the build you roll back from,
-with the target build's schema version: the number of its last migration, the
-highest-numbered file in that release's `schemas/migrations/`, which its processes write
-into `loom.instances` as `schema_version`:
+reads in its thread's derived shadow (migration 499), the release that erases the turns a
+capture stores with its facts in a derived shadow (migration 507) and the release that
+erases the chunks an evidence import stores with no user in a derived shadow
+(migration 533). A build below migration 427 serves a row whose label carries items to
+every reader its other entries admit; a build below the derived release serves a thread
+title, a link, a facet or a derivation record that carries removals to every reader of its
+namespace; a build below the block release reads a block under its namespace alone; a
+build below the writing release stores a bot's write without the label its reads call for;
+a build below the reading release serves labelled rows to every reader of the namespace.
+The lines below say what a build below each later release does. A target at or above
+migration 533 gets the target line alone. Before any rollback, run the check on the build
+you roll back from, with the target build's schema version: the number of its last
+migration, the highest-numbered file in that release's `schemas/migrations/`, which its
+processes write into `loom.instances` as `schema_version`:
 
 ```bash
 loom doctor --rollback-to 340
@@ -4905,8 +4960,10 @@ Follow its lines:
 - `rollback_derived_state`, below the derived release, fails while a derived row in
   ClickHouse, or a thread head in Postgres under its authority, carries removals. Title
   those threads again with `conversation.update`, which stores a title with no removals,
-  declassify or erase the documents the other rows came from, or roll forward instead. Its
-  ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+  declassify or erase the documents the other rows came from, or roll forward instead. A
+  mark episode is not counted: it carries removals only in a derived shadow, and no build
+  below that release reads a shadow document's episodes. Its ClickHouse read waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
   fails while a shadow row's label set carries them: a build below migration 427 serves
   such a row by its namespaces alone, and a later one below migration 463
@@ -4990,6 +5047,14 @@ Follow its lines:
   leaves the turns stored beside a fact it erases, so either leaves those turns behind and
   passes its census. Its read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase
   those sessions first, which deletes both, or roll forward instead.
+- `rollback_import_chunks`, below the release that erases the chunks an evidence import
+  stores with no user in a derived shadow (migration 533), fails while `loom.memory_chunks`
+  holds an imported chunk with no user under a label, in a derived shadow or in its target
+  with a removal: the older build's user erasure matches a chunk in a shadow, and its
+  links, under the shadow's name alone, so it leaves one whose parent row lies in the
+  target and passes its census, and it names a chunk in the target by every link at its
+  session and index, so a chunk a removal hides names and holds the one beside it. Its
+  read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

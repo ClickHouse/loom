@@ -255,11 +255,11 @@ def _gates(
             raise restricted
         return restricted
 
-    async def namespace_over_cap(org: str, ns: str, **kw: Any) -> bool:
+    async def operation_over_share(org: str, ns: str, **kw: Any) -> bool:
         assert kw == {
             "operation": "worker.curator",
             "share": float(settings.curator_cap_share),
-            "fail_open": False,
+            "serve": "uncached",
         }
         return over_cap
 
@@ -276,7 +276,7 @@ def _gates(
     monkeypatch.setattr(gates, "fleet_at", fleet_at)
     monkeypatch.setattr(gates.namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(gates, "no_model_error", lambda: no_model)
-    monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(gates, "operation_over_share", operation_over_share)
     monkeypatch.setattr(gates, "current_guide", current_guide)
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", gaps)
     monkeypatch.setattr(gates.capture_consent, "level_uncached", answering(capture))
@@ -1140,7 +1140,7 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
         "fleet_at",
         "namespace_classification",
         "no_model_error",
-        "namespace_over_cap",
+        "operation_over_share",
         "current_guide",
         "document_reads",
         "source_access",
@@ -1210,9 +1210,7 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr(gates, "get_client", Unreadable)
 
     def spend() -> None:
-        # The real guard over a spend read that fails.
-        monkeypatch.setattr(gates, "namespace_over_cap", budget.namespace_over_cap)
-        monkeypatch.setattr(budget, "operation_over_share", failing)
+        monkeypatch.setattr(gates, "operation_over_share", failing)
 
     unread: dict[str, Any] = {
         "fleet_ready": fleet,
@@ -1248,6 +1246,7 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
     # read as unmet; the others end in their own gate, as the worker's do.
     assert {code: notes for code, notes in noted.items() if notes} == {
         "mode": ["curator.status: prerequisite_unread (mode)"],
+        "under_cap": ["curator.status: prerequisite_unread (under_cap)"],
         "guide": ["curator.status: prerequisite_unread (guide)"],
         "capture_on": ["curator.status: prerequisite_unread (capture_on)"],
         "shared_documents": ["curator.status: prerequisite_unread (shared_documents)"],
@@ -2389,11 +2388,17 @@ async def test_the_usage_probe_reads_the_totals_table() -> None:
     (probe, probe_params), (window, window_params) = ch.sent
     assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
     assert "used_count != 0" in probe and "LIMIT 1" in probe
-    assert probe_params == {"org": ORG, "ns": NS}
+    assert probe_params == {"org": ORG, "nss": [NS, f"{NS}~derived"]}
     assert "FROM loom.memory_usage_events" in window
     assert "ts >= now() - toIntervalDay({days:UInt32})" in window
     assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
-    assert window_params == {"org": ORG, "ns": NS, "ids": [_id(1)], "days": 30, "lim": 1}
+    assert window_params == {
+        "org": ORG,
+        "nss": [NS, f"{NS}~derived"],
+        "ids": [_id(1)],
+        "days": 30,
+        "lim": 1,
+    }
     # No pin: no statement at all.
     assert await store.used_since(ORG, NS, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
     assert len(ch.sent) == 2
@@ -5115,12 +5120,12 @@ async def test_a_joined_excerpt_is_read_against_the_stored_words_of_each_passage
     world = classed_world(
         monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
     )
-    world.value("kb://doc-1.md", "ACME Corp.", ns=NS)
+    world.value("kb://doc-1.md", "ACME Corp", ns=NS)
     world.value("kb://doc-2.md", "ACME North Region West", ns=NS)
-    # Two passages that touch after `Corp.`, cut from `alpha ACME Corp.\u338f beta gamma`.
-    touching = "alpha ACME Corp.kg beta gamma"
+    # Two passages that touch after `Corp`, cut from `alpha ACME Corp\u338f beta gamma`.
+    touching = "alpha ACME Corpkg beta gamma"
     at = touching.index("kg")
-    cuts = [(0, at, "alpha ACME Corp.\u338f"), (at, len(touching), "Corp.\u338f beta gamma")]
+    cuts = [(0, at, "alpha ACME Corp\u338f"), (at, len(touching), "Corp\u338f beta gamma")]
     own = "the plan of ACME North Region West is annual"
     # Three excerpts. The middle one is two passages that overlap on `beta`: the first is
     # its own stored words, the later one was cut from `beta \u2116ACME Corp. gamma`.

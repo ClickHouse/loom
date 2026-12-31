@@ -30,7 +30,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import cell_sync, ch_errors, ch_names, pg, pg_mirrors
+from server.core import cell_sync, ch_errors, ch_names, pg, pg_mirrors, shard_replaced_tables
 from server.core.cell import ORG_FREE, named_org, org_name_refusal
 from server.core.cell_ch import (
     LOG_TABLES,
@@ -164,9 +164,10 @@ def _without_exchanges(listing: dict[tuple[str, str], str]) -> dict[tuple[str, s
 async def list_clickhouse(
     ch: Any, topology: Topology, names: Mapping[str, str], dbs: list[str]
 ) -> tuple[list[Table], list[Refusal]]:
-    """Every object with an `org` column in `dbs`, a refreshable view's exchange table left
-    out; listed once more when one was seen or the hosts disagreed (a refresh runs on each
-    host on its own schedule), and refused when the hosts still disagree."""
+    """Every object with an `org` column in `dbs`, a refreshable view's exchange table and
+    the tables content shards replace (`shard_replaced_tables.guarded`) left out; listed
+    once more when an exchange table was seen or the hosts disagreed (a refresh runs on
+    each host on its own schedule), and refused when the hosts still disagree."""
     listings = await _host_listings(ch, topology, names, dbs)
     seen_exchange = any(_without_exchanges(v) != v for v in listings.values())
     if seen_exchange or _listing_problems(listings):
@@ -175,7 +176,9 @@ async def list_clickhouse(
     if problems := _listing_problems(listings):
         return [], problems
     merged = next(iter(listings.values()), {})
-    return [Table(db, name, engine) for (db, name), engine in sorted(merged.items())], []
+    tables = [Table(db, name, engine) for (db, name), engine in sorted(merged.items())]
+    guarded = shard_replaced_tables.guarded()
+    return [t for t in tables if t.canonical not in guarded], []
 
 
 def provider_copies(tables: Iterable[Table]) -> list[Refusal]:
@@ -235,8 +238,9 @@ async def reverse_clickhouse(
 ) -> list[Refusal]:
     """A classified table the listing did not return, whose `DESCRIBE TABLE` (which errors
     rather than hides on a missing grant) shows an `org` column, refuses; so does a
-    `DESCRIBE` refused for want of a grant. A table that does not exist is not scanned."""
-    seen = {t.canonical for t in listed}
+    `DESCRIBE` refused for want of a grant. A table that does not exist is not scanned, nor
+    one the listing leaves out as content shards replace it."""
+    seen = {t.canonical for t in listed} | shard_replaced_tables.guarded()
     out = []
     for name in sorted(set(classified) - seen):
         db, table = ch_names.split_table(name)

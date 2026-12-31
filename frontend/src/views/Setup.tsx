@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
@@ -17,11 +17,13 @@ import { callReason } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import { isMemoryNamespace, kindOf } from "../lib/namespace";
 import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../lib/role";
+import { orgWideAdmin } from "../lib/publicGrantGate";
 import { ConnectAgentButton } from "../components/ConnectAgentButton";
 import { FIRST_CALL_POLL_MS, FIRST_CALL_WAIT_MS } from "../lib/clients";
 import { useVisiblePoll } from "../lib/hooks";
 import { TokensSection } from "./Tokens";
 import { ModelsSettings } from "./ModelsSettings";
+import { OrgEmbeddingEndpoint } from "./OrgEmbeddingEndpoint";
 import { WebhooksSection } from "./WebhooksSection";
 import { StructureTab } from "./StructureTab";
 import { IdentitySourceTab } from "./IdentitySourceTab";
@@ -57,6 +59,9 @@ export function Setup() {
   // The org's identity source is an org admin's (org.identity_source is ORG_ADMIN), and the
   // org ops refuse every caller with auth off.
   const canManageIdentity = !!whoami?.authenticated && administersOrg(whoami);
+  // The org's embedding endpoint is set and read on an org admin's own token
+  // (`authz.org_reach`), never a scoped or delegated one.
+  const canRouteEmbedding = orgWideAdmin(whoami);
   // list_mine was fetched once at boot (App.tsx) — reuse it, never re-read.
   const mine = useStore((s) => s.myNamespaces);
   // A code index holds no vocabulary: Structure is a memory or tracker namespace's tab, and a
@@ -133,7 +138,10 @@ export function Setup() {
         }
       >
         {tab === "models" ? (
-          <span className="text-sm text-text-muted">Deployment-wide</span>
+          <>
+            {canManageModels && <span className="text-sm text-text-muted">Deployment-wide</span>}
+            {canRouteEmbedding && <ScopeBadge kind="org" value={identity.org} />}
+          </>
         ) : tab === "identity" ? (
           <ScopeBadge kind="org" value={identity.org} />
         ) : (
@@ -196,7 +204,7 @@ export function Setup() {
               {TAB_LABELS.identity}
             </TabTrigger>
           )}
-          {canManageModels && (
+          {(canManageModels || canRouteEmbedding) && (
             <TabTrigger value="models" icon="gear">
               {TAB_LABELS.models}
             </TabTrigger>
@@ -234,7 +242,18 @@ export function Setup() {
           )}
         </Tabs.Content>
         <Tabs.Content value="models">
-          {canManageModels ? <ModelsSettings /> : <p>Model settings require a platform administrator.</p>}
+          {/* The deployment's models are a platform admin's; the org's own embedding endpoints
+              serving them are an org admin's, keyed by org like the Identity tab. */}
+          <div className="space-y-8">
+            {canManageModels && <ModelsSettings />}
+            {canRouteEmbedding && (
+              <Fragment key={identity.org}>
+                <OrgEmbeddingEndpoint />
+                <OrgEmbeddingEndpoint routeRole="content" />
+              </Fragment>
+            )}
+            {!canManageModels && !canRouteEmbedding && <p>Model settings require a platform administrator.</p>}
+          </div>
         </Tabs.Content>
       </Tabs>
     </PageContainer>

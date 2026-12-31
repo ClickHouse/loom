@@ -17,7 +17,8 @@ lives in `server.memory.store.ask_precedents`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -206,6 +207,7 @@ def schedule_store(
     answer: str,
     cited_keys: list[str],
     window: list[Any],
+    outside: Sequence[tuple[str, str]],
     synth_model: str = "",
     retrieved_at: datetime | None = None,
     scopes: Mapping[str, LabelScope] | None = None,
@@ -216,7 +218,9 @@ def schedule_store(
     direction. Nothing is stored when any window row is unhashed, or when the
     window holds a row the scopes the key was hashed from (`scopes`, by target;
     None keys `namespace` alone) leave out: a row of another target, or a labelled
-    row whose shadow or label set they do not read (`outside_scopes`)."""
+    row whose shadow or label set they do not read (`outside_scopes`). The row lists
+    `outside`, the ranked rows the window leaves out, beside the window, and no read
+    hashes them (`Evidence.named`)."""
     from server.memory.store import ask_precedents as repo
 
     if not (answer or "").strip():
@@ -232,7 +236,7 @@ def schedule_store(
     async def _bg() -> None:
         try:
             db = await repo.evidence_for(org, idents) if idents else Evidence({})
-            evidence = merge(db, local)
+            evidence = replace(merge(db, local), named=frozenset(outside))
             if not evidence.verifiable or set(db.hashes) != set(idents):
                 log.debug(
                     "memory.ask precedent not stored: %s of %s memory rows hashed",

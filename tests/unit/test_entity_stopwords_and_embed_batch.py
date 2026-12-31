@@ -191,12 +191,7 @@ async def test_embed_many_maps_results_by_index_not_position() -> None:
     """
     from server.embedding import openai as oai
 
-    emb = oai.OpenAIEmbedder.__new__(oai.OpenAIEmbedder)
-    emb.model_name = "text-embedding-3-small"  # type: ignore[misc]
-    emb.dim = 0  # type: ignore[misc]
-    emb._api_key = "sk-test"  # type: ignore[misc]
-    emb._endpoint = "https://example.invalid/v1/embeddings"  # type: ignore[misc]
-    emb._encoder = "approx"  # type: ignore[misc]
+    emb = oai.OpenAIEmbedder(dim=2, api_key="sk-test")
 
     class _Resp:
         status_code = 200
@@ -223,7 +218,7 @@ async def test_embed_many_maps_results_by_index_not_position() -> None:
     orig = mod._http_client
     mod._http_client = lambda: _Client()  # type: ignore[assignment]
     try:
-        vecs, _billed, _hits = await emb._embed_many_raw(["value-text", "key-text"])
+        vecs, _billed, _hits = await emb._embed_many_raw(["value-text", "key-text"], emb.model_name)
     finally:
         mod._http_client = orig  # type: ignore[assignment]
 
@@ -236,12 +231,7 @@ async def test_embed_many_refuses_a_short_response() -> None:
     """Fewer vectors than inputs must raise, not leave a slot unfilled."""
     from server.embedding import openai as oai
 
-    emb = oai.OpenAIEmbedder.__new__(oai.OpenAIEmbedder)
-    emb.model_name = "text-embedding-3-small"  # type: ignore[misc]
-    emb.dim = 0  # type: ignore[misc]
-    emb._api_key = "sk-test"  # type: ignore[misc]
-    emb._endpoint = "https://example.invalid/v1/embeddings"  # type: ignore[misc]
-    emb._encoder = "approx"  # type: ignore[misc]
+    emb = oai.OpenAIEmbedder(dim=2, api_key="sk-test")
 
     class _Resp:
         status_code = 200
@@ -262,7 +252,7 @@ async def test_embed_many_refuses_a_short_response() -> None:
     mod._http_client = lambda: _Client()  # type: ignore[assignment]
     try:
         with pytest.raises(RuntimeError, match="batch size mismatch"):
-            await emb._embed_many_raw(["a", "b"])
+            await emb._embed_many_raw(["a", "b"], emb.model_name)
     finally:
         mod._http_client = orig  # type: ignore[assignment]
 

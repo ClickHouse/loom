@@ -52,7 +52,7 @@ from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.app.retrieval import vector_search
 from server.memory.app.retrieval.fact_rank import _FactRankTerms
 from server.memory.app.retrieval.fact_sql import _fact_leg_sql, fact_limit
-from server.memory.domain.search_sql import _build_where, fact_table, names_sql
+from server.memory.domain.search_sql import EMBEDDINGS, _build_where, names_sql
 from server.memory.domain.search_types import SearchQuery
 from server.observability import degradations
 from server.settings import settings
@@ -615,7 +615,7 @@ async def test_a_readable_shadow_s_read_weighs_its_own_share(
     assert plan.leg.skipped == skipped
     counted = [c for c in ch.counts(KEPT) if c[1]["counted_ns"] == SHADOW]
     assert len(counted) == 2
-    label = names_sql(q, {}, table=fact_table(q))
+    label = names_sql(q, {}, table=EMBEDDINGS)
     assert all(label in sql for sql, _params, _settings in counted)
     if skipped:
         assert shadow["reads"] == []

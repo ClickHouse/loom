@@ -221,7 +221,8 @@ async def locate_pending(
     row, the `cap` that follow that row in the same order. `created_at` holds whole
     seconds, so the id orders those of one second, in the same direction: neither changes
     when a row is written again, so a row keeps its place between two reads. Each comes
-    without its text: the key, the id (`mid`), the version, the stored hash, agent,
+    without its text: the key, the id (`mid`), the namespace it is stored in (a labelled
+    row's derived shadow), the version, the stored hash, agent,
     `user_id`, `session_id`, actor, type, sensitivity, tags, `created`, `conflict_with`,
     the namespace in its lineage (`copied_from`), `source_trace`, `source_class`,
     `updated` (`updated_at` in epoch seconds, a capture's expiry clock), and the pin and
@@ -244,8 +245,8 @@ async def locate_pending(
         params["at"], params["mid"] = after
     return await ch.query_all(
         f"""
-        SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent,
-               user_id, session_id, actor, memory_type, sensitivity, tags,
+        SELECT memory_key, toString(memory_id) AS mid, namespace, version, content_sha256,
+               agent, user_id, session_id, actor, memory_type, sensitivity, tags,
                toString(created_at) AS created, conflict_with,
                cross_promoted_from_namespace AS copied_from, source_trace, source_class,
                toUnixTimestamp(updated_at) AS updated, pinned, verified_by, verified_sha256
@@ -306,10 +307,11 @@ async def text_floors(
     are bound a slice at a time, each in one slice, which answers its whole history;
     none, no statement."""
     params: dict[str, Any] = {"org": org, "idents": identities}
-    # By name alone (`/*key*/`), at the names the listing located its rows by on
-    # `loom.memory`: the shadow of the caller's own kept rows among them.
+    # By name alone (`/*key*/`), at the names the listing located its rows by: the shadow
+    # of the caller's own kept rows among them. A history read names no shadow a
+    # publication request alone is read in (`label_scope.REQUESTED_TABLES`).
     sql = await label_scope.filled(
-        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory"
+        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory_versions"
     )
     rows = await query_all_sliced(ch, sql, params, "idents")
     return [(str(r["memory_key"]), int(r["floor"])) for r in rows]

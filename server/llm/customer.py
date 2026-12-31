@@ -363,21 +363,25 @@ async def groups(
     one org's call while the others go on. With `apart` each namespace is its own
     group too, judged by its own namespace; None reads it now
     (`endpoint_posture.keeps_namespaces_apart`: while a model endpoint may hold a
-    restricted scope's call)."""
-    if apart is None:
-        from server.llm import endpoint_posture  # it imports this module
+    restricted scope's call). An org with an embedding route keeps its namespaces apart
+    whatever `apart` says, so each call is wholly inside its route's scope or outside it
+    (`embedding_route`), and so does every org while the routes are unread."""
+    from server.llm import embedding_route, endpoint_posture  # they import this module
 
+    if apart is None:
         apart = endpoint_posture.keeps_namespaces_apart()
     rows = list(rows)
+    routed = None if apart else await embedding_route.routed_orgs()
     # One group per rendered identity: rows of two namespaces one agent owns share a
     # call, unless namespaces are kept apart. An identity that cannot be read is its own
     # group, held where it is called.
     keys: dict[Attribution, tuple[str, str, object]] = {}
     out: dict[tuple[str, str, object], tuple[Attribution, list[int]]] = {}
     for i, r in enumerate(rows):
-        a = split_by(r, apart=apart)
+        own = apart or routed is None or r.org in routed
+        a = split_by(r, apart=own)
         if a not in keys:
-            ns = a.namespace if apart else ""
+            ns = a.namespace if own else ""
             try:
                 keys[a] = (a.org, ns, await render_identity(a))
             except IdentityUnread:

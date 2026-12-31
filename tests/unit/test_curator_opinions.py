@@ -32,7 +32,7 @@ from server.memory.domain import curator_prompts as prompts
 from server.memory.domain.prompt_fence import FENCE_NOTE
 from server.memory.store import curator as store
 from server.memory.workers import curator as worker
-from server.observability import budget, genai
+from server.observability import genai
 from server.settings import settings
 from server.settings.catalog import LLM_MAX_TOKENS
 from server.tasks.app import run
@@ -208,9 +208,9 @@ def assist(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Assist:
             if (p["id"], p["version"]) in named and p["id"] not in a.withheld
         }
 
-    async def namespace_over_cap(org: str, namespace: str, **kw: Any) -> bool:
+    async def operation_over_share(org: str, namespace: str, **kw: Any) -> bool:
         assert (org, namespace) == (ORG, NS)
-        assert kw == {"operation": "worker.curator", "share": 0.25, "fail_open": False}
+        assert kw == {"operation": "worker.curator", "share": 0.25, "serve": "uncached"}
         a.events.append("cap")
         return a.over_cap
 
@@ -233,7 +233,7 @@ def assist(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Assist:
     monkeypatch.setattr(store, "pass_mode", pass_mode)
     monkeypatch.setattr(store, "opinion_rows", opinion_rows)
     monkeypatch.setattr(store, "opinion_texts", opinion_texts)
-    monkeypatch.setattr(curator_gates, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(curator_gates, "operation_over_share", operation_over_share)
     monkeypatch.setattr(opinions, "get_emitter", lambda: _Emitter())
     monkeypatch.setattr(opinions.llm_client, "get_llm_client", get_llm_client)
     monkeypatch.setattr(opinions.capture_consent, "resolve_or_off", resolve_or_off)
@@ -288,8 +288,7 @@ async def test_each_gate_ends_model_work_with_its_code_and_the_pass_completes(
     # A spend that cannot be read is a cap that is reached: the real guard, failing.
     assist.no_model, assist.over_cap = "", False
     switch_off()
-    monkeypatch.setattr(curator_gates, "namespace_over_cap", budget.namespace_over_cap)
-    monkeypatch.setattr(budget, "operation_over_share", unreadable)
+    monkeypatch.setattr(curator_gates, "operation_over_share", unreadable)
     row = await assist.tick()
     assert (row["status"], _model_of(row)) == ("completed", ("over_cap", 0))
     assert assist.model.calls == []
@@ -1150,7 +1149,10 @@ def _serving(assist: _Assist, monkeypatch: pytest.MonkeyPatch) -> None:
     async def proposals(org: str, ns: str) -> Any:
         return curator_status.CuratorProposals(pending=len(assist.proposals))
 
-    async def revisions_for(org: str, ns: str, samples: list[Any], *, scope: Any) -> dict:
+    async def revisions_for(
+        org: str, ns: str, samples: list[Any], *, scope: Any, for_update: bool
+    ) -> dict:
+        assert for_update is True
         assert samples == []
         return {}
 

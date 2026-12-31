@@ -23,7 +23,6 @@ import pytest
 import yaml
 
 from server.core import paths
-from tests.unit.workflow_expressions import expression_value
 
 LITE = paths.REPO_ROOT / "lite"
 
@@ -40,6 +39,40 @@ def hook(monkeypatch: pytest.MonkeyPatch) -> Any:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_lite_verifies_icu_data_and_includes_its_license(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import io
+    import urllib.request
+    import zipfile
+
+    interface = types.ModuleType("hatchling.builders.hooks.plugin.interface")
+    interface.BuildHookInterface = object  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, interface.__name__, interface)
+    spec = importlib.util.spec_from_file_location("icu_build", LITE / "icu_build.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("icudt78l.dat", b"dictionary")
+        bundle.writestr("LICENSE", b"license")
+        bundle.writestr("other", b"extra")
+    raw = archive.getvalue()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout: io.BytesIO(raw))
+    with pytest.raises(ValueError, match="SHA-256"):
+        module.stage(tmp_path)
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setattr(module, "SHA256", hashlib.sha256(raw).hexdigest())
+    module.stage(tmp_path)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {
+        "icudt78l.dat": b"dictionary",
+        "LICENSE": b"license",
+    }
 
 
 def test_a_platform_extra_adds_its_pins_under_its_marker(
@@ -196,73 +229,48 @@ def test_lite_takes_the_newest_engine_from_the_release_the_preflight_names() -> 
     assert [s.version for s in specs if s.operator == ">="] == [chdb.MIN_CHDB_CORE]
 
 
-def test_lite_checks_the_pillow_release_it_pins_before_publication(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+def test_lite_resolves_pillow_from_wheels_and_keeps_the_locked_embedder(
+    hook: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import urllib.error
+    from packaging.requirements import Requirement
 
-    from scripts.gates import lite_pillow
+    hooks = tomllib.loads((LITE / "pyproject.toml").read_text())["tool"]["hatch"]["metadata"][
+        "hooks"
+    ]
+    config = hooks["custom"]
+    (pillow,) = [Requirement(r) for r in config["requires"] if r.startswith("pillow")]
+    assert str(pillow.specifier) == ">=13.0.0"
+    assert "13.0.0" in pillow.specifier and "13.1.0" in pillow.specifier
+    assert "12.4.0" not in pillow.specifier
 
-    output = tmp_path / "github_output"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    pin = lite_pillow.pinned()
-    lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())
-    (pillow,) = [pkg for pkg in lock["package"] if pkg["name"] == "pillow"]
-    assert pin == pillow["version"].removesuffix(".dev0")
-    asked = []
-    monkeypatch.setattr(lite_pillow, "published", lambda version: asked.append(version) or False)
-    # A missing release warns: the smoke and publication wait, and nothing else does.
-    assert lite_pillow.main([""]) == 0
-    assert capsys.readouterr().out.startswith(f"::warning title=pillow {pin} is not on PyPI::")
-    assert lite_pillow.main(["--release"]) == 0  # a release before it: no Lite, no wait
-    assert asked == [pin, pin]
-    monkeypatch.setattr(lite_pillow, "published", lambda version: True)
-    assert lite_pillow.main(["--release"]) == 0
-    assert output.read_text().split() == ["published=false"] * 2 + ["published=true"]
+    def exported(root: Path, extras: list[str]) -> list[str]:
+        assert root == paths.REPO_ROOT
+        assert "local-embedder" in extras
+        return ["fastembed==0.9.1", "onnxruntime==1.32.0"]
 
-    def outage(version: str) -> bool:
-        raise urllib.error.URLError("temporary failure in name resolution")
-
-    # A PyPI outage warns and fails a release: it proves nothing, and a release run that
-    # ended green would hold its SDK.
-    monkeypatch.setattr(lite_pillow, "published", outage)
-    capsys.readouterr()
-    assert lite_pillow.main([""]) == 0
-    assert capsys.readouterr().out.startswith("::warning title=PyPI did not answer::")
-    assert lite_pillow.main(["--release"]) == 1
-    assert capsys.readouterr().out.startswith("::error title=PyPI did not answer::")
-    assert output.read_text().split()[-2:] == ["published=unknown"] * 2
+    monkeypatch.setattr(hook, "locked", exported)
+    builder = hook.LockedDependencies()
+    builder.config, builder.root = config, str(LITE)
+    metadata: dict[str, Any] = {}
+    builder.update(metadata)
+    depends = [Requirement(r) for r in metadata["dependencies"]]
+    (server,) = [r for r in depends if r.name == "clickhouse-loom-server"]
+    # The server extra has a stricter Pillow floor for its source build.
+    assert "local-embedder" not in server.extras
+    assert [r for r in depends if r.name == "pillow"] == [pillow]
+    assert {"fastembed", "onnxruntime"} <= {r.name for r in depends}
 
 
-def test_the_lite_workflow_waits_on_pillow_and_runs_for_all_the_wheel_ships() -> None:
-    import ast
+def test_the_lite_workflow_runs_for_all_the_wheel_ships() -> None:
     from fnmatch import fnmatch
 
     workflow = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/lite.yml").read_text())
     jobs = workflow["jobs"]
-    # One line when the Pillow release Lite pins is not on PyPI, not one install failure
-    # per cell, and then no smoke. The engine is a floor on PyPI, so nothing waits for a
-    # release of it, and the integration job installs from the lock.
-    (pillow,) = [s for s in jobs["cells"]["steps"] if s.get("id") == "pillow"]
-    assert pillow["run"] == 'python3 scripts/gates/lite_pillow.py "$MODE"'
-
-    # A warning everywhere: a release before the Pillow release publishes no Lite, and
-    # fails only when PyPI does not answer.
-    def mode(event: str, **inputs: bool) -> object:
-        known = {"github.event_name": event, **{f"inputs.{k}": v for k, v in inputs.items()}}
-        # An input the run does not set reads as null, as on GitHub.
-        context = {"N": None, "C": lambda name: known.get(name)}
-        return expression_value(pillow["env"]["MODE"], context)
-
-    for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-        assert mode(event) == "", event
-    # release.yml calls lite.yml from its tag push and from its manual dispatch.
-    for event in ("push", "workflow_dispatch"):
-        for dry_run in (True, False):
-            assert mode(event, release=True, dry_run=dry_run) == "--release", (event, dry_run)
-    assert jobs["cells"]["outputs"]["published"] == "${{ steps.pillow.outputs.published }}"
+    assert workflow[True]["workflow_call"]["outputs"]["smoke_result"]["value"] == (
+        "${{ jobs.smoke.result }}"
+    )
     assert jobs["smoke"]["needs"] == ["cells", "build"]
-    assert jobs["smoke"]["if"] == "${{ needs.cells.outputs.published == 'true' }}"
+    assert "if" not in jobs["smoke"]
     assert "needs" not in jobs["integration"]
     cells = next(s["run"] for s in jobs["cells"]["steps"] if s.get("id") == "cells")
     assert '"windows-latest"' in cells
@@ -298,10 +306,11 @@ def test_the_lite_workflow_waits_on_pillow_and_runs_for_all_the_wheel_ships() ->
     assert triggers["push"]["branches"] == ["main"] and triggers["schedule"]
 
 
-def test_only_lite_its_npx_launcher_and_the_python_sdk_wait_for_pillow() -> None:
+def test_a_final_requires_lite_before_it_publishes_images_or_packages() -> None:
     jobs = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-    # Preflight warns. Lite's Pillow check holds the wheels and their consumers.
-    assert "python3 scripts/gates/lite_pillow.py" in _runs(jobs["preflight"])
+    for name in ("docker-tag", "github-release", "pypi-server"):
+        assert "needs.lite.result == 'success'" in jobs[name]["if"]
+        assert "needs.lite.outputs.smoke_result == 'success'" in jobs[name]["if"]
     assert "needs.pypi-lite.result == 'success'" in jobs["pypi"]["if"]
     assert "needs.pypi-lite.result == 'success'" in jobs["npm-lite"]["if"]
 
@@ -309,8 +318,17 @@ def test_only_lite_its_npx_launcher_and_the_python_sdk_wait_for_pillow() -> None
         value = job.get("needs", [])
         return [value] if isinstance(value, str) else list(value)
 
-    waiting = {name for name, job in jobs.items() if {"lite", "pypi-lite"} & set(needs(job))}
-    assert waiting == {"pypi-lite", "npm-lite", "pypi"}
+    waiting = {
+        name for name, job in jobs.items() if {"lite", "pypi-server", "pypi-lite"} & set(needs(job))
+    }
+    assert waiting == {
+        "docker-tag",
+        "github-release",
+        "pypi-server",
+        "pypi-lite",
+        "npm-lite",
+        "pypi",
+    }
 
 
 @pytest.mark.parametrize("minor", [12, 13])
@@ -332,7 +350,7 @@ def test_lite_runs_the_images_extras_and_lemma_where_it_has_wheels() -> None:
     config = tomllib.loads((LITE / "pyproject.toml").read_text())["tool"]["hatch"]["metadata"]
     hooks = config["hooks"]["custom"]
     server = next(r for r in hooks["requires"] if r.startswith("clickhouse-loom-server["))
-    assert set(server.split("[")[1].split("]")[0].split(",")) == {
+    assert set(server.split("[")[1].split("]")[0].split(",")) | set(hooks["lock_extras"]) == {
         "extractor",
         "local-embedder",
         "code",

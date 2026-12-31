@@ -416,6 +416,7 @@ def _located(mid: str, key: str, version: int, *, sensitivity: str = "") -> dict
     return {
         "memory_key": key,
         "mid": mid,
+        "namespace": "n",
         "version": version,
         "content_sha256": _HASH,
         "agent": "a",
@@ -898,6 +899,8 @@ async def test_the_locate_and_the_fetch_return_the_single_statements_rows() -> N
     # Every located row is named, the high one too: the statement itself withholds it.
     previews = await store.fetch_previews(ch, "o", "n", pairs, WHOLE_NAMESPACE)
     assert (_SECRET, 1) in pairs and (_SECRET, 1) not in previews
+    # Each located row names the namespace it is stored in, which the one statement did not.
+    assert {r.pop("namespace") for r in located} == {"n"}
     new = [
         {k: v for k, v in r.items() if k != "version"}
         | {
@@ -1263,8 +1266,8 @@ async def test_without_only_the_counts_are_read_for_the_page(
     ch = _keyset(rows)
     asked: list[list[str]] = []
 
-    async def _usage(_ch: Any, _org: str, _ns: str, ids: list[str]) -> dict[str, Any]:
-        asked.append(ids)
+    async def _usage(_ch: Any, _org: str, _ns: str, page: list[dict[str, Any]]) -> dict[str, Any]:
+        asked.append([str(r["mid"]) for r in page])
         return {}
 
     out = await listing(ch, limit=50)

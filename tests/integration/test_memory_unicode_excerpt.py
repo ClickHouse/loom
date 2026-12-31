@@ -23,6 +23,7 @@ import pytest
 from server.core import bm25
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
+from server.llm.embedding_route import DEPLOYMENT_TEXT
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.search_types import SHARED_AGENT
@@ -111,7 +112,7 @@ async def _document(ch: Any, me: dict[str, str], key: str, *, agent: str = AGENT
 
 
 async def _vector(text: str) -> list[float]:
-    return await document_vector(get_embedder(), text, path="memory")
+    return await document_vector(get_embedder(), text, path="memory", stored=DEPLOYMENT_TEXT)
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
