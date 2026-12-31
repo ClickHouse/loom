@@ -17,6 +17,7 @@ import pytest
 
 from server.auth import identity_index, jit, login, oidc, self_signup, tenancy
 from server.core import (
+    absorbs_here,
     org_admins,
     org_names,
     org_registry,
@@ -39,6 +40,12 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, rows_read, run
 def _no_alias_holders(monkeypatch: pytest.MonkeyPatch) -> None:
     """No person holds a signed-in email as a verified alias."""
     monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
+
+
+@pytest.fixture(autouse=True)
+def _no_absorb_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No absorb begun here brings an org (`absorbs_here.unlanded`)."""
+    monkeypatch.setattr(absorbs_here, "unlanded", AsyncMock(return_value={}))
 
 
 @pytest.fixture

@@ -275,8 +275,10 @@ async def handle_memory_update_by_id(
     so memory.search picks up the new content. `in_namespace`: the namespace an
     in-process caller read the row in, written there and in no other holder of the id.
     `at_key` also restricts the read to the selected writer and key within that namespace.
-    Such a caller's revision takes no label from the request's reads, as memory.set's
-    in-process callers compute none. A wire call that sends content takes the label its
+    Such a caller's revision takes no label from the request's reads: it stores the label
+    the caller derived for what it writes (`_label`, as a memory.set caller for no request
+    passes one, the decision miner's from its document) joined with the row's, and the
+    row's own when it passes none. A wire call that sends content takes the label its
     writer's reads give it, joined with the row's (`_label_revision`).
     Returns updated=False when memory_id doesn't resolve to a live row. A share's dry
     run (`per_item_outcome: labelled` with `dry_run`) answers the share's per-item parts
@@ -420,19 +422,30 @@ def _no_live_row() -> MemoryUpdateByIdOutput:
 
 
 async def revise_fetched_row(
-    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str
+    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str, labelled: bool
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write of `input` over `existing`, a head its caller read,
     authorized and decided the revision on: the whole revision path (lock, expiry,
     `if_match_sha256`, conflict check, blacklist, review commit check, audit), refused
-    (409 PRECONDITION_FAILED) when the head read under the key's lock is another version.
-    The request itself carried no value: one that `input` holds came from the store."""
+    (409 PRECONDITION_FAILED) when the head read under the key's lock is another version,
+    and for a revision memory.set writes (`_revise_apart`) 503 when the version it is
+    served under its lock is another (`MemorySetInput._revises`). The request itself
+    carried no value: one that `input` holds came from the store. `labelled`: the caller
+    writes text of its own (an accepted change request's), so the revision takes the
+    caller's label joined with the row's, refused, handed to memory.set and counted under
+    `op` as memory.update_by_id's is (`_label_revision`); otherwise
+    (memory.apply_everywhere's tags, which add no text) it keeps the row's label."""
     from server.memory.app.id_namespace import refuse_wildcard_row
 
     refuse_wildcard_row(existing.namespace)
     with _value_carried(False):
         return await _update_live_row(
-            input, existing, get_client(), op=op, if_match_version=existing.version
+            input,
+            existing,
+            get_client(),
+            op=op,
+            if_match_version=existing.version,
+            labelled=labelled,
         )
 
 

@@ -192,7 +192,7 @@ async def test_the_extractors_tag_write_lands_in_the_namespace_of_the_row_it_rea
     alone holds the id."""
     world.state(state)
     row = _hydrate(_head("x"))
-    assert await decision_extract._set_tags(row, TAGS) == ""
+    assert await decision_extract._set_tags(row, TAGS, label=None) == ""
     assert world.written == [("x", TAGS)]
     assert world.read == ["x"] and world.asked == [("x", Role.WRITER)]
 

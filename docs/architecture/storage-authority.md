@@ -101,17 +101,23 @@ candidates and retries once with the same admission check. A second refusal leav
 next pass. Only accepted rows produce search mirrors and webhook events. Other copy
 writers that do not request exact-head admission fence only their insert: a write with
 a lower version between their source read and the fence is still overtaken. A deletion is
-not: a live copy of a row deleted since it was read is refused with the same 503, so a
-touch, an unpin or a status mark never brings a deleted memory back. A write of a batch
-(a conflict mark, a touch by `memory_keys`, an automatic retirement, a run's retention, a
-rejection, `observe.crystallize`, the reactivation of orphan duplicates) reads its rows
-again and leaves the deleted one; a write of one memory answers the 503. A
+not, whether the copy requests exact-head admission or not: a live copy of a row deleted
+since it was read is refused with the same 503, checked inside the fences before any head
+the write is held to, so a touch, an unpin or a status mark never brings a deleted memory
+back. A write of a batch (a conflict mark, a hypothesis's status, a touch by `memory_keys`,
+an automatic retirement, a run's retention, a rejection, `observe.crystallize`, the
+reactivation of orphan duplicates) reads its rows again and leaves the deleted one, also
+when it is written only over the heads it read or beside the hashes a verdict compared;
+one held to the deleted row's own version or hash (a conflict mark of two judged sides,
+the conflict resolver's clear of a pair) then writes nothing, as for a row that moved. A
+write of one memory answers the 503, which a `memory.touch` marks `retryable`, since it
+wrote nothing: sent again at the version it named, it answers 409. A
 `namespace.rollback` reads again too, and reinstates the version it was asked for over the
 deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
 sweep, whose patterns the rollback then checks again.
 Under Postgres the copy commits only over the head it read (`heads_unchanged`): a head
-written since refuses it, and one deleted since (`Admission.copies`) is a deleted row to a
-batch, as above.
+written since refuses it, and one deleted since (`Admission.copies`), checked first, is a
+deleted row to a batch, as above, so both authorities answer a deletion alike.
 
 The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retain their
 holders until every admitted send has finished or expired. Batches admit keys in bounded
