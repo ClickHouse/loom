@@ -31329,17 +31329,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1192. **A native withhold's check of an address holds the request's store figures back
       before its tags read where the org may hold a labelled row** (no migration, no
-      setting, no stored form, no wire field; `copy_freshness.kept` and
-      `held_items._admitted_item` call `request_work.withhold_store_parts_in`). Under a
-      native withhold, N holds back the statement count, rows and bytes read of every
-      request that checks an address that is no copy address in the withheld namespace
-      (`copy_freshness.served`, `hidden`, `kept` or `kept_at`), in an org that may hold a
-      labelled row: `knowledge.get`, at a revision or a past time too, `knowledge.outline`,
-      `knowledge.synthesize`, `knowledge.query`, `knowledge.source.inspect`,
-      `knowledge.source.consolidate`, `GET /v1/knowledge.download` and every other reader of
-      the check among them. So does a release or a purge of `knowledge.source.held`, before
-      it reads the held row its item id names, and a download, which takes the target's
-      scope and holds by it before its document read whether or not a withhold applies
+      setting, no stored form, no wire field; `copy_freshness.kept` calls
+      `request_work.withhold_store_parts_in`). Under a native withhold, N holds back the
+      statement count, rows and bytes read of every request that checks an address that is
+      no copy address in the withheld namespace (`copy_freshness.served`, `hidden`, `kept`
+      or `kept_at`), in an org that may hold a labelled row: `knowledge.get`, at a revision
+      or a past time too, `knowledge.outline`, `knowledge.synthesize`, `knowledge.query`,
+      `knowledge.source.inspect`, `knowledge.source.consolidate`,
+      `GET /v1/knowledge.download` and every other reader of the check among them. So do a
+      release or a purge of `knowledge.source.held`, before it reads the held row its item
+      id names, and a download, before its document read: each takes the scope of the
+      namespace it reads and holds by it and the org whether or not a withhold applies
       (`documents.judged_scope`), as `knowledge.dataset_get` does. Its `Server-Timing`
       carries no `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
       `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them where no other read of the
@@ -31566,6 +31566,85 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       those ties. Nothing is stored and a rollback needs no step.
       `tests/unit/test_record_query_tie_order.py` checks N's side; the mixed-version gate
       does not check this rule.
+
+1202. **A release or a purge of a held value judges the value's document by the caller's
+      label scope** (no migration, no setting, no stored form, no wire field;
+      `held_items._admitted_item` calls `documents.label_hidden`, and it and the list call
+      `documents.judged_scope` before their first read of `loom.knowledge_held_items`). On
+      N, `knowledge.source.held` with `release` or `purge` answers 404 `RESOURCE_NOT_FOUND`,
+      as for an unknown id, for a value whose document's newest row, a deleted one included,
+      carries a removal the caller does not hold, or any removal while the removals are
+      unread. It stores no decision, rewrites nothing, deletes nothing and writes no audit
+      row, with or without `confirm`. N-1 admits that value: it answers 422
+      `CONFIRM_REQUIRED` naming the document's address, or stores the decision, rewrites the
+      head, for a purge deletes the document's older versions, and writes the audit row.
+      While both builds serve, a caller whose labels hide a document can still release or
+      purge its held value through an N-1 replica. N also holds back the statement count,
+      rows and bytes read of the list, the release and the purge under a scope whose
+      condition reads a label column, and under the plain filter where the org may hold a
+      labelled row: no `ch` or `pg` part in `Server-Timing`, and no `out_ch_statements`,
+      `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms` or `out_pg_*` on the
+      ledger row. The request's time and the ledger row's `out_ch_share_wait_ms` and
+      `out_ch_share_peak` still grow with the reads a hidden row adds. N-1 keeps every
+      figure. Labels are unreleased, so no deployment holds such a document before N. No
+      operator step is needed, and a rollback needs no step: a decision either build stored
+      is the same row. `tests/unit/test_held_items_labels.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1203. **A cached `memory.ask` response and a precedent list the row that replaced a
+      superseded row they rank, and a `memory.ask` stores no precedent over a superseded
+      hit that names a row whose key no hit of its window has** (no migration, setting or
+      wire field; a cache row and a precedent row keep their shape, and neither a call's
+      cache key nor a precedent's key changes). An ask that includes superseded rows
+      (`include_superseded`) prints on the line of a superseded row the row that replaced
+      it, on both builds. On N such a hit is listed in a cache row (`window_keys` of
+      `loom.llm_response_cache`) under its own key, under the keys rule 1099 gives and
+      under the row that replaced it, as the hit carries it (`superseded_by`: that row's
+      key, or its id where the search resolved no key, which no hit is keyed by). A hit
+      that is not superseded, a superseded hit that names no row and one that names a row
+      of its own key add no key. A precedent (`loom.memory_ask_precedents`) lists each hit
+      of its window under the hit's own key alone on both builds, so N stores no precedent
+      for a window that holds a superseded row that names the row that replaced it while
+      no hit of the window has that row's key, as for any hit that quotes or names a
+      memory under another key, and serves the answer. Where a hit of the window has that
+      row's key, N stores the precedent, which lists that row under its own key with its
+      content hash. For a superseded ranked row its window leaves out, a precedent of N
+      lists the row's key and the row that replaced it with the namespace the superseded
+      row is stored in, each as `named` unless a row of the window holds that key there.
+      N-1 lists a superseded row under its own key alone, in a cache row and in a
+      precedent, and stores a precedent for such a window. No statement changes on either
+      build: a `user_id` erasure and `memory.redact` delete a cache row and a precedent,
+      and a decision purge a precedent, by the keys the row lists, by the same predicates,
+      and the read that serves a precedent compares the keys and content hashes of the
+      window's rows and no other row. So each build reads, serves and deletes the rows the
+      other stored: a cache row is served to the same prompt of its org and model, and a
+      precedent to a repeat whose window rows match by key and hash. A row N-1 stored
+      where N stores none or lists more keys leaves as rule 1099 says. On N an ask that
+      includes superseded rows and whose window holds one that names the row that replaced
+      it, while no hit of the window has that row's key, stores no precedent, so a repeat
+      is synthesized again unless the response cache holds the same prompt. No operator
+      step is needed. After a rollback N-1 stores what it stored before, and reads, serves
+      and deletes the rows N stored by the keys they list; a rollback needs no step.
+      `tests/unit/test_ask_cache_window_keys.py`, `tests/unit/test_superseded_served.py`
+      and `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1204. **A decision's claims and outcome digests are computed over any text** (no
+      migration, setting or wire field; the answer differs by build). A decision record
+      that a build before rule 1127 stored can hold half of a surrogate pair, which UTF-8
+      does not encode, in its scenario, outcome, reasoning, alternatives or realized
+      outcome; no write of N or N-1 stores one. N computes the digests of such a record.
+      N-1 fails where it computes one: a `decision.record` at the record's key, a document
+      write whose `decisions:` list names the decision and a confirm of that part answer
+      an error, as does a `decision.outcome` over a stored realized outcome that holds the
+      half, after it stores the version; a document read serves its parts with
+      `decisions_unread`, `decision.pr_block` answers with the namespace unread, and the
+      decision-link pass notes the namespace as failed and takes it up on a later pass.
+      The digest of every other text is the same on both builds, so an edge either build
+      stored compares equal on the other. A digest N stores for such a record is 32 hex
+      like any other; N-1 reads the edge and fails the same way where it would compute the
+      digest to compare. `tests/unit/test_decision_digest.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 1202. **A write held as a draft over a document its writer is not served is decided as at
       an address that holds nothing and removes a live one before the draft is written**
