@@ -13,9 +13,9 @@ rest still return — the report closes a task, it must never fail one. A `keys`
 long for one bound parameter, or one UTF-8 cannot encode, is refused before any check:
 every check but `event_stale` binds the list whole. Under Postgres the checks start once
 ClickHouse holds what the namespace and the derived shadows the caller reads committed
-(`pg_validation.published_reads`; as for a search, the wait may publish another writer's
-lapsed deliveries); a wait that runs out, or a Postgres that does not answer, is reported
-as `projection` in `skipped` and `coverage`.
+that the caller's label scope admits (`pg_validation.published_reads`; as for a search,
+the wait may publish another writer's lapsed deliveries); a wait that runs out, or a
+Postgres that does not answer, is reported as `projection` in `skipped` and `coverage`.
 
 Severity is fixed per check, not per row:
 

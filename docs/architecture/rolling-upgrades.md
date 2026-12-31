@@ -31482,11 +31482,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1197. **A document read or search at a past time holds the request's store figures back
       from its start** (no migration, no setting, no wire field, no stored form;
-      `past_time._hold_store_figures`). N's `knowledge.get` with `known_as_of` or
-      `revision`, `knowledge.search` with `known_as_of` and the knowledge section of a
-      `search.query` with `known_as_of`, which calls `knowledge.search`
-      (`fanout._knowledge_at`), decide the hold before their first statement, under the
-      request's label scope of the namespace and the org
+      `request_work.scope_and_withhold` in `past_time.get_past` and `search_past`). N's
+      `knowledge.get` with `known_as_of` or `revision`, `knowledge.search` with
+      `known_as_of` and the knowledge section of a `search.query` with `known_as_of`,
+      which calls `knowledge.search` (`fanout._knowledge_at`), decide the hold before
+      their first statement, under the request's label scope of the namespace and the org
       (`request_work.withhold_store_parts_under`), whatever they find. N-1 decides it only
       at the head reads (`source_claims.served_document`, `served_heads`), which a search
       whose legs find no hit and a read of an address whose copy is withheld never reach.

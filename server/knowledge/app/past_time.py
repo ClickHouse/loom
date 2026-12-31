@@ -15,8 +15,19 @@ mirrored or companion copy, a copy of an assigned source nobody verified within 
 or a document of a native source withheld past its deletion bound (`copy_freshness`: it
 is withheld now, whatever it served then), or the original file. It stores, caches and
 credits nothing but the receipt a present-time read leaves. Access is the caller's access
-now, and the request's store figures are held back by its label scope and the org before
-the first read (`_hold_store_figures`).
+now.
+
+Such a `knowledge.get` or `knowledge.search` holds the request's store figures back,
+decided by the request's label scope of the namespace and the org before its first
+statement, whatever it finds (`request_work.scope_and_withhold`), and its wait for
+publication follows that scope (`published_reads`). Its statements read rows in their
+ranges that the condition then leaves out: the restore records of a document that carries
+a removal its caller does not hold (`store.restores_after`), that document's chunks, which
+the legs, the ingestion and retirement reads and the start of retained history pass over,
+and rows of a derived shadow sorted beside the namespace in a granule a read takes. The
+head reads hold the figures back by the same rule (`source_claims.served_document`,
+`served_heads`), but a search whose legs find no hit and a read of a withheld address
+reach none.
 """
 
 from __future__ import annotations
@@ -26,7 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core import audit_label, label_scope, naming, pg, request_work
+from server.core import audit_label, naming, pg, request_work
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AsOfAmbiguousError, PastTimeUnsupportedError, ValidationError
@@ -261,21 +272,6 @@ class _Restores:
         return sorted(key for key in self.absent if key[1] in at)
 
 
-async def _hold_store_figures(org: str, namespace: str) -> label_scope.LabelScope:
-    """Hold the request's store figures back for a read of `namespace` at a past time,
-    decided by the request's label scope there and the org before the read's first
-    statement, whatever it finds (`request_work.withhold_store_parts_under`). Its
-    statements read rows in their ranges that the condition then leaves out: the restore
-    records of a document that carries a removal its caller does not hold
-    (`store.restores_after`), that document's chunks, which the legs, the ingestion and
-    retirement reads and the start of retained history pass over, and rows of a derived
-    shadow sorted beside the namespace in a granule a read takes. The head reads hold the
-    figures back by the same rule (`source_claims.served_document`, `served_heads`), but a
-    search whose legs find no hit and a read of a withheld address reach none. Returns that
-    scope, which the read's wait for publication follows (`published_reads`)."""
-    return await request_work.scope_and_withhold(org, [namespace])
-
-
 async def history_start(org: str, namespace: str) -> datetime | None:
     """The record time the stored ingestions the caller may read start at, in the
     namespace or its derived shadow (`store.retained_from`); None when the caller may read
@@ -304,7 +300,7 @@ async def get_past(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             "document was deleted"
         )
     asked = None if input.known_as_of is None else _Asked.at(input.known_as_of)
-    scope = await _hold_store_figures(input.org, input.namespace)
+    scope = await request_work.scope_and_withhold(input.org, [input.namespace])
     async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
         with sequential_reads(), query_tag("knowledge.past_time.get"):
             if asked is not None:
@@ -692,7 +688,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     request = await live.resolve_search(input.model_copy(update={"namespace_scope": "this"}))
     input = request.input
     org, ns = input.org, input.namespace
-    scope = await _hold_store_figures(org, ns)
+    scope = await request_work.scope_and_withhold(org, [ns])
     async with pg_validation.published_reads(org, [ns], scope=scope):
         with sequential_reads(), query_tag("knowledge.past_time.search"):
             embedder = get_embedder()

@@ -70,11 +70,11 @@ The live head comes from `live_revisions`, the read `memory.get` serves its hash
 with the whole namespace as its scope (`stewardship_heads` in
 `server/memory/app/stewardship.py`). A head is reviewable when the row is live, shared,
 served by the namespace, not of high sensitivity and at most 16,384 bytes. Under the
-Postgres memory authority the read waits until ClickHouse holds what was committed.
-ClickHouse can still trail the authority's head of a key: a write committed after the
-wait began, or one whose delivery is parked. Such a memory is live: its head is read
-once more, and while ClickHouse still trails, the call answers 503 with a one-second
-retry, never `missing`.
+Postgres memory authority the read waits until ClickHouse holds what the namespace
+committed that the caller's label scope admits. ClickHouse can still trail the
+authority's head of a key: a write committed after the wait began, or one whose delivery
+is parked. Such a memory is live: its head is read once more, and while ClickHouse still
+trails, the call answers 503 with a one-second retry, never `missing`.
 
 The head is read under the caller's label scope on `loom.memory`, as `memory.get` reads
 it ([labels](labels.md#reading-labelled-rows)), so the caller's own row of a set read on
