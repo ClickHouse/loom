@@ -2495,7 +2495,12 @@ and in every scope.
 - **One read a pass.** `memory.set`, `memory.update`, `memory.bulk_set`, `memory.copy_to`
   and `memory.cross_promote` hand a rule they read before their commit to it
   (`review_policy.known`), so one answer judges the write. Under Postgres they take the
-  policy generations before that read, so a rule changed after it stops the commit.
+  policy generations before that read, so a rule changed after it stops the commit. A copy
+  takes them only where its commit reads a rule, as the commit would, and only once its
+  search document is embedded. A generation that moved by its commit, its own label
+  state's where that is new to the namespace (`grant_cache.changed`) included, runs its
+  pass again over the generations as they are, as a `memory.set` pass does, at most
+  `LOOM_PG_ADMISSION_ROUNDS` times (`copy_ops._committed_copy`).
 - **Skip and count.** An operation or a worker over many memories asks once
   (`protection_gate.skipper`) and leaves each protected row, counted in
   `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The

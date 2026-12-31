@@ -11,19 +11,20 @@ import asyncio
 import json
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import request_work
 from server.core.hashing import sha256_value_json
-from server.core.naming import shadow_of
+from server.core.naming import shadow_of, target_of
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
 from server.memory.app import copy_ops, labels
-from server.memory.domain import review_policy
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.suite_gate import SuiteAnswer
 from server.memory.store import MemoryRow, protection_gate
 from server.memory.store import suite_gate as suite_reads
@@ -235,47 +236,139 @@ async def test_a_copy_over_a_protected_hidden_version_sends_what_one_at_a_new_ke
     assert hidden.audited == new.audited == [audited]
 
 
-def _in_a_pass() -> bool:
-    """Whether the caller runs inside one pass of the namespace's rules
-    (`review_policy.known`)."""
-    return review_policy._known.get() is not None
+class _Authority:
+    """The Postgres authority's policy generations, and the commits of the copies it took:
+    a commit whose generations moved since they were taken is refused (`AdmissionMoved`),
+    and one handed none takes them itself, as `pg_publish.commit` does. With
+    `new_entries`, the first label state stored is new to the namespace, which moves the
+    organisation's generation (`grant_cache.changed`)."""
+
+    def __init__(self, seen: Any) -> None:
+        self.writes = seen
+        self.generations = {("", "*"): 3, ("o", "*"): 7}
+        self.committed: list[dict[tuple[str, str], int]] = []
+        self.recorded: list[str] = []
+        self.new_entries = False
+
+    def move(self) -> None:
+        """A policy change: the organisation's generation moves."""
+        self.generations[("o", "*")] += 1
 
 
-async def test_under_postgres_a_copy_takes_the_policy_before_the_rule_its_commit_keeps(
+def _authority(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, pair: Pair[MemoryRow]
+) -> _Authority:
+    """A labelled copy into `b` under the Postgres authority, by a caller the namespace's
+    protection judges, over `pair`, the versions of its key, committed through the store's
+    documented insert into `_Authority`."""
+    from server.memory.store import pg_memory, pg_publish
+
+    state = _Authority(request.getfixturevalue("writes"))
+
+    async def taken(org: str) -> dict[tuple[str, str], int]:
+        return dict(state.generations)
+
+    async def commit(rows: Any, *, admission: Any = None, **_: Any) -> Any:
+        held = admission.generations if admission is not None else state.generations
+        if held != state.generations:
+            raise pg_memory.AdmissionMoved({("o", "*"): state.generations[("o", "*")]})
+        state.committed.append(dict(held))
+        return SimpleNamespace(rows=rows)
+
+    async def published(committed: Any) -> None:
+        return None
+
+    async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        if state.new_entries and not state.recorded:
+            state.move()
+        state.recorded.append(target)
+
+    async def labelled(*_: Any) -> tuple[LabelSet, str]:
+        return _LABELLED, "-"
+
+    async def key_pair(*_: Any, **__: Any) -> Pair[MemoryRow]:
+        return pair
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr(memory_repo, "insert_documented_versions", _INSERT_DOCUMENTED)
+    monkeypatch.setattr(pg_memory, "policy_generations", taken)
+    monkeypatch.setattr(pg_publish, "commit", commit)
+    monkeypatch.setattr(pg_publish, "publish", published)
+    monkeypatch.setattr(protection_gate, "judges", lambda: True)
+    monkeypatch.setattr(copy_ops, "_shared_label", labelled)
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    return state
+
+
+@pytest.mark.parametrize("copy", [_copy_to, _cross_promote], ids=["copy_to", "cross_promote"])
+async def test_under_postgres_a_labelled_copy_whose_label_state_moves_the_policy_lands(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, copy: Any
+) -> None:
+    """Fails when a labelled copy under the Postgres authority whose label entries are new
+    to the namespace answers 503 `ADMISSION_CONTENDED`: storing them moves the
+    organisation's policy generation after the copy took it, before its commit. The copy
+    judges again over the moved generation, as memory.set does, and lands once."""
+    state = _authority(monkeypatch, request, Pair(None, (), ()))
+    state.new_entries = True
+    await copy()
+    assert state.committed == [{("", "*"): 3, ("o", "*"): 8}]
+    assert state.recorded[0] == "b"
+    assert state.writes.audited == [
+        "memory.copy_to" if copy is _copy_to else "memory.cross_promote"
+    ]
+
+
+@pytest.mark.parametrize("copy", [_copy_to, _cross_promote], ids=["copy_to", "cross_promote"])
+async def test_under_postgres_a_rule_turned_on_after_a_copy_read_it_refuses_the_copy(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, copy: Any
+) -> None:
+    """Fails when a labelled copy under the Postgres authority over a version of its key that
+    a person verified is stored by the rule it read, off, though the rule was turned on
+    after that read and before its commit, which keeps the read: the copy took the policy
+    generations after its read, so the change moved none it holds. It is judged again
+    under the rule as it now is, and refused 423."""
+    verified = _verified_version("Deploys freeze on Mondays.")
+    state = _authority(monkeypatch, request, Pair(None, (verified,), (verified,)))
+    reads: list[bool] = []
+
+    async def of(org: str, namespace: str, *, ch: Any = None) -> frozenset[tuple[str, str]]:
+        on = bool(reads)
+        reads.append(on)
+        if not on:
+            state.move()  # turned on right after this read
+        return frozenset({(org, target_of(namespace))}) if on else frozenset()
+
+    monkeypatch.setattr(protection_gate, "of", of)
+    with pytest.raises(MemoryProtectedError):
+        await copy()
+    assert state.committed == [] and reads == [False, True]
+
+
+async def test_under_postgres_a_copy_takes_the_policy_only_where_its_commit_reads_a_rule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a copy under the Postgres authority builds its row, and reads the rule its
-    commit keeps from that read, outside one pass of the namespace's rules, or before it
-    takes the policy generations, or hands its commit none: a rule changed between the read
-    and the commit would pass unseen, where the commit's own read, after its own take of the
-    generations, stops it."""
-    order: list[str] = []
-    taken = {("o", "*"): 7, ("", "*"): 3}
+    """Fails when a copy under the Postgres authority whose commit reads no rule, a row filed
+    under a person, which no review rule judges, by a caller the protection does not judge,
+    reads the policy generations, which its commit would not read; or when a copy whose
+    commit reads a rule takes none, which its commit would then take after the copy's read
+    of the rule."""
+    from server.memory.store import pg_memory
+
+    taken: list[str] = []
 
     async def generations(org: str) -> dict[tuple[str, str], int]:
-        order.append("policy")
-        return taken
+        taken.append(org)
+        return {(org, "*"): 7, ("", "*"): 3}
 
-    async def shared_row(*_: Any, **__: Any) -> Any:
-        order.append("row in a pass" if _in_a_pass() else "row")
-        return copy_ops._Shared({"memory_key": "k"}, [], ())
-
-    async def write_copy(row: Any, value: Any, *, ch: Any, policy: Any) -> bool:
-        order.append("commit in a pass" if _in_a_pass() else "commit")
-        assert policy == taken
-        return True
-
-    async def supersede(rows: Any, op: str) -> None:
-        order.append("supersede")
-
-    monkeypatch.setattr(copy_ops.pg, "enabled", lambda: True)
-    monkeypatch.setattr(copy_ops.pg_memory, "policy_generations", generations)
-    monkeypatch.setattr(copy_ops, "_shared_row", shared_row)
-    monkeypatch.setattr(copy_ops, "_write_copy", write_copy)
-    monkeypatch.setattr(labels, "supersede_other_name", supersede)
-    src = embeds._row("A")
-    await copy_ops._stored_copy(src, None, "-", org="o", op="memory.copy_to", ch=None)
-    assert order == ["policy", "row in a pass", "commit in a pass", "supersede"]
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "policy_generations", generations)
+    monkeypatch.setattr(protection_gate, "judges", lambda: False)
+    filed = build_memory_version_row(embeds._row("b", user_id="p"))
+    assert await copy_ops._policy(filed) is None and taken == []
+    shared = build_memory_version_row(embeds._row("b"))
+    assert await copy_ops._policy(shared) == {("o", "*"): 7, ("", "*"): 3}
+    assert taken == ["o"]
 
 
 async def test_a_documented_write_whose_policy_moved_is_contended(

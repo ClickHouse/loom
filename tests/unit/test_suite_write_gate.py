@@ -11,6 +11,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
@@ -31,11 +32,13 @@ from server.memory.app import suite_holds, update
 from server.memory.domain import admission
 from server.memory.domain import suite_gate as gate
 from server.memory.domain.admission import admit, other_names
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.labels import Pair
 from server.memory.domain.suite_gate import Check, Held, SuiteAnswer
-from server.memory.store import refusals, review_gate, write_fence
+from server.memory.store import pg_memory, refusals, review_gate, write_fence
 from server.memory.store import suite_gate as gate_read
 from server.memory.store.rows import MemoryRow, identity_key
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.test_memory_admission_point import PG_MEMORY, WRITE_FENCE, calls, function
 from tests.unit.test_memory_verify import RULE_OFF, _row
 
@@ -615,7 +618,17 @@ _VERIFIED = {
 }
 
 
+def _pg_head(head: MemoryRow) -> dict[str, Any]:
+    """`head` as the Postgres commit reads it (`pg_memory.decode_head`): its stored row,
+    sealed under its content key, with its typed columns laid over it, the memory id a
+    UUID as Postgres reads that column back."""
+    stored = pg_memory.encode_row(store.build_memory_version_row(head))
+    typed = {c: stored[c] for c in TYPED_HEAD_FIELDS} | {"memory_id": UUID(head.memory_id)}
+    return pg_memory.decode_head({**typed, "row": sealed(stored), "content_key": CONTENT_KEY})
+
+
 @pytest.mark.suite_gate
+@pytest.mark.parametrize("shape", ["row", "pg_head"])
 @pytest.mark.parametrize("written", ["ns", shadow_of("ns")])
 @pytest.mark.parametrize("held", ["ns", shadow_of("ns")])
 @pytest.mark.parametrize("proposal", [None, "live", "deleted"])
@@ -632,6 +645,7 @@ _VERIFIED = {
     ],
 )
 def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
+    shape: str,
     written: str,
     held: str,
     proposal: str | None,
@@ -640,7 +654,8 @@ def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
     """Fails when a write that repeats a version its request is not served is refused
     otherwise than another text is: the difference would tell the text. The version is held
     under either name of the key, the write is stored under either, and the key's other head
-    may be a proposal, a deleted one included."""
+    may be a proposal, a deleted one included. The heads are judged as either commit reads
+    them: a `MemoryRow`, and under Postgres a head row (`_pg_head`)."""
     hidden = _row(namespace=held, value=_NEW, **columns)
     heads = [hidden]
     if proposal:
@@ -653,6 +668,7 @@ def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
     repeats, another = (_next(hidden, value=v, **row) for v in (_NEW, _OLD))
     protection = frozenset({("o", "ns")})
     live = tuple(h for h in heads if h.tombstoned_at is None)
+    read: Any = _pg_head if shape == "pg_head" else (lambda h: h)
 
     def refusal(row: dict[str, Any], unserved: tuple[MemoryRow, ...]) -> LoomServerError:
         """The commit's refusal of `row` over the heads it reads: its key's, and those of the
@@ -662,7 +678,7 @@ def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
         with pytest.raises(LoomServerError) as refused, admission.unserved(unserved):
             admit(
                 [row],
-                {k: h for k, h in _heads(*heads).items() if k in asked},
+                {k: read(h) for k, h in _heads(*heads).items() if k in asked},
                 writer=review_gate.writer(),
                 rules=RULE_OFF,
                 protection=protection,

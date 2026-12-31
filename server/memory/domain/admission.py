@@ -66,7 +66,7 @@ def unserved(versions: Iterable[Any]) -> Iterator[None]:
         _unserved.reset(token)
 
 
-def of_another_text(head: Any, row: Mapping[str, Any]) -> Any:
+def _of_another_text(head: Any, row: Mapping[str, Any]) -> Any:
     """`head` with a text `row` does not have (one that holds the hash of its own), which a
     person who verified the head's text stands behind as well: a `MemoryRow` or a row dict
     as a commit function reads it."""
@@ -83,7 +83,7 @@ def of_another_text(head: Any, row: Mapping[str, Any]) -> Any:
 def judged_heads(rows: Sequence[Mapping[str, Any]], current: Mapping[Any, Any]) -> dict[Any, Any]:
     """`current` as `admit` judges it: a head `unserved` names that a row of `rows` at its
     key, under either name, repeats counts as one of another text than that row's
-    (`of_another_text`). A head no row repeats is of another text already, and any other
+    (`_of_another_text`). A head no row repeats is of another text already, and any other
     head (the request's own row written since among them) is judged as it is."""
     hidden = _unserved.get()
     if not hidden:
@@ -95,7 +95,7 @@ def judged_heads(rows: Sequence[Mapping[str, Any]], current: Mapping[Any, Any]) 
             sha = served_sha256(head)
             repeats = (r for r in rows if row_identity(r) in names and served_sha256(r) == sha)
             if (row := next(repeats, None)) is not None:
-                head = of_another_text(head, row)
+                head = _of_another_text(head, row)
         judged[key] = head
     return judged
 
