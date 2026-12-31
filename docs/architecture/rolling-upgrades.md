@@ -31910,7 +31910,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_resting_documents.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1160. **A revision that sends content stores the writer's label joined with its row's**
+1215. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, where it is
       stored, the audit receipt and the refusals of `memory.update`,
       `memory.update_by_id`, `memory.amend` and `memory.move` differ by build). On N a
