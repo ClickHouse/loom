@@ -1931,10 +1931,18 @@ async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Catalog reads on physical tables. The event views require a provisioned analyst."""
+    """Catalog reads on physical tables, a table whose rows carry labels under the plain
+    filter, a lapsed removal the caller does not hold and unread removals. The event views
+    require a provisioned analyst."""
+    from server.core.label_scope import LabelScope
     from server.insights.domain import analysis, report
     from server.insights.store.report import statement
 
+    scopes = (
+        LabelScope(targets=(NS,)),
+        LabelScope(targets=(NS,), unheld={NS: ("other#1:everyone",)}),
+        LabelScope(targets=(NS,), summary_unread=True, allowed=frozenset({"other#1"})),
+    )
     for text in (
         "SELECT actor, count() AS n FROM memory WHERE confidence > 0.25 "
         "GROUP BY actor ORDER BY n DESC LIMIT 10",
@@ -1943,8 +1951,9 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
         "SELECT DISTINCT memory_key FROM memory_record_conflicts WHERE resolved_at IS NULL",
         "SELECT sum(used_count) FROM memory_usage_totals",
     ):
-        sql, params = statement(report.parse(text), "loom", ORG, NS)
-        await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
+        for label in scopes:
+            sql, params = statement(report.parse(text), "loom", ORG, NS, label)
+            await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
 
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4490,9 +4499,12 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Disclosures list's page of a target's disclosure audit rows, first and past its
     cursor, the first boot's read of the item sets every disclosure names under the
-    Postgres memory authority, and the rollback doctor's read of the registered sources
-    that turned disclosure off: counted against ClickHouse's registry, and under the
-    Postgres memory authority the controls rows alone, since the registry is there."""
+    Postgres memory authority, the labelled lists' reads of the live rows behind their
+    entries (a page's cited items by key under the caller's label scope, a declared
+    list's writes by the id their audit rows name, a memory and a document each), and the
+    rollback doctor's read of the registered sources that turned disclosure off: counted
+    against ClickHouse's registry, and under the Postgres memory authority the controls
+    rows alone, since the registry is there."""
     from unittest.mock import patch
 
     from server.cli import doctor_rollback
@@ -4503,6 +4515,11 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await declassify.disclosures(ORG, NS, since=_DT, cap=50)
     await declassify.disclosures(ORG, NS, since=_DT, cap=50, before=(_DT, "h1"))
     await declassify.disclosed_sets(ch)
+    bound: dict[str, Any] = {}
+    condition = await label_scope.where(bound, org=ORG, targets=[NS])
+    cited = [("knowledge", NS, "kb://a"), ("memory", NS, "k")]
+    await declassify.heads(ORG, cited, condition, bound)
+    await declassify.write_heads(ORG, NS, memory_ids={_UUID}, uris={"kb://a"})
 
     def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         ch.calls.append(("query_all", sql, dict(params), None))
