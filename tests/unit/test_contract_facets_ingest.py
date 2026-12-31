@@ -474,7 +474,7 @@ async def test_the_orphan_sweep_retires_the_rows_of_paths_the_index_no_longer_ho
     assert {r["path"] for r in rows} == {f"src/gone{i:03}.ts" for i in range(250)}
     assert counters["orphans_retired"] == 250
     assert (
-        "retired the test facets and contract facts of 250 files the index no longer holds"
+        "retired the test facets and contract facts of 250 file(s) the index no longer holds"
         in capsys.readouterr().out
     )
 
@@ -497,7 +497,7 @@ async def test_contract_facets_retires_an_orphan_test_facet_too(capsys: Any) -> 
     assert all(r["tombstoned_at"] is not None for r in facets)
     assert counters["orphans_retired"] == 2  # files, each counted once
     assert (
-        "retired the test facets and contract facts of 2 files the index no longer holds"
+        "retired the test facets and contract facts of 2 file(s) the index no longer holds"
         in capsys.readouterr().out
     )
 
@@ -532,7 +532,7 @@ async def test_a_failed_orphan_batch_is_an_error_and_ends_the_sweep(
     assert counters == {"errors": 1, "orphans_retired": 100}
     out = capsys.readouterr()
     assert "! retire the orphan facet rows: TimeoutError: read timed out" in out.err
-    assert "retired the test facets and contract facts of 100 files" in out.out
+    assert "retired the test facets and contract facts of 100 file(s)" in out.out
 
 
 async def test_a_failed_orphan_read_is_an_error_and_retires_nothing(capsys: Any) -> None:

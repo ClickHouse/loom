@@ -1275,8 +1275,9 @@ modules are outside the [extractor stamp](#the-extractor-stamp): the fill step
 is missing, names another blob or has a lower `facts_version`, from the mirror by blob id,
 100 at a time and at most 2,000 a pass, and re-indexes nothing else of them. Once none is
 left it tombstones the rows of paths the index no longer holds, at most 2,000 paths a pass,
-with the retirement scan's sweep of the facet tables (`orphans.retire_orphan_rows`), and
-then does not look again for 24 hours (`registrations_filled` in `code_index_state`).
+with the retirement scan's sweep of the facet tables and its age margin
+(`orphans.retire_orphan_rows`), and then does not look again for 24 hours
+(`registrations_filled` in `code_index_state`).
 
 A file whose parse or extraction fails, or whose blob the mirror lacks, gets a marker of
 version 0: the next ingest of the same bytes writes its facts, and the fill step tries it
