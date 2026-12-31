@@ -29800,8 +29800,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `by_channel`, on a mark and on each part, only when the read's links read served
       the close's edge as one whose replacer the reader reads, and `''` otherwise: a
       replacer a label hides, one the reader cannot read, an edge the read did not serve,
-      and a mark row's own record of the close. N-1 serves the writer on every `replaced`
-      close. N's document check counts a `replaced` close in no `closer` bucket of
+      and a mark row's own record of the close. A replacer stored in a derived shadow
+      is served `readable: false` even to a reader who holds its set, a known gap of
+      the replacer's reach check, so its close names no writer to that reader either,
+      which fails closed. N-1 serves the writer on every `replaced` close. N's document
+      check counts a `replaced` close in no `closer` bucket of
       `repositories[].precision`; N-1 counts it under the kind of the replacer's writer.
       Both read the same rows with the same statements, so while both serve, a history's
       `replaced` closes and a repository's closer buckets follow the build that served

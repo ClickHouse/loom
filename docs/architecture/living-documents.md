@@ -2485,11 +2485,12 @@ the `replaced` close its write made stays on the mark naming no replacer or writ
 label condition keeps that the reader cannot read is served as `readable: false`
 alone, as an unreadable source is named by its state: a document of a namespace the
 reader holds no grant on, or a copy withheld from reads; a `replaced` close it made
-names no writer either. A document stored in a derived shadow is served `readable:
-false` too, even to a reader who holds its set, which is a known gap: its reach is asked of the shadow's
-name, which the gate refuses every caller, where `item_links_read.visible` asks it
-of the shadow's target. A search's `current` prior ranks a hit by the same replacers
-(`links_read.superseded`). Every reader of the reverse read judges each edge's declaring
+names no writer either. A document stored in a derived shadow is served
+`readable: false` too, and a `replaced` close it made names no writer, even to a
+reader who holds its set, which is a known gap that fails closed: its reach is asked
+of the shadow's name, which the gate refuses every caller, where
+`item_links_read.visible` asks it of the shadow's target. A search's `current` prior
+ranks a hit by the same replacers (`links_read.superseded`). Every reader of the reverse read judges each edge's declaring
 document after it, so the reverse read (`links_read._naming`), the replacers' label check,
 reach checks, withheld-copies reads and titles reads, and the search prior's read of
 the live replacers count in no part of the request (`item_links_read.uncounted`). What
