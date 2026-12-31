@@ -6845,18 +6845,24 @@ export function participantsUnavailableLine(scope: string): string {
   return `Participants: unavailable. Add the scope ${scope || "meeting:read:list_past_participants:admin"} to the Zoom app and rotate the credential.`;
 }
 
-/** The kinds whose meeting and chat documents get turn maps. */
-const TURN_MAPPED = new Set(["recording", "gdrive", "slack", "notion"]);
+/** Whether a source's meeting and chat documents get turn maps, as the server's
+ *  `turn_mapped` decides: a Zoom recording source's transcripts, a Drive source's Meet
+ *  exports, a Slack source's threads and a Notion source's meeting pages. A recording
+ *  source of a removed provider keeps transcripts that never get one. */
+export function turnMapped(source: Pick<KnowledgeSource, "kind" | "config">): boolean {
+  if (source.kind === "recording") return source.config?.provider === "zoom";
+  return source.kind === "gdrive" || source.kind === "slack" || source.kind === "notion";
+}
 
 /** The "Turn times" line of a source's details: how many of its transcripts (or chats)
  *  place each turn in time, from `time_precision_counts`; that they were not counted
- *  where the server withholds them (`withheld`). "" when the source has none. */
+ *  where the server withholds them from a turn-mapped source (`withheld`). "" when the
+ *  source has none. */
 export function turnTimesLine(kind: string, counts: Record<string, number> | undefined, withheld = false): string {
   const n = (key: string) => Math.max(0, Math.trunc(Number(counts?.[key]) || 0));
   const [turn, marker, section, pending] = [n("turn"), n("marker"), n("section"), n("pending")];
   const total = turn + marker + section + pending;
-  if (!total && withheld && TURN_MAPPED.has(kind))
-    return "Not counted: your labels may hide documents of this namespace.";
+  if (!total && withheld) return "Not counted: your labels may hide documents of this namespace.";
   if (!total) return "";
   const count = (value: number) => value.toLocaleString("en-US");
   if (kind === "gdrive") {

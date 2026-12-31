@@ -86,6 +86,7 @@ import {
   pageIds,
   pageStoreDashedId,
   participantsUnavailableLine,
+  turnMapped,
   turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
@@ -3223,8 +3224,13 @@ describe("a source's retention in words", () => {
   // a source whose documents get no turn map shows a line for them.
   it("says withheld turn times were not counted", () => {
     expect(turnTimesLine("recording", {}, true)).toBe("Not counted: your labels may hide documents of this namespace.");
-    expect(turnTimesLine("github", {}, true)).toBe("");
     expect(turnTimesLine("recording", {}, false)).toBe("");
+    // Only a source whose documents get turn maps, as the server decides: a recording
+    // source of a removed provider gets none, so no reader is shown a line for it.
+    expect(turnMapped({ kind: "recording", config: { provider: "zoom" } })).toBe(true);
+    expect(turnMapped({ kind: "recording", config: { provider: "meet" } })).toBe(false);
+    expect(turnMapped({ kind: "gdrive", config: {} })).toBe(true);
+    expect(turnMapped({ kind: "github", config: {} })).toBe(false);
   });
 
   // Fails when a source with no retention says nothing of what keeps its documents, or the

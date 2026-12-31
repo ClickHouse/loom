@@ -10,7 +10,9 @@ turn maps' precision. Each counts every document, those a caller is not served i
 or moves with how many there are, so it goes only to a caller whose label scope keeps every
 row of the namespace and of its shadow; any other caller, a namespace admin included, or
 one whose scope cannot be read, gets none of them and `counts_withheld`, decided once
-before any is read.
+before any is read. A retention change, a rule change and a removal whose caller's scope
+cannot be read answer as withheld too, and either change refuses the hash of a counted
+preview.
 
 Every reader of the namespace lists a pending change. So in an org that may hold a
 labelled row, whether a change waits its hour is decided by its values alone, for a
@@ -23,10 +25,12 @@ Each case runs the same requests in two worlds that differ only by that document
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import json
 import time
 import types
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -55,7 +59,7 @@ from tests.unit.source_governance_fake import GovWorld
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _done_check, _Governed, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.test_knowledge_sources import governed as governed  # the fixture
-from tests.unit.test_source_counts_served import _install, _rules_world
+from tests.unit.test_source_counts_served import _install, _removed, _rules_world
 from tests.unit.test_source_set_retention import World
 from tests.unit.test_source_set_retention import world as world  # the fixture
 from tests.unit.test_source_set_rules import w as w  # the fixture
@@ -251,7 +255,7 @@ def test_a_turn_mapped_source_with_no_governance_withholds_its_turn_times_alone(
     for the turn times too."""
     _install(monkeypatch, partial=True)
     src = _recording(fake, monkeypatch)
-    seen = []
+    seen: list[dict[str, Any]] = []
     for hidden in (False, True):
         fake.turn_counts = {"turn": 2 + int(hidden), "marker": 0, "section": 0, "pending": 0}
         fake.turn_reads.clear()
@@ -324,6 +328,120 @@ def test_an_unreadable_label_scope_withholds_the_counts_and_answers_the_read(
     assert (out.retention_pending, out.time_precision_counts) == (0, {})
     [note] = [n for n in noted if "label_scope_unread" in n]
     assert note.startswith("knowledge.source.inspect: label_scope_unread")
+
+
+# ---- a change and a removal whose caller's label scope cannot be read ----
+
+
+def _scope_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """From here on the counts decision's label scope does not answer; the org's label
+    state and every read's own scope still do."""
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the label state did not answer")
+
+    monkeypatch.setattr(
+        served_counts,
+        "label_scope",
+        types.SimpleNamespace(
+            scope=unread,
+            keeps_every_row=label_scope.keeps_every_row,
+            may_hold_labelled_rows=label_scope.may_hold_labelled_rows,
+        ),
+    )
+
+
+def _noted(call: Callable[[], Any]) -> tuple[Any, list[str]]:
+    """`call`'s answer, or its refusal, and the notes its request named in `degraded`."""
+
+    def run() -> tuple[Any, list[str]]:
+        degradations.begin()
+        try:
+            out = call()
+        except PreconditionFailedError as e:
+            out = e
+        return out, degradations.current()
+
+    return contextvars.copy_context().run(run)
+
+
+def _unread_noted(op: str, noted: list[str]) -> bool:
+    return any(n.startswith(f"{op}: label_scope_unread") for n in noted)
+
+
+def test_an_unreadable_label_scope_withholds_a_retention_changes_counts(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a retention change whose caller's label scope cannot be read answers
+    counts over every document, or confirms with the hash of a counted preview: its dry
+    run and its confirm answer as withheld and name the failure in `degraded`, and the
+    hash a whole read answered is stale."""
+    op = "knowledge.source.set_retention"
+    _install(monkeypatch, partial=False)
+    retention._transcripts(world, 40, 31, 2)
+    counted = retention.call(retention_days=30, dry_run=True).would_delete
+    assert counted.counts_withheld is False and counted.documents == 2
+    _scope_unread(monkeypatch)
+    dry, noted = _noted(lambda: retention.call(retention_days=30, dry_run=True))
+    assert dry.would_delete.counts_withheld is True and dry.would_delete.documents is None
+    assert _unread_noted(op, noted)
+    stale, noted = _noted(
+        lambda: retention.call(
+            retention_days=30, confirm=retention.NAME, preview_sha256=counted.preview_sha256
+        )
+    )
+    assert isinstance(stale, PreconditionFailedError)
+    assert stale.extra["reason"] == "preview_stale" and _unread_noted(op, noted)
+    digest = dry.would_delete.preview_sha256
+    done, noted = _noted(
+        lambda: retention.call(retention_days=30, confirm=retention.NAME, preview_sha256=digest)
+    )
+    change = done.pending_change
+    assert change is not None and (change.documents, change.by_type) == (None, None)
+    assert _unread_noted(op, noted)
+
+
+def test_an_unreadable_label_scope_withholds_a_rules_counts(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rule change whose caller's label scope cannot be read answers counts
+    or samples over every stored item, or confirms with the hash of a counted preview:
+    its dry run and its confirm answer as withheld and name the failure in `degraded`,
+    and the hash a whole read answered is stale."""
+    op = "knowledge.source.set_rules"
+    _install(monkeypatch, partial=False)
+    _rules_world(w, hidden=False)
+    rule = rules._title("salary")
+    counted = rules.call(add=[rule], dry_run=True).would_delete
+    assert counted.counts_withheld is False and counted.documents == 2
+    _scope_unread(monkeypatch)
+    dry, noted = _noted(lambda: rules.call(add=[rule], dry_run=True))
+    assert dry.would_delete.counts_withheld is True and dry.would_delete.documents is None
+    assert dry.previews[0].matches is None and _unread_noted(op, noted)
+    stale, noted = _noted(
+        lambda: rules.call(add=[rule], confirm=rules.NAME, preview_sha256=counted.preview_sha256)
+    )
+    assert isinstance(stale, PreconditionFailedError)
+    assert stale.extra["reason"] == "preview_stale" and _unread_noted(op, noted)
+    digest = dry.would_delete.preview_sha256
+    done, noted = _noted(lambda: rules.call(add=[rule], confirm=rules.NAME, preview_sha256=digest))
+    [change] = done.pending_changes
+    assert (change.documents, change.by_type) == (None, None)
+    assert _unread_noted(op, noted)
+
+
+def test_an_unreadable_label_scope_withholds_a_removals_counts(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source removal whose caller's label scope cannot be read answers what
+    is left of every copy, or is refused: it removes the source, answers as withheld and
+    names the failure in `degraded`."""
+    _install(monkeypatch, partial=False)
+    _scope_unread(monkeypatch)
+    got, noted = _noted(lambda: _removed(fake, monkeypatch, hidden=True)["answer"])
+    assert got["documents_withheld"] is True
+    assert (got["documents_pending"], got["documents_on_hold"]) == (None, None)
+    assert _unread_noted("knowledge.source.remove", noted)
 
 
 # ---- whether a change waits its hour ----

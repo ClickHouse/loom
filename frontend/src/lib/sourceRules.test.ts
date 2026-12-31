@@ -160,7 +160,7 @@ describe("the Exclusion rules section's words", () => {
       /^Added the exclusion rule to eng-chat\. What it matches will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
     );
     expect(documentRuleWhen(RULE({ removed: null }))).toBe("added on Dec 3, 2026");
-    expect(ruleRowTail(RULE({ kind: "author", removed: null }))).not.toContain("removed 0");
+    expect(ruleRowTail(RULE({ kind: "author", removed: null }))).not.toContain("removed");
   });
 
   // Fails when a null tally reads as a rule that removed nothing: what it removed stays

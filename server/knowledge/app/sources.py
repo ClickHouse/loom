@@ -2386,13 +2386,13 @@ async def handle_knowledge_source_list(
     viewer = _WorkerViewer(caller)
     now = utc_now()
     titles: dict[str, str | None] = {}
-    # Before the entries: a Slack source's notice names its retention and reaction.
     counted = await _counts_decided(
         input.org,
         input.namespace,
         any(domain.retention_governed(s) for s in found),
         op="knowledge.source.list",
     )
+    # Before the entries: a Slack source's notice names its retention and reaction.
     views, mining_raw = await _governed(
         input.org, input.namespace, found, states, counted=counted, op="knowledge.source.list"
     )
