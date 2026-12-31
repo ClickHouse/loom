@@ -1,5 +1,5 @@
 """The audit rows that each name one document of their namespace by the keyed hash of its
-address (`removal_audit.ONE_DOCUMENT_EVENTS`): the `knowledge.document.removed`,
+address (`removals.ONE_DOCUMENT_EVENTS`): the `knowledge.document.removed`,
 `.deferred` and `.purged` row a removal writes for one copy, a speaker erasure's
 `knowledge.document.rewritten` row and the `erasure.hold_wait.finished` row of an erasure's
 wait on a hold. A copy can carry a removal entry a reader of the namespace does not hold,
@@ -30,13 +30,14 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
-from server.insights.api.models_audit import AuditListInput
+from server.insights.api.models_audit import AuditListInput, AuditListRow
 from server.insights.app import audit as audit_list
 from server.insights.store import audit as audit_store
 from server.insights.store import compliance as compliance_store
@@ -94,8 +95,8 @@ async def _copy_rows(monkeypatch: pytest.MonkeyPatch, copy: str) -> list[audit_s
     return [*rows, *_stored([{"source_uri": DELETED}])]
 
 
-def _events(rows: list[Any]) -> list[str]:
-    return [r.event_type if hasattr(r, "event_type") else str(r["event_type"]) for r in rows]
+def _events(rows: list[AuditListRow]) -> list[str]:
+    return [r.event_type for r in rows]
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
@@ -131,16 +132,21 @@ async def test_audit_list_serves_every_copy_row_as_stored_to_a_reader_served_eve
     assert [(r.subject, r.row_hash) for r in served] == [(r.subject, r.row_hash) for r in stored]
 
 
+@pytest.mark.parametrize("hides", [True, False], ids=["unheld", "every"])
 @pytest.mark.parametrize("event", ["knowledge.document.rewritten", "erasure.hold_wait.finished"])
 async def test_every_row_that_names_one_document_by_its_hash_is_cut_alike(
-    monkeypatch: pytest.MonkeyPatch, event: str
+    monkeypatch: pytest.MonkeyPatch, event: str, hides: bool
 ) -> None:
     """A speaker erasure's rewrite of one document and the end of an erasure's wait on a
-    hold over one name it by its keyed hash too."""
-    _scoped(monkeypatch, hides=True)
+    hold over one name it by its keyed hash too. Fails when such a row is served to a
+    reader whose scope of the namespace leaves a row out, or is not served as stored to one
+    served every row."""
+    _scoped(monkeypatch, hides=hides)
     named = {"address_hmac": removal_audit.address_hmac(ORG, HOME, HIDDEN), "cause": "erasure"}
-    served = await audit_list._caller_rows(ORG, _stored([named], event))
-    assert served == []
+    stored = _stored([named], event)
+    served = await audit_list._caller_rows(ORG, stored)
+    expected = [] if hides else [(r.subject, r.row_hash) for r in stored]
+    assert [(r.subject, r.row_hash) for r in served] == expected
 
 
 async def test_every_writer_of_a_row_of_one_document_files_an_event_the_cut_names(
@@ -149,8 +155,6 @@ async def test_every_writer_of_a_row_of_one_document_files_an_event_the_cut_name
     """Fails when a writer of a row that names one document by its keyed hash files it
     under an event the cut does not name, which every reader would then serve: each writer
     is run, a removal's with each event it takes, and the events they filed are the set."""
-    from types import SimpleNamespace
-
     from server.erasure.app import hold_waits
     from server.knowledge.app import speaker_documents
 
@@ -403,8 +407,12 @@ async def test_a_member_reads_one_receipt_whether_or_not_the_mirror_held_a_copy(
 ) -> None:
     """Fails when a reader served every row of the namespace, who is no admin of it, is
     answered the receipt of a purge that could reach the mirror otherwise in a world where
-    the mirror held a copy than in one where it held none: `mirrored`, a count or a hold
-    would tell that reader of a copy under an access list it may not be on."""
+    the mirror held a copy than in one where it held none, which would tell that reader of
+    a copy under an access list it may not be on. The Slack worlds differ in the records
+    the purge counted at the mirror, so `mirrored`, a count or a hold fails it. The
+    revocation worlds both walk the mirror and differ only in what the entry counted, so
+    they check the counts and the holds alone; `test_revocation_purge.py` runs that leg's
+    `mirrored` (`test_the_receipt_says_mirrored_wherever_its_walk_took_the_mirror`)."""
     _scoped(monkeypatch, hides=False)
     _admin_of(monkeypatch, False)
     answered = []

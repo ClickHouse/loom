@@ -841,9 +841,9 @@ deleted 90 days after it was retired. When no live copy is left, Loom writes one
 `knowledge.source.copies_purged` row to the audit log, naming the source, the cause and
 how many documents were removed and deferred: the receipt. A reader whose labels may hide
 one of the namespace's documents reads the receipt without its counts, and so does anyone
-but a namespace admin when the source's copies were in the namespace's mirror. `sync.revoked_purge_at` says
-when the deletion is due, and `loom knowledge source list` prints it on standard error
-with the command that stops it:
+but a namespace admin when the purge could reach the namespace's mirror.
+`sync.revoked_purge_at` says when the deletion is due, and `loom knowledge source list`
+prints it on standard error with the command that stops it:
 
 ```bash
 loom knowledge source rotate --namespace eng --name eng-slack --credential-file app-token.txt

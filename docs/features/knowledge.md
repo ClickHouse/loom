@@ -6897,7 +6897,7 @@ purge files one `knowledge.source.copies_purged` audit row, with cause `source_r
 or `credential_revoked`
 ([revocation of a rolling source](../architecture/source-governance.md#revocation-of-a-rolling-source)).
 A reader whose labels may hide one of the namespace's documents reads the receipt without
-its counts, and so does anyone but a namespace admin when the source's copies were in the
+its counts, and so does anyone but a namespace admin when the purge could reach the
 namespace's mirror. A regression suite cannot pin a rolling source's document (`pin_rolling`,
 [regression suites](regression-suites.md)).
 
@@ -7924,9 +7924,9 @@ restorable until its restore window ends. The first turn that finds no live copy
 writes one `knowledge.source.copies_purged` audit row naming the source, the cause and
 the documents removed and deferred. A reader whose labels may hide one of the namespace's
 documents reads the receipt without its counts, and so does anyone but a namespace admin
-when the source's copies were in the namespace's mirror. A rotation, a turn whose token passes, or a
-refusal with any other word clears the clock; a turn with no answer about the token keeps
-it ([when the token is revoked](../guides/slack-channels.md#when-the-token-is-revoked)).
+when the purge could reach the namespace's mirror. A rotation, a turn whose token passes,
+or a refusal with any other word clears the clock; a turn with no answer about the token
+keeps it ([when the token is revoked](../guides/slack-channels.md#when-the-token-is-revoked)).
 
 **Rate limits and bounds.** Each method draws from the source's budget at Slack's
 published tier for it. A `Retry-After` ends the turn `rate_limited` and pauses the

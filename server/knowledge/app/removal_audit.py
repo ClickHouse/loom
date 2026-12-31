@@ -101,9 +101,12 @@ async def documents_served(org: str, rows: Sequence[tuple[str, str]]) -> list[bo
     row of any other event, and no scope read without one; False where the scope's
     removals were not read (`summary_unread`). Every reader that leaves out the rows its
     label scope does not admit applies it beside that filter (`audit_pages.served`, the
-    erasure export's `_label_served`), and the answer of the rows it serves takes it again
-    (`answer_shown`), so the scope notes on the request what it let in
-    (`namespace_labels._note_taken`)."""
+    erasure export's `_label_served`) but `audit.mirror_purges`, whose mirror rows no
+    label scope decides (`audit_pages.label_served`). The answers of `audit.list` and of
+    the erasure export take it again for the rows they serve (`answer_shown`), so the
+    scope notes on the request what it let in (`namespace_labels._note_taken`); the
+    snapshot tail and a request's audit chain answer through `audit_label.answered`
+    alone."""
     return await _scope_whole(org, rows, ONE_DOCUMENT_EVENTS)
 
 
