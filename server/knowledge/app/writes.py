@@ -1706,16 +1706,18 @@ class DraftPublish:
 
 def _publish_over_none(publish: DraftPublish | None, row: DocumentRow | None) -> bool:
     """Whether a draft's publish decides over `row`, the address's row under the name it
-    lands in, as over none: `row` is the deleted row its author's write left there when
-    the row there was one its author was not served (`unserved_version`), that exact
-    version. A live row there outdates the draft (`drafts.effective_state`), and any
-    other row, a tombstone written since included, is decided over as stored."""
+    lands in, as over none: its author's write left a deleted row there over a row its
+    author was not served (`unserved_version`), and `row` is deleted and no newer than
+    that one: that row, or an older version an erasure of a later writer left as the
+    newest. A live row there outdates the draft (`drafts.effective_state`), and a row
+    newer than the recorded one, a tombstone written since the draft, is decided over as
+    stored."""
     return (
         publish is not None
         and publish.unserved_version > 0
         and row is not None
         and not _live_id(row)
-        and row.version == publish.unserved_version
+        and row.version <= publish.unserved_version
     )
 
 
@@ -2581,7 +2583,7 @@ async def _draft_under_claim(
     """A text write judged a draft, held for a person under its claim over `over.seen`,
     the head it decides over (`drafts.DraftBatch`). Over a head the request is not served,
     live or deleted before, the draft is decided as at an address that holds nothing
-    (`hidden`): no other author's draft there is stored outdated, and the dry run reads no
+    (`unserved`): no other author's draft there is stored outdated, and the dry run reads no
     parse record or open mark there. While an unfinished erasure holds back a document
     write of the target, a draft over no head the request is served, whether the address
     holds a hidden one or nothing, is refused before anything is decided when the
@@ -2600,8 +2602,9 @@ async def _draft_under_claim(
     (`_publish_under_claim`): the deleted row left at the address over a head the request
     is not served, the removal's or the one deleted before, and the version of the live
     document under the other name that the request is not served and that goes with the
-    row (`over.unserved`). A served one is left to the publish's own judgement
-    (`_supersede_other_name`)."""
+    row (`over.unserved`). A served one is not recorded, and the publish leaves it live
+    beside its row: the write's read before its claim refuses a draft over such a
+    document 403 (`_labelled`), so only one stored there since that read reaches here."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     if over.seen is None:
@@ -5783,16 +5786,16 @@ async def _store_bulk_under_claim(
     seen = await _seen_all(org, heads.rows, b.scope)
     # A hold placed since the check before the claims: a call whose scope may hide a head
     # reads the holds again whatever its entries are over, and the removal decides from them.
-    unserved: dict[str, _KnowledgeBulkEntryOutcome] = {}
+    held_out: dict[str, _KnowledgeBulkEntryOutcome] = {}
     if b.hides_heads:
-        unserved = _unserved_held(every, heads.rows, seen, await _holds_under_claim(org, ns))
+        held_out = _unserved_held(every, heads.rows, seen, await _holds_under_claim(org, ns))
     # The refusal counts every entry of the batch, so a refused one changes no word of it.
     await _entries_holds_kept(org, ns, every, heads.rows, seen, named=len(b.input.entries))
-    if unserved:
-        b.outcomes.update(unserved)
-        writing = [(e, text) for e, text in writing if e.source_uri not in unserved]
-        rebuilding = [e for e in rebuilding if e.source_uri not in unserved]
-        held = [e for e in held if e.source_uri not in unserved]
+    if held_out:
+        b.outcomes.update(held_out)
+        writing = [(e, text) for e, text in writing if e.source_uri not in held_out]
+        rebuilding = [e for e in rebuilding if e.source_uri not in held_out]
+        held = [e for e in held if e.source_uri not in held_out]
         every = [e for e, _ in writing] + rebuilding + held
     judged = await _judged(b.input, every, seen, b.stamp["actor"], b.links, route=b.route)
     b.outcomes.update(judged.refused)
@@ -5817,19 +5820,19 @@ async def _store_bulk_under_claim(
     if any(e.source_uri not in seen for e in drafting):  # over no head the call is served
         await _refuse_draft_held(org, ns, b.scope)
     # The row at an address that the call is not served, live or deleted before.
-    hidden = {
+    unserved = {
         uri: head
         for uri, head in ((e.source_uri, heads.rows[e.source_uri]) for e in drafting)
         if uri not in seen and head is not None
     }
-    batch = await _decide_drafts(b, drafting, seen, unserved=hidden)
+    batch = await _decide_drafts(b, drafting, seen, unserved=unserved)
     drafted = [e for e in drafting if b.outcomes[e.source_uri].outcome == "draft"]
     over = await _over_unserved(b, [entry for entry, _ in storing] + drafted, heads.rows, seen)
     storing = [(entry, text) for entry, text in storing if entry.source_uri not in b.outcomes]
     batch.withdraw({e.source_uri for e in drafted if b.outcomes[e.source_uri].outcome != "draft"})
     # A draft over a live row the call is not served records the deleted row its removal
     # left there in that row's place.
-    batch.over_removed({u: over[u] for u in hidden if u in over})
+    batch.over_removed({u: over[u] for u in unserved if u in over})
     await batch.flush()
     for e in held:
         if e.source_uri not in b.outcomes:  # held before the claims, would publish now

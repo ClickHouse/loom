@@ -30317,12 +30317,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the one it repeats. N-1 reads drafts by named columns and never reads them, and a
       draft version N-1 writes (a retry of the author's write, an outdating, a rejection,
       a publish's `published` version) stores 0 in both. N publishes a draft that records
-      an address as at an address that holds nothing: the deleted row of the recorded
-      version is decided over as none, its lineage ended and its held rows retired as
-      private work, and the recorded version under the other name is removed first, as
-      private work, while it is still the live one there. N-1 publishes every draft, and N
-      a draft that records neither or whose recorded row is no longer the one there, over
-      the address as stored: the published row takes such a row's label and sticky
+      an address as at an address that holds nothing: a deleted row there no newer than
+      the recorded one is decided over as none, its lineage ended and its held rows
+      retired as private work, and the recorded version under the other name is removed
+      first, as private work, while it is still the live one there. N-1 publishes every
+      draft, and N a draft that records neither or over a row newer than the recorded one,
+      over the address as stored: the published row takes such a row's label and sticky
       columns and builds on its parse record, and a document under the other name stays
       live beside it. A draft that N-1 wrote again after N recorded its address keeps no
       record, and N publishes it as N-1 does. N reads the target's legal holds for every

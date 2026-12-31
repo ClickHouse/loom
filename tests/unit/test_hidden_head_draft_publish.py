@@ -3,11 +3,12 @@ author was not served (a target document under a removal the author does not hol
 another label's document in the derived shadow) lands as the publish of the same draft at
 an address that holds nothing. The publish reads no label scope: it decides over the
 address from what the author's write recorded on the draft (`unserved_version`,
-`beside_version`), so whoever publishes it does alike. The deleted row the author's write
-left over the row its author was not served is decided over as none, so the published row
-takes none of its label or sticky columns and anchors over none of its parse record, and
-any other row there as stored; the document under the other name that the author's write
-would have removed with its row goes before the row lands, as private work. The answer
+`beside_version`), so whoever publishes it does alike. A deleted row no newer than the one
+the author's write left over the row its author was not served is decided over as none,
+so the published row takes none of its label or sticky columns and anchors over none of
+its parse record, and a newer row there as stored; the document under the other name that
+the author's write would have removed with its row goes before the row lands, as private
+work. The answer
 and the statements the publish counts are those of the same publish at an empty address,
 the target's holds read alike whatever the address holds, and a retry of the draft keeps
 what its first write recorded.
@@ -261,8 +262,9 @@ async def test_a_draft_held_over_a_served_address_records_nothing(
 @pytest.mark.document_anchors  # the removal's delete effects and the publish's effects run
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
 @pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_a_draft_held_over_a_hidden_head_publishes_over_a_row_deleted_since_as_stored(
-    monkeypatch: pytest.MonkeyPatch, removed: bool
+    monkeypatch: pytest.MonkeyPatch, removed: bool, postgres: bool
 ) -> None:
     """Fails when the publish of a draft held over a document its author was not served
     decides over any deleted row at the address as over none: a document written and
@@ -270,7 +272,7 @@ async def test_a_draft_held_over_a_hidden_head_publishes_over_a_row_deleted_sinc
     label and sticky columns to the published row, which could widen who reads it. Only
     the deleted row the author's write left is decided over as none; the publish builds on
     a later one as stored, taking its removal entries and numbering past it."""
-    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    _, seam, names, _ = await _world(monkeypatch, _upsert, postgres=postgres)
     names[NS][URI] = _hidden(removed=removed)
     _deciding(monkeypatch, seam)
     await _upsert()
@@ -284,10 +286,46 @@ async def test_a_draft_held_over_a_hidden_head_publishes_over_a_row_deleted_sinc
 
 
 @pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects and the publish's effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_draft_held_over_a_hidden_head_publishes_as_at_an_empty_address_once_its_writer_is_erased(
+    monkeypatch: pytest.MonkeyPatch, removed: bool, postgres: bool
+) -> None:
+    """Fails when the publish of a draft held over a document its author was not served
+    builds on an older version of that document, another writer's, which an erasure of
+    the later writer left as the newest row at the address: the erasure took the rows the
+    author's write met, the recorded one included, and the published row would take the
+    older version's removal entries and sticky columns and build on its lineage. A deleted
+    row no newer than the recorded one is decided over as none, and the publish equals
+    the same publish at an empty address."""
+    docs, seam, names, _ = await _world(monkeypatch, _upsert, postgres=postgres)
+    names[NS][URI] = _hidden(removed=removed)
+    _deciding(monkeypatch, seam)
+    await _upsert()
+    recorded = _mine(seam)["unserved_version"]
+    # The later writer's versions erased: another writer's older version stays, superseded.
+    earlier = {"version": recorded - 5, "revision": 1, "user_id": "earlier", "doc_id": "d-earlier"}
+    older = names[NS][URI] = _hidden(removed=False, **earlier)
+    said, over_hidden = await _published(seam, monkeypatch)
+    mine = names[NS][URI]
+    _emptied(docs, seam, names)
+    await _upsert()
+    first, at_empty = await _published(seam, monkeypatch)
+    assert 0 < older.version < recorded
+    assert _row(mine) == _row(names[NS][URI])
+    assert mine.revision == older.revision + 1
+    assert said == first
+    assert _counted(over_hidden) == _counted(at_empty)
+
+
+@pytest.mark.asyncio
 @pytest.mark.document_anchors  # the removal's delete effects run
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_a_retry_of_a_draft_keeps_its_record_whatever_the_hidden_rows_did_since(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when the author's retry of their open draft stores a new version of it because
     a row the author is not served changed since the draft's write: a new version of the
@@ -296,7 +334,7 @@ async def test_a_retry_of_a_draft_keeps_its_record_whatever_the_hidden_rows_did_
     and served `updated_at`, which the same retry at an address that holds nothing leaves
     as they are. Each retry stores nothing and answers and counts as at an empty address,
     and the draft keeps what its first write recorded."""
-    docs, seam, names, _ = await _world(monkeypatch, _upsert)
+    docs, seam, names, _ = await _world(monkeypatch, _upsert, postgres=postgres)
     names[NS][URI] = _hidden(removed=True)
     theirs = names[SHADOW][URI] = _beside()
     await _upsert()
@@ -330,16 +368,17 @@ async def _theirs_served(org: str, targets: tuple[str, ...] | None) -> label_sco
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the publish's effects run
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
-async def test_a_draft_beside_a_document_its_author_is_served_leaves_it_to_be_judged(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_draft_beside_a_document_its_author_is_served_leaves_it(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when a draft held at an address whose other name holds a live document its
     author is served records that document for its publish to remove: the publish would
-    remove it unjudged, as private work, where a published write judges it first and
-    leaves it when refused (`writes._supersede_other_name`). The document reaches the
-    write's read under its claim alone (the read before it, which refuses a draft over
-    such a document 403, ran first); the draft records none, and its publish leaves it."""
-    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    remove it unjudged, as private work. Only a race reaches this: the document reaches
+    the write's read under its claim alone, since the read before it refuses a draft over
+    such a document 403. The draft records none, and its publish leaves the document live
+    beside its row."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert, postgres=postgres)
     monkeypatch.setattr(label_scope, "_loader", _theirs_served)
     theirs, prepare_text = _beside(), writes.prepare_text
 
@@ -399,15 +438,16 @@ _READS = {
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
 @pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
 @pytest.mark.parametrize("when", list(_READS))
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_a_hold_on_the_hidden_row_refuses_the_publish_with_no_row_stored(
-    monkeypatch: pytest.MonkeyPatch, removed: bool, when: str
+    monkeypatch: pytest.MonkeyPatch, removed: bool, when: str, postgres: bool
 ) -> None:
     """Fails when a hold placed on a source tag of the deleted row the author's write left
     over a document its author was not served, which the published row drops, lets the
     publish land: the hold covers the document as stored, whoever reads it. The publish is
     refused 422 `row_key_held`, which names no hold, before its claim or under it, with
     no row stored and the draft left open."""
-    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    _, seam, names, _ = await _world(monkeypatch, _upsert, postgres=postgres)
     names[NS][URI] = _hidden(removed=removed, tags=["source:audit"])
     _deciding(monkeypatch, seam)
     await _upsert()
@@ -425,8 +465,9 @@ async def test_a_hold_on_the_hidden_row_refuses_the_publish_with_no_row_stored(
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
 @pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
 @pytest.mark.parametrize("when", list(_READS))
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_holds_that_cannot_be_read_refuse_every_publish_alike(
-    monkeypatch: pytest.MonkeyPatch, removed: bool, when: str
+    monkeypatch: pytest.MonkeyPatch, removed: bool, when: str, postgres: bool
 ) -> None:
     """Fails when only the publish of a draft held over a document its author was not
     served reads the target's holds, before its claim or under it: holds that cannot be
@@ -434,7 +475,7 @@ async def test_holds_that_cannot_be_read_refuse_every_publish_alike(
     address that holds nothing lands, telling the hidden document apart. Every publish
     reads them, as a labelled write does, and is refused alike, with the same counted
     statements and no row stored."""
-    docs, seam, names, _ = await _world(monkeypatch, _upsert)
+    docs, seam, names, _ = await _world(monkeypatch, _upsert, postgres=postgres)
     names[NS][URI] = _hidden(removed=removed)
     _deciding(monkeypatch, seam)
     await _upsert()
