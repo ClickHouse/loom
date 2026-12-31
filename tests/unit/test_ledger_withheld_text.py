@@ -2062,6 +2062,8 @@ async def test_the_ledger_row_of_a_high_memory_write_reads_back_whole(
         "run_id": "",
         "operation": "memory.set",
         "request_id": "req-1",
+        # No call is bound for the id: the row joins no statement.
+        "call_tag": "",
         "trace_id": "",
         "latency_ms": 12,
         "input_tokens": 0,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +42,30 @@ def test_other_fields_squash_to_alphanumerics_and_keep_digits() -> None:
     assert canonical_value("amount", 12.0) == "12" and canonical_value("amount", 12.5) == "125"
     assert canonical_value("tags", ["b", "A"]) == "a|b", "lists sort"
     assert canonical_value("x", None) == "" and canonical_value("x", "   ") == ""
+
+
+def test_an_integer_of_any_size_has_a_canonical_value() -> None:
+    """Fails when the canonical value of an integer goes through a float: one past a
+    float's range raises there, where a text field stores its digits. An integer is keyed
+    by its digits, the value every integer a float holds had, and one of more digits than
+    Python writes as decimal text by its hexadecimal form, which no field stores."""
+    past = 10**400
+    assert canonical_value("n", past) == str(past) == canonical_value("n", -past)
+    assert canonical_record_key("s", {"n": past}) == canonical_record_key("s", {"n": str(past)})
+    longer = 10 ** (sys.get_int_max_str_digits() + 700)
+    assert canonical_value("n", longer) == hex(longer)
+    for value, text in [
+        (5, "5"),
+        (5.0, "5"),
+        (-0.0, "0"),
+        (2.5, "25"),
+        (True, "true"),
+        (2**53 + 1, "9007199254740993"),
+        (1e22, "10000000000000000000000"),
+        (float("inf"), "inf"),
+        (float("nan"), "nan"),
+    ]:
+        assert canonical_value("n", value) == text, value
 
 
 def test_key_is_stable_prefixed_and_order_free() -> None:
@@ -769,8 +794,14 @@ def test_memory_record_write_refuses_an_experiments_assessment_id() -> None:
     assert ch.inserts == []
 
 
-def test_a_decision_record_still_supersedes_key_wide() -> None:
+def test_a_decision_record_still_supersedes_key_wide(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    taken = held_leases(monkeypatch)
     ch = _KindCH({("agent-a", "-", "-"): {"outcome": "rollback"}})
     out = _kind_write("decision", "agent-b", {"outcome": "hotfix"}, ch, ["outcome"])
+    assert [lock.name for lock in taken] == [record_lock_name("o", "n", "decision", "hyp:x")]
+    assert taken[0].released
     assert "agent" not in ch.reads[0] and "agent" not in ch.executes[0]
     assert out.superseded_record_id == "rec-0"

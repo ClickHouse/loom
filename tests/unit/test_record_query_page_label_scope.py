@@ -134,7 +134,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     agent-b's records of the shown keys, each written a second after the last, and with
     `hidden` one of `HOW`, agent-a's record of the hidden key a second later, or a second
     before them with `first`, then kept from a reader that way. Every read takes the scope
-    `reader[0]`, and no erasure runs."""
+    `reader[0]`, the org's label check answers that it holds no labelled row, whatever an
+    earlier test installed, and no erasure runs."""
     reader = [PLAIN]
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -150,7 +151,11 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     async def no_erasure(*_: Any) -> past_time.Fence:
         return past_time.Fence()
 
+    async def no_labelled_row(org: str) -> bool:
+        return False
+
     monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", no_labelled_row)
     monkeypatch.setattr(h, "_schema_by_name", schema_by_name)
     monkeypatch.setattr(h, "_schema_fields", schema_fields)
     monkeypatch.setattr(past_time, "_fence", no_erasure)
@@ -305,8 +310,8 @@ async def test_a_reader_who_may_read_the_record_is_served_it_first(
     agent-a's record at the head of each page, beside the shown ones, with `truncated` set
     while more follow, and its read sends no statement that reads a writer's memory row.
     A reader of the namespace's rows alone keeps the request's store figures while the
-    org's label check answers that it holds no labelled row (none is installed here); a
-    reader of the shadow's sets holds them back."""
+    org's label check answers that it holds no labelled row, as the world's does; a reader
+    of the shadow's sets holds them back."""
     store, reader = await world("holder", hidden=how)
     reader[0] = holder
     held = holder.reads_labels

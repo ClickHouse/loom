@@ -442,7 +442,7 @@ async def test_the_history_start_reads_the_writers_rows_of_its_namespace_alone()
     scope reads, one read on the reader's own rows alone included: a writer's row at a
     record's key is in the record's namespace. So a reader of one namespace never reads the
     org's other memory rows, or the shadow's, under `FINAL`, and each set goes to the primary
-    index only up to `_WRITER_INDEX_MAX_KEYS` elements. Fails when the read filters
+    index only up to `sql.FINAL_INDEX_MAX_KEYS` elements. Fails when the read filters
     `loom.memory` by the org and the writers' set alone, binds a shadow, or keeps every set
     from the index."""
     shadow = naming.shadow_of(NS)
