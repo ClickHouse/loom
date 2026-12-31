@@ -531,7 +531,7 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
     # Two keyed reads, neither FINAL: links by key, then evidence by name and id.
     assert len(ch.calls) == 2
     assert "FINAL" not in ch.calls[0][0] and "FINAL" not in ch.calls[1][0]
-    assert "LIMIT 1 BY namespace, memory_key, evidence_id" in ch.calls[0][0]
+    assert "LIMIT 1 BY org, namespace, memory_key, evidence_id" in ch.calls[0][0]
     assert "LIMIT 1 BY namespace, evidence_id" in ch.calls[1][0]
     pairs = [("ns", "ev-0"), ("ns", "ev-1"), ("ns", "ev-2")]
     assert ch.calls[1][1] == {"org": "o", "linked": ["ns"], "pairs": pairs}
@@ -748,10 +748,11 @@ async def test_the_per_memory_bound_counts_each_turn_as_the_block_holds_it() -> 
 
 
 def _link_parts(sql: str) -> tuple[str, str, str]:
-    """The link statement's text up to `own_key`, from there to `memory_held`, and the rest."""
-    named, rest = sql.split(" AS own_key,\n")
-    held, links = rest.split(" AS memory_held\n")
-    return named, held, links
+    """The link statement's read of the terms that name memories by a hit's own key, its
+    read of the cited memories ('' for none), and its read of the links."""
+    terms, links = sql.split(") AS memories,")
+    named, _, cited = terms.partition(" false AS own,")
+    return named, cited, links
 
 
 async def _fetch(ch: _FakeCH, search: MemorySearchInput, *hits: _MemorySearchHit) -> list[str]:
@@ -768,23 +769,32 @@ async def _fetch(ch: _FakeCH, search: MemorySearchInput, *hits: _MemorySearchHit
     return [t.content for t in turns]
 
 
-async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_key() -> None:
+async def test_fetch_keeps_the_links_of_the_hits_rows_not_of_every_row_of_their_key() -> None:
     """The token reads the whole namespace, so only the rows the search served keep
     another user's row of the same key out."""
     ch = _FakeCH([])
     await _fetch(ch, _search(user_id="alice"), _row_hit("home", "alice"))
     sql, params = ch.calls[0]
-    named, held, links = _link_parts(sql)
-    assert "(memory_key, memory_id) IN (" in named
-    assert "(agent, user_id, session_id, memory_key) IN {rows:" in named
-    assert "AND (own_key OR false)" in links
-    # Whether a link's memory is held is read from the same rows, of those probation holds.
-    assert "(agent, user_id, session_id, memory_key) IN {rows:" in held
-    assert held.rstrip().endswith(") WHERE held\n              )") and "WHERE held" not in named
+    named, cited, links = _link_parts(sql)
+    assert "(agent, user_id, session_id, memory_key) IN {rows:" in named and not cited
+    # The latest row of each key and turn is picked first, among every row of the terms'
+    # keys, a tombstone winning a tie of one second, and only then are the links of the
+    # terms' memories kept.
+    outer, rest = links.split("FROM (", 1)
+    picked, kept = rest.split("LIMIT 1 BY org, namespace, memory_key, evidence_id")
+    assert "AND memory_key IN (" in picked and "has(" not in picked
+    assert "created_at DESC, tombstoned_at IS NOT NULL DESC" in " ".join(picked.split())
+    assert "has(own_memories, (memory_key, link_memory)) AS own_key" in outer
+    assert " ".join(kept.split()) == (
+        ") WHERE NOT tombstoned AND (own_key OR has(cited_memories, (memory_key, link_memory)))"
+    )
+    assert "FROM loom.memory\n" not in links
+    # Whether a link's memory is held is read from the same rows, in the same read.
+    assert "true AS own, held AS held" in named and "argMax((source_class = " in named
     assert params["rows"] == [("a", "alice", "-", "home")]
     assert "cited" not in params and "agentless" not in params
     # Of a row deleted and written again under a new id, the newest id alone.
-    assert "SELECT memory_key, argMax(memory_id, version) AS mid\n" in sql
+    assert "SELECT memory_key, argMax(memory_id, version) AS mid, argMax(" in sql
     assert "GROUP BY namespace, agent, user_id, session_id, memory_key\n" in sql
     # A reader with nothing to leave out reads no label column.
     assert "reach_removed" not in sql
@@ -817,19 +827,18 @@ async def test_a_record_that_cites_a_memory_or_names_no_agent_keeps_the_requests
         " AND agent = {agent:String}"
     )
     # A record that cites none names its row by its own key; a citation names no key.
-    named, held, links = _link_parts(sql)
-    assert "memory_id IN {cited:Array(UUID)}" + asked in links
+    named, cited_terms, links = _link_parts(sql)
+    assert "memory_id IN {cited:Array(UUID)}" + asked in cited_terms
     agentless = "(user_id, session_id, memory_key) IN {agentless:"
     assert agentless + "Array(Tuple(String, String, String))}" + asked in named
-    # Whether a link's memory is held is read of both, inside the same filters.
-    assert "memory_id IN {cited:Array(UUID)}" + asked in held
-    assert agentless + "Array(Tuple(String, String, String))}" + asked in held
+    # Whether a link's memory is held is read of both, in the same read.
+    assert "true AS own, held AS held" in named and " held AS held" in cited_terms
+    assert "FROM loom.memory\n" not in links
     assert (params["cited"], params["agentless"]) == ([cited], [("alice", "s1", "k")])
     assert (params["user_id"], params["session_id"], params["agent"]) == ("alice", "s1", "a")
     assert "rows" not in params
     # A cited memory is its own id, also where another memory was written over it.
-    assert links.count("GROUP BY namespace, memory_id, memory_key\n") == 1
-    assert held.count("GROUP BY namespace, memory_id, memory_key\n") == 1
+    assert cited_terms.count("GROUP BY namespace, memory_id, memory_key\n") == 1
     assert "GROUP BY namespace, memory_id, memory_key\n" not in named
 
 
@@ -846,16 +855,16 @@ async def test_the_links_of_each_memory_are_read_under_the_label_condition(monke
     hits = _record_hit("lease", cited, "a", "bob", "-"), _record_hit("k", "", "", "bob", "-")
     await _fetch(ch, _search(), _row_hit("home", "alice"), *hits)
     sql, params = ch.calls[0]
-    # Each of the three terms is read for the links and again for `memory_held`.
-    assert sql.count("argMax(reach_removed, version) AS reach_removed") == 6
-    assert sql.count("NOT hasAny(reach_removed, {ls_u0:Array(String)})") == 6
+    # Each of the three terms is read once, for the links and `memory_held` alike.
+    assert sql.count("argMax(reach_removed, version) AS reach_removed") == 3
+    assert sql.count("NOT hasAny(reach_removed, {ls_u0:Array(String)})") == 3
     assert params["ls_u0"] == [entry]
 
 
-async def test_an_ask_with_the_hold_off_reads_each_memory_term_once(monkeypatch) -> None:
-    """Whether a link's memory is held is a second read of every term, which only an ask
-    whose pool holds rows out needs. Fails when the link statement of an ask with the
-    hold off reads the terms for it."""
+async def test_an_ask_with_the_hold_off_reads_no_class_of_a_memory_term(monkeypatch) -> None:
+    """Whether a link's memory is held reads the class and attestation of every version the
+    terms read, which only an ask whose pool holds rows out needs. Fails when the link
+    statement of an ask with the hold off reads them."""
     entry = "finance#0:default_label"
 
     async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -874,7 +883,7 @@ async def test_an_ask_with_the_hold_off_reads_each_memory_term_once(monkeypatch)
         ch=ch,
     )
     sql, _params = ch.calls[0]
-    assert "false AS memory_held\n" in sql
+    assert sql.count(" false AS held") == 2 and "source_class" not in sql
     assert sql.count("argMax(reach_removed, version) AS reach_removed") == 3
     assert sql.count("NOT hasAny(reach_removed, {ls_u0:Array(String)})") == 3
 

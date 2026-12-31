@@ -183,8 +183,9 @@ class SynthFeatures:
     # "low" | "medium" | "high" | "abstain" — MemorySearchOutput.retrieval_risk
     retrieval_risk: str = "abstain"
     route_agreement: float = 0.0
-    # Top hit cosine and its lead over the second hit. A clear leader means
-    # the answer is one memory the cheap model just has to restate.
+    # The cosine of the window's first measured row (a row a search scored by cosine
+    # that is no governed definition) and its lead over the next one. A clear leader
+    # means the answer is one memory the cheap model just has to restate.
     top_similarity: float = 0.0
     similarity_margin: float = 0.0
     # A salient identifier in the query is NOT cited by the grounding pool.

@@ -635,7 +635,7 @@ and each call's leg joins the answer's coverage
 
 Work that reads a mirrored or connected source, or a person's own account, runs as
 private work, which keeps what it read out of logs, spans and metrics ([the
-mirror](document-sources.md#the-mirror)). This is all of it
+mirror](document-sources.md#the-mirror)). This is all of that work
 (`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs a mirrored
 source's sync turn and backfill, the retirement pass, `loom rechunk` over a mirror and a
 source worker's upload into a mirror):
@@ -687,6 +687,45 @@ source worker's upload into a mirror):
 - the native assistant's answer on a namespace that holds an active mirrored source,
   with its cost check and the slot, token and caller line it takes before it streams;
 - the commit of a marked request's own event row.
+
+Private work has a second use, for what it would leave on a request rather than for what it
+reads: work whose statements would tell a request's caller of rows its labels hide, such as
+a read of a key's versions under every label set or the tombstone of a version the caller
+is not served, runs uncounted (`ch.uncounted_in_request`, or `private_work` with
+`ch.op_named`), so its statements count for no request and are grouped under the op in
+`system.query_log`. [Labels](labels.md) names each such use where it describes the work.
+
+A check that refuses because a read it needed failed marks the request's answer the
+server's, which its ledger row counts as a server failure
+(`fail_closed.note_answered_unverified`). Private work hides the request's work bag, and a
+check that keeps its mark (`fail_closed.keeping_unverified`) carries it to the request
+whatever private work surrounds the check; a read that hears its checks apart
+(`fail_closed.noting_unverified` with `apart`) still keeps the mark to itself. Source
+access keeps the marks of a plan's preparation, its checks, its counts of stale and
+left-out copies and a fresh re-read's check of a list: a bot's mapped user whose person
+lookup failed, a connected source whose index cannot be verified for the caller, and a
+gate check that could not verify. So a listing that runs its selection as private work, a
+dry run's sample of a mirrored source and a search's legs count such a read as the
+server's failure in the request's ledger row (the deployment's event views), and so does
+a search's `current` prior whose replacers could not be read, in a page rendered as
+private work.
+
+The checks of a page's reads keep their marks too: the reader's check of the namespace of
+each decision a page's marks name or a get's Rests on list lists
+(`decision_targets.reader_view`, `reader_states`), a profile render's read of the
+collection limits that clamp it (`profile._refused_sets`), and a read by id's check of a
+collection against the soft-deleted namespaces (`id_namespace._live_holders`, in
+`decision_mirror.collection_of_id`). So `knowledge.list`, `knowledge.synthesize`,
+`knowledge.inspect`, a parked page, a search's page, `memory.stack` and `context.pack`
+under a plan that binds a mirror, and a read by id of a per-item decision, count such a
+read as the server's failure too. A
+check whose answer is whole without its namespace marks nothing of its own and keeps
+nothing: the guidance's check of a cited document's namespace (`use_guidance`) and the
+namespace hint's (`decision_mark_reads.reads_namespace`) count a grant they could not read
+as none. The gate's label step still marks such a check, like any gate check
+(`authz.row_reach`), when the caller's reach of a namespace the label names could not be
+read (`namespace_labels.filter_reach`); under private work that mark reaches the request
+only where the check keeps it, as source access's plan preparation does.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only

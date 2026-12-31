@@ -500,14 +500,19 @@ author. Each part carries its own `closed`. `interrupted` marks an episode a wri
 off before it recorded the mark's state; a later state of the section holds. Code
 details are redacted as on every read.
 
-A labelled document's marks are kept with it in the namespace's derived shadow, so a
+A labelled document's marks are stored with it in the namespace's derived shadow, so a
 person's kept version and the shared one each show the anchors, open marks and edges
 stored under the name that holds it
-([labels](../architecture/labels.md#reading-a-shadow)). The history of a document
-stored in the shadow lists its open marks alone, since the shadow can also hold, at the
-same address, the closed episodes of a document you cannot read. When a labelled write
-moved the document there from the namespace, its history also lists the episodes it
-left in the namespace.
+([labels](../architecture/labels.md#reading-a-shadow)). The shadow can hold, at one
+address, a document you read and earlier a document you cannot, so each episode there,
+open or closed, is shown only to the readers of the document version it belongs to. An
+episode of a version of another label that a later write closed or carried, and one raised
+from the replaced version before the new version's sections were read, are shown to
+nobody: not on a page, in the history, in a `stale` list, whose order, dates and counts
+take only the open marks you are shown, or in the answer of a write, and a move or a
+declassification does not carry them where the document goes. When a write moved the
+document between the namespace and its shadow, its history also lists the episodes it left
+under the other name, and none of the open marks left there.
 
 `knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks
 of the document level and of sections no entry lists in `document_marks`.
@@ -877,9 +882,10 @@ next save from a person or an agent, whose write grant can be checked.
 
 When a link is made, every open mark of the replaced document closes as `replaced`, in the
 writer's name, and in its history (`knowledge.inspect`) the close's `replaced_by` names the
-replacing document as you may know of it. While a live document replaces it, no new mark
-opens on it. The replaced document stays live and searchable, and a read says what
-replaces it:
+replacing document as you may know of it. The close names that writer (`by`, `by_kind`,
+`by_channel`) only when `replaced_by` is `readable: true`, a document you can read;
+otherwise all three are empty. While a live document replaces it, no new mark opens on
+it. The replaced document stays live and searchable, and a read says what replaces it:
 
 - A search hit carries `replaced_by` (`readable`, and for a document you can read its
   `namespace`, `source_uri` and `title`), ranks below its peers as a stale section does,
@@ -901,6 +907,7 @@ delete the old one. A get of the old address then answers `found: false` with
 `replaced_by`, and `loom docs cat` of it names the new address. The link stays through
 the new document's later saves while they still declare it. A replacer you cannot read
 is named by `readable: false` alone, and one a label hides from you is not named at all.
+A labelled replacer whose labels you hold is named as any other, under its namespace.
 Deleting the replacer ends its links, and the replaced document reads as before.
 
 ## Repository documents are edited in their file
@@ -1308,11 +1315,12 @@ With `source_uri` the checks cover that one document, and `anchor_precision_low`
 judged.
 
 Each repository in `repositories` carries `precision`: the closed code marks of the last
-30 days by channel, state, change kind, definition kind and who closed them, each with
-the closes by a text change and by a confirm and the ratio of the two (null under 10),
-apart from text changes that changed no visible word, marks whose code returned and
-other closes; the confirms by a person and by an agent; and the marks open for longer
-than the window, which never close and so are never judged.
+30 days by channel, state, change kind, definition kind and who closed them (a
+`replaced` close counts under no closer), each with the closes by a text change and by
+a confirm and the ratio of the two (null under 10), apart from text changes that
+changed no visible word, marks whose code returned and other closes; the confirms by a
+person and by an agent; and the marks open for longer than the window, which never close
+and so are never judged.
 
 The dashboard's document card lists the checks under **Anchors and links**, each place
 by document and section.

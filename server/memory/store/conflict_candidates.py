@@ -10,7 +10,7 @@ import calendar
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import query_step_tag, sequential_reads
 from server.core.hashing import hash_text
 from server.core.label_scope import LabelScope
@@ -79,7 +79,16 @@ async def peer_candidates(
     (agent, user_id, session_id, memory_key) the scope's graph or clusters proposed, it
     ranks those keys' live heads alone, at full precision; with an empty `keys` it sends
     no statement and returns no row. Without, it ranks the scope by its serving vector
-    `method`: `exact` at full precision, any other the codes first where they apply."""
+    `method`: `exact` at full precision, any other the codes first where they apply.
+
+    The label condition is applied to the rows the names prune to, so the rows and bytes
+    read grow with a vector there the request is not served, and a granule at the edge of
+    the namespace's rows can hold a derived shadow's. `label` decides the request's store
+    figures first, whether a statement is sent or not
+    (`request_work.withhold_store_parts_under`). For the conflict check this is its first
+    read of rows the label condition judges, and its later reads, the candidates' rows on
+    either authority and the pinned rows past them, read under the same scope."""
+    await request_work.withhold_store_parts_under(params["org"], label)
     if keys is not None and not keys:
         return []
     bound: dict[str, Any] = {**params, "k": k}

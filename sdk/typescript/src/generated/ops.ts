@@ -1612,6 +1612,7 @@ export interface CrossRepoBlock {
   epistemic?: "lower_bound";
   causes: string[];
   keys?: number;
+  unread_members?: string[];
   note?: string;
 }
 
@@ -5628,6 +5629,8 @@ export interface ContextPackInput {
   procedure_explore_rate?: number | null;
   token_budget?: number;
   top_k?: number;
+  /** Try short cited lines for memory and knowledge hits past the section budget (off by default). */
+  overflow_pointers?: boolean;
   /** Limit each recalled memory to this many characters around query terms. Omit to keep the prefix. */
   snippet_chars?: number | null;
   exclude_keys?: string[];
@@ -8051,6 +8054,7 @@ export interface ErasureListRow {
   reversals_count?: number;
   residue_count?: number;
   verified_at?: string | null;
+  counts_withheld?: boolean;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -8141,6 +8145,7 @@ export interface ErasureRequestOutput {
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
+  counts_withheld?: boolean;
   ignored_args?: string[];
   memories_written_left?: MemoriesWrittenLeft[] | null;
   memories_written_left_truncated?: boolean;
@@ -8464,6 +8469,7 @@ export interface ErasureStatusOutput {
   verified_at?: string | null;
   census?: Record<string, number> | null;
   copies_reached?: CopyReachedOut[] | null;
+  counts_withheld?: boolean;
   storage_clear_at?: string | null;
   keys_retired?: boolean | null;
   purge?: boolean;
@@ -12916,10 +12922,11 @@ export interface Hold {
   released_by?: string;
   released_at?: string | null;
   coverage: TargetCoverage[];
-  documents: number;
+  documents: number | null;
   deferred_deletions?: Record<string, number> | null;
   waiting_erasures?: WaitingErasure[] | null;
   conflicts?: HoldConflicts | null;
+  counts_withheld?: boolean;
 }
 
 export interface HoldTargetOut {
@@ -12931,7 +12938,7 @@ export interface HoldTargetOut {
 
 export interface TargetCoverage {
   target: string;
-  documents: number;
+  documents: number | null;
   mirrored?: boolean;
 }
 
@@ -13016,15 +13023,16 @@ export interface KnowledgeLegalHoldReleaseInput {
 }
 
 export interface WouldRun {
-  deferred_deletions?: Record<string, number>;
-  decisions_deleted?: number;
-  decisions_retired?: number;
-  decisions_kept?: number;
-  erasures?: WouldRunErasure[];
-  still_held?: StillHeld[];
+  deferred_deletions?: Record<string, number> | null;
+  decisions_deleted?: number | null;
+  decisions_retired?: number | null;
+  decisions_kept?: number | null;
+  erasures?: WouldRunErasure[] | null;
+  still_held?: StillHeld[] | null;
   truncated?: boolean;
-  documents_let_go?: number;
-  let_go_kept?: StillHeld[];
+  documents_let_go?: number | null;
+  let_go_kept?: StillHeld[] | null;
+  counts_withheld?: boolean;
   preview_sha256?: string;
 }
 
@@ -16268,6 +16276,7 @@ export interface KnowledgeSourceInspectOutput {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  hold_counts_withheld?: boolean | null;
   retirements?: SourceRetirements | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
   retention_days?: number;
@@ -16446,6 +16455,7 @@ export interface KnowledgeSourceEntry {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  hold_counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
   retention_days?: number;
   /** What retention reaches: discussions or all; '' for a source that takes no retention. */
@@ -16546,9 +16556,6 @@ export interface SourceExtractor {
   dropped?: Record<string, number>;
   read_in_part?: number;
   serving?: "strong" | "lead" | null;
-  labels?: number | null;
-  lower_bound?: number | null;
-  labels_to_promote?: number | null;
 }
 
 export interface KnowledgeSourceUnresolved {
@@ -17657,7 +17664,7 @@ export interface KnowledgeSourceUpdateOutput {
   applied?: Applied[];
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
-  /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
+  /** With profile and dry_run: what the change would do to the source's stored items, answered with the source's name and nothing else of it; left out otherwise. */
   preview?: ProfilePreview | null;
   /** With group_evidence and dry_run: what the change admits; left out otherwise. */
   group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
@@ -23783,7 +23790,7 @@ export interface MemoryMoveInput {
   valid_at?: string | null;
   /** Default: the source's. */
   source_resource_id?: string;
-  /** true: the old key stays readable (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row). false: the old… */
+  /** true: the old key redirects to the new row for the new row's readers (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true`… */
   keep_redirect?: boolean;
   /** Precondition on the SOURCE row's content hash (409 PRECONDITION_FAILED on mismatch), the memory.set semantics. */
   if_match_sha256?: string;
@@ -28430,6 +28437,8 @@ export interface OrgDeleteInput {
   reason?: string;
   /** Replace the receipt of the org's deletion (scheduled, under way or ended) with a new one, which the answer carries, and change nothing else: the earlier… */
   reissue_receipt?: boolean;
+  /** The version org.get or org.list answered: a call that would change a row at another version answers 409 `PRECONDITION_FAILED`, reason `version`; one that… */
+  version?: number | null;
 }
 
 export interface OrgLegalHold {
@@ -28573,12 +28582,15 @@ export interface OrgEmbeddingEndpointOutput {
   has_key?: boolean;
   fallback_to_deployment?: boolean;
   concurrency?: number;
+  model?: string;
+  dims?: number;
   spaces?: VerifiedSpace[];
   state?: "none" | "verified" | "not_verified" | "failing" | "held" | "gateway_required";
   last_error?: string;
   admitted_host?: string;
   admitted_private?: boolean;
   note?: string;
+  generation?: number;
   updated_by?: string;
   updated_at?: string | null;
 }
@@ -29135,6 +29147,7 @@ export interface OrgSetEmbeddingEndpointInput {
   api_key?: string | null;
   fallback_to_deployment?: boolean;
   concurrency?: number;
+  expected_generation?: number | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -29377,7 +29390,7 @@ export interface PersonRemoveOutput {
   grants_revoked: number;
   /** The person's own namespaces released: owner, contact email and password cleared and the row deactivated, so the name stays taken. */
   released: string[];
-  /** The person's own namespaces the first erasure covers: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`) and the… */
+  /** The person's own namespaces erased: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`), the one single sign-on gave… */
   erased_namespaces: string[];
   /** The shared namespaces the person owns, which stay the org's under their name as owner until an org admin gives each another (namespace.register owner_email). */
   shared_owned: string[];
@@ -31696,6 +31709,7 @@ export interface SkillDecideOutput {
   published_revision?: number;
   operations?: SkillOperation[];
   self_published?: boolean;
+  restored?: boolean;
   dry_run?: boolean;
 }
 
@@ -31813,6 +31827,7 @@ export interface SkillEvidenceEntry {
   namespace: string;
   id: string;
   available: boolean;
+  state?: string;
 }
 
 export interface SkillHistoryEntry {
@@ -31822,6 +31837,8 @@ export interface SkillHistoryEntry {
   actor?: string;
   at: string; // date-time
   note?: string;
+  restored?: boolean;
+  replaced_revision?: number;
 }
 
 export interface SkillApproval {
@@ -31924,12 +31941,14 @@ export interface SkillReviewInput {
   revision: number;
   approved_sha256: string;
   action: "approve" | "publish";
+  note?: string;
 }
 
 export interface SkillReviewOutput {
   revision: number;
   admin_approved: boolean;
   published: boolean;
+  restored?: boolean;
 }
 
 export interface SkillEvidence {
@@ -31990,6 +32009,8 @@ export interface SkillUsage {
   published_at?: string | null;
   fetches?: SkillFetches[];
   stale?: string[];
+  published_evidence_changed_count?: number;
+  published_evidence_changed_positions?: number[];
   statement?: string;
   subjects?: SkillFetchSubject[];
 }
@@ -35456,7 +35477,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.domain.list", group: "org", method: "domainList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
-  { name: "org.embedding_endpoint", group: "org", method: "embeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.embedding_endpoint", group: "org", method: "embeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.export_ontology", group: "org", method: "exportOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.identity_source", group: "org", method: "identitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -35475,7 +35496,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
-  { name: "org.set_embedding_endpoint", group: "org", method: "setEmbeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "org.set_embedding_endpoint", group: "org", method: "setEmbeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"expected_generation": "generation", "audience": "audience"} },
   { name: "org.set_identity_source", group: "org", method: "setIdentitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.set_inherited_ontology", group: "org", method: "setInheritedOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },

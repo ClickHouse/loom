@@ -22,6 +22,7 @@ from server.core import cell, cell_router, errors
 from server.observability.metrics import auth_refusal_reason
 from server.operations.base import Role
 from server.settings import settings
+from tests._inner_run import run_inner
 
 # The SCIM deactivation read, which conftest stands in for in every test.
 _SCIM_DEACTIVATED = scim.deactivated
@@ -488,6 +489,41 @@ def test_an_allowed_rate_limit_is_written_after_the_cells_check(
     assert [step for step, _ in order].count("put") == 1
 
 
+def test_a_bot_quota_for_another_cells_org_is_refused_and_not_stored(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cell sets a bot's own quota only in an org it holds: for another cell's org the
+    bot is not read, nothing is stored and no process changes."""
+    from unittest.mock import MagicMock
+
+    from server.auth import authz, machines
+    from server.core import bot_quota, ratelimit, runtime_overrides
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    # The registered bots, name -> org, as `machines.get` reads them.
+    bots = {"b1": "held", "b2": "placed-elsewhere"}
+    read = AsyncMock(side_effect=lambda name, **_kw: {"name": name, "org": bots[name]})
+    put, limiter = AsyncMock(), MagicMock()
+    monkeypatch.setattr(machines, "get", read)
+    monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: limiter)
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    held = admin_routes.RatelimitSetInput(org="held", subject="sa:b1", daily_requests=5)
+    assert asyncio.run(admin_routes.admin_ratelimit_set(held, admin)).ok
+    stored = (runtime_overrides.RATELIMIT_SUBJECT, ("held", "b1"), {"daily_requests": 5})
+    assert put.await_args.args == stored
+    quota = bot_quota.BotQuota(daily_requests=5)
+    limiter.set_bot_quota.assert_called_once_with("held", "b1", quota)
+    elsewhere = admin_routes.RatelimitSetInput(
+        org="placed-elsewhere", subject="sa:b2", daily_requests=5
+    )
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(admin_routes.admin_ratelimit_set(elsewhere, admin))
+    assert (read.await_count, put.await_count, limiter.set_bot_quota.call_count) == (1, 1, 1)
+
+
 def test_an_in_flight_cap_for_another_cells_org_is_refused_and_not_stored(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -514,22 +550,43 @@ def test_an_in_flight_cap_for_another_cells_org_is_refused_and_not_stored(
 
 
 @pytest.mark.parametrize(
-    ("route", "model", "body", "kept_in"),
+    ("route", "model", "body", "kept_in", "kept_before"),
     [
         (
             "admin_content_embedding_set",
             "ContentEmbeddingSetInput",
             {"daily_tokens": 3},
             "server.core.embed_controls._controls",
+            [],
         ),
         (
             "admin_tenant_quota_set",
             "TenantQuotaSetInput",
             {"unit": "code_repos", "limit": 3},
             "server.core.org_quota._limits",
+            [],
+        ),
+        (
+            "admin_content_embedding_set",
+            "ContentEmbeddingSetInput",
+            {"clear": True},
+            "server.core.embed_controls._controls",
+            ["held", "placed-elsewhere"],
+        ),
+        (
+            "admin_tenant_quota_set",
+            "TenantQuotaSetInput",
+            {"unit": "code_repos", "clear": True},
+            "server.core.org_quota._limits",
+            [("held", "code_repos"), ("placed-elsewhere", "code_repos")],
         ),
     ],
-    ids=["content_embedding.set", "tenant_quota.set"],
+    ids=[
+        "content_embedding.set",
+        "tenant_quota.set",
+        "content_embedding.set-clear",
+        "tenant_quota.set-clear",
+    ],
 )
 def test_an_orgs_override_for_another_cells_org_is_refused_and_neither_read_nor_stored(
     cell_pg: _PG,
@@ -538,10 +595,11 @@ def test_an_orgs_override_for_another_cells_org_is_refused_and_neither_read_nor_
     model: str,
     body: dict[str, Any],
     kept_in: str,
+    kept_before: list[Any],
 ) -> None:
-    """A cell sets an org's embedding controls, or its quota, only for an org it holds: for
-    another cell's org no stored override is read, nothing is written and no process
-    changes."""
+    """A cell sets or clears an org's embedding controls, or its quota, only for an org it
+    holds: for another cell's org no stored override is read, nothing is written or removed
+    and no process changes."""
     from server.auth import authz
     from server.core import runtime_overrides
     from server.insights.app import admin_routes
@@ -551,18 +609,21 @@ def test_an_orgs_override_for_another_cells_org_is_refused_and_neither_read_nor_
     monkeypatch.setattr(runtime_overrides, "load", load)
     monkeypatch.setattr(runtime_overrides, "put", put)
     monkeypatch.setattr(runtime_overrides, "clear", clear)
-    # What the answering process keeps of each org's override.
-    in_process: dict[Any, Any] = {}
+    # What the answering process keeps of each org's override, by its key: before a clear,
+    # one of each org.
+    in_process: dict[Any, Any] = dict.fromkeys(kept_before, "an override")
     monkeypatch.setattr(kept_in, in_process)
     tenancy._elsewhere.put("placed-elsewhere", "us-1")
     admin = _auth("ops", Role.PLATFORM_ADMIN)
     handler, input_model = getattr(admin_routes, route), getattr(admin_routes, model)
+    # The stored override is read once, then written by `put` or removed by `clear`.
+    calls = (1, 0, 1) if body.get("clear") else (1, 1, 0)
     assert asyncio.run(handler(input_model(org="held", **body), admin)).ok
     kept = dict(in_process)
-    assert (load.await_count, put.await_count, len(kept)) == (1, 1, 1)
+    assert (load.await_count, put.await_count, clear.await_count, len(kept)) == (*calls, 1)
     with pytest.raises(errors.WrongCellError):
         asyncio.run(handler(input_model(org="placed-elsewhere", **body), admin))
-    assert (load.await_count, put.await_count, clear.await_count) == (1, 1, 0)
+    assert (load.await_count, put.await_count, clear.await_count) == calls
     assert in_process == kept
 
 
@@ -599,11 +660,12 @@ def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unhe
 
 
 # Each platform-admin route that acts in, or reads, the org its body names: its module,
-# input model and body. The census refuses a "named" route behind `require_admin` whose
-# body model has an `org` field and no key here.
+# input model and body, then a body for each other line of the route that admits the org.
+# The census refuses a "named" route behind `require_admin` whose body model has an `org`
+# field and no key here.
 _ACCOUNTS = "server.identity.app.admin_account_routes"
 _INSIGHTS = "server.insights.app.admin_routes"
-_ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
+_ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any], *tuple[dict[str, Any], ...]]] = {
     "admin_audit_summary": (_INSIGHTS, "AuditSummaryInput", {"org": "beta"}),
     "admin_budget_violations": (_INSIGHTS, "BudgetViolationsInput", {"org": "beta"}),
     "admin_consumers": (_INSIGHTS, "ConsumersInput", {"org": "beta"}),
@@ -628,6 +690,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         _INSIGHTS,
         "RatelimitSetInput",
         {"org": "beta", "op_class": "read", "capacity": 1, "rate": 1},
+        {"org": "beta", "subject": "sa:b1", "daily_requests": 1},  # a bot's own quota
     ),
     "admin_tenant_quota_set": (
         _INSIGHTS,
@@ -640,6 +703,11 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         {"org": "beta", "per_process": 10},
     ),
     "admin_content_embedding_set": (_INSIGHTS, "ContentEmbeddingSetInput", {"org": "beta"}),
+    "embedding_endpoint_set": (
+        _ACCOUNTS,
+        "EmbeddingEndpointAdminInput",
+        {"org": "beta", "action": "hold"},
+    ),
     "admin_vector_search_report": (_INSIGHTS, "VectorSearchReportInput", {"org": "beta"}),
 }
 
@@ -648,9 +716,16 @@ class _CellChecked(Exception):
     pass
 
 
-@pytest.mark.parametrize("route", sorted(_ADMIN_ROUTE_BODIES))
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        pytest.param(route, body, id=f"{route}-{n}" if n else route)
+        for route in sorted(_ADMIN_ROUTE_BODIES)
+        for n, body in enumerate(_ADMIN_ROUTE_BODIES[route][2:])
+    ],
+)
 def test_an_admin_route_refuses_a_subject_the_gate_refuses_before_the_cells_check(
-    monkeypatch: pytest.MonkeyPatch, route: str
+    monkeypatch: pytest.MonkeyPatch, route: str, body: dict[str, Any]
 ) -> None:
     import importlib
 
@@ -663,7 +738,7 @@ def test_an_admin_route_refuses_a_subject_the_gate_refuses_before_the_cells_chec
 
     monkeypatch.setattr(tenancy, "ensure_held", _held)
     monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
-    module, model, body = _ADMIN_ROUTE_BODIES[route]
+    module, model = _ADMIN_ROUTE_BODIES[route][:2]
     routes = importlib.import_module(module)
     args: list[Any] = [getattr(routes, model)(**body), _auth("ops", Role.PLATFORM_ADMIN)]
     if route == "sso_password_link":
@@ -713,7 +788,7 @@ def test_an_allowed_admin_read_naming_an_org_checks_its_cell_before_it_reads(
         monkeypatch.setattr(admin_repo, name, read)
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
     org = "placed-elsewhere" if mode == "enforced" else "new"
-    module, model, body = _ADMIN_ROUTE_BODIES[route]
+    module, model, body = _ADMIN_ROUTE_BODIES[route][:3]
     routes = importlib.import_module(module)
     call = getattr(routes, route)(
         getattr(routes, model)(**{**body, "org": org}), _auth("ops", Role.PLATFORM_ADMIN)
@@ -1544,6 +1619,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/consumers POST": "named",
     "/v1/admin/content_embedding.set POST": "named",
     "/v1/admin/credentials.list POST": "every org: each org's entries its view holds",
+    "/v1/admin/embedding_endpoint.set POST": "named",
     "/v1/admin/events.tail POST": "named",
     "/v1/admin/fleet.cost POST": "every org",
     "/v1/admin/models GET": "the cell's model configuration",
@@ -1790,8 +1866,10 @@ def _org_optional(endpoint: Any) -> bool:
 
 
 def _behind(routes: list[Any], gate: Any) -> set[Any]:
-    """The handlers of the routes that run `gate` before the handler: a dependency of the
-    route's router, of the route or of a parameter of the handler."""
+    """The handlers of the routes that declare `gate`: as a dependency of the route's own
+    router, of the route or of a parameter of the handler. A gate given where a router is
+    included, on the app or through another dependency, or called in the handler, is not
+    seen."""
     from fastapi.routing import APIRoute
 
     from tests.unit.served_routes import flattened
@@ -1926,10 +2004,9 @@ def test_the_transports_check_the_cell_only_after_the_subject() -> None:
 
 def test_every_route_is_tenancy_checked_or_org_free() -> None:
     import os
-    import subprocess
 
     # Route attachment is decided when the app is built, before request handling.
-    check = subprocess.run(
+    check = run_inner(
         [
             sys.executable,
             "-c",
@@ -1941,9 +2018,6 @@ def test_every_route_is_tenancy_checked_or_org_free() -> None:
             "_assert_every_route_is_tenancy_checked_or_org_free as check\n"
             "check()\n",
         ],
-        capture_output=True,
-        text=True,
-        timeout=60,
         env={**os.environ, "LOOM_ENV_FILE": ""},
     )
     assert check.returncode == 0, check.stdout + check.stderr

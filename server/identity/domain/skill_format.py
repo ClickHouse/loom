@@ -743,6 +743,12 @@ def package_mentions(files: Sequence[tuple[str, str]], op_groups: Collection[str
     return list(found.values())
 
 
+def listing_description(description: str) -> str:
+    """The description text a session's listing carries: on one line and cut to its
+    first `LISTING_DESCRIPTION_CHARS` characters."""
+    return " ".join(description.split())[:LISTING_DESCRIPTION_CHARS].rstrip()
+
+
 def listing_line(namespace: str, name: str, description: str, *, listed: bool = True) -> str:
     """The line a session's listing carries for a published skill:
     `- <namespace>/<name>: <description>`, the description on one line and cut to its
@@ -750,7 +756,7 @@ def listing_line(namespace: str, name: str, description: str, *, listed: bool = 
     pack escapes recalled text, so the line a check or a read answers is, byte for byte,
     the line a pack renders. '' for a skill that is not listed
     (`disable-model-invocation: true`) and for one with no name or no description."""
-    said = " ".join(description.split())[:LISTING_DESCRIPTION_CHARS].rstrip()
+    said = listing_description(description)
     if not (listed and name and said):
         return ""
     return escape_data(f"- {namespace}/{name}: {said}")

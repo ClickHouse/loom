@@ -116,3 +116,18 @@ async def test_get_by_id_merges_every_candidate_key_before_testing_the_current_i
     # At one version of the namespace's row and its shadow's, the namespace's own: ordered
     # by version alone, either could be the answer.
     assert "ORDER BY version DESC, namespace LIMIT 1" in " ".join(where.split())
+
+
+# Fails when the read of an id's key in the history orders the versions under the namespace
+# and its derived shadow by version alone: at one version either name's key could answer,
+# where the read by id answers the namespace's own row.
+@pytest.mark.asyncio
+async def test_the_key_of_an_id_gives_a_version_tie_to_the_namespaces_own_row() -> None:
+    from server.memory.store import past_time
+
+    ch = _CH()
+    mid = "00000000-0000-0000-0000-000000000001"
+    assert await past_time.key_of_id("o", "n", mid, scope=WHOLE_NAMESPACE, ch=ch) is None
+    (sql,) = ch.sqls
+    assert "FROM loom.memory_versions" in sql
+    assert " ".join(sql.split()).endswith("ORDER BY version DESC, namespace LIMIT 1")
