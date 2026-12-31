@@ -813,6 +813,44 @@ async def _fence(org: str, namespace: str, started_s: int) -> Fence:
     return _fence_of(((str(r["scope_type"]), str(r["scope_value"])) for r in rows), namespace)
 
 
+async def unfenced_read[T](
+    org: str,
+    namespace: str,
+    started_s: int,
+    read: Callable[[list[str], bool], Awaitable[T]],
+    *,
+    what: str,
+) -> tuple[T | None, Fence]:
+    """What `read(users, extractor)` answers with the rows of the writers an erasure's
+    fence holds left out in its statement, before any `LIMIT` (`Fence.drops_writer`):
+    those of `users`, lowercased, and with `extractor` the decision extractor's. The fence
+    is that of the erasures unfinished at `started_s`, the request's start, or finished
+    since (`_fence`), read after each statement, so an erasure that started while it ran
+    is seen; when it holds a user or the extractor the statement did not leave out, the
+    statement runs again without them, so their rows take no place on a page and do not
+    count toward whether more follow. Where the statement chooses one row of a line before
+    the term applies, a fenced row gives its line to no other (`past_time_records`). None,
+    with the fence, when the fence covers the namespace. A ledger that fails fails the
+    request, and one that holds something new at each of `_PAGE_READINGS_MAX` readings
+    answers 503, naming `what` was read."""
+    users: frozenset[str] = frozenset()
+    extractor = False
+    for _ in range(_PAGE_READINGS_MAX):
+        answer = await read(sorted(users), extractor)
+        fence = await _fence(org, namespace, started_s)
+        if fence.whole:
+            return None, fence
+        if fence.users <= users and (extractor or not fence.extractor):
+            return answer, fence
+        users |= fence.users
+        extractor |= fence.extractor
+    raise BackendUnavailableError(
+        f"the erasure ledger changed during each of {_PAGE_READINGS_MAX} readings of "
+        f"{what}; retry shortly",
+        operation="erasure_ledger",
+    )
+
+
 # (user_id, erasure_only): the served rows of one user that one refusal scope is probed for.
 _ProbeGroup = tuple[str, bool]
 

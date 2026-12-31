@@ -52,8 +52,7 @@ _CHARACTERS: dict[str, str] = {
 def _most(character: str) -> int:
     """How many of `character` the longest name that can be listed holds, by the rule:
     the longer of its JSON form (each character escaped, inside two quotes) and its
-    percent-encoded form is at most `LISTED_BYTES` bytes, the bound less the two a name
-    adds."""
+    percent-encoded form is at most `LISTED_BYTES` bytes."""
     as_json = len(json.dumps(character, ensure_ascii=True)) - 2
     as_header = len(quote(character, safe=""))
     return min((LISTED_BYTES - 2) // as_json, LISTED_BYTES // as_header)

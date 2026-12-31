@@ -15,10 +15,12 @@ than per namespace, a quote of the person's turn shorter than a run left out of
 found decision named by another class than `decision.read_class` gives for its writer's
 row and the record of its current version, a listed outcome named by a class less strict
 than one of its writer's active records stores, a record read `find_decisions` sends of
-its own, or a class named after its read failed."""
+its own, a class named after its read failed, or an outcome listed for a decision whose
+row is of sensitivity `high`."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -66,6 +68,7 @@ def _row(key: MemoryKey, **over: Any) -> SimpleNamespace:
         value="Decided.",
         tags=["decision"],
         source_class="",
+        sensitivity="",
     )
     base.update(over)
     return SimpleNamespace(**base)
@@ -608,3 +611,69 @@ async def test_a_class_read_that_fails_fails_the_read(
     monkeypatch.setattr(records, "kind_record_history", failing_history)
     with pytest.raises(RuntimeError, match="the record history read failed"):
         await _found()
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["an active record", "no record version"])
+async def test_a_found_decision_of_sensitivity_high_is_found_without_its_outcome(
+    store: _Store, recorded: bool
+) -> None:
+    """A decision whose row is of sensitivity `high` is found with an empty outcome and
+    with every other field as for a row of no label: its judgement, class, sources, turn
+    quotes, runs, frozen reason, quoted versions and `versioned`, over a pinned row and
+    texts that hold a run of the person's words. The outcome of the unlabelled row is its
+    current record's, and its row's text with no record version."""
+    said = "We will ship the export on Friday after the review"
+    store.edges = [_edge(K1, (_quote(said, turn_id=2),))]
+    if recorded:
+        store.records = {"eng": [_record(K1, said)]}
+
+    async def found() -> speaker_decisions.FoundDecision:
+        [one] = await speaker_decisions.find_decisions(
+            "acme",
+            "eng",
+            {DOC: sm.quote_runs([said])},
+            person_labels={},
+            person_turn_ids={(DOC, 3): frozenset({2})},
+            needles=frozenset(),
+        )
+        return one
+
+    store.rows = {K1: _row(K1, pinned=True)}
+    plain = await found()
+    store.rows = {K1: _row(K1, pinned=True, sensitivity="high")}
+    high = await found()
+    assert (plain.outcome, plain.quoting, plain.versioned) == (
+        said if recorded else "Decided.",
+        True,
+        recorded,
+    )
+    assert plain.runs and plain.frozen_by and plain.turn_quotes
+    assert plain.quoted == (frozenset({"r1"}) if recorded else frozenset())
+    assert high == replace(plain, outcome="")
+
+
+async def test_a_listed_outcome_is_empty_for_a_decision_of_sensitivity_high(store: _Store) -> None:
+    """`served_outcomes` lists a row of sensitivity `high` with an empty outcome beside its
+    id and class, and a row of any other label with the first OUTCOME_CHARS characters of
+    its text."""
+    store.rows = {
+        K1: _row(K1, sensitivity="high"),
+        K2: _row(K2, sensitivity="medium"),
+        K3: _row(K3, sensitivity="low", value="w" * (speaker_decisions.OUTCOME_CHARS + 50)),
+    }
+    assert await speaker_decisions.served_outcomes("acme", [K1, K2, K3]) == {
+        K1: ("m-decision:k1", "", "imported"),
+        K2: ("m-decision:k2", "Decided.", "imported"),
+        K3: ("m-decision:k3", "w" * speaker_decisions.OUTCOME_CHARS, "imported"),
+    }
+
+
+@pytest.mark.parametrize(
+    "row", [SimpleNamespace(), {}], ids=["an object without the field", "a mapping without the key"]
+)
+def test_a_row_handed_over_without_its_sensitivity_lists_no_outcome(row: Any) -> None:
+    """A row handed over without its `sensitivity` lists no outcome: the rule is the
+    decision reads' (`decision_trust._value_withheld`), which serve no value of a row they
+    cannot tell from a `high` one. A row that carries an empty label lists its text."""
+    assert speaker_decisions._listed_outcome(row, "Decided.") == ""
+    assert speaker_decisions._listed_outcome(_row(K1), "Decided.") == "Decided."
