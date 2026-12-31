@@ -309,7 +309,7 @@ def end_pending(
     end = _end(org, namespace, token, begun, certain)
     try:
         # The write's keys: a projection's end runs in a copy of its write's context.
-        _ends.spawn(end, name="loom-graph-end", detached=True, keep_keys=True)
+        _ends.spawn(end, name="loom-graph-end", keep_keys=True)
     except RuntimeError:
         # No loop: the record goes stale after STALE_PENDING_S.
         note_write(org, namespace)

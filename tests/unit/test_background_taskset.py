@@ -44,7 +44,8 @@ async def test_detached_spawn_does_not_inherit_the_callers_context() -> None:
 
 @pytest.mark.asyncio
 async def test_a_spawn_that_keeps_keys_keeps_the_callers_two_keys_alone() -> None:
-    """Taken when it is spawned: a key the caller takes after does not reach it."""
+    """`keep_keys` detaches the task, keeping the two keys alone, taken when it is spawned:
+    a key the caller takes after does not reach it."""
     from server.core import tenant_pool
     from server.core.ch import current_query_tag, quota_key_var, set_query_tag, set_quota_key
 
@@ -58,7 +59,7 @@ async def test_a_spawn_that_keeps_keys_keeps_the_callers_two_keys_alone() -> Non
         tenant_pool.set_key("o")
         set_quota_key("o:alice")
         ts = TaskSet()
-        kept = ts.spawn(_read(), name="kept", detached=True, keep_keys=True)
+        kept = ts.spawn(_read(), name="kept", keep_keys=True)
         bare = ts.spawn(_read(), name="bare", detached=True)
         tenant_pool.set_key("other")
         return [await kept, await bare]

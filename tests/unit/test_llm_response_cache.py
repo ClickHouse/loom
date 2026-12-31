@@ -127,11 +127,12 @@ async def test_miss_calls_the_provider_and_writes_the_row_under_its_model() -> N
 
 
 @pytest.mark.asyncio
-async def test_the_write_counts_under_the_requests_tenant_and_quota_keys() -> None:
+async def test_the_write_counts_under_the_requests_tenant_key_and_sends_no_quota_key() -> None:
     """The write runs in a task with none of the request's context but its keys: it
-    counts in the pools' tenant reserve under the request's org and against its quota.
-    Fails when it counts under `-`: the writes of every org would then share the slots
-    the tenant reserve leaves one key."""
+    counts in the pools' tenant reserve under the request's org. Fails when it counts
+    under `-`: the writes of every org would then share the slots the tenant reserve leaves
+    one key. It sends no quota key, so every caller's writes share one async-insert
+    buffer."""
     from server.core import tenant_pool
     from server.core.ch import set_quota_key
 
@@ -145,7 +146,7 @@ async def test_the_write_counts_under_the_requests_tenant_and_quota_keys() -> No
         await _settle()
 
     await asyncio.create_task(request())
-    assert ch.keys == [("o", "o:alice")]
+    assert ch.keys == [("o", "")]
 
 
 @pytest.mark.asyncio

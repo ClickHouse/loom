@@ -1179,9 +1179,15 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
 document bucket and the auth check slots the org of its tenant slot. For those, a request
-that holds none, and work outside a request, count against `-`. Two kinds of work are the
-exception and count against their org: the evidence pack route, and these reads and tasks
-of one org's data that no request holds, each named by its query tag:
+that holds none, and work outside a request, count against `-`, except for three kinds of
+work that count against an org:
+
+- two routes that hold no tenant slot and take their org's key: the evidence pack, under
+  the pack's org, and `DELETE /mcp`, under the org of the token that ends its session;
+- a write a request moves off its path, under the request's key (listed below);
+- a read or task of one org's data that no request holds, under that org.
+
+These are such reads and tasks, each named by its query tag:
 
 - the read of one org's namespace classifications (`namespace_classification.refresh`);
 - a `memory.clean_up` group (`memory.clean_up`);
@@ -1211,10 +1217,9 @@ refresh, the card probe, the cards run and the graph settle name their org as a 
 (`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
 them send it under either authority.
 
-A write a request moves off its path, into a task with none of the request's context,
-keeps the request's tenant key and quota key and nothing else (`callers_keys` in
-`server/core/background.py`), so it counts where the request's own statements do. These
-are such writes:
+A write a request moves off its path runs in a task with none of the request's context
+but its tenant key and quota key (`callers_keys` in `server/core/background.py`), so it
+counts in the pools where the request's own statements do. These are such writes:
 
 - the namespace write key a write lands before its answer under ClickHouse alone
   (`namespace_write_marks.key`);
@@ -1226,12 +1231,13 @@ are such writes:
   (`llm_response_cache.put`);
 - an embedding route's last error, stored or cleared (`embedding_route.last_error`).
 
-`DELETE /mcp` holds no tenant slot: it takes its token's org as its key, so the run close
-counts against that org. Work that serves many requests at once, or the process, counts
-against `-` whichever request started it: the flushes that send the rows of many requests
-in one statement (the namespace and graph write marks, the events stream, the usage meter,
-the read batch sender), the process's loops, and a security canary round, of which one
-runs in the deployment at a time.
+The two cache writes send no quota key, so every caller's writes to a cache share one
+async-insert buffer; the others send the request's, and the cost rollup charges them to
+its org. Work that serves many requests at once, or the process, counts against `-`
+whichever request started it: the flushes that send the rows of many requests in one
+statement (the namespace and graph write marks, the events stream, the usage meter, the
+read batch sender), the process's loops, and a security canary round, of which one runs in
+the deployment at a time.
 
 A code index status counts against the org of its namespace, whichever call started it; a
 `curator.status` call against the org of its tenant slot; and the auth check of a token

@@ -331,7 +331,6 @@ async def ensure(
             run.begin_task = _PENDING.spawn(
                 _begin(run, now=now, first=False),
                 name=f"mcp-run-check:{run_id}",
-                detached=True,
                 keep_keys=True,
             )
         return run
@@ -355,7 +354,6 @@ async def ensure(
     run.begin_task = _PENDING.spawn(
         _begin(run, now=now, first=True),
         name=f"mcp-run-begin:{run_id}",
-        detached=True,
         keep_keys=True,
     )
     return run

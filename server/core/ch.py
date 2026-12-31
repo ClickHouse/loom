@@ -280,10 +280,10 @@ def set_quota_key(key: str) -> None:
 
 @contextmanager
 def without_quota_key() -> Iterator[None]:
-    """Statements in this block send no `quota_key`, as a detached task's do: a write of
-    Loom's own that a request waits on. ClickHouse keys an async-insert buffer by the
-    insert's settings, the quota key among them, so a waited async insert every caller's
-    request sends shares one buffer only without it."""
+    """Statements in this block send no `quota_key`: a write of Loom's own that every
+    caller's requests send. ClickHouse keys an async-insert buffer by the insert's
+    settings, the quota key among them, so such an async insert shares one buffer only
+    without it, whether its request waits on it or not."""
     token = quota_key_var.set("")
     try:
         yield

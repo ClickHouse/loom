@@ -551,6 +551,35 @@ async def test_one_flush_at_a_time_and_writes_meanwhile_go_with_the_next(
 
 
 @pytest.mark.asyncio
+async def test_the_timers_flush_counts_under_dash_whichever_write_armed_it(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flush records the writes of every request since the last in one statement, so
+    it counts under the `-` tenant key with no quota key, though its timer runs in the
+    context of the write that armed it. Fails when the flush keeps that write's keys:
+    every org's writes would then count against that one org."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str]] = []
+    real = server.note_writes
+
+    async def note_writes(keys: list[tuple[str, str]], **kw: Any) -> None:
+        seen.append((tenant_pool.current_key(), ch_mod.quota_key_var.get()))
+        await real(keys, **kw)
+
+    monkeypatch.setattr(gp, "note_writes", note_writes)
+
+    async def write() -> None:
+        tenant_pool.set_key("o")
+        ch_mod.set_quota_key("o:alice")
+        gwm.note_write("o", "n")
+
+    await asyncio.create_task(write())
+    await asyncio.sleep(0.2)
+    assert seen == [("-", "")] and gwm._unrecorded == set()
+
+
+@pytest.mark.asyncio
 async def test_a_failed_flush_is_retried(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gwm, "_RETRY_S", 0.05)
     server.fail_writes = 1

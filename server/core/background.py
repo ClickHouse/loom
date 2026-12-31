@@ -260,11 +260,11 @@ class TaskSet:
         detached: bool = False,
         keep_keys: bool = False,
     ) -> asyncio.Task[T]:
-        """Schedule `coro` on the running loop (`detached`: with an empty
-        context, or one with only the caller's keys with `keep_keys`, see `detached_task`)
-        and hold it until it is done. Raises RuntimeError without a running loop, like
+        """Schedule `coro` on the running loop (`detached`: with an empty context;
+        `keep_keys`: with only the caller's tenant and quota keys; see `detached_task`) and
+        hold it until it is done. Raises RuntimeError without a running loop, like
         `create_task`."""
-        if detached:
+        if detached or keep_keys:
             t = detached_task(coro, name=name, keep_keys=keep_keys)
         else:
             t = asyncio.get_running_loop().create_task(coro, name=name, context=outside_request())

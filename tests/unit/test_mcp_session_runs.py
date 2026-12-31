@@ -1525,11 +1525,15 @@ def test_the_detached_begin_and_check_count_against_the_callers_keys(
         tenant_pool.set_key("clickhouse")
         await mcp_runs.ensure("s", DEFAULTS, CALLER, now=0.0)
         await mcp_runs.drain_ledger_writes()
+        # A check carries the keys of the call that starts it, not the first call's.
+        set_quota_key("tenant-b")
         await mcp_runs.ensure("s", DEFAULTS, CALLER, now=mcp_runs.CHECK_INTERVAL_S)
         await mcp_runs.drain_ledger_writes()
 
     asyncio.run(_run())
-    assert seen == [("tenant-a", "clickhouse", "mcp.session_run")] * 4
+    first, check = ("tenant-a", "clickhouse"), ("tenant-b", "clickhouse")
+    tag = ("mcp.session_run",)
+    assert seen == [first + tag] * 2 + [check + tag] * 2
 
 
 def test_a_delete_closes_against_the_callers_keys(ledger: _Ledger, monkeypatch) -> None:

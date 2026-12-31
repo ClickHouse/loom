@@ -209,9 +209,7 @@ def _land_key_before_answer(org: str, namespace: str) -> None:
     step = f"{KEY_QUERY_TAG}:{_key(org, namespace)}"
     if not request_tail.active() or request_tail.deferred(step):
         return
-    task = _inflight.spawn(
-        land_key(org, namespace), name="loom-write-key", detached=True, keep_keys=True
-    )
+    task = _inflight.spawn(land_key(org, namespace), name="loom-write-key", keep_keys=True)
     request_tail.defer_once(step, partial(asyncio.wait, [task], timeout=KEY_WAIT_S))
 
 
