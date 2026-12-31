@@ -1217,6 +1217,46 @@ there of a neighbouring namespace (`team-eu` beside `team`), which the caller ma
 In an org that may hold a labelled row the org check holds the read's figures back anyway;
 in an org that holds none, nothing holds them back for those rows.
 
+The scans of `memory.list`, of the counts of a namespace's rows and of `memory.search`,
+which have no key or id to find, read by the names alone too: the label condition sits in
+the statement's `WHERE` after the merge, and no label column is in the table's sort key, so
+the rows and bytes each reads grow with each row the condition leaves out. A namespace with
+one hidden row reads one more row than the same namespace without it, and a statement that
+reads a table with no label column (a vector index, the term statistics, a derived table)
+reads the hidden row's entries whatever it serves. So each decides under the scope it
+renders, before it reads (`request_work.withhold_store_parts_under`). `memory.list` decides
+for its page and counts (`reads.list_by_namespace` with its preview, `count_by_namespace`
+for the total, the today count, a prefix's hidden count and the left-out count), for its
+change watermark (`namespace_version` and `readable_shadow_version`), for the newest
+version of the whole shadow its counts are kept under (`query._shadow_version`, which holds
+on its own), for the ended sessions and branches that `applies: "ended"` reads first
+(`scope_ended.scoped_lines`), and for a list by score with its total and left-out count.
+The counts decide in `live_tally`, `identity_tally`, `live_row_count`,
+`live_row_counts_by_writer` and `set_row_counts`, the kept count's. Every vector leg of a
+search, the main one of each namespace, a sub-query's, a set phrase's and the reads of
+other namespaces, loads its scope through `retrieval.label.labelled`, which decides for
+each statement of the leg: the fact, chunk, lexical, record and recency reads and the
+index, statistics and count reads beside them. The legs that load their own scope decide
+where they load it: the anchor pool, the key match, the digest descent, the query's
+spelling, the session and entity summaries and the summaries' entity list, the
+current-state observation, a date difference's operand, the derived aggregate, the recent
+graph seeds, the tiers that list the namespace first, a search at a past time with its
+shared vector leg. Two reads take namespaces the legs may never reach and decide under
+their scope: the read of the spellings a search's names add, over every namespace of the
+search (`entities.held_entity_spellings`), and, under an audience, the read of whether a
+namespace of the search or one the audience cut holds a row of one user
+(`audience_count._reads`). The entity-vector boost, the graph stages and the identity maps
+skip a namespace whose rows the scope leaves out (`graph_support.withheld`). Two reads take
+every namespace they are given by its name with no label condition and load no scope, and
+a search can end after either without a leg: the overlay's gap read under the Postgres
+memory authority (`overlay.admit`) and, under `entity_type`, the read of each namespace's
+entity names of the type (`type_check.settle`, and `widen` for the namespaces read beside
+the search). Each holds the figures back where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`). A scan under the plain filter of its target holds
+them back there too, as a read at keys does: the granule that holds the target's last rows
+holds its shadow's first rows once their parts merge. In an org that holds no labelled row
+it keeps its figures.
+
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op

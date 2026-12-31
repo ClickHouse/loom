@@ -28,6 +28,7 @@ from typing import Any, NamedTuple
 from server.code.app.answer_excerpts import (
     fit_excerpts,
     named_bodies,
+    primary_covers_names,
     rendered_code,
     restore_bodies,
     self_contained_call,
@@ -80,6 +81,7 @@ def names_pr_or_issue(question: str) -> bool:
     return bool(_PR_OR_ISSUE_RE.search(question or ""))
 
 
+_MIN_EXPANSION_TERMS = 2
 _QUESTION_STOPWORDS = frozenset(
     "how does do the a an are is where what when why in on of for to from "
     "with and or get set old new".split()
@@ -427,6 +429,8 @@ async def _expand_mechanism(
     question: str,
     units: list[CodeUnit],
     model: str,
+    *,
+    primary_agreement: bool = False,
 ) -> list[CodeUnit]:
     """Retrieval can land the right FILE while the implementing function's
     chunk ranks below the context cutoff. Recover it structurally: score
@@ -437,7 +441,7 @@ async def _expand_mechanism(
         from server.code.domain.extract.tokenize import code_tokens
 
         qtok = {t for t in code_tokens(question) if len(t) > 2 and t not in _QUESTION_STOPWORDS}
-        if not qtok:
+        if len(qtok) < _MIN_EXPANSION_TERMS:
             return []
         paths = list(dict.fromkeys(u.path for u in units))[:8]
         covered = {(u.path, u.symbol) for u in units}
@@ -446,12 +450,21 @@ async def _expand_mechanism(
         for s in syms:
             ntok = set(code_tokens(str(s["name"])))
             overlap = len(ntok & qtok)
-            if overlap >= 2 and (str(s["path"]), str(s["qualified_name"])) not in covered:
+            if (
+                overlap >= _MIN_EXPANSION_TERMS
+                and (str(s["path"]), str(s["qualified_name"])) not in covered
+            ):
                 scored.append((overlap + min(overlap / max(len(ntok), 1), 0.99), s))
         scored.sort(key=lambda t: -t[0])
         out: list[CodeUnit] = []
         seen_chunks = {u.unit_id for u in units if u.unit_id}
         ranked = [symbol for _, symbol in scored[: _MAX_EXPANSION_UNITS * 2]]
+        # The score's integer part is the overlap. Keep stronger matches and
+        # named dependencies even when the first result looks decisive.
+        if primary_agreement and ranked and int(scored[0][0]) == _MIN_EXPANSION_TERMS:
+            names = {re.split(r"::|\.", str(s["name"]))[-1] for s in ranked}
+            if primary_covers_names(question, units, names, syms):
+                return []
         matches: dict[int, dict[str, Any] | None] = {}
         for index, s in enumerate(ranked):
             if len(out) >= _MAX_EXPANSION_UNITS:
@@ -660,7 +673,23 @@ async def _answer_context(
     seeds = retrieval.units[:_MAX_CONTEXT_UNITS]
     extra = []
     if seeds:
-        extra = await _expand_mechanism(ctx.repo, ctx.org, ctx.ns, ctx.question, seeds, ctx.model)
+        extra = await _expand_mechanism(
+            ctx.repo,
+            ctx.org,
+            ctx.ns,
+            ctx.question,
+            seeds,
+            ctx.model,
+            primary_agreement=(
+                not limit
+                and fill_cards
+                and not history
+                and seeds[0].lexical_rank == seeds[0].vector_rank == 1
+                and not retrieval.partial
+                and retrieval.epistemic != "partial"
+                and not retrieval.constrained
+            ),
+        )
     memory = await _inject_memory_context(ctx.question, _asking_org(ctx.org))
     units = seeds + extra
     # A budget is a ceiling. Refilling a page that already fits can bury
