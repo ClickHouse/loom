@@ -268,14 +268,18 @@ def _writer(writer: tuple[str, str, str]) -> dict[str, str]:
     return dict(zip(("identity_agent", "user_id", "session_id"), writer, strict=True))
 
 
-async def _hits(setup: tuple[str, ...], unheld: tuple[str, ...]) -> list[str]:
+async def _hits(
+    setup: tuple[str, ...], unheld: tuple[str, ...], user_id: str | None = None
+) -> list[str]:
     """The records the records leg of `memory.search` serves a reader whose label
-    condition does not hold `unheld`, of a query of the records' words."""
+    condition does not hold `unheld`, of a query of the records' words, bounded to the
+    user `user_id` when one is given."""
     q = SearchQuery(
         org=ORG,
         namespace=NS,
         scope="private",
         agent="bot",
+        user_id=user_id,
         embedding_model="m",
         query_vec=[],
         top_k=10,
@@ -297,6 +301,15 @@ async def test_the_search_records_leg_answers_as_it_would_without_the_hidden_row
     assert found == [_rid(n) for n in (2, 3, 4)]
     assert await _hits(_setup(without=(ALICE, ERIN)), (ENTRY,)) == found
     assert await _hits(SETUP, ()) == sorted(_rid(n) for n, _ in RECORDS.values())
+
+
+@needs_clickhouse
+async def test_the_search_records_leg_bounded_to_a_user_judges_that_users_records() -> None:
+    """The leg's agent and user bounds bound its read of the writers' rows as well: a
+    search bounded to Alice finds none of her records, her active one hidden by her row,
+    and one bounded to Bob finds his."""
+    assert await _hits(SETUP, (ENTRY,), user_id="alice") == []
+    assert await _hits(SETUP, (ENTRY,), user_id="bob") == [_rid(2)]
 
 
 # A decision key, whose one active record is Alice's, written with no removal; her row at
@@ -370,12 +383,11 @@ async def test_under_postgres_a_decision_whose_head_is_hidden_is_not_read_from_i
 async def test_a_decision_whose_records_are_all_closed_is_read_from_its_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A decision its writer deleted holds no active record: its record's newest version
-    is tombstoned, so the history's newest record is not active, and the view serves that
-    record's text to a reader its writer's row is served to, under a scope that leaves
-    other rows out too."""
+    """A decision its writer deleted holds no active record: the delete writes its
+    record's newest version tombstoned, so the history's newest record is not active, and
+    the view serves that record's text under a narrowing scope."""
     closed = _decision_setup(
-        (_record(K, 1, ALICE), _record(K, 1, ALICE, version=2, deleted=True)),
+        (_record(K, 1, ALICE), _record(K, 1, ALICE, "tombstoned", version=2, deleted=True)),
         (_Row(K, ALICE, 1), _Row(K, ALICE, 2, deleted=True)),
     )
     view = await _view(monkeypatch, (ENTRY,), closed)
