@@ -29860,6 +29860,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_restore_hidden_document.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1144. **`knowledge.restore` judges an address under the target and its derived shadow**
+      (no migration, no setting, no stored form, no wire field; `restore._served_row`). N
+      reads the newest row under both names and judges them as `documents.label_split`
+      does: it restores a document deleted in the shadow there, and where a deleted row
+      under one name stands beside a live document under the other it answers `live`, or
+      as an empty address for a caller the live document's label leaves out, and writes
+      nothing. N-1 reads the target alone: it answers a document deleted in the shadow as
+      an empty address, and restores the target's tombstone beside a live document in the
+      shadow, such as the one a labelled write leaves there, so the address then holds a
+      live document under each name. While both serve, a restore N-1 answers can leave
+      such a pair; reads resolve it by the served document
+      (`source_claims.served_document`), and the address's next `knowledge.delete`
+      removes both. A row N restored in the shadow is one N-1 reads as any shadow row.
+      Nothing is stored differently, so a rollback needs no step.
+      `tests/unit/test_restore_under_shadow.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

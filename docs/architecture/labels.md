@@ -5066,15 +5066,27 @@ tombstoned one included.
   `knowledge.dedup_resolve` retires the served document under the name it is stored under,
   leaves a live document the caller is not served as it is, and judges a deleted one the
   caller is not served as none. `knowledge.restore` reads the newest row at the address
-  under the target, whatever label columns it carries, and judges it by the request's label
-  scope of the target before any answer names it, and again under the claim: a document
-  that carries a removal entry its caller does not hold, or, while the removals are unread,
-  any entry whose holder it does not hold, answers as an empty address (`not_found`, or
-  `purged` from the address's privacy record, which holds no label), with no `doc_id` or
-  `revision`, and is never restored. The read's bytes, and under the Postgres authority the
-  statements its head takes, would tell such a row from none, so the request holds its
-  store figures back where the org may hold a labelled row
-  (`request_work.withhold_store_parts_in`), decided before the read. A head that a writer
+  under the target and under its shadow, whatever label columns each carries, and judges
+  the address as `documents.label_split` does, before any answer names a row and again
+  under the claim: by the live rows under either name, a person's kept version among them,
+  else by the newest deleted one. It answers by the newest of those the request's label
+  scope of the target admits, and restores a deleted one under the name it is stored
+  under, with its label, its record filed there, the target's required suites holding it,
+  the target's erasures fencing it, and, for a copy the sync stored there, the target's
+  registration of its source deciding whether the copy now lives in the mirror. A deleted
+  row is never written back while a live document stands under the other name, such as
+  the unlabelled tombstone a labelled write left under the target beside its document in
+  the shadow: a caller the scope admits to that document is answered `live` with it. A
+  judged row the scope leaves out (a label set it does not read, a removal entry its
+  caller does not hold, or, while the removals are unread, any entry whose holder it does
+  not hold) answers as an empty address (`not_found`, or `purged` from the address's
+  privacy record, which holds no label), with no `doc_id` or `revision`, and nothing is
+  restored; so does a newer tombstone there over an older one the caller reads. The audit
+  row of a call that names a labelled row carries its label. The target's read's bytes,
+  and under the Postgres authority the statements its head takes, would tell such a row
+  from none, so the request holds its store figures back where the org may hold a
+  labelled row (`request_work.withhold_store_parts_in`), decided before the read; the
+  shadow's read runs uncounted. A head that a writer
   taking no claim stored at the address since the call read it is answered as none, as a
   deleted one is, when the caller is not served it: in the conflict of a guarded
   `knowledge.delete` or `knowledge.bulk_add` entry refused at commit, in a re-delete's
