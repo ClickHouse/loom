@@ -284,7 +284,7 @@ async def test_a_maintainer_s_evidence_read_is_private_work(
 ) -> None:
     """Fails when `knowledge.reports.evidence` counts its read of the report for a
     maintainer: it answers the reporter alone, so a maintainer who is not the reporter is
-    answered as for no report, and the report's rows and bytes would tell the two apart."""
+    answered as for no report, and the report's rows and bytes would tell it from none."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     world.rows[OTHERS] = _report(OTHERS, "alice")
     _as(monkeypatch, "carol", Role.ADMIN)
@@ -299,9 +299,10 @@ async def test_suite_case_origins_are_counted_only_for_a_maintainer_of_every_nam
     world: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when the one statement that reads the report origins of suite cases is
-    counted for a caller who administers some of the namespaces it reads and not all:
-    its rows and bytes would tell a report of the other namespace from none. A maintainer
-    of every namespace it reads has it counted."""
+    counted for a caller who administers some of the namespaces it reads and not all,
+    where its rows and bytes would tell a report of a namespace they do not administer
+    from none; when it leaves the figures of a maintainer of every namespace it reads; or
+    when the administered namespace's report leaves the answer."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     world.rows[OTHERS] = _report(OTHERS, "alice")
     _as(monkeypatch, "carol", Role.ADMIN)
