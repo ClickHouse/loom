@@ -3727,8 +3727,7 @@ def _holds_text(row: str) -> str:
     """The predicate that the stored row `row` (a jsonb expression) still holds its text:
     it is not redacted. Every stored row holds its content sealed, and a redaction seals the
     cleared content in its place. A row an `anonymize` expiry stamped is redacted too and
-    is not counted here: its value is the expiry's marker, and it holds the columns a
-    redaction clears until a redaction reaches it (`_unscrubbed`)."""
+    is not counted here."""
     return f"({row}->>'redacted_at' IS NULL)"
 
 
@@ -6116,8 +6115,8 @@ def _unscrubbed(f: Mapping[str, str]) -> str:
     redacted, or one an `anonymize` expiry stamped, whose stored reason starts with the
     expiry's marker and which holds the columns a redaction clears. A redacted row that
     stores no reason reads NULL there, and is not one. ClickHouse's test
-    (`redaction._UNSCRUBBED`) also takes a redacted row with its rejection reason left,
-    which no row of the authority holds."""
+    (`redaction._UNSCRUBBED`) also takes a redacted row without the marker whose
+    rejection reason is left; the authority holds no such row."""
     return (
         f"({f['redacted_at']} IS NULL "
         f"OR starts_with({f['redaction_reason']}, '{ANONYMIZED_REASON}'))"

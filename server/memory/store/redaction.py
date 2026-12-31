@@ -117,7 +117,7 @@ Out of scope, with the reason:
 
 The version rows are rewritten with ALTER UPDATE (mutations_sync = 2), which stamps
 each with the redaction's time and reason; a row an `anonymize` expiry stamped keeps
-its stored reason (`_STAMPED_REASON`). Each derived-row purge has a count twin over
+its stored reason (`_REDACTED_REASON`). Each derived-row purge has a count twin over
 the same predicate, so a second run finds nothing.
 """
 
@@ -208,8 +208,8 @@ _EXPIRY_STAMPED = "startsWith(redaction_reason, {anonymized:String})"
 # The reason a stamped row takes: its stored one, whole, on a row an expiry stamped, the
 # call's on any other (`expire_reasons.redacted_reason`). An assignment of an
 # ALTER ... UPDATE reads the stored row, so the test is of the reason the row held.
-_STAMPED_REASON = f"if({_EXPIRY_STAMPED}, redaction_reason, {{rb:String}})"
-_MARK_REDACTED = f", redacted_at = {{ts:DateTime}}, redaction_reason = {_STAMPED_REASON}"
+_REDACTED_REASON = f"if({_EXPIRY_STAMPED}, redaction_reason, {{rb:String}})"
+_MARK_REDACTED = f", redacted_at = {{ts:DateTime}}, redaction_reason = {_REDACTED_REASON}"
 # The memory's versions on its key, and the named one.
 _KEY = (
     "namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String}"
@@ -222,7 +222,7 @@ _NAMED = _KEY + " AND version = {v:UInt64}"
 _STAMPS_ANEW = "redacted_at IS NULL OR (" + _NAMED + ") OR " + _EXPIRY_STAMPED
 _MARK_FIRST_REDACTED = (
     f", redacted_at = if({_STAMPS_ANEW}, {{ts:DateTime}}, redacted_at)"
-    f", redaction_reason = if({_STAMPS_ANEW}, {_STAMPED_REASON}, redaction_reason)"
+    f", redaction_reason = if({_STAMPS_ANEW}, {_REDACTED_REASON}, redaction_reason)"
 )
 # The user's profile versions whose trace names the memory among those they were
 # built from (`profile.fold:<label>:<id>,<id>,...`, a move's marker after it).
@@ -243,7 +243,7 @@ _UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '' OR " + _EXPIRY_STA
 # profile versions built from the memory. The copies (`redaction_lineage.later_copies`) are
 # a contiguous run of the key's versions, so they bind as a range ending at {last}: a list
 # outgrows a form field. The named version takes the latest call's time and reason
-# (`_STAMPED_REASON`), and so does a copy or a profile version an expiry stamped; any other
+# (`_REDACTED_REASON`), and so does a copy or a profile version an expiry stamped; any other
 # copy or profile version already scrubbed keeps its first.
 _REDACTED_ROWS = (
     "org = {org:String}\n"
@@ -431,7 +431,7 @@ async def redact_versions(
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
     (`profile_keys_built_from`). A row it stamps takes `reason_blob`, or keeps its stored
-    reason where an `anonymize` expiry stamped it (`_STAMPED_REASON`); such a row, the
+    reason where an `anonymize` expiry stamped it (`_REDACTED_REASON`); such a row, the
     named version, a copy or a profile version, is cleared and stamped with `when` by every
     call, under either authority. Returns the later copies scrubbed."""
     ch = ch or _default_client()

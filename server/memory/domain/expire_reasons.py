@@ -39,7 +39,7 @@ def redacted_reason(stored: str, reason: str) -> str:
     `stored`: `stored` itself, whole, on a version the sweep stamped or a copy of one,
     whose reason starts with the sweep's marker, and `reason`, the redaction's own, on any
     other. The statements that stamp a redacted row apply the same rule
-    (`redaction._STAMPED_REASON`, `pg_memory._scrubbed_row`)."""
+    (`redaction._REDACTED_REASON`, `pg_memory._scrubbed_row`)."""
     return stored if stored.startswith(ANONYMIZED_REASON) else reason
 
 

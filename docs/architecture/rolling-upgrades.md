@@ -34191,7 +34191,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1300. **A redaction keeps the reason an expiry stamped on the version it anonymized** (no
-      migration, no setting, no wire field; `redaction._STAMPED_REASON`,
+      migration, no setting, no wire field; `redaction._REDACTED_REASON`,
       `pg_memory._scrubbed_row`, `redaction_lineage.caller_redaction_reason`). An
       `anonymize` expiry stamps the version it writes with a `redaction_reason` that
       starts with `expired:anonymize`, and a later copy of that version, such as a
@@ -34201,14 +34201,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `loom.memory_versions` and, under the Postgres memory authority, in the heads and
       the revision journal. Under that authority the version's `loom.memory_redactions`
       row keeps the call's time and reason; under ClickHouse alone the call's reason for
-      such a version is not stored, and the call's ledger row keeps its digest and length.
-      A replay of the redaction after a restore is made with the reason the row stores,
-      since the row holds no other. N refuses a `reason` that starts with
-      `expired:anonymize` (422 `VALIDATION_FAILED`). N-1 does not apply this rule: send a
-      redaction of a version an expiry anonymized once every replica runs N. A rollback
-      needs no step. `tests/unit/test_redact_anonymized_version.py` checks N's side; the
-      mixed-version gate does not check this rule
-      ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+      such a version is not stored, and the call's audit row keeps its length. A replay of
+      the redaction after a restore of the Postgres memory authority takes its reason from
+      the one the row stores, since the row holds no other. N refuses a `reason` that
+      starts with `expired:anonymize` (422 `VALIDATION_FAILED`). N-1 does not apply this
+      rule: send a redaction of a version an expiry anonymized once every replica runs N.
+      A rollback needs no step. `tests/unit/test_redact_anonymized_version.py` checks N's
+      side; the mixed-version gate does not check this rule ([scrubbing
+      history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
 ## What checks them
 
