@@ -33,7 +33,10 @@ reads and is compared with that user's rows only, so its verdict never merges it
 marks it a duplicate of, or retires or flags another user's row or a shared row (`user_id`
 `-`); another user's or a shared pinned row still refuses it ([pinned facts](#pinned-facts)).
 Same-key supersession under `newest_wins` and the value-update pass read the request's
-scope, so under a namespace-wide token they can retire another user's row. A write is
+scope, so under a namespace-wide token they can retire another user's row. Same-key
+supersession never retires or flags a row a
+[label removal](../../architecture/labels.md#reading-labelled-rows) hides from the writer,
+and its records never name one: such a row stays live beside the write. A write is
 compared only with rows of its own scope ([scoped
 memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for
 one session is compared with that session's rows, one kept for a branch with that

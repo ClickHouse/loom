@@ -1045,6 +1045,15 @@ judges a definition: its key is its identity
 ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 The writer's own identity is never a peer: its stored row is the one the write revises.
 
+Both reads take the writer's label scope over the namespace's own rows
+(`key_supersession.same_key_scope`). An older row of the key that carries a label removal
+the writer does not hold, or any entry it does not hold while the removals could not be
+read, answers as missing: no write retires it, flags it beside its own row or owes a
+judgement against it, and no `memory.auto_supersede` or `memory.auto_supersede_refused`
+record names it. So the write's status, a batch's `conflicted` keys and the request's store
+figures are those of a key that never held it, and the row stays live for the readers who
+hold its removal ([labels](labels.md#reading-labelled-rows)).
+
 ### Standing of a retiring row
 
 Every automatic retirement asks one more question before it writes: does the row that
