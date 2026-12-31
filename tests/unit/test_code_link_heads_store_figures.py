@@ -314,7 +314,7 @@ CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any]] = {
     "out-of-date marks": (_marked, ([], False)),
 }
 # The callers whose links read counts in no figure of the request.
-UNCOUNTED_LINKS = frozenset({"symbol lessons", "path hints"})
+UNCOUNTED_LINKS = frozenset({"symbol lessons", "path hints", "memory.for_file links"})
 
 
 @pytest.mark.parametrize("name", sorted(CALLERS))
@@ -354,10 +354,10 @@ async def test_in_an_org_that_holds_no_labelled_row_a_caller_keeps_its_figures(
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """No row there is hidden from any reader, so the heads read after a link or ref read
-    that finds a row counts, though it finds none. The ref read and `memory.for_file`'s
-    links read count too; the links read of a symbol's lessons and of a path hint takes the
-    links of every namespace linked to the file and counts in no figure, in any org
-    (`ch.uncounted_in_request`)."""
+    that finds a row counts, though it finds none, and so does the ref read. The links read
+    of a symbol's lessons, of a path hint and of `memory.for_file` takes the links of every
+    memory namespace linked to the file and counts in no figure of the request in any org
+    (`ch.uncounted_in_request`): only its heads read counts."""
     scope_of(PLAIN)
     asked = org_labels(False)
     make, answer = CALLERS[name]

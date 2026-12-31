@@ -1233,6 +1233,28 @@ which the caller may not reach. In an org that may hold a labelled row the org c
 the read's figures back anyway; in an org that holds none, nothing holds them back for those
 rows.
 
+A `memory.for_file` reads the keys that name the file from `files` by the names alone and
+judges each key's newest version after the merge, so its reads of `loom.memory` decide the
+same way, each by the scope it reads under and before its first statement, under either
+memory authority (`for_file._held_terms`): the request's namespace and each extra one
+(`for_file._rows_for`, through which `for_file.listing_rows` also reads the rows a code
+answer lists for its files), the caller's other namespaces (`_read_own`), and the taken-up
+namespaces and the caller's private notes (`_read_taken_up`). So in an org that may hold a
+labelled row, and under a scope whose condition reads a label column, a `memory.for_file`
+of a file only a hidden row names carries no `ch` or `pg` part in `Server-Timing` and no
+statement figures in its ledger row, as one of a file no row names does; in an org with no
+labelled row both keep them. The read of the file's links to code beside them
+(`for_file._linked`) counts in none of the request's figures, in any org
+(`ch.uncounted_in_request`). The link table carries no label column and sorts by code path,
+then by symbol, before memory namespace, so `code_links.for_paths` reads the links of every
+memory namespace linked to the file, a shadow's and those of namespaces the caller cannot
+reach among them: its namespace term prunes nothing inside the path's granules, and the
+statement's rows and bytes grow with the links other namespaces' rows hold to the file. So
+a `memory.for_file` reports the same statement count, rows and bytes whether or not another
+namespace's rows link to the file; only the request's time (`app` and `handler` in
+`Server-Timing`, the ledger row's latency) grows with the links the read takes. An operator
+finds the links read in `system.query_log` under the op's name, with no request id.
+
 The scans of `memory.list`, of the counts of a namespace's rows and of `memory.search`,
 which have no key or id to find, read by the names alone too: the label condition sits in
 the statement's `WHERE` after the merge, and no label column is in the table's sort key, so
