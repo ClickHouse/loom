@@ -287,12 +287,15 @@ def _doctor_line(
     found: list[tuple[str, str]] | Exception,
     failing_closes: tuple[str, ...] = (),
     sleeps: dict[str, float] | None = None,
+    cut: list[str] | None = None,
 ) -> list[tuple[str, str, str]]:
     """The content_capacity line read from `found`, each close in `failing_closes`
     ("shards", "pool") raising once it ran, and the read or close named in `sleeps`
-    ("read", "shards", "pool") first sleeping that many seconds."""
+    ("read", "shards", "pool") first sleeping that many seconds; a close cancelled in
+    its sleep is added to `cut`."""
     closed: list[str] = []
     sleeps = sleeps or {}
+    cut = [] if cut is None else cut
 
     async def findings() -> list[tuple[str, str]]:
         await asyncio.sleep(sleeps.get("read", 0))
@@ -300,17 +303,21 @@ def _doctor_line(
             raise found
         return found
 
+    async def close(name: str) -> None:
+        closed.append(name)
+        try:
+            await asyncio.sleep(sleeps.get(name, 0))
+        except asyncio.CancelledError:
+            cut.append(name)
+            raise
+        if name in failing_closes:
+            raise RuntimeError(f"the {name} close failed")
+
     async def close_clients() -> None:
-        closed.append("shards")
-        await asyncio.sleep(sleeps.get("shards", 0))
-        if "shards" in failing_closes:
-            raise RuntimeError("the shard clients did not close")
+        await close("shards")
 
     async def close_pool() -> None:
-        closed.append("pool")
-        await asyncio.sleep(sleeps.get("pool", 0))
-        if "pool" in failing_closes:
-            raise RuntimeError("the pool did not close")
+        await close("pool")
 
     monkeypatch.setattr(content_capacity, "findings", findings)
     monkeypatch.setattr(ch, "disconnect_content_shard_clients", close_clients)
@@ -380,15 +387,20 @@ def test_a_read_past_its_bound_warns_and_both_closes_run(monkeypatch: pytest.Mon
     ]
 
 
-def test_a_hanging_close_is_cut_off_and_the_line_is_the_read(
+def test_a_hanging_shard_close_is_cut_off_and_the_pool_close_runs_to_its_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(doctor, "_CONTENT_CLOSE_S", 0.05)
+    cut: list[str] = []
     lines = _doctor_line(
-        monkeypatch, [("WARN", "org acme holds 120 chunks")], sleeps={"shards": 30, "pool": 30}
+        monkeypatch,
+        [("WARN", "org acme holds 120 chunks")],
+        sleeps={"shards": 30, "pool": 0.2},
+        cut=cut,
     )
     assert lines == [("content_capacity", "WARN", "org acme holds 120 chunks")]
+    assert cut == ["shards"]
 
 
 def test_the_doctor_line_is_absent_under_clickhouse_only(monkeypatch: pytest.MonkeyPatch) -> None:
