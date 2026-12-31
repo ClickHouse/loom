@@ -200,6 +200,7 @@ async def test_include_usage_fills_the_counters_and_leaves_the_default_payload_a
                 "namespace": "n",
                 "memory_key": "k1",
                 "mids": ["a", "b"],
+                "copies": [("bot", "-", "a"), ("bot", "-", "b")],
                 "pinned": 1,
                 "evidence_count": 3,
                 "reinforcement_base": 1,
@@ -272,6 +273,7 @@ async def test_an_unfolded_rows_evidence_is_its_write_credit_plus_the_ledger(mon
         "namespace": "n",
         "memory_key": "k1",
         "mids": ["a"],
+        "copies": [("bot", "-", "a")],
         "pinned": 0,
         "evidence_count": 1,
         "reinforcement_base": 1,
@@ -308,6 +310,7 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
         "namespace": "n",
         "memory_key": "k1",
         "mids": ["a"],
+        "copies": [("bot", "u1", "a")],
         "pinned": 0,
         "evidence_count": 0,
         "reinforcement_base": 1,
@@ -353,17 +356,17 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_hit_takes_no_fold_of_a_row_its_labels_leave_out(monkeypatch) -> None:
-    """Fails when a hit of the derived shadow takes a folded count: the fold of another
-    writer's row of its key there, one of a label set the request does not read, or its own
-    memory's, which a fold of a hidden copy at its identity would replace. The hit serves
-    its write-time count."""
+async def test_a_shadow_hit_takes_its_own_fold_and_no_unserved_copys(monkeypatch) -> None:
+    """A hit of the derived shadow takes the folded count of the copy the read serves, its
+    own memory under the shadow's name. Fails when it takes the fold of another writer's
+    row of its key there, a copy of a label set the read does not serve (50), or none (1)."""
     from server.memory.app.search import payload as mod
 
     row = {
         "namespace": "n~derived",
         "memory_key": "k1",
         "mids": ["a"],
+        "copies": [("bot", "u1", "a")],
         "pinned": 0,
         "evidence_count": 1,
         "reinforcement_base": 1,
@@ -395,7 +398,7 @@ async def test_a_hit_takes_no_fold_of_a_row_its_labels_leave_out(monkeypatch) ->
         MemorySearchInput(org="o", namespace="n", query="q", include_usage=True),
         ["n"],
     )
-    assert fact.reinforcement_count == 1
+    assert fact.reinforcement_count == 4
 
 
 @pytest.mark.asyncio
