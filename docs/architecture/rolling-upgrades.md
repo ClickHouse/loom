@@ -30316,54 +30316,56 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1159. **A source's removal, retention preview and rule preview count its documents only
-      for a caller whose labels hide none of the namespace's** (no migration, no setting,
-      no stored form; wire fields `counts_withheld` on `would_delete` and on a rule
-      preview, every count of both nullable; `documents` and `by_type` of a pending
-      change, `checked`, `total` and `missing_at_store` of a Zoom check, `removed`,
-      `excluded` and `unchecked` of a rule, `returns_now` of `knowledge.source.set_rules`,
-      and `documents_pending` and `documents_on_hold` of `knowledge.source.remove`
-      nullable;
+1159. **A source's removal, retention preview and rule preview count its documents only for
+      a caller whose labels hide none of the namespace's** (no migration, no setting, no
+      stored form; wire fields `counts_withheld` on `would_delete` and on a rule preview,
+      every count of both nullable; `documents` and `by_type` of a pending change,
+      `checked`, `total` and `missing_at_store` of a store check, `removed`, `excluded` and
+      `unchecked` of a rule, `returns_now` of `knowledge.source.set_rules`, and
+      `documents_pending` and `documents_on_hold` of `knowledge.source.remove` nullable;
       `label_scope.keeps_every_row`). For a caller whose label scope may hide a row of the
       namespace or of its derived shadow, N answers `knowledge.source.remove` with both
       counts null, `documents_withheld: true`, and a worker source's `copies` as
       `retiring`; N-1 counts every copy and answers `none` when none is left. For every
       caller, N answers a mirrored source's removal for good with `documents_pending` and
       `documents_on_hold` null where N-1 answers 0 and the source's held count. N answers
-      such a caller's `knowledge.source.set_retention` and `knowledge.source.set_rules`
-      dry runs, and their `CONFIRM_REQUIRED` and `preview_stale` refusals, with every count
+      such a caller's `knowledge.source.set_retention` and `knowledge.source.set_rules` dry
+      runs, and their `CONFIRM_REQUIRED` and `preview_stale` refusals, with every count
       null, `counts_withheld: true`, no rule sample, and a `preview_sha256` over the
-      change's values alone, and reads no document or hold for the dry run; N-1 answers
-      the counts and a hash over the addresses. N decides from the values alone whether
-      such a caller's retention change may delete: one that clears, lengthens or narrows
-      retention gets no preview and is in force at once, and one that may delete, and every
-      rule such a caller adds but a `document` rule, takes the confirm and always opens a
-      pending change; N-1 previews and gates by what the change finds, and applies at once
-      a change that deletes nothing. N's answers to such a caller, and its
-      `change_pending` refusal, carry each pending change with `documents` and `by_type`
-      null, each listed rule's tallies null, the Zoom check's counts null and a rule
-      removal's `returns_now` null with `returns_now_exact` true; N-1 counts them. A dry run on one build and its confirm on the other is therefore 409
-      `preview_stale` for such a caller, who previews again. In an org that may hold a
-      labelled row, or whose label state cannot be read
-      (`label_scope.may_hold_labelled_rows`), N records these ops' audit counts as null
-      for every caller, holds their store figures back, and emails a removal's admins
-      with no count, even when the removal found no copy; N-1 records, reports and emails
-      the counts, and emails nobody when it found none. In any other org a caller reads
-      the same answer, hash and audit subject on both. N's nulls reach N-1's clients too.
-      N-1's dashboard throws while it renders a withheld retention preview, a running
-      Zoom check with null counts or the toast of a follow-the-store confirm, and while it
-      opens Exclude from its source… on a withheld caller's document; it words a withheld
-      pending change as "null documents", shows a withheld rule preview as matching
-      nothing and still asks for the name, and sends follow-the-store without `confirm`,
-      which N refuses with `CONFIRM_REQUIRED`. An older
-      `loom sources retention` or `loom sources rules add` prints a withheld preview as
-      deleting nothing, a pending change with a count of 0, and its apply command without
-      `--confirm`, which N refuses with `CONFIRM_REQUIRED`. A Rust SDK of N-1 refuses a
-      withheld answer, since a count it reads as a number is null; a Go SDK of N-1 reads
-      the counts as 0, and a Python or TypeScript client of N-1 gets null where its types
-      say a number. A rollback needs no step: a pending change N opened applies on N-1 as
-      on N. `tests/unit/test_source_counts_served.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      change's values alone, and reads no document or hold for the dry run; N-1 answers the
+      counts and a hash over the addresses. N decides from the values alone whether such a
+      caller's retention change may delete: one that clears, lengthens or narrows retention
+      gets no preview and is in force at once, and one that may delete, and every rule such
+      a caller adds but a `document` rule, takes the confirm and always opens a pending
+      change; N-1 previews and gates by what the change finds, and applies at once a change
+      that deletes nothing. N's answers to such a caller, and its `change_pending` refusal,
+      carry each pending change with `documents` and `by_type` null, each listed rule's
+      tallies null, the store check's counts null and a rule removal's `returns_now` null
+      with `returns_now_exact` true; N-1 counts them. A dry run on one build and its
+      confirm on the other is therefore 409 `preview_stale` for such a caller, who previews
+      again. In an org that may hold a labelled row, or whose label state cannot be read
+      (`label_scope.may_hold_labelled_rows`), N records these ops' audit counts as null for
+      every caller, holds their store figures back, and emails a removal's admins with no
+      count, even when the removal found no copy; N-1 records, reports and emails the
+      counts, and emails nobody when it found none. In any other org a caller reads the
+      same answer, hash and audit subject on both. N's nulls reach N-1's clients too. N-1's
+      dashboard throws while it renders a withheld retention preview, a running store check
+      with null counts or the toast of a follow-the-store confirm, and while it opens
+      Exclude from its source… on a withheld caller's document; it words a withheld pending
+      change as "null documents", shows a withheld rule preview as matching nothing and
+      still asks for the name, says "null items these rules excluded come back at the next
+      sync." when it removes rules it could not read, leaves out what comes back when it
+      removes one rule, and sends follow-the-store without `confirm`, which N refuses with
+      `CONFIRM_REQUIRED`. An older `loom sources retention` or `loom sources rules add`
+      prints a withheld preview as deleting nothing, a pending change with a count of 0,
+      and its apply command without `--confirm`, which N refuses with `CONFIRM_REQUIRED`,
+      and an older `loom sources rules remove` prints a null `returns_now` as 0 coming back
+      at the next sync. A Rust SDK of N-1 refuses a withheld answer, since a count it reads
+      as a number is null; a Go SDK of N-1 reads the counts as 0, and a Python or
+      TypeScript client of N-1 gets null where its types say a number. A rollback needs no
+      step: a pending change N opened applies on N-1 as on N.
+      `tests/unit/test_source_counts_served.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

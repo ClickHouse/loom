@@ -2622,7 +2622,7 @@ answered a preview with no count (`counts_withheld: true`), since the change del
 those documents too. For that admin, a change that may delete, as its values alone tell
 (a retention where none was, a shorter one, one over more item types, or following the
 store), always takes the confirm and waits its hour, and the answers carry the pending
-change and the Zoom check without their counts:
+change and the store check without their counts:
 
 ```bash
 loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run

@@ -776,14 +776,14 @@ every count null and `counts_withheld: true`, and the hash covers the change's v
 alone, so it goes stale only when its bucket leaves the hour or the source's state moves
 under the lease. Whether such a caller's retention change may delete is told by its
 values alone (`source_controls.may_delete`): one that clears, lengthens or narrows
-retention is in force at once with no preview. One that may delete, and every rule such
-a caller adds but a `document` rule, takes the confirm, which is checked before any
-stored item is scanned or planned, and always opens a pending change, whatever it
-matches; the plan, read after the confirm, gives the change row its candidates. The
-answers and the `change_pending` refusal carry the pending changes, the rules' tallies
-and the Zoom check without their counts, and a rule removal's preview without
-`returns_now`. A confirm whose plan passes 200,000 rows still answers `SCOPE_TOO_LARGE`, the one
-refusal that depends on documents such a caller is not served. The rule is in
+retention is in force at once with no preview. One that may delete, and every rule such a
+caller adds but a `document` rule, takes the confirm, which is checked before any stored
+item is scanned or planned, and always opens a pending change, whatever it matches; the
+plan, read after the confirm, gives the change row its candidates. The answers and the
+`change_pending` refusal carry the pending changes, the rules' tallies and the store
+check without their counts, and a rule removal's preview with `returns_now` null. A
+confirm whose plan passes 200,000 rows still answers `SCOPE_TOO_LARGE`, the one refusal
+that depends on documents such a caller is not served. The rule is in
 [labels](labels.md#counts-over-every-document).
 
 While a retention change is pending, another change of that source answers

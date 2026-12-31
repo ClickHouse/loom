@@ -3678,7 +3678,7 @@ caller counts every row.
 - Every answer to such a caller withholds the counts of the pending changes it carries
   (`documents` and `by_type` null), in the `set_retention` and `set_rules` answers and in
   the `change_pending` refusal; the tallies of each rule a `set_rules` answer lists
-  (`removed`, `excluded` and `unchecked` null); and the Zoom check's counts in a
+  (`removed`, `excluded` and `unchecked` null); and the store check's counts in a
   `set_retention` answer (`checked`, `total` and `missing_at_store` null), the one that
   starts a check included. A rule removal's `returns_now` is null too, with
   `returns_now_exact` true: the gate keeps an item out of the store's listing even where
@@ -3689,8 +3689,8 @@ caller counts every row.
   a caller can probe that bound by varying `retention_days`. The bound stays as the limit
   on one request's work.
 - Still open: `knowledge.source.inspect` and `knowledge.source.list` answer such a caller
-  the counts of `pending_changes[]`, of `rules[]` and of the Zoom check as they answer any
-  caller, and a `document` rule's add still tells whether its document is stored. A
+  the counts of `pending_changes[]`, of `rules[]` and of the store check as they answer
+  any caller, and a `document` rule's add still tells whether its document is stored. A
   change another admin opened is decided by what that admin reads: a retention change of
   a caller who reads every copy opens a pending change only when its plan finds a
   document, and its rule only when the rule matches one. Such a caller sees that change

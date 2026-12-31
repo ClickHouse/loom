@@ -537,8 +537,8 @@ def withheld_answer(values: Mapping[str, Any], as_of: datetime, *, with_hash: bo
     document of the namespace (`served_counts.counts_whole` false): no count, since the
     change deletes every document it reaches, those the caller is not served included,
     and a dry run's hash over the change's values and as_of alone (`withheld_sha256`).
-    Decided by the label state and the values before anything is read, so it is the same
-    whatever the namespace holds."""
+    Decided by the label state and the values before any stored item is read, so it is
+    the same whatever the namespace holds."""
     return WouldDelete(
         documents=None,
         by_type=None,
@@ -923,7 +923,7 @@ async def handle_knowledge_source_set_retention(
 def withheld_view(out: KnowledgeSourceSetRetentionOutput) -> KnowledgeSourceSetRetentionOutput:
     """An answer to a caller whose labels may hide a document of the namespace: the
     pending change's count and types, and the store check's counts, are of every document,
-    so none is answered (`pending_view`, `check_view`)."""
+    so none is answered (`uncounted`, `check_view`)."""
     would = out.would_delete
     if would is not None and would.store_check is not None:
         would = would.model_copy(update={"store_check": check_view(would.store_check)})
@@ -1020,10 +1020,11 @@ async def _withheld_change(c: _Change) -> KnowledgeSourceSetRetentionOutput:
     """The change of a caller whose labels may hide a document of the namespace. Whether
     it may delete is told by the values alone (`may_delete`). One that may is previewed
     with no count, confirmed by the source's name and a hash of its values (both checked
-    before anything is read), and always opens a pending change, which deletes what it
-    reaches when its hour is over; one that may not is in force at once, with no preview.
-    So neither its answer nor its refusal moves with a document that caller is not
-    served. The plan, read only after the confirm, gives the change row its candidates."""
+    before any stored item is scanned or planned), and always opens a pending change,
+    which deletes what it reaches when its hour is over; one that may not is in force at
+    once, with no preview. So neither its answer nor its refusal moves with a document
+    that caller is not served. The plan, read only after the confirm, gives the change row
+    its candidates."""
     src, now = c.src, utc_now()
     values = _values(src, c.after)
     may = may_delete(c.before, c.after, src.kind)
@@ -1396,8 +1397,9 @@ async def _follow_on(
     hide those addresses from the follow sweeps, so the check id goes into `unsettled`
     under the lease and its candidates are cancelled after it. A `withheld` caller is
     previewed no count, with a hash of the values and the check id alone, both checked
-    before anything is read (`_withheld_confirmed`), and its confirm always opens the
-    pending change, which deletes what the check found when its hour is over."""
+    before any stored item is scanned or planned (`_withheld_confirmed`), and its confirm
+    always opens the pending change, which deletes what the check found when its hour is
+    over."""
     before = stored.controls
     after = replace(before, follow_store=True)
     current = await store_check.read_check(src)

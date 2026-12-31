@@ -838,9 +838,11 @@ def test_a_partial_readers_rule_removal_answers_no_count_of_what_returns(
     w: GovWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the removal preview of a rule, to a caller whose labels may hide a copy,
-    counts what the rule kept out of the store's listing: the gate keeps out an item Loom
-    stores under a label too, so the count gives back the rule's withheld tally."""
+    counts what the rule kept out of the store's listing, or reads it: the gate keeps out
+    an item Loom stores under a label too, so the count gives back the rule's withheld
+    tally."""
     _install(monkeypatch, partial=True)
+    monkeypatch.setattr(source_set_rules, "_returns_now", _raising)
     seen = []
     for hidden in (False, True):
         _rules_fresh(w, hidden=hidden)
