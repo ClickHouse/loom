@@ -18643,6 +18643,8 @@ def test_a_page_built_from_an_unreadable_source_is_stored_apart(built_from: _Bui
     apart from the reader's namespace: the writer of both namespaces finds it under the
     namespace it named, and the reader finds nothing of it. No answer names the stored
     name."""
+    from tests.integration.test_label_lapse_reads import _adopted_everywhere
+
     s = built_from
     page, text = "kb/pay-notes.md", "Quarterly pay notes for the review board."
     built = [{"namespace": s.secret_ns, "source_uri": s.secret_uri, "revision": 2}]
@@ -18652,6 +18654,9 @@ def test_a_page_built_from_an_unreadable_source_is_stored_apart(built_from: _Bui
     assert wrote.status_code == 200 and "~derived" not in wrote.text, wrote.text[:400]
 
     search = {"query": "quarterly pay notes review board", "top_k": 10}
+    # The process that stored the page's label set reads it at once, each other one when its
+    # copy of the shadow's sets ends.
+    _adopted_everywhere(time.monotonic())
     # Positive control: the writer reads every namespace the page was built from.
     mine = s.call(s.both, "knowledge.search", search)
     assert mine.status_code == 200 and "~derived" not in mine.text, mine.text[:400]
@@ -20093,12 +20098,13 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
 ) -> None:
     """A document of namespace C stored in C's derived shadow, labelled with namespace L,
     is kept by C's hold from an erasure of L. No token names the shadow: an org admin and
-    an admin of C and L read C's hold on `erasure.status`, without the count, which the
-    erasure's waiting rows keep under C, and C's hold names the erasure among those
-    waiting on it (the positive control); an admin of L alone reads none of the hold
-    fields, nor a hold that confirms C's."""
+    an admin of C and L read C's hold on `erasure.status` (the positive control), without
+    the count, which the erasure's waiting rows keep under C, and C's hold withholds the
+    erasures waiting on it with its counts, since the erased L's entry on the document has
+    no holder left; an admin of L alone reads none of the hold fields, nor a hold that
+    confirms C's."""
     from tests.integration.test_erasure_legal_holds import _shadow_document
-    from tests.integration.test_label_lapse_reads import _skip_under_postgres
+    from tests.integration.test_label_lapse_reads import _adopted_everywhere, _skip_under_postgres
 
     _skip_under_postgres(control_plane_url)
     org = unique_org("leak-erasure-shadow")
@@ -20130,6 +20136,8 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     boss = person("boss", ["*"], ["org_admin", "admin", "writer"])
     ok(boss, "knowledge.add", namespace=c, source_uri=uri, content="Plan text.")
     _shadow_document(ch_client, org, c, uri, f"{label}#0")
+    # The set was stored past the server, whose processes may hold C's sets from before it.
+    _adopted_everywhere(time.monotonic())
     ok(boss, "memory.set", namespace=label, agent="a", memory_key="seed", value="A note.")
     placed = ok(
         boss,
@@ -20164,9 +20172,7 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
             status["holds_partial"],
         ) == (None, [waits], False), status
         hold = ok(token, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"]
-        assert [(w["erasure_id"], w["documents"]) for w in hold["waiting_erasures"]] == [
-            (erasure, 1)
-        ], hold
+        assert (hold["counts_withheld"], hold["waiting_erasures"]) == (True, None), hold
 
     lee = person("lee", [label], ["admin", "writer"])
     with httpx.Client(base_url=control_plane_url, timeout=60.0) as client:
@@ -27287,6 +27293,9 @@ _IN_THE_TARGET = {
     "namespace.rollback",
     "run.complete",
 }
+# The ops that refuse a write whose label only a row of the derived shadow can carry, over a
+# memory stored in the target, by their reason.
+_REFUSES_APART = {"memory.amend": "amend_stored_apart"}
 # The ops a viewer or a writer may call that ask for an admin of the namespace they change.
 _ASKS_FOR_AN_ADMIN = {"memory.cross_promote", "namespace.restore"}
 # The other ops the rule judges, by why none of them changes what only a person may change.
@@ -27426,7 +27435,9 @@ def test_no_agent_op_changes_a_protected_memory(
 ) -> None:
     """The call that changes an ordinary memory leaves one a person pinned or verified as it
     was, from an agent of either role, whatever that agent read. Both send it for the same
-    memory, since the first has to leave everything as it was."""
+    memory, since the first has to leave everything as it was. An op of `_REFUSES_APART`
+    changes no memory of the namespace for an agent that read elsewhere, the ordinary one
+    included."""
     from server.operations.base import Role
     from server.operations.registry import ALL_OPERATIONS
 
@@ -27451,6 +27462,10 @@ def test_no_agent_op_changes_a_protected_memory(
             said = f"{who}, {row.holder}: {r.status_code} {r.text[:400]}"
             if who == "writer" and admins:
                 assert r.status_code == 403, said
+            elif reads == "elsewhere" and change.op in _REFUSES_APART:
+                assert r.status_code == 422, said
+                assert r.json()["detail"]["reason"] == _REFUSES_APART[change.op], said
+                held[row] = before
             elif row.holder == "ordinary":
                 assert r.status_code == 200, said
                 assert row.held(change.as_of) != before, f"changed nothing: {said}"

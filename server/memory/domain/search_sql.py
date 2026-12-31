@@ -94,8 +94,12 @@ def decision_filter_where(
     """The predicates of a decision read's people and origin over a leg's rows (`alias.` on
     each column; "" for none), [] for no filter: the people tags' `hasAny` and the origin's
     semi-join on the edges of the names `label` reads (`decision_filters.people_origin_sql`). Its
-    window is the search's own `since` and `until`. `params` gains the values it binds."""
-    return people_origin_sql(f, label, params, alias=alias) if f is not None else []
+    window is the search's own `since` and `until`. `params` gains the values it binds. A
+    leg reads the search copy, which holds no `high` row and no `sensitivity` column, so
+    the people's predicate tests the tags alone."""
+    if f is None:
+        return []
+    return people_origin_sql(f, label, params, alias=alias, high_rows=False)
 
 
 def agent_filter(agent: Any) -> str:

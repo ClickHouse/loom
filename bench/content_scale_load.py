@@ -68,7 +68,7 @@ from server.knowledge.domain import content_search as search_domain
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import Group, list_group, namespace_group, principals
 from server.knowledge.domain.access_list import AccessList
-from server.knowledge.domain.content_batch import Embedded, Entry, Op, Refusal
+from server.knowledge.domain.content_batch import Embedded, Entry, Op, Read, Refusal, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import shard_writes
@@ -246,9 +246,9 @@ def document_of(uri: str) -> int:
     return int(uri.rsplit("/", 1)[1])
 
 
-def entry_of(doc: corpus.Document, group: Group) -> Entry:
+def entry_of(doc: corpus.Document, group: Group, live: StoredHead | None = None) -> Entry:
     """A document's write: one segment a chunk, its windows laid end to end, each with its
-    context."""
+    context; with `live`, the head of the version at its address, a new version of it."""
     segments, start = [], 0
     for i, text in enumerate(doc.texts):
         segments.append(Segment(i, len(doc.texts), start, start + len(text), text))
@@ -257,10 +257,11 @@ def entry_of(doc: corpus.Document, group: Group) -> Entry:
     return Entry(
         source_uri=doc.uri,
         op=Op.WRITE,
+        over=None if live is None else Read(live.content_version, live.head_version),
         segments=tuple(segments),
         contexts=doc.contexts or ("",) * len(segments),
         group=group,
-        revision=1,
+        revision=1 if live is None else live.revision + 1,
         content_sha256=hashlib.sha256(whole.encode()).hexdigest(),
     )
 
@@ -349,6 +350,15 @@ def embedded(
     ]  # fmt: skip
 
 
+async def _live_heads(
+    shard: ch.ContentShardClient, entry: content_directory.Entry, docs: Sequence[corpus.Document]
+) -> dict[bytes, StoredHead]:
+    """The live head at each of `docs`' addresses that has one."""
+    keys = [doc_address(d.uri) for d in docs]
+    heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, keys)
+    return {bytes(h.doc_key): h for h in heads if h.state == "live"}
+
+
 async def write_batch(
     entry: content_directory.Entry,
     docs: Sequence[corpus.Document],
@@ -356,10 +366,15 @@ async def write_batch(
     group_index: int | None = None,
     *,
     again: Sequence[Embedded] = (),
+    upserts: bool = False,
 ) -> Loaded:
     """One batch of `docs` of `entry`'s namespace written, its writer buckets at once, then
     their vectors with `again`, vectors of documents written before; each document in its
-    layout's group (namespace-wide where it has none), or all in `group_index`."""
+    layout's group (namespace-wide where it has none), or all in `group_index`. With
+    `upserts`, each one is a new version over the live head at its address, read first.
+
+    The documents' writes and vectors are built in threads, off the loop: rung L's writer
+    times its writes on it (`content_scale_run.timed_chain`)."""
     by_bucket: dict[int, list[corpus.Document]] = {}
     for d in docs:
         bucket = content_directory.doc_bucket(doc_address(d.uri), entry.writer_buckets)
@@ -368,23 +383,33 @@ async def write_batch(
     async def written(
         bucket: int, part: list[corpus.Document]
     ) -> tuple[list[corpus.Document], dict[bytes, int]]:
-        groups = [layout.group_of(d.index) if group_index is None else group_index for d in part]
-        entries = [entry_of(d, access_group(entry, g)) for d, g in zip(part, groups, strict=True)]
-        refused = await _write(entry, bucket, entries)
-        landed = [d for d, r in zip(part, refused, strict=True) if r is None]
         shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
-        heads = await shard_writes.heads_of(
-            shard, entry.org_id, entry.ns_id, [doc_address(d.uri) for d in landed]
-        )
-        return landed, {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+        live = await _live_heads(shard, entry, part) if upserts else {}
+        groups = [layout.group_of(d.index) if group_index is None else group_index for d in part]
+
+        def writes() -> list[Entry]:
+            return [
+                entry_of(d, access_group(entry, g), live.get(doc_address(d.uri)))
+                for d, g in zip(part, groups, strict=True)
+            ]
+
+        refused = await _write(entry, bucket, await asyncio.to_thread(writes))
+        landed = [d for d, r in zip(part, refused, strict=True) if r is None]
+        heads = await _live_heads(shard, entry, landed)
+        return landed, {k: h.content_version for k, h in heads.items()}
 
     found = await asyncio.gather(*(written(b, part) for b, part in sorted(by_bucket.items())))
     version = {k: v for _, versions in found for k, v in versions.items()}
     landed = [d for part, _ in found for d in part]
-    vectors = list(again)
-    for d in landed:
-        key = doc_address(d.uri)
-        vectors += embedded(entry, key, version[key], d.vectors)
+
+    def rows() -> list[Embedded]:
+        out = list(again)
+        for d in landed:
+            key = doc_address(d.uri)
+            out += embedded(entry, key, version[key], d.vectors)
+        return out
+
+    vectors = await asyncio.to_thread(rows)
     landed_vectors = await cw.submit_vectors(entry, vectors) if vectors else []
     return Loaded(
         documents=len(landed),

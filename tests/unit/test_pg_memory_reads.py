@@ -987,6 +987,10 @@ async def test_live_heads_read_the_readers_own_heads_of_a_set_a_limit_refuses(
 
 @pytest.mark.asyncio
 async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
+    """Each key is read once, under the identity the scope binds, with its head's writer as
+    `head_actor`, the column `memory_import._labelled_head` judges a head's own rows by:
+    a head read without it is no writer's own row, and a re-run of `memory.import` writes
+    its entry again over the writer's own row of a set it reads on its own rows alone."""
     assert (
         await pg_memory.key_heads_across_sessions("o", "n", "a", "u", [NUL], scope=OWN_USER) == []
     )
@@ -999,6 +1003,7 @@ async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
     sql, args = fake.only()
     assert args[4] == ["k"] and "user_id = $6 AND session_id = $7" in sql
     assert "(row->>'valid_to')::timestamp AS head_valid_to" in sql
+    assert "coalesce(row->>'actor', '') AS head_actor" in sql
 
 
 @pytest.mark.asyncio

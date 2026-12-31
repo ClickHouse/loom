@@ -838,7 +838,9 @@ async def test_the_history_of_a_high_key_past_its_expiry_lists_nothing(
 ) -> None:
     """A read of any version of a `high` key whose head is past its expiry answers as a
     key that never existed, under no retention window too. `memory.history` lists no
-    version of it and probes none of its texts."""
+    version of it and probes none of its texts. The guard names a key `high` when its
+    bounds do, so a listed version of it served without its text carries no people tag:
+    fails when the guard names no key `high`, or names one whose bounds are not."""
     version = INSTANTS.record_ns - 1
     expired = NOW - timedelta(hours=1)
     listed = [_listed(version, expires_at=expired.replace(tzinfo=None), sensitivity="high")]
@@ -849,12 +851,14 @@ async def test_the_history_of_a_high_key_past_its_expiry_lists_nothing(
     assert read == _judge(None, None, instants=_exact(version)) and read.row is None
     guard, probed = await _guard(monkeypatch, listed, _bounds(version, high=True), head)
     assert guard.hides(listed[0]) and probed == []
+    assert guard.high_key(listed[0])
     # A key with another label is listed, and so is a `high` key whose expiry is ahead.
     plain, probed = await _guard(monkeypatch, listed, _bounds(version), head)
     assert not plain.hides(listed[0]) and probed == [f"text of {version}"]
+    assert not plain.high_key(listed[0])
     ahead = _head(version, expires_at=NOW + timedelta(hours=1))
     kept, _ = await _guard(monkeypatch, listed, _bounds(version, high=True), ahead)
-    assert not kept.hides(listed[0])
+    assert not kept.hides(listed[0]) and kept.high_key(listed[0])
 
 
 async def test_the_history_of_a_key_behind_its_head_lists_nothing(
@@ -2840,6 +2844,132 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
     for name in ("mt", "st", "tags", "served"):
         assert f"{{{name}:" in having and f"{{{name}:" not in where
     assert params["page"] == 11 and params["c_key"] == "k'" and params["prefix"] == "p'/"
+
+
+def _reduction(head: Any) -> str:
+    """The reduction's statement for a list with the head filters `head`, on one line."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import ScopeQuery, scope_reduction
+
+    sql, _ = scope_reduction(
+        ScopeQuery("o", "n", "*", "*", "*", head=head),
+        1_000,
+        scope=WHOLE_NAMESPACE,
+        label=LabelScope(targets=("n",)),
+        after=None,
+        limit=11,
+        since_s=1_700_000_000,
+        margin_s=60,
+        world=None,
+    )
+    return " ".join(sql.split())
+
+
+_WRITTEN_BY_THE_BOUND = " AND created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
+
+
+@pytest.mark.parametrize(
+    "people",
+    [
+        ("deploy", "Decision:Owner:ka"),
+        ("decision:maker:kb",),
+        # U+0130: a tag the store's case mapping folds onto a people tag.
+        ("dec\u0130sion:owner:ka",),
+    ],
+)
+def test_the_reduction_under_a_people_tag_filter_keeps_no_key_that_is_ever_high(
+    people: tuple[str, ...],
+) -> None:
+    """A list at another time under a tag filter that names a people tag lists no key
+    that is `high` in any version, so its statement names none: the term is outside the
+    head test, which a key whose head rows differ passes untested, and the statement
+    reads the versions written after the bound, where a later life of the key may be
+    `high`. Fails when the statement names such a key, which the page would then judge
+    and count, or differs from the list's own in anything else."""
+    from server.core.tag_sql import TagFilter
+    from server.memory.store.past_time import HeadFilters
+
+    plain = _reduction(
+        HeadFilters(served=("active",), tag_filter=TagFilter(("deploy",), "folded_any"))
+    )
+    for tag_filter in (
+        TagFilter(people, "folded_any"),
+        TagFilter(("deploy",), "folded_any", exclude=people),
+    ):
+        named = _reduction(HeadFilters(served=("active",), tag_filter=tag_filter))
+        same_form = _reduction(
+            HeadFilters(
+                served=("active",),
+                tag_filter=TagFilter(
+                    ("deploy",), tag_filter.match, exclude=tag_filter.exclude and ("x",)
+                ),
+            )
+        )
+        assert _WRITTEN_BY_THE_BOUND in same_form and "ever_high" not in same_form
+        assert named == same_form.replace(
+            "AS counted_rows", "AS counted_rows, max(sensitivity = 'high') AS ever_high"
+        ).replace(_WRITTEN_BY_THE_BOUND, "").replace(
+            "HAVING counted_rows > 0 AND (", "HAVING counted_rows > 0 AND NOT ever_high AND ("
+        )
+        assert named.count("ever_high") == 2
+    assert "ever_high" not in plain
+
+
+def test_the_reduction_under_any_other_filter_reads_no_sensitivity() -> None:
+    """A list at another time whose tag filter names no people tag, one with no tag
+    filter and one about a world time list a `high` key, without its people tags: their
+    statement tests no sensitivity and reads the partitions written by the bound alone.
+    Fails when the term a people-tag filter adds reaches another list."""
+    from server.core.tag_sql import TagFilter
+    from server.memory.store.past_time import HeadFilters
+
+    for head in (
+        HeadFilters(served=("active",), tag_filter=TagFilter(("deploy", "decision"), "folded_all")),
+        HeadFilters(
+            served=("active",),
+            tag_filter=TagFilter(
+                ("kind:lesson",), "folded_any", exclude=("decision:outcome-known",)
+            ),
+        ),
+        HeadFilters(served=("active",), memory_type="decision", pinned_only=True),
+        None,
+    ):
+        sql = _reduction(head)
+        assert "sensitivity" not in sql and "ever_high" not in sql, head
+        assert sql.count(_WRITTEN_BY_THE_BOUND) == 1, head
+        assert "HAVING counted_rows > 0 AND (head_differs OR (" in sql, head
+
+
+@pytest.mark.parametrize(
+    ("asked", "withheld"),
+    [
+        ({"tags": ["deploy", "Decision:Owner:ka"]}, True),
+        ({"tags": ["decision:maker:kb"], "tags_every": True}, True),
+        ({"tags": ["dec\u0130sion:owner:ka"]}, True),
+        ({"tags": ["deploy"]}, False),
+        ({}, False),
+    ],
+)
+@pytest.mark.parametrize("field", ["known_as_of", "as_of"])
+async def test_a_list_at_another_time_that_names_a_people_tag_withholds_its_store_parts(
+    monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any], withheld: bool, field: str
+) -> None:
+    """A list at another time under a tag filter that names a people tag reports no store
+    figures, as today's list does, about the record and about a world time. Fails when
+    such a list answers the statements counted or the bytes read in `Server-Timing`, or
+    when a list at another time that names no person withholds them."""
+    from server.core.request_work import RequestWork, bind
+    from server.memory.app import query as mq
+
+    _stub_page(monkeypatch, "none")
+    monkeypatch.setattr(mq, "_record_read_exposure", lambda *a, **k: None)
+    bag = RequestWork()
+    with bind(bag):
+        out = await mq.handle_memory_list(
+            _list_input(**{field: datetime(2020, 1, 1, tzinfo=UTC)}, **asked)
+        )
+    assert out.coverage is not None, "the list was read from the history"
+    assert bag.store_parts_withheld is withheld
 
 
 async def test_a_page_walks_versions_without_text_and_reads_it_for_the_ones_it_serves(

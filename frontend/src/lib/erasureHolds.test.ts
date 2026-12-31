@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { holdBadge, holdList, leftBehindLabel, waitsOn } from "./erasureHolds";
+import { holdBadge, holdCountsWithheld, holdList, leftBehindLabel, waitsOn } from "./erasureHolds";
 
 const wait = (hold_id: string | null, documents: number, namespace = "eng") => ({
   hold_id,
@@ -53,6 +53,16 @@ describe("erasure hold words", () => {
     });
     expect(waitsOn(wait("H-7", 0), true)).toBe("documents wait on");
     expect(waitsOn(wait(null, 0), true)).toBe("documents are erased on the release leg's next pass");
+  });
+
+  it("counts the waits of a receipt that tells an org admin its scope counts", () => {
+    const told = { counts_withheld: true, held_skipped: 3, waiting_on_holds: [wait("H-7", 2)] };
+    expect(holdCountsWithheld(told)).toBe(false);
+    expect(holdBadge(told.waiting_on_holds, holdCountsWithheld(told))?.text).toBe("2 on legal hold");
+    expect(waitsOn(wait("H-7", 2), holdCountsWithheld(told))).toBe("2 documents wait on");
+    expect(holdCountsWithheld({ counts_withheld: true, held_skipped: null })).toBe(true);
+    expect(holdCountsWithheld({ counts_withheld: true })).toBe(true);
+    expect(holdCountsWithheld({ counts_withheld: false, held_skipped: 3 })).toBe(false);
   });
 
   it("has no badge when nothing waits", () => {
