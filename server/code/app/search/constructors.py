@@ -20,15 +20,27 @@ from server.code.domain.units import CodeUnit
 
 def _names(prefix: str, suffix: str) -> set[str]:
     """An argument to the named constructor cannot stand in for a missing owner."""
-    after = re.match(r"\s+(?:of|for)\s+(?:the\s+)?[`'\"]?(?:\w+(?:\.|::))*(\w+)", suffix, re.I)
+    # Only bare names have the same spelling here and in the outline. A
+    # qualified reference needs a symbol lookup, even if its leaf is familiar.
+    if prefix.endswith((".", ":")):
+        return set()
+    before = re.search(r"\b([\w.:]+)[`'\"]?(?:['’]s)?\s+$", prefix)
+    after = re.match(
+        r"\s+(?:of|for|in|on|from|within|inside)\s+(?:the\s+)?[`'\"]?(\w+(?:[.:]+\w+)*)",
+        suffix,
+        re.I,
+    )
+    left = before[1].lower() if before else ""
+    if left and left not in _QUERY_STOPWORDS:
+        if after and after[1].lower() != left:
+            return set()
+        return {left}
     if after:
         return {after[1].lower()}
-    before = re.search(r"\b(\w+)[`'\"]?(?:['’]s)?\s+$", prefix)
-    if before and before[1].lower() not in _QUERY_STOPWORDS:
-        return {before[1].lower()}
-    # In "creating the Handler ... its constructor", only a type spelled
-    # before the reference can be its antecedent.
-    return {name.lower() for name in re.findall(r"\b_*[A-Z]\w*\b", prefix)}
+    if left not in {"the", "its"}:
+        return set()
+    # Only an earlier mention can identify the owner of "its constructor".
+    return {name.lower() for name in re.findall(r"(?<![.:])\b_*[A-Z]\w*\b", prefix)}
 
 
 def _owner(ranked: list[CodeUnit], prefix: str, suffix: str) -> int | None:
