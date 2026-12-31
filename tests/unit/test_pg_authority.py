@@ -9169,8 +9169,8 @@ async def test_a_commit_with_heads_first_refuses_a_moved_head_before_its_admissi
     """The commit finds k's head moved since the write read it, and its admission would
     refuse the row over that head. Fails when a commit with `Admission.heads_first` lets
     the admission judge the moved head rather than refusing it as moved (`HeadMoved`)
-    first, or when one without it does not judge it, so a head protected since is still
-    judged as protected there."""
+    first, or when one without it does not let the admission judge it first (here a
+    required suite's refusal)."""
     from server.core.errors import ChecksRequiredError
 
     row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}

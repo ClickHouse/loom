@@ -165,8 +165,9 @@ async def checked_write(
     column types sent no batch, and one whose batch ClickHouse refused before the
     statement ran wrote none of it. The count is read when the block fails, so it holds
     for a block that awaits each statement it sends and starts no task, as this one
-    does: the fence's own send (`refusals.record_clickhouse`) and the one caller's body
-    (`insert_memory_versions`), one insert each. It sees the sends of the client and its
+    does: the fence's own send (`refusals.record_clickhouse`) and each caller's body, one
+    insert in `insert_memory_versions` and, in `instance_import._backfill`, a read of the
+    revisions missing and one insert of them. It sees the sends of the client and its
     driver alone, so nothing between Loom and ClickHouse may send a request again by
     itself.
     An expected head no row writes is a guard: fenced and checked, not written.

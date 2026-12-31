@@ -31441,17 +31441,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_curator_questions.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1123. **`namespace.rollback` reads a batch again when a head of its keys moved between the
-      batch's read and its write** (no migration, no setting, no wire field; no stored row
-      changes shape). In an apply that writes each key only over the head its plan read,
-      the call's writes of a name whose rows the caller may not read whole and every write
-      of the task that writes the keys whose head the caller does not read, a batch's
-      heads are compared with those N read before the batch's admission, on either
-      authority (`write_fence.checked_write` and `pg_memory.Admission` with
+1123. **`namespace.rollback` reads a batch again when a head of its keys moved between
+      the batch's read and its write** (no migration, no setting, no wire field; no
+      stored row changes shape). In an apply that writes each key only over the head its
+      plan read, the call's writes of a name whose rows the caller may not read whole and
+      every write of the task that writes the keys whose head the caller does not read, a
+      batch's heads are compared, before its admission and on either authority, with
+      those N read (`write_fence.checked_write` and `pg_memory.Admission` with
       `heads_first`), so a head written between the read and the write refuses the commit
       before a required suite, the review rule or a protection judges it, and N reads the
-      batch again and leaves that key, counted under `skipped_already_gone` in the call. N
-      answers 503 `ADMISSION_CONTENDED` once a batch's heads keep changing past
+      batch again and leaves that key, counted under `skipped_already_gone` in the call.
+      N answers 503 `ADMISSION_CONTENDED` once a batch's heads keep changing past
       `LOOM_PG_ADMISSION_ROUNDS` reads, and at once, as N-1 does, under the Postgres
       authority, when the organisation's blacklist or grants change while a batch is
       written. N-1 compares those heads after its admission: it reads the batch again for
@@ -31461,16 +31461,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       complete, and its admission can refuse the batch 409 `CHECKS_REQUIRED` or 403 by
       that head. N names in `sample`, `held` and a late 409 no key whose head is not the
       one the plan read; N-1 names such a key when the caller reads that head, so whether
-      it is named follows that head's label. N's task neither checks such a key nor counts
-      it under `left`; N-1's task can count it under `left` and audit it under that head's
-      label. While both builds serve, a rollback raced by such a write can answer 503 or
-      other counts, names and refusals by the replica that served it. Neither build writes
-      over the moved head, and N-1 writes none of that batch's other keys until the
-      rollback is sent again. The rows of either build are rows of the other's shape. No
-      operator step is needed and a rollback needs none; a rollback refused with that 503
-      is sent again. `tests/unit/test_rollback_readable_totals.py` and
-      `tests/unit/test_rollback_removal_totals.py` check N's side; the mixed-version gate
-      does not check this rule.
+      it is named follows that head's label. N's task neither checks such a key nor
+      counts it under `left`; N-1's task can count it under `left` and audit it under
+      that head's label. While both builds serve, a rollback raced by such a write can
+      answer 503 or other counts, names and refusals by the replica that served it.
+      Neither build writes over the moved head, and N-1 writes none of that batch's other
+      keys until the rollback is sent again. The rows of either build are rows of the
+      other's shape. No operator step is needed and a rollback needs none; a rollback
+      refused with that 503 is sent again. `tests/unit/test_rollback_readable_totals.py`
+      and `tests/unit/test_rollback_removal_totals.py` check N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

@@ -2256,12 +2256,39 @@ async def test_a_shadow_head_written_between_the_applys_read_and_its_write_is_le
         assert applied.removed == 1
 
 
+@pytest.mark.parametrize("apart", [False, True], ids=["call", "pass"])
+async def test_a_shadow_head_erased_between_the_applys_read_and_its_write_is_left(
+    monkeypatch: pytest.MonkeyPatch, apart: bool
+) -> None:
+    """The apply, of the call or of the pass, of two batches of the shadow to reinstate:
+    the first key's head is erased after the batch read it and before the write's fenced
+    check. Fails when the key is written back, when the batch fails rather than reading
+    the heads again, or when the key is counted as written since: an erased key has no
+    head, and a rollback never brings one back."""
+    world = _Applied(monkeypatch)
+    monkeypatch.setattr(memory_rollback, "_INSERT_BATCH", 1)
+    plan = _two_keys(world, "reinstate")
+    read = store.memory_rows_by_identity_keys
+
+    async def _erased(keys: list, **k: object) -> dict:
+        # The batch's read, then an erasure of the key before the write's fenced check.
+        found = await read(keys, **k)
+        world.heads.pop("raced", None)
+        return found
+
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _erased)
+    applied = await world.apply(plan, apart=apart)
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    assert (applied.reinstated, applied.reinstate_moved) == (1, 0)
+
+
 async def _raced_statements(monkeypatch: pytest.MonkeyPatch, refusal: Exception | None) -> list:
     """The statements the call's apply of `_two_keys` sends on ClickHouse, one key a batch,
     when the first key's head is written, under a label the caller does not read, after the
     batch read it and before the write's fenced check, and the write's admission raises
     `refusal` over that head (None: admits it). Each read of heads, of the heads held
     apart, ClickHouse query and insert is listed in order."""
+    from server.memory.domain.admission import admit
     from server.memory.store import write_fence
 
     world = _Applied(monkeypatch)
@@ -2269,7 +2296,7 @@ async def _raced_statements(monkeypatch: pytest.MonkeyPatch, refusal: Exception 
     plan = _two_keys(world, "reinstate")
     sent: list[str] = []
     read = store.memory_rows_by_identity_keys
-    query, insert, admit = world.ch.query_all, world.ch.insert, write_fence.admit
+    query, insert = world.ch.query_all, world.ch.insert
 
     async def _raced(keys: list, **k: object) -> dict:
         sent.append("heads")
