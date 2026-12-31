@@ -2630,13 +2630,14 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   read the served version, refuses 503 `ADMISSION_CONTENDED` with nothing stored when that
   version is another one, written or deleted by another request since the revision's read,
   one of the tags or a pin alone included (`write._refuse_moved_revision`). A delete, an
-  unconditional revision and a plain `memory.set` take no key lock, and under Postgres the
-  lock is per process, so the commit holds the write to the very heads it read under both
-  names, as a conditional write's does (`MemorySetInput.held_to_read`): under Postgres the
-  head recheck compares them whole, on ClickHouse the write fence checks them before the
-  insert (`set_commit._insert_version`), and one that moved starts the write over from its
-  read, which refuses it when the version the revision read moved; a change under the
-  shadow name alone lands on the next pass. On ClickHouse the fence lifts the version
+  unconditional revision and a plain `memory.set` other than a decision's take no key lock,
+  and under Postgres the lock is per process, so the commit holds the write to the very
+  heads it read under both names, as a conditional write's does
+  (`MemorySetInput.held_to_read`): under Postgres the head recheck compares them whole, on
+  ClickHouse the write fence checks them before the insert (`set_commit._insert_version`),
+  and one that moved starts the write over from its read, which refuses it when the
+  version the revision read moved; a change under the shadow name alone lands on the next
+  pass. On ClickHouse the fence lifts the version
   above a delete under the shadow name that committed above the version it drew, for a
   revision sent with `if_match_sha256` too, whose check read the row of the target
   (`set_commit._lift_before_insert`). `memory.set` stores the revised row in the derived
