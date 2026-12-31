@@ -8676,6 +8676,32 @@ class ProviderSettings(ModelSettings):
     # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
     # (http_client_timeout_s, or llm_request_timeout_s on Bedrock).
     embedding_retry_total_s: Annotated[float, LIVE] = Field(default=60.0, ge=1, le=3600)
+    # An org's embedding route (org.set_embedding_endpoint, docs/architecture/
+    # embedding-routes.md): the least cosine each verification canary's vector from the
+    # org's endpoint must reach against the deployment embedder's vector of the same text.
+    embedding_route_min_cosine: float = Field(default=0.99, ge=0.5, le=1.0)
+    # The most calls at once one Loom process sends an org's embedding route; an org admin
+    # picks its route's own number from 1 to this.
+    embedding_route_max_concurrency: int = Field(default=32, ge=1, le=256)
+    # Seconds a process keeps its copy of which namespaces of a routed org the route may
+    # carry (repositories, restricted and labelled namespaces are left out); a namespace
+    # newly made one of those leaves the route's scope in another process within it.
+    embedding_route_scope_refresh_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=300)
+    # True lets a platform admin admit a loopback host (a range inside 127.0.0.0/8) for one
+    # org's embedding route, reached over plain http: for development and the integration
+    # suite only.
+    embedding_route_allow_loopback_http: bool = False
+    # Failed calls in a row that open an embedding route's breaker in a process: nothing is
+    # sent to the route while it is open.
+    embedding_route_breaker_failures: int = Field(default=3, ge=1, le=100)
+    # Seconds an embedding route's breaker stays open before one call tries the route again.
+    embedding_route_breaker_open_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=3600)
+    # Seconds an embedding route's connection has to open.
+    embedding_route_connect_timeout_s: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=60)
+    # Seconds a request's call to an embedding route may take, with no retry.
+    embedding_route_request_timeout_s: Annotated[float, LIVE] = Field(default=10.0, gt=0, le=120)
+    # Seconds a background job's call to an embedding route may take, with no retry.
+    embedding_route_job_timeout_s: Annotated[float, LIVE] = Field(default=30.0, gt=0, le=600)
     # OpenAI's API root, for the Responses API (<root>/responses) and embeddings:
     # point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
     openai_base_url: str = "https://api.openai.com/v1"
@@ -12141,6 +12167,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.retention": 50,
     "org.platform_grants": 50,
     "org.set_model_calls": 100,
+    "org.embedding_endpoint": 50,
+    # The canaries sent to the org's endpoint and to the deployment's embedder, for the
+    # current embedding space and a queued model change's target, then one write.
+    "org.set_embedding_endpoint": 30000,
     # The backfill markers, the live builds, a claim on the org's row, its read and
     # insert, and on a change the hold lists and the restamp estimate's reads.
     "org.set_retention": 400,
