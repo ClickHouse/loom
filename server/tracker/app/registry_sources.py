@@ -252,7 +252,7 @@ async def _read(*, force: bool, ch: Any | None) -> bool:
     global _LOADED_AT, _BEGUN, _HELD_FORCED, _FORCED_NEWEST
     now = time.monotonic()
     try:
-        from server.core.ch import get_client, sequential_reads, shared_work
+        from server.core.ch import get_client, sequential_reads, shared_work, uncounted_in_request
 
         client = ch or get_client()
         _BEGUN += 1
@@ -260,8 +260,13 @@ async def _read(*, force: bool, ch: Any | None) -> bool:
         # A forced refresh follows a write (add, rotate, retire)
         # or a miss right after one on another process; on Cloud a plain read
         # can land on a replica that has not seen that write yet. Every request reads
-        # the snapshot, so the read runs outside a best-effort lane.
-        with shared_work(), sequential_reads() if force else contextlib.nullcontext():
+        # the snapshot, so the read runs outside a best-effort lane, and it reads every
+        # org's sources, so it is the request's private work.
+        with (
+            shared_work(),
+            uncounted_in_request(),
+            sequential_reads() if force else contextlib.nullcontext(),
+        ):
             rows = await _read_rows(client)
         if _newer_rows_landed(number, forced_newest, force=force):
             if force and not _HELD_FORCED:

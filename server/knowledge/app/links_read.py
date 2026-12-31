@@ -2,14 +2,15 @@
 know of the documents they name (FR-37, FR-37a, FR-39, FR-40).
 
 `page_links` reads the edges the documents declare and, when asked, the replaces edges
-naming them and a get's rests_on edges; `serve` decides, in one readability read for
-every document those name and one read of the live ones, what each edge says to the
-reader: a source they cannot read, or one that is no longer available, is named by its
-state alone, and so is a replacer they cannot read. A read of marks runs them beside its
-own two rounds (`read_links`, then `serve_read`), and a failed read serves the page
-without its sources and replacers. `derived_from` serves the same sources to a read
-without marks, `derived_into` lists the readable live pages built from a document, and
-`replacers` each document's live replacer.
+naming them and a get's rests_on edges; `serve` decides, in two readability reads at once
+(`link_targets.readable` of the addresses the edges name, `_readable_rows` of the
+replacers) and one read of the live ones, what each edge says to the reader: a source
+they cannot read, or one that is no longer available, is named by its state alone, and so
+is a replacer they cannot read. A read of marks runs them beside its own two rounds
+(`read_links`, then `serve_read`), and a failed read serves the page without its sources
+and replacers. `derived_from` serves the same sources to a read without marks,
+`derived_into` lists the readable live pages built from a document, and `replacers` each
+document's live replacer.
 """
 
 from __future__ import annotations
@@ -185,9 +186,11 @@ def _of_kind(rows: Sequence[LinkRow], kind: Kind) -> list[LinkRow]:
 
 
 async def serve(org: str, links: PageLinks) -> ServedLinks:
-    """What the reader may know of every edge of `links`: one readability read for every
-    document they name, one read of the live ones among the readable ones and the
-    replacers (a replacer must be live to be served)."""
+    """What the reader may know of every edge of `links`: a readability read of the
+    documents the edges name, addresses a page stored (`link_targets.readable`), and one
+    of the replacers, rows the reverse read found (`_readable_rows`), at once; then one
+    read of the live ones among the readable ones and the replacers (a replacer must be
+    live to be served)."""
     edges = [e for rows in links.declared.values() for e in rows]
     targets = {(e["target_namespace"], e["target_uri"]) for e in edges if e["target_key"]}
     replacers = {(e["namespace"], e["source_uri"]) for e in links.naming}
@@ -195,7 +198,10 @@ async def serve(org: str, links: PageLinks) -> ServedLinks:
         readable: set[Address] = set()
         live: dict[Address, str] = {}
     else:
-        readable = await link_targets.readable(org, targets | replacers)
+        named, found = await asyncio.gather(
+            link_targets.readable(org, targets), _readable_rows(org, replacers)
+        )
+        readable = named | found
         live = await titles(org, sorted(readable | replacers))
     derived = {k: _of_kind(rows, "derived_from") for k, rows in links.declared.items()}
     by_edge = {e["edge_id"]: _served(e, readable, live) for rows in derived.values() for e in rows}
@@ -513,11 +519,23 @@ async def derived_into(
     return {k: (sorted(into[k], key=_address)[:limit], len(into[k]) > limit) for k in docs}
 
 
+async def _readable_rows(org: str, pages: set[Address]) -> set[Address]:
+    """The pages among `pages`, rows a read found, that the reader may know of
+    (`link_targets.readable_rows`). Their checks and withheld-copies reads count in no
+    part of the request (`item_links_read.uncounted`): a page the reader may not read runs
+    them. Nothing is read for no page."""
+    if not pages:
+        return set()
+    # Imported here: the item links read reaches this module through its imports.
+    from server.knowledge.app import item_links_read
+
+    return await item_links_read.uncounted(link_targets.readable_rows(org, pages))
+
+
 async def _dependants(org: str, edges: Sequence[LinkRow]) -> list[tuple[Key, DerivedIntoOut]]:
-    """The live page each edge belongs to, when the reader reads it, with the source the
-    edge names."""
-    pages = {(e["namespace"], e["source_uri"]) for e in edges}
-    readable = await link_targets.readable(org, pages) if pages else set()
+    """The live page each edge belongs to, when the reader reads it (`_readable_rows`),
+    with the source the edge names."""
+    readable = await _readable_rows(org, {(e["namespace"], e["source_uri"]) for e in edges})
     live = await titles(org, sorted(readable)) if readable else {}
     return [
         (
