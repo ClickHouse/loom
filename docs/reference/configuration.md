@@ -2590,7 +2590,7 @@ Rate limits: per-actor and per-traffic-class buckets, shared across web workers.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_RATELIMIT_ACTOR_FRACTION` | `float` | `1.0` |  | Per-actor rate-limit bucket, keyed (namespace, token subject), as a fraction of the namespace limit. 1.0 = no actor bucket; 0.6 leaves a second credential budget while one sweeps. |
+| `LOOM_RATELIMIT_ACTOR_FRACTION` | `float` | `1.0` |  | Per-actor rate-limit bucket, keyed (token org, namespace, actor), as a fraction of the namespace limit; the actor is a delegation token's bot, else the token's subject as it is in the org the call acts in. 1.0 = no actor bucket; 0.6 leaves a second credential budget while one sweeps. |
 | `LOOM_RATELIMIT_SUBJECT_FRACTION` | `float` | `1.0` | live | Per-credential rate-limit bucket, keyed (org, the token's own subject or its end-user issuer), as a fraction of the org limit, drawn before any gate work with the org bucket. A refused call gets its org token back but not this one, so a token that earns only refusals empties its own bucket, not its org's. 1.0 = the org bucket's size; a trusted caller draws none. |
 | `LOOM_RATELIMIT_ON_ERROR` | `'refuse' \| 'admit_interactive' \| 'admit'` | `'refuse'` | live | On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a person's own interactive reads) or admit (every call). |
 | `LOOM_RATELIMIT_SHARED` | `'auto' \| 'on' \| 'off'` | `'auto'` |  | Share rate buckets across one server's web workers via a memory-mapped file, so a keep-alive client pinned to one worker sees the full rate. auto = when web_workers > 1; on = always; off = per-process buckets whose rate is divided by replicas × workers. |

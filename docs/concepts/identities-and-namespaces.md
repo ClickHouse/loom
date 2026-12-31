@@ -455,10 +455,13 @@ than `namespace`:
   inside the scope that it is served, so a link to a key only another user holds is left
   out ([history and provenance](../features/memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)).
 - The answer's `Server-Timing` header has no `ch` and no `pg` part, on `POST /v1/{op}`,
-  where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. The
-  request's ledger row keeps the store figures, except on a held request, whose row leaves
-  out the statement figures; an operator finds its statements in `system.query_log` by
-  request id ([response headers and held rows](../guides/debugging.md#1-capture-the-requests-ids)).
+  where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. An op's
+  request is a held one, over HTTP and MCP alike: its ledger row leaves out the statement
+  figures and `cost.summary` counts its compute for an org admin alone, since the granules
+  its reads take hold other users' rows beside the caller's
+  ([the request ledger](../architecture/labels.md#the-request-ledger-of-labelled-rows)); an
+  operator finds its statements in `system.query_log` by request id
+  ([response headers and held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,

@@ -169,7 +169,8 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
 
     - the masking pass to drop its namespaces, and the copies their moves left, on the
       pooled shards;
-    - a pooled shard it reads to answer;
+    - a pooled shard it reads, or a dedicated warehouse's service at its cache drop, to
+      answer;
     - a ClickHouse Cloud service's backup configuration to be read, before any database
       drops;
     - a dedicated warehouse's caches to be dropped and read, before any database drops, and
@@ -195,7 +196,7 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     for warehouse in warehouses.values():
         # Once before the databases drop, so a cell whose caches cannot be dropped and read
         # waits with every database in place; once after, when they must read back empty.
-        if await _drop_caches(warehouse, left_s) is None:
+        if await _drop_caches(org, warehouse, left_s) is None:
             return False
     for shard in dedicated:
         warehouse = warehouses[shard.warehouse]
@@ -203,7 +204,7 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
         if not await _drop_dedicated(org, org_id, shard, warehouse, ns_ids, keeper):
             return False
     for warehouse in warehouses.values():
-        cached = await _drop_caches(warehouse, left_s)
+        cached = await _drop_caches(org, warehouse, left_s)
         if cached is None:
             return False
         if cached:
@@ -245,7 +246,7 @@ async def _pooled_dropped(
             found = {p.ns_id: p.state for p in await content_placement.org_rows(c, org_id)}
         except Exception as e:
             # Only a shard that does not answer is a wait: any other failure raises.
-            if _logged_as_wait(org, shard_id, e):
+            if _logged_as_wait(org, f"pooled shard {shard_id}", e):
                 return False
             raise
         named = places.get(shard_id, [])
@@ -255,20 +256,18 @@ async def _pooled_dropped(
     return True
 
 
-def _logged_as_wait(org: str, shard_id: int, e: Exception) -> bool:
-    """Whether `e`, raised by a read of pooled shard `shard_id`, is the shard not answering,
-    which this logs as the org's wait, as for an unread cache. A shard lost for good waits
-    until a whole restore replaces it, which `_pooled` then leaves out. Any other failure is
-    the caller's to raise."""
+def _logged_as_wait(org: str, what: str, e: Exception) -> bool:
+    """Whether `e`, raised by a read of `what` (a pooled shard, or a service of a dedicated
+    warehouse), shows it not answering, which this logs as the org's wait. A pooled shard
+    lost for good waits until a whole restore replaces it, which `_pooled` then leaves out.
+    Any other failure, such as a registry endpoint that is not `host:port`, is the caller's
+    to raise, logged here with `what` and what failed under it: the step's round records the
+    error's own text, which names neither."""
     cause = ch_errors.shard_cause(e)
     if not ch_errors.no_answer(cause):
+        log.warning("org_delete: org %r fails on %s: %s", org, what, cause)
         return False
-    log.warning(
-        "org_delete: org %r waits for pooled shard %d, which does not answer: %s",
-        org,
-        shard_id,
-        cause,
-    )
+    log.warning("org_delete: org %r waits for %s, which does not answer: %s", org, what, cause)
     return True
 
 
@@ -298,7 +297,7 @@ async def _drop_dedicated(
         done = not ns_ids or await _ids_kept(kept, org_id, ns_ids)
     except Exception as e:
         # Only a keeper that does not answer is a wait: any other failure raises.
-        if _logged_as_wait(org, keeper, e):
+        if _logged_as_wait(org, f"pooled shard {keeper}", e):
             return False
         raise
     if not done:
@@ -325,14 +324,16 @@ async def _ids_kept(c: ch.ContentShardClient, org_id: int, ns_ids: list[int]) ->
     return all(n in found and found[n].state == "dropped" for n in ns_ids)
 
 
-async def _drop_caches(warehouse: Warehouse, left_s: Callable[[], float]) -> int | None:
-    """Drop the filesystem cache of each service of `warehouse`, which holds only the org's
+async def _drop_caches(org: str, warehouse: Warehouse, left_s: Callable[[], float]) -> int | None:
+    """Drop the filesystem cache of each service of `warehouse`, which holds only `org`'s
     shards, whole, on every replica of `ch_cluster`, and read back the bytes they still
-    cache. None, logged, while one is not read: a replica that does not answer, or a
-    cluster a service does not know, fails the read, and one replica's answer is never
-    taken for the service's. So does a ClickHouse Cloud warehouse with no cluster set,
-    whose endpoint balances over its replicas. Each drop waits for the replicas at most the
-    time `left_s` gives, and fails past it; none starts once that time ran out."""
+    cache. None, logged, while one is not read: a service that does not answer the connect
+    (`_logged_as_wait`), a replica that does not answer, or a cluster a service does not
+    know, fails the read, and one replica's answer is never taken for the service's. So does
+    a ClickHouse Cloud warehouse with no cluster set, whose endpoint balances over its
+    replicas. Any other failure to reach a service, such as an endpoint that is not
+    `host:port`, raises. Each drop waits for the replicas at most the time `left_s` gives,
+    and fails past it; none starts once that time ran out."""
     if warehouse.cloud_service and not settings.ch_cluster:
         log.warning(
             "org_delete: warehouse %s is a ClickHouse Cloud service, one endpoint over its "
@@ -340,8 +341,15 @@ async def _drop_caches(warehouse: Warehouse, left_s: Callable[[], float]) -> int
             warehouse.name,
         )
         return None
+    try:
+        clients = await content_directory.service_clients(warehouse)
+    except Exception as e:
+        # Only a service that does not answer is a wait: any other failure raises.
+        if _logged_as_wait(org, f"a service of warehouse {warehouse.name}", e):
+            return None
+        raise
     total = 0
-    for c in await content_directory.service_clients(warehouse):
+    for c in clients:
         wait_s = left_s()
         if wait_s <= 0:
             log.info(

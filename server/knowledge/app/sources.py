@@ -54,8 +54,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 
 import pydantic
 
-from server.auth import authz, machines, reach
-from server.auth.context import caller_in, current_auth
+from server.auth import authz, fail_closed, machines, reach
+from server.auth.context import caller_in, current_auth, reads_every_copy
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.reader_identity import check_persons, refused_persons
@@ -1905,11 +1905,9 @@ async def _fill_revocations(
     """Set `revocation` on the sync block of each source a revocation purge was queued
     for, in one read, to whom the rest of its sync block is shown (an assigned source's
     to every reader of the namespace, any other's to a caller shown its `details`) and to
-    a namespace admin, whose audit log holds the purge's receipt: the counts to the
-    admin, the deferring holds as `_revocation_shown` names them, and the counts to
-    anyone else only for a source whose copies are not in a mirror, which only each
-    copy's readers may count. Left null, noted in `degraded`, when the queue cannot be
-    read."""
+    a namespace admin, who manages the source: its state and times, with the counts and
+    deferring holds as `_revocation_shown` answers them. Left null, noted in `degraded`,
+    when the queue cannot be read."""
     try:
         queued = await revocation_queue.of_sources(org, namespace, [s.source_id for s in found])
     except Exception as e:  # noqa: BLE001 — an unread queue leaves the blocks out
@@ -1921,8 +1919,7 @@ async def _fill_revocations(
         admin = await viewer.admin(s)
         if not (admin or shown or domain.is_assigned(s)):
             continue
-        counted = admin or s.access not in domain.MIRROR_ACCESS
-        sync.revocation = _revocation_shown(item, admin=admin, counted=counted)
+        sync.revocation = _revocation_shown(item)
 
 
 async def _unlisted_revocations(
@@ -1932,8 +1929,8 @@ async def _unlisted_revocations(
     such as a connected source whose account stopped, by name: an assigned source's
     (one found by its address prefix) to every reader of the namespace, as its sync block
     is, any other's to a namespace admin, since a stopped source's details are shown to
-    no one. Counts and holds as `_fill_revocations` answers them, to the admin alone. []
-    noted in `degraded` when the queue cannot be read."""
+    no one, with the counts and holds as `_revocation_shown` answers them. [] noted in
+    `degraded` when the queue cannot be read."""
     try:
         unlisted = await revocation_queue.pending_in(
             org, namespace, listed=[s.source_id for s in found]
@@ -1943,28 +1940,33 @@ async def _unlisted_revocations(
         return []
     admin = bool(unlisted) and await viewer.admin_in(org, namespace)
     return [
-        KnowledgeSourceRevoked(
-            name=item.name, revocation=_revocation_shown(item, admin=admin, counted=admin)
-        )
+        KnowledgeSourceRevoked(name=item.name, revocation=_revocation_shown(item))
         for item in unlisted
         if admin or item.prefix
     ]
 
 
-def _revocation_shown(
-    item: revocation_queue.Revocation, *, admin: bool, counted: bool
-) -> KnowledgeSourceRevocation:
-    """A revocation entry as list and inspect answer it: the counts when `counted`, the
-    deferring holds to a namespace `admin`."""
+def _revocation_shown(item: revocation_queue.Revocation) -> KnowledgeSourceRevocation:
+    """A revocation entry as list and inspect answer it: its state and times, and its
+    counts and deferring holds only to a request that reads every copy
+    (`context.reads_every_copy`), as its receipt in the audit log is read; no counts and
+    no holds to every other, a namespace admin and a read narrowed to an audience
+    included."""
+    if reads_every_copy():
+        counts: dict[str, Any] = {
+            "removed": item.removed,
+            "purged": item.purged,
+            "deferred": item.deferred,
+            "hold_ids": [hold_label(h) for h in item.hold_ids],
+        }
+    else:
+        counts = {}
     return KnowledgeSourceRevocation(
         state=item.state,
         learned_at=_iso(item.learned_at),
         due_by=_iso(item.due_by),
         done_at=_iso(item.done_at),
-        removed=item.removed if counted else 0,
-        purged=item.purged if counted else 0,
-        deferred=item.deferred if counted else 0,
-        hold_ids=[hold_label(h) for h in item.hold_ids] if admin else None,
+        **counts,
     )
 
 
@@ -2110,22 +2112,29 @@ class _WorkerViewer:
     """Who the caller is to a namespace's sources: a namespace administrator, which no
     request narrowed to an audience is, or a worker registration's canonical owner who
     still writes there. Each grant and the caller's subject are read at most once per
-    request, and only once a source needs them."""
+    request, and only once a source needs them, except the admin grant a list reads
+    first (`list_admin`)."""
 
     def __init__(self, caller: _Caller) -> None:
         self._caller = caller
         self._roles: dict[tuple[str, str, Role], bool] = {}
 
-    async def _role(self, org: str, namespace: str, role: Role) -> bool:
+    async def _role(self, org: str, namespace: str, role: Role, *, marks: bool = False) -> bool:
+        """Whether the caller holds `role` on the namespace; False where the grant is
+        refused or could not be verified. With `marks`, a grant that could not be verified
+        also counts the answer as the server's failure, through the private work around
+        the read (`keeping_unverified`); without it, the read decides only what the answer
+        shows."""
         key = (org, namespace, role)
         if key not in self._roles:
-            with private_work():
+            with fail_closed.keeping_unverified(private_work()) if marks else private_work():
                 try:
-                    # What an answer shows; a refusal here refuses nothing the caller asked.
                     self._roles[key] = await authz.row_in_scope(
-                        org, namespace, role, hides_answer=False
+                        org, namespace, role, hides_answer=marks
                     )
                 except Exception:  # noqa: BLE001 — an unverifiable grant shows nothing
+                    if marks:
+                        fail_closed.note_answered_unverified()
                     self._roles[key] = False
         return self._roles[key]
 
@@ -2134,6 +2143,14 @@ class _WorkerViewer:
 
     async def admin_in(self, org: str, namespace: str) -> bool:
         return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN)
+
+    async def list_admin(self, org: str, namespace: str) -> bool:
+        """`admin_in` of the namespace a list names, read before any of its sources asks,
+        whatever the namespace holds: a grant that could not be verified shows no field
+        only an admin is shown and counts the answer as the server's failure, as
+        `live.source.list` counts it. Asked later, the mark would depend on which rows
+        asked, some of them hidden from the caller."""
+        return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN, marks=True)
 
     async def owner(self, src: KnowledgeSource) -> bool:
         if await self._caller.owner() != (src.org, src.owner_subject):
@@ -2408,6 +2425,8 @@ async def handle_knowledge_source_list(
     entries = []
     caller = _Caller()
     viewer = _WorkerViewer(caller)
+    # Read and cached first, so its mark depends only on the token and the namespace named.
+    await viewer.list_admin(input.org, input.namespace)
     now = utc_now()
     titles: dict[str, str | None] = {}
     # Before the entries: a Slack source's notice names its retention and reaction.

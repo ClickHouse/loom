@@ -215,14 +215,16 @@ async def insert_removals(
 
 
 # Every table whose rows carry removal entries: the heads, their versions, the rows beside
-# them and the derived rows. `loom reconcile` reads them all, and the label upkeep's count
-# all but those it names (`label_removals.counted_tables`).
+# them, the derived rows and the drafts, whose publish stores theirs on a document. `loom
+# reconcile` reads them all, and the label upkeep's count all but those it names
+# (`label_removals.counted_tables`), so an entry an open draft carries stays live.
 CARRYING_TABLES: Final = frozenset(
     {
         *label_scope.LABELLED_TABLES,
         *label_scope.LABELLED_HISTORY,
         *label_scope.DEPENDENT_TABLES,
         *label_scope.CARRYING_DERIVED,
+        "loom.document_drafts",
         # Held values go with their document at erasure. Each keeps the removals of
         # the version whose screening decision it records, even after a later write.
         "loom.knowledge_held_items",
