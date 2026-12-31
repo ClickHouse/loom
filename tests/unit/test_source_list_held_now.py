@@ -1,7 +1,8 @@
 """`knowledge.source.list` answers each namespace source's held values in `held_now`, from
 one grouped count for the list, capped one past a held list's page; a mirrored source gets
-null, since its held list leaves out what a reader may not read, and a failed count leaves
-every one null without failing the list."""
+null, since its held list leaves out what a reader may not read, as does every source for a
+caller whose labels may hide a document of the namespace, and a failed count leaves every
+one null without failing the list."""
 
 from __future__ import annotations
 
@@ -48,7 +49,7 @@ async def test_the_list_fills_held_now_and_leaves_a_mirrored_source_null(
     monkeypatch.setattr(sources.held_store, "held_counts", counts)
     found = [source(), source(name="handbook"), mirrored()]
     entries = [_Entry() for _ in found]
-    await sources._count_held("acme", "docs", found, entries)  # type: ignore[arg-type]
+    await sources._count_held("acme", "docs", found, entries, counted=True)  # type: ignore[arg-type]
     assert [e.sync.held_now for e in entries] == [3, 0, None]
     assert asked == [["handbook", "wiki"]]
 
@@ -59,8 +60,24 @@ async def test_a_list_of_mirrored_sources_reads_nothing(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(sources.held_store, "held_counts", counts)
     entries = [_Entry()]
-    await sources._count_held("acme", "docs", [mirrored()], entries)  # type: ignore[arg-type]
+    await sources._count_held("acme", "docs", [mirrored()], entries, counted=True)  # type: ignore[arg-type]
     assert entries[0].sync.held_now is None
+
+
+async def test_a_caller_whose_labels_may_hide_a_document_is_counted_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count takes every document's held values, and the held list leaves out a
+    document the caller's labels hide: such a caller (`counted` False) is answered null for
+    every source, and nothing is read for it."""
+
+    async def counts(*_: Any, **__: Any) -> dict[str, int]:
+        raise AssertionError("no count for a caller whose labels may hide a document")
+
+    monkeypatch.setattr(sources.held_store, "held_counts", counts)
+    entries = [_Entry(), _Entry()]
+    await sources._count_held("acme", "docs", [source(), mirrored()], entries, counted=False)  # type: ignore[arg-type]
+    assert [e.sync.held_now for e in entries] == [None, None]
 
 
 async def test_a_failed_count_leaves_held_now_null_and_is_noted(
@@ -72,7 +89,7 @@ async def test_a_failed_count_leaves_held_now_null_and_is_noted(
     monkeypatch.setattr(sources.held_store, "held_counts", counts)
     entries = [_Entry(), _Entry()]
     degradations.begin()
-    await sources._count_held("acme", "docs", [source(), mirrored()], entries)  # type: ignore[arg-type]
+    await sources._count_held("acme", "docs", [source(), mirrored()], entries, counted=True)  # type: ignore[arg-type]
     assert [e.sync.held_now for e in entries] == [None, None]
     assert any("held_counts_unread" in n for n in degradations.current())
 

@@ -2549,8 +2549,9 @@ class KnowledgeSourceSync(BaseModel):
         description="How many credential-shaped values the source's documents hold aside "
         "(`hold` secret policy), counted to 201: `knowledge.source.held` lists them. "
         "`knowledge.source.list` fills it; null there for a source whose copies are in a "
-        "mirror, whose list leaves out the documents a reader may not read, and when the "
-        "count could not be read (noted in `degraded`); null on every other read.",
+        "mirror, whose list leaves out the documents a reader may not read, for every source "
+        "when your labels may hide a document of the namespace, and when the count could not "
+        "be read (noted in `degraded`); null on every other read.",
     )
     dependency_hold: DependencyHoldOut | None = Field(
         default=None,
@@ -3617,8 +3618,8 @@ class KnowledgeSourceEntry(BaseModel):
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
     # many of its documents any hold preserves (by the source or by address), and per
-    # cause the deletions of its documents that wait on a hold. Both counts are null for a
-    # source whose copies carry their uploads' labels when your labels may hide one.
+    # cause the deletions of its documents that wait on a hold. Both counts are null when
+    # your labels may hide a document of the namespace.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
@@ -3689,8 +3690,7 @@ class KnowledgeSourceEntry(BaseModel):
         None,
         description="Decisions mined from this source's documents that were retired, deleted "
         "for good or kept after their document was removed; null when the counts could not "
-        "be read, and for a source whose copies carry their uploads' labels when your labels "
-        "may hide one.",
+        "be read, and when your labels may hide a document of the namespace.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
@@ -5635,15 +5635,16 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
     # many of its documents any hold preserves (by the source or by address), and per
-    # cause the deletions of its documents that wait on a hold.
+    # cause the deletions of its documents that wait on a hold. Both counts are null when
+    # your labels may hide a document of the namespace.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
     deferred_deletions: dict[str, int] | None = None
     # The source's retirements and removals over the last 30 days, by mechanism and cause,
     # and its newest listing decision, for its namespace's admins; absent for other callers,
-    # for a mirrored source, and for a source whose copies carry their uploads' labels to an
-    # admin whose labels may hide one.
+    # for a mirrored source, and to an admin whose labels may hide a document of the
+    # namespace.
     retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.
@@ -5716,13 +5717,13 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "namespace admins only, null otherwise.",
     )
     # Decisions mined from this source's documents that the cascade retired, deleted for
-    # good or kept after their document was removed; zero for a source whose copies carry
-    # their uploads' labels when your labels may hide one.
+    # good or kept after their document was removed; zero when your labels may hide a
+    # document of the namespace.
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)
     # Decisions mined from this source's live documents, those a removal would retire or
-    # delete and those a person stands behind that would stay; zero for a source whose
-    # copies carry their uploads' labels when your labels may hide one. Approximate: a row
-    # a person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
+    # delete and those a person stands behind that would stay; zero when your labels may
+    # hide a document of the namespace. Approximate: a row a person edited counts as
+    # unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)

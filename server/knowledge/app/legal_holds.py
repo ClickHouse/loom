@@ -2015,17 +2015,20 @@ async def documents_on_hold(
         return None
 
 
-async def fill_sources(org: str, namespace: str, entries: Sequence[Any]) -> HeldSet | None:
+async def fill_sources(
+    org: str, namespace: str, entries: Sequence[Any], *, counted: bool
+) -> HeldSet | None:
     """Set `on_hold`, `hold_ids`, `documents_on_hold` and `deferred_deletions` on each
     source entry (its `name`) of `namespace` for an admin of it whose request is not
     narrowed to an audience (`admin_held_sets`), and answer its held set; None, with the
     fields left None, for anyone else, for a narrowed request or when the holds cannot be
-    read."""
+    read. The two counts take every document of the namespace, so where not `counted` (the
+    caller's scope may hide one) they stay None, unread."""
     held = (await admin_held_sets(org, [namespace])).get(namespace)
     if held is None:
         return None
-    counts = await documents_on_hold(org, {namespace: held})
-    waiting = await deferred_by_source(org, namespace)
+    counts = await documents_on_hold(org, {namespace: held}) if counted else None
+    waiting = await deferred_by_source(org, namespace) if counted else None
     for e in entries:
         for name, value in source_hold_fields(held, namespace, e.name, counts).items():
             setattr(e, name, value)

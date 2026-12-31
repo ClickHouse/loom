@@ -29646,6 +29646,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_remove_privacy.py` and `tests/unit/test_decision_narrowing.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1140. **Every source's held, hold, retirement and decision counts go only to a caller its
+      labels serve every row of the namespace** (no migration, no setting, no stored form,
+      no wire field; `sources._row_counts_served`, `legal_holds.fill_sources`'s
+      `counted`). A document of any source can carry a removal entry, a native source's
+      too, and these counts take every document. To a caller whose scope of the namespace
+      may leave a row out, or whose org's removals cannot be read, a namespace admin
+      included, N answers a null `held_now`, `cascade`, `documents_on_hold` and
+      `deferred_deletions` in `knowledge.source.list` and the last two in
+      `knowledge.source.inspect`, and no `retirements` and zero `cascade` and `decisions`
+      in inspect, for every source, reading none of them. N-1 answers them for every
+      source but a namespace assignment, and `held_now` for that one too. While both
+      builds serve, the same caller can be answered a native source's counts from N-1 and
+      none from N; the dashboard and the CLI show whichever build answered, and a null
+      `held_now` shows no **Held (N)** link. Both builds read and write the same rows. A
+      rollback needs no step. `tests/unit/test_source_live_counts_labels.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

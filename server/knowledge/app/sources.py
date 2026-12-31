@@ -1832,19 +1832,18 @@ def _withhold_unserved(
             _withhold_turn_counts(sync)
 
 
-def _withhold_held(
-    found: Sequence[KnowledgeSource], entries: Sequence[KnowledgeSourceEntry], every_copy: bool
-) -> None:
-    """Withhold, as `_withhold_unserved` the turn counts, the documents a legal hold
-    preserves and the deletions waiting on one of each source of `found` whose copies carry
-    their uploads' labels from a caller whose scope may hide one of them: both count every
-    copy. Which holds name the source is still answered."""
-    if every_copy:
-        return
-    for src, entry in zip(found, entries, strict=True):
-        if copies_labelled(src):
-            entry.documents_on_hold = None
-            entry.deferred_deletions = None
+async def _row_counts_served(org: str, namespace: str, found: Sequence[KnowledgeSource]) -> bool:
+    """Whether list and inspect answer the caller what they count at the request over the
+    namespace's stored rows by a source's name: the values its documents hold aside
+    (`held_now`), the documents a legal hold keeps and the deletions waiting on one, its
+    retirement records and the decisions mined from its documents. A document of any source
+    can carry a removal entry, since a labelled write over its address can leave one on the
+    row and the sync's later writes keep the row's label (`documents.STICKY_COLUMNS`), and
+    each count takes every document. So only where the caller's scope of the namespace
+    leaves none of its rows out (`source_passes.scope_serves_every_row`), decided from the
+    scope before any count is read; the holds that name a source are still answered. True,
+    reading no scope, for a list of no source."""
+    return not found or await source_passes.scope_serves_every_row(org, namespace)
 
 
 def _identities_shown(
@@ -2090,14 +2089,22 @@ async def _fill_access_counts(
 
 
 async def _count_held(
-    org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: list[KnowledgeSourceEntry],
+    *,
+    counted: bool,
 ) -> None:
     """Set `held_now` of every listed namespace source to the values its documents hold
     aside, counted to one past a held list's page: one grouped statement for the list.
     A mirrored source's stays None: its held list leaves out the documents a reader may
-    not read, and a count would tell of them. A failed read leaves every one None."""
+    not read, and a count would tell of them. So does every one, unread, for a caller whose
+    scope may hide a document of the namespace (`counted` False, `_row_counts_served`): the
+    count takes every document's values, and the held list leaves out those it hides. A
+    failed read leaves every one None."""
     names = [s.name for s in found if s.access == domain.NAMESPACE_ACCESS]
-    if not names:
+    if not names or not counted:
         return
     try:
         counts = await held_store.held_counts(org, namespace, names, cap=HELD_LIST_MAX + 1)
@@ -2539,6 +2546,7 @@ async def handle_knowledge_source_list(
     _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
     every_copy = await source_passes.every_copy_served(input.org, input.namespace, found)
+    every_row = await _row_counts_served(input.org, input.namespace, found)
     _withhold_unserved(found, [e.sync for e in entries], every_copy)
     await _fill_revocations(
         input.org,
@@ -2561,15 +2569,14 @@ async def handle_knowledge_source_list(
         op="knowledge.source.list",
         every_copy=every_copy,
     )
-    await _count_held(input.org, input.namespace, found, entries)
+    await _count_held(input.org, input.namespace, found, entries, counted=every_row)
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
-    await legal_holds.fill_sources(input.org, input.namespace, entries)
-    _withhold_held(found, entries, every_copy)
+    await legal_holds.fill_sources(input.org, input.namespace, entries, counted=every_row)
     _fill_governance(found, entries, views)
     await _fill_disclosure(input.org, input.namespace, found, entries)
     await _fill_tiers(found, entries, viewer)
-    await _fill_cascades(input.org, input.namespace, found, entries, every_copy=every_copy)
+    await _fill_cascades(input.org, input.namespace, found, entries, counted=every_row)
     await _fill_coverage(
         input.org,
         input.namespace,
@@ -3089,25 +3096,22 @@ async def _fill_cascades(
     found: list[KnowledgeSource],
     entries: list[Any],
     *,
-    every_copy: bool,
+    counted: bool,
 ) -> None:
     """Each entry's `cascade`, one statement for every row; a failed read leaves every
-    one None, and so does each source whose copies carry their uploads' labels, unread,
-    for a caller whose scope may hide one (`every_copy`), as inspect leaves its counts."""
-    counted = [
-        (src, entry)
-        for src, entry in zip(found, entries, strict=True)
-        if every_copy or not copies_labelled(src)
-    ]
-    if not counted:
+    one None, and so does every source, unread, for a caller whose scope may hide a
+    document of the namespace (`counted` False, `_row_counts_served`), as inspect leaves
+    its counts: a decision mined from a document carries its removal entries, and the
+    counts take every decision."""
+    if not found or not counted:
         return
-    names = [src.name for src, _ in counted]
+    names = [src.name for src in found]
     try:
         tallies = await decision_lineage.cascade_by_sources(org, namespace, names)
     except Exception as e:  # noqa: BLE001 — the counts must not fail the source list
         degradations.partial("knowledge.source.list", "decision_counts_unread", e)
         return
-    for src, entry in counted:
+    for src, entry in zip(found, entries, strict=True):
         t = tallies.get(src.name)
         if t is not None:
             entry.cascade = CascadeCounts(retired=t.retired, deleted=t.deleted, kept=t.kept)
@@ -3334,6 +3338,7 @@ async def handle_knowledge_source_inspect(
         )
         await _fill_inspected_sync(src, output, detail)
         every_copy = await source_passes.every_copy_served(src.org, src.namespace, [src])
+        every_row = await _row_counts_served(src.org, src.namespace, [src])
         _withhold_unserved([src], [output.sync], every_copy)
         await _fill_revocations(
             src.org,
@@ -3374,7 +3379,7 @@ async def handle_knowledge_source_inspect(
             op="knowledge.source.inspect",
             every_copy=every_copy,
         )
-        await _fill_documents(plan, src, output, owned=owned, details=details)
+        await _fill_documents(plan, src, output, owned=owned, details=details, counted=every_row)
         if (
             src.credential_mode in ("shared", "crawl")
             and output.access_rule is not None
@@ -3384,8 +3389,8 @@ async def handle_knowledge_source_inspect(
             # A source no person owns: its state says whether the collection's copies are
             # current, which its administrators read. After the titles, as an owner's.
             output.permission_evidence = source_access.listing_state(plan, src)
-        await _fill_decisions(src, output, every_copy=every_copy)
-        await _fill_retirements(src, output, viewer, every_copy=every_copy)
+        await _fill_decisions(src, output, counted=every_row)
+        await _fill_retirements(src, output, viewer, counted=every_row)
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_inspected_profile(src, output, counts=details and domain.served(src))
         await _fill_controls(src, output, views, viewer)
@@ -3517,12 +3522,14 @@ async def _fill_documents(
     *,
     owned: bool,
     details: bool,
+    counted: bool,
 ) -> None:
     """`output.documents` of `knowledge.source.inspect`: a mirrored source's titles the
     caller may read, with its permission evidence for an owner of a connected one, or the
     stored documents of a served source a read serves the caller (`_served_documents`),
-    with their item times and holds. Each names the class its title is read by: a served
-    document the class its row is read by (`fenced_class`), a mirrored one `imported`."""
+    with their item times and holds, and the source's hold counts where `counted`
+    (`_row_counts_served`). Each names the class its title is read by: a served document
+    the class its row is read by (`fenced_class`), a mirrored one `imported`."""
     if src.access == domain.MIRRORED_ACCESS and details:
         titles = await source_titles.collect(
             plan, src.namespace, limit=200, source_id=src.source_id
@@ -3550,7 +3557,7 @@ async def _fill_documents(
             output.permission_evidence = source_access.listing_state(plan, src)
     elif domain.served(src):
         docs = await _served_documents(src)
-        held = await legal_holds.fill_sources(src.org, src.namespace, [output])
+        held = await legal_holds.fill_sources(src.org, src.namespace, [output], counted=counted)
         uris = [str(d.get("source_uri") or "") for d in docs]
         precisions = await _fill_turn_times(src, output, uris) if details else {}
         output.documents = [
@@ -3764,14 +3771,14 @@ async def _title_maps(
 
 
 async def _fill_decisions(
-    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, *, every_copy: bool
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, *, counted: bool
 ) -> None:
     """The decisions mined from the source's documents: what the cascade did after a
     removal (`cascade`) and what a removal would do now (`decisions`). A failed read leaves
-    the zero counts, and so does, unread, a source whose copies carry their uploads'
-    labels to a caller whose scope may hide one (`every_copy`): a decision mined from a
-    copy carries its removal entries, and the counts are of every decision."""
-    if copies_labelled(src) and not every_copy:
+    the zero counts, and so does, unread, a caller whose scope may hide a document of the
+    namespace (`counted` False, `_row_counts_served`): a decision mined from a document
+    carries its removal entries, and the counts are of every decision."""
+    if not counted:
         return
     try:
         done = await decision_lineage.cascade_by_source(src.org, src.namespace, src.name)
@@ -3788,15 +3795,15 @@ async def _fill_retirements(
     output: KnowledgeSourceInspectOutput,
     viewer: _WorkerViewer,
     *,
-    every_copy: bool,
+    counted: bool,
 ) -> None:
     """How the source's documents were retired and removed over the last
     RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
     check); never for a mirrored or observed source, whose counts would tell of copies the
-    caller may not read, nor, of a source whose copies carry their uploads' labels, for an
-    admin whose scope may hide one (`every_copy`): the records count every copy. Anyone
+    caller may not read, nor for an admin whose scope may hide a document of the namespace
+    (`counted` False, `_row_counts_served`): the records count every document. Anyone
     else, a read narrowed to an audience and a failed read leave None."""
-    if src.access in domain.MIRROR_ACCESS or (copies_labelled(src) and not every_copy):
+    if src.access in domain.MIRROR_ACCESS or not counted:
         return
     if not await viewer.admin(src):
         return

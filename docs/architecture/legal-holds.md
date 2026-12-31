@@ -531,16 +531,19 @@ Every hold op needs the admin role on the hold's namespace. `knowledge.get`,
 them out of anyone else's. A read
 [narrowed to an audience](sharing.md#reading-for-an-audience) carries none of them, nor a
 source's `deferred_deletions` or the holds its revocation purge names, whoever the caller
-and the audience are, as the hold ops answer no such request. In any other answer to an
-admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` whatever
-`fields` the call names; a `knowledge.get` that names `fields` answers them only when it
-names them. A writer whose delete is refused learns that a namespace admin preserves the
-document, and nothing about the matter. A caller whose request is narrowed to an audience
-learns the same and no more, an admin included. A hold's answers name a document by its
-address and, where the request reads every [field class](sharing.md#field-classes) of the
-hold's namespace, by its title; elsewhere a titled document's `title` reads `masked`, in
-the targets and in the document list, and every count, state and address is answered as
-to any admin.
+and the audience are, as the hold ops answer no such request. A source's
+`documents_on_hold` and `deferred_deletions` count every document of the namespace, any
+of which can carry a removal entry, so an admin whose labels may hide one is answered both
+null, decided before either is read ([labels](labels.md#reading-labelled-rows)). In any
+other answer to an admin, a held document's `knowledge.list` row carries `on_hold` and
+`hold_ids` whatever `fields` the call names; a `knowledge.get` that names `fields` answers
+them only when it names them. A writer whose delete is refused learns that a namespace
+admin preserves the document, and nothing about the matter. A caller whose request is
+narrowed to an audience learns the same and no more, an admin included. A hold's answers
+name a document by its address and, where the request reads every
+[field class](sharing.md#field-classes) of the hold's namespace, by its title; elsewhere a
+titled document's `title` reads `masked`, in the targets and in the document list, and
+every count, state and address is answered as to any admin.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform

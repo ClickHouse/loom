@@ -2167,7 +2167,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` |  |
 | `deferred_deletions` | `dict[str, int] \| None` |  |
-| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, for a mirrored source, and for a source whose copies carry their… |
+| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, for a mirrored source, and to an admin whose labels may hide a… |
 | `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
 | `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
@@ -2191,8 +2191,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rule_counts` | `dict[str, int]` | Active exclusion rules by kind; served to every reader. |
 | `excluded_items` | `dict[str, int]` | Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. |
 | `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. |
-| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed; zero for a source whose copies carry their uploads' labels when your labels may hide one. |
-| `decisions` | `SourceDecisions` | Decisions mined from this source's live documents, those a removal would retire or delete and those a person stands behind that would stay; zero for a source whose copies carry their uploads' labels when your labels may hide one. |
+| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed; zero when your labels may hide a document of the namespace. |
+| `decisions` | `SourceDecisions` | Decisions mined from this source's live documents, those a removal would retire or delete and those a person stands behind that would stay; zero when your labels may hide a document of the namespace. |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
 | `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
 | `table_contract` | `KnowledgeSourceTableContract \| None` | The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its detail; null for any other source, and until a turn on the source's current… |

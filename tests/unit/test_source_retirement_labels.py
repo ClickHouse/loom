@@ -260,10 +260,11 @@ def _counted(monkeypatch: pytest.MonkeyPatch, n: int) -> list[str]:
         made.append("source_decisions")
         return decision_lineage.SourceTally(unfrozen=n)
 
-    async def holds(org: str, namespace: str, entries: Any) -> None:
+    async def holds(org: str, namespace: str, entries: Any, *, counted: bool) -> None:
         for e in entries:
             e.on_hold, e.hold_ids = True, ["H-1"]
-            e.documents_on_hold, e.deferred_deletions = n, {"store_retired": n}
+            if counted:
+                e.documents_on_hold, e.deferred_deletions = n, {"store_retired": n}
 
     monkeypatch.setattr(source_ops.removals_store, "retirement_summary", summary)
     monkeypatch.setattr(source_ops.removals_store, "last_listing", last)

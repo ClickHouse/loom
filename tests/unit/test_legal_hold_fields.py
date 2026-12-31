@@ -239,7 +239,7 @@ def test_a_source_reads_its_holds_and_documents(
     held.defer("docs://a/2", "a", "retention")
     held.defer("docs://a/3", "a", "retention")
     entries = [SimpleNamespace(name="a"), SimpleNamespace(name="b")]
-    asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
+    asyncio.run(legal_holds.fill_sources(ORG, NS, entries, counted=True))
     assert vars(entries[0]) == {
         "name": "a",
         "on_hold": True,
@@ -256,6 +256,36 @@ def test_a_source_reads_its_holds_and_documents(
     }
 
 
+def test_a_source_s_hold_counts_are_left_out_unread_where_not_counted(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source read whose caller's labels may hide a document of the namespace
+    (`counted` False) answers or reads the documents a hold keeps or the deletions waiting
+    on one: both take every document. The holds that name the source are still answered."""
+    read: list[str] = []
+
+    async def counts(org: str, namespaces: list[str]) -> dict[tuple[str, str], int]:
+        read.append("on_hold_by_source")
+        return {(NS, "source:a"): 31}
+
+    async def deferred(org: str, namespaces: list[str]) -> dict[tuple[str, str, str], int]:
+        read.append("deferred_counts")
+        return {(NS, "a", "retention"): 1}
+
+    monkeypatch.setattr(store, "on_hold_by_source", counts)
+    monkeypatch.setattr(store, "deferred_counts", deferred)
+    entries = [SimpleNamespace(name="a")]
+    asyncio.run(legal_holds.fill_sources(ORG, NS, entries, counted=False))
+    assert vars(entries[0]) == {
+        "name": "a",
+        "on_hold": True,
+        "hold_ids": ["H-7"],
+        "documents_on_hold": None,
+        "deferred_deletions": None,
+    }
+    assert read == []
+
+
 def test_an_unread_deferred_count_is_left_out(
     held: HoldsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -264,7 +294,7 @@ def test_an_unread_deferred_count_is_left_out(
 
     monkeypatch.setattr(store, "deferred_counts", down)
     entries = [SimpleNamespace(name="a")]
-    asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
+    asyncio.run(legal_holds.fill_sources(ORG, NS, entries, counted=True))
     assert entries[0].on_hold is True and entries[0].deferred_deletions is None
 
 
@@ -276,7 +306,7 @@ def test_an_unread_count_is_left_out_not_zero(
 
     monkeypatch.setattr(store, "on_hold_by_source", down)
     entries = [SimpleNamespace(name="a")]
-    asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
+    asyncio.run(legal_holds.fill_sources(ORG, NS, entries, counted=True))
     assert entries[0].on_hold is True and entries[0].documents_on_hold is None
 
 
@@ -416,7 +446,7 @@ def test_a_source_list_narrowed_to_an_audience_answers_no_hold_field(
     held.defer("docs://a/1", "a", "retention")
     entries = [SimpleNamespace(name="a")]
     with _narrowed():
-        assert asyncio.run(legal_holds.fill_sources(ORG, NS, entries)) is None
+        assert asyncio.run(legal_holds.fill_sources(ORG, NS, entries, counted=True)) is None
     assert vars(entries[0]) == {"name": "a"}
     assert _unread(held, asked)
 
@@ -427,7 +457,9 @@ def test_a_source_inspect_narrowed_to_an_audience_answers_no_hold_field_of_its_d
     """Fails when the documents of a source read narrowed to an audience carry `on_hold`
     or `hold_ids`: they take the held set the source's own fields were answered from."""
     with _narrowed():
-        answered = asyncio.run(legal_holds.fill_sources(ORG, NS, [SimpleNamespace(name="a")]))
+        answered = asyncio.run(
+            legal_holds.fill_sources(ORG, NS, [SimpleNamespace(name="a")], counted=True)
+        )
     doc = KnowledgeSourceDocument(source_uri="docs://a/1", title="A")
     doc.on_hold, doc.hold_ids = legal_holds.document_hold_fields(
         answered, doc.source_uri, ["source:a"]
