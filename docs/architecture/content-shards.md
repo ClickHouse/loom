@@ -1050,9 +1050,10 @@ subquery or a `WITH` item does not reach its expressions: a statement that compo
 sends it for the whole.
 
 A slice's probes come from `content_probe_table` (`vector_lists.plan`): the probes a lone
-slice read whole takes at its list count, interpolated in log space and grown at the table's
-slope past its ends, times a factor for the caller's readable share of the slice times the
-request filter's estimated share, and a factor for the slices in scope, at most every list.
+slice read whole takes at its list count, interpolated in log space, held at the table's
+first count's probes below it, where none were measured, and grown at the table's slope past
+its last, times a factor for the caller's readable share of the slice times the request
+filter's estimated share, and a factor for the slices in scope, at most every list.
 The recall check's probes mark of the slice's serving model raises them. One keyed statement
 a shard reads what the plan needs (`vector_codes.slice_stats`): the lists of each slice's
 newest complete generation, that mark, and the bitmaps' counts of its code rows and of the
@@ -2384,8 +2385,10 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    chunk as done in the new space rather than queue it again ([a change of
    model](#a-change-of-model));
 4. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
-   chunk's vectors under both models of a switch land in one insert; the writer drops a
-   vector whose version is no longer `live` or whose model a switch retired ([content
+   chunk's vectors under both models of a switch land in one insert, except where an org's
+   embedding route carries one of the two calls, whose vectors land on their own ([route
+   lanes](embedding-routes.md#route-lanes)); the writer drops a vector whose version is no
+   longer `live` or whose model a switch retired ([content
    writers](content-writers.md#embedding)). It then deletes that namespace's settled queue
    rows, landed or dropped, and takes back the count of each dropped vector, before the next
    namespace's call. The delete goes first, so a count is never taken back for a row a
