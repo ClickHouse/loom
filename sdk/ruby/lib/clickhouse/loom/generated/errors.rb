@@ -530,6 +530,11 @@ module ClickHouse
       CODE = "EMBEDDING_KEY_CONFLICT"
     end
 
+    # `EMBEDDING_ROUTE_HELD`: HTTP 503. 503 — an org's embedding route did not serve a call that carries its stored text, and the route's fallback to the deployment's embedding provider is off, so nothing was sent: the route is held by a…
+    class EmbeddingRouteHeld < Error
+      CODE = "EMBEDDING_ROUTE_HELD"
+    end
+
     # `EMBED_TIMEOUT`: HTTP 503. 503 — the query embedding did not answer within `memory_search_embed_bound_s` on any attempt.
     class EmbedTimeout < Error
       CODE = "EMBED_TIMEOUT"
@@ -1832,6 +1837,7 @@ module ClickHouse
       "EGRESS_REFUSED" => EgressRefused,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
+      "EMBEDDING_ROUTE_HELD" => EmbeddingRouteHeld,
       "EMBED_TIMEOUT" => EmbedTimeout,
       "EMPTY_PREDICATE" => EmptyPredicate,
       "ENTRY_LEASE_NOT_HELD" => EntryLeaseNotHeld,

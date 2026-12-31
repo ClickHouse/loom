@@ -84,7 +84,7 @@ from server.memory.app import records as records_app
 from server.memory.app import update as memory_update
 from server.memory.app.decision_trust import RowTrust
 from server.memory.store import past_time as past_time_store
-from server.memory.store import pg_memory, pg_records, records
+from server.memory.store import pg_memory, pg_records, reads, records
 from server.memory.store.reads import kind_heads_for_write
 from server.memory.store.rows import IdHead
 from server.observability import audit, degradations
@@ -228,6 +228,41 @@ async def test_a_read_at_keys_under_the_plain_filter_holds_them_where_labels_may
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
+@pytest.mark.parametrize(
+    ("scope", "possible", "held"),
+    [
+        (LEAVES_REMOVED_OUT, False, True),
+        (READS_A_SET, True, True),
+        (READS_A_SET, False, False),
+        (PLAIN, True, True),
+        (PLAIN, False, False),
+    ],
+    ids=[
+        "leaves removed rows out",
+        "reads a set, org may hold labels",
+        "reads a set, org holds none",
+        "plain, org may hold labels",
+        "plain, org holds none",
+    ],
+)
+async def test_a_read_of_a_namespaces_own_heads_holds_its_figures_back_by_its_scope(
+    scope: LabelScope,
+    possible: bool,
+    held: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """`own_heads_by_ids` names no shadow (`label_scope.without_shadows`): a scope that
+    leaves removed rows of the namespace out holds the figures back, and one whose only
+    rows to leave out are a shadow's holds them where the org may hold a labelled row, as
+    the plain filter does, since a merged granule at the edge of the namespace's rows can
+    hold rows of a shadow sorted beside it."""
+    scope_of(scope)
+    org_labels(possible)
+    assert await _withheld(lambda ch: memory_repo.own_heads_by_ids(ORG, NS, [MID], ch=ch)) is held
+
+
+@pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
 async def test_a_read_under_a_shadows_own_name_holds_its_figures_back_where_labels_may_be(
     possible: bool, org_labels: Callable[[bool], list[str]]
@@ -327,6 +362,7 @@ WRITE_READS: dict[str, Read] = {
         ORG, NS, "schema", "k", ch=ch
     ),
     "heads_by_ids_for_write": lambda ch: memory_repo.heads_by_ids_for_write(ORG, NS, [MID], ch=ch),
+    "settling_heads_by_ids": lambda ch: reads.settling_heads_by_ids(ORG, NS, [MID], ch=ch),
     "kind_heads_for_write": lambda ch: kind_heads_for_write(ORG, NS, ["k"], ch=ch),
     "label_heads_by_identity_keys": lambda ch: memory_repo.label_heads_by_identity_keys(
         [(ORG, NS, "a", "-", "-", "k")], ch=ch

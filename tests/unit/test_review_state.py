@@ -608,6 +608,17 @@ def test_another_persons_confirmation_is_not_the_callers_to_withdraw() -> None:
     )
 
 
+def test_a_mark_standing_on_an_active_decision_is_its_maker_s_to_withdraw() -> None:
+    """A person's edit after a mark sets a namespace's own decision active and leaves the
+    mark standing (`expected_status`): its maker is offered the withdraw that takes it
+    back, and another writer is not. Fails when a mark's withdraw is offered on a rejected
+    decision alone."""
+    mark = rec("reject", A, 1)
+    edited = {"head_actor": B, "extractor_row": False, "updated_at": T0 + timedelta(minutes=5)}
+    assert "withdraw" in offered(can_write=True, records=[mark], **edited)[0]
+    assert "withdraw" not in offered(caller=C, can_write=True, records=[mark], **edited)[0]
+
+
 def test_no_actions_on_a_row_that_is_no_decision() -> None:
     assert offered(can_write=True, memory_type="semantic") == ([], {})
 

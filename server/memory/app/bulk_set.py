@@ -370,8 +370,11 @@ async def _bulk_identity_dupes(
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
             # A row the caller's label scope leaves out is no keeper, as it is no peer of
-            # memory.set's conflict check: the entry lands and names no hidden key.
-            label = await label_scope.scope(input.org, [input.namespace])
+            # memory.set's conflict check: the entry lands and names no hidden key. Nor is
+            # a version a publication request lets in, which no write is judged beside.
+            label = label_scope.without_requested(
+                await label_scope.scope(input.org, [input.namespace])
+            )
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
@@ -399,7 +402,7 @@ async def _bulk_identity_dupes(
                 SELECT namespace, argMax(content_sha256, version) AS head_sha, session_id,
                        memory_key, toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags/*newest_label*/
+                       argMax(tags, version) AS head_tags/*newest_label*//*newest_writer*/
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -419,7 +422,9 @@ async def _bulk_identity_dupes(
             # there, and a readable shadow's row carries labels the entry would not.
             _rows = [
                 r
-                for r in await ch.query_all(label_scope.fill(sql, label, params), params=params)
+                for r in await ch.query_all(
+                    label_scope.fill(sql, label, params, table="loom.memory"), params=params
+                )
                 if r["namespace"] == input.namespace
             ]
             if pg.enabled():

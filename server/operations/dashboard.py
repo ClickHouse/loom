@@ -239,6 +239,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "default gives is in namespace.get's effective retention",
     ),
     dict.fromkeys(
+        ("org.embedding_endpoint", "org.set_embedding_endpoint"),
+        "an org admin points the org's embedding calls at its own endpoint once, from the "
+        "API or an SDK, with the URL and key of the server it runs",
+    ),
+    dict.fromkeys(
         ("org.scim.issue", "org.scim.revoke"),
         "an org admin issues the org's SCIM token once, from the API or an SDK, and pastes it "
         "into their identity provider's provisioning settings",
