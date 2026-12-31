@@ -28,6 +28,13 @@ import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 const INLINE_DATA =
   /(?<![a-z0-9+.-])(data:(?:[a-z0-9!$&^_.+%~-]+\/[a-z0-9!$&^_.+%~-]+)?(?:;[a-z0-9!$&^_.+%~-]+=[a-z0-9!$&^_.+%~-]+)*;base64,)[a-z0-9+/]+={0,2}/gi;
 
+/** Whether the underscores in `tail` close Markdown emphasis that `before` opened. */
+function closesEmphasis(before, tail) {
+  const close = /^(_{1,3})[.,:;!?)\]*~]*(?=\s|$)/.exec(tail);
+  const open = close && /(?:^|[^a-z0-9_])(_{1,3})(?:[^\s_][^_\n]*)?$/i.exec(before);
+  return Boolean(open) && open[1] === close[1];
+}
+
 /** Redact before removing payloads and before the caller cuts the turn.
  *  Text after a large image can now fall inside that cut. */
 export function recordingHead(text, max, token) {
@@ -43,7 +50,9 @@ export function recordingHead(text, max, token) {
     if (
       /\d{15}|\bAIza[A-Za-z0-9]{35}/.test(payload) ||
       (/\d{3,4}$/.test(payload) && /^[ -]\d/.test(tail)) ||
-      (/^(?:[-_@]|[:=]\S)/.test(tail) && !payload.endsWith("="))
+      (/^(?:[-_@]|[:=]\S)/.test(tail) &&
+        !payload.endsWith("=") &&
+        !closesEmphasis(redacted.slice(Math.max(0, at - 200), at), tail))
     ) {
       ambiguous = true;
     }

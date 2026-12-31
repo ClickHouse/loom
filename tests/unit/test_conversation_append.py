@@ -528,6 +528,20 @@ async def test_instance_import_saves_once_and_respects_a_later_unsave(store, emb
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("payload", ["YQ==", "4111111111111111"])
+async def test_instance_import_keeps_the_stored_text_of_inline_data(
+    store, embedder, payload
+) -> None:
+    from server.knowledge.app import conversations as h
+
+    turn = _import(f"before data:image/png;base64,{payload} after")
+    for writer in ("human:reader", ""):
+        store.messages.clear()
+        assert (await h.import_turn(turn, mapped_writer=writer)).stored
+        assert [row.content for row in store.messages] == [turn.content]
+
+
+@pytest.mark.asyncio
 async def test_mirrored_import_records_items_once_and_replays_only_its_label(
     store, embedder, monkeypatch
 ) -> None:

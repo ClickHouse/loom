@@ -61,6 +61,8 @@ read untitled, so its `title_refused` mark never replaces the caller's keys.
   For example, `data:image/png;base64,YQ==` becomes `data:image/png;base64,[elided]`.
   The surrounding text and standalone base64 strings stay intact. If this would change
   whether the text reads as high sensitivity, the server refuses the turn.
+  An [instance import](../operations/consolidation.md#bring-conversation-turns-and-pending-tasks)
+  keeps the text of stored turns unchanged.
 - **Idempotent on `msg_id`.** A turn whose `(thread_id, msg_id)` already landed is not
   written again (`reason: "duplicate"`), and one deleted since is not written back
   (`stored: false, reason: "deleted"`). Without a `msg_id` the server derives one from

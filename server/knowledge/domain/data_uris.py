@@ -16,6 +16,9 @@ _INLINE = re.compile(
 )
 
 
+SENSITIVITY_CHANGE = "Removing inline data would change the turn's sensitivity."
+
+
 class SensitivityChange(ValueError):
     """A turn would cross the high-sensitivity boundary if its payload were removed."""
 
@@ -27,5 +30,5 @@ def elide_data_uris(text: str) -> str:
     result = _INLINE.sub(r"\g<1>[elided]", text)
     # Later reads and embedding repairs classify the stored text again.
     if result != text and reads_high(text) != reads_high(result):
-        raise SensitivityChange("Removing inline data would change the turn's sensitivity.")
+        raise SensitivityChange(SENSITIVITY_CHANGE)
     return result

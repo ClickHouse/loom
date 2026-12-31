@@ -259,6 +259,35 @@ def test_an_export_import_skips_only_the_conversation_whose_sensitivity_would_ch
     assert "ingested" not in capsys.readouterr().out
 
 
+def test_a_file_preview_reports_the_skips_and_sizes_of_the_import(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--dry-run` predicts turns that the import then skips."""
+    server = _Server()
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
+    payload = _claude_export()
+    payload[1]["chat_messages"][0]["text"] = "data:text/plain;base64,4111111111111111"
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, payload)
+    assert shell._cmd_ingest_transcript(_args(src, select="all", dry_run=True)) == 0
+    printed = capsys.readouterr()
+    assert "would ingest 2 turns across 1 claude conversation(s)" in printed.out
+    assert "claude-conv-2" not in printed.out
+    assert "claude-conv-2: skipped: " in printed.err
+    _make_zip(src, payload[1:])
+    assert shell._cmd_ingest_transcript(_args(src, select="all", dry_run=True)) == 3
+    assert "would ingest" not in capsys.readouterr().out
+
+    chat = tmp_path / "chat.md"
+    chat.write_text("# user\ndata:text/plain;base64,YWJj\n", encoding="utf-8")
+    assert shell._cmd_ingest_transcript(_args(chat, dry_run=True)) == 0
+    assert f"[0] {len('data:text/plain;base64,[elided]')} bytes" in capsys.readouterr().out
+    chat.write_text("# user\ndata:text/plain;base64,4111111111111111\n", encoding="utf-8")
+    assert shell._cmd_ingest_transcript(_args(chat, dry_run=True)) == 3
+    assert "would ingest" not in capsys.readouterr().out
+    assert not server.rows
+
+
 def test_client_side_redaction_matches_live_capture(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
