@@ -750,6 +750,23 @@ def test_the_sso_start_names_an_org_only_under_personal(monkeypatch: pytest.Monk
     assert own.get("/oauth/sso", params={"org": "zeta"}).status_code == 404
 
 
+@pytest.mark.parametrize("mode", ["fixed", "personal"])
+def test_the_sso_start_refuses_an_org_past_the_bound_before_any_read(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Fails when the SSO start looks an org longer than `cell.ORG_MAX_BYTES` up in the
+    registry or seals it into the sign-in cookie, rather than refusing it first with the
+    size and the bound, as a password sign-in does."""
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", mode)
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(side_effect=AssertionError))
+    own = _client(OWN)
+    r = own.get("/oauth/sso", params={"org": "a" * (cell.ORG_MAX_BYTES + 1)})
+    assert (r.status_code, r.json()["error"]) == (400, "invalid_request")
+    assert r.json()["error_description"] == cell.org_size_refusal(cell.ORG_MAX_BYTES + 1)
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_answer("active")))
+    assert own.get("/oauth/sso", params={"org": "a" * cell.ORG_MAX_BYTES}).status_code == 302
+
+
 def test_a_cell_host_reloads_a_bounded_number_of_times_for_an_org_it_has_no_row_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

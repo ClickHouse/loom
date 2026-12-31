@@ -1951,6 +1951,9 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
         "FROM documents ARRAY JOIN tags AS tag WHERE tag LIKE 'section:%' GROUP BY tag, month",
         "SELECT DISTINCT memory_key FROM memory_record_conflicts WHERE resolved_at IS NULL",
         "SELECT sum(used_count) FROM memory_usage_totals",
+        # A memory's tags are read through an expression, in the join and in a field.
+        "SELECT tag, length(tags) AS held, count() AS n FROM memory ARRAY JOIN tags AS tag "
+        "WHERE tag LIKE 'decision:%' GROUP BY tag, held ORDER BY n DESC",
     ):
         for label in scopes:
             sql, params = statement(report.parse(text), "loom", ORG, NS, label)
@@ -2862,16 +2865,19 @@ async def _owner_counts(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """The open decisions of each owner who left, in one namespace and across the org, each
     with the class its oldest decision's row stores (`count_by_owner`); then a namespace's
     open owned decisions, of those owners and of any owner, from the first and from a
-    cursor (`open_owned_rows`)."""
+    cursor (`open_owned_rows`). Each read with and without the `high` decisions."""
     from server.memory.store import decision_owners
 
     owners = {"decision:owner:email:a@example.com": 1, "decision:owner:handle:b": 2}
-    await decision_owners.count_by_owner(ORG, NS, owners, ch=ch)
-    await decision_owners.count_by_owner(ORG, None, owners, ch=ch)
-    await decision_owners.open_owned_rows(ORG, NS, sorted(owners), limit=1000, ch=ch)
-    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, ch=ch)
+    await decision_owners.count_by_owner(ORG, NS, owners, with_high=False, ch=ch)
+    await decision_owners.count_by_owner(ORG, None, owners, with_high=True, ch=ch)
+    tags = sorted(owners)
+    await decision_owners.open_owned_rows(ORG, NS, tags, limit=1000, with_high=False, ch=ch)
+    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, with_high=True, ch=ch)
     after = (_DT, "decision:a", "m-1")
-    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, after=after, ch=ch)
+    await decision_owners.open_owned_rows(
+        ORG, NS, None, limit=1000, with_high=True, after=after, ch=ch
+    )
 
 
 async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -4057,9 +4063,10 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     a decision's ids, the reads of what the move copies through a writer's own path, every
     keyed copy and the edges' copy with the count each is checked against (each count
     answers a row, so each insert is rendered),
-    a narrowing's read of the key's versions and its copy of the review records onto
-    another decision, with its count, and the read of the record ids the extractor holds at
-    the key (`records.writer_record_ids`)."""
+    a narrowing's reads of the key's versions, with their hashes and with what each row
+    cites, and its copy of the review records onto another decision, with its count, and
+    the read of the record ids the extractor holds at the key
+    (`records.writer_record_ids`)."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.domain.lineage import EXTRACTOR_WRITER
     from server.memory.store import decision_moves as store
@@ -4068,6 +4075,7 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
     await store.memory_versions(ORG, NS, "k1", ch=ch)
     await store.key_history(ORG, NS, "k1", ch=ch)
+    await store.key_citations(ORG, NS, "k1", ch=ch)
     await store.copied_keys(ORG, {"k1": "k2"}, from_namespace=NS, to_namespace="ns2", ch=ch)
     await store.keys_of_ids(ORG, NS, [_UUID], [_UUID], ch=ch)
     await store.embedding_rows(ORG, NS, "k1", ch=ch)
@@ -4097,9 +4105,11 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     (`past_time_records.query_at`): the records statement, with a filter and a predicate
     of each value kind so every term renders over both the field rows and the record JSON,
     then the erasure fence and the start of the record history. In the `at_fenced` case
-    the fence holds a user, and the history start leaves that user's records out. The
-    decision schema picks the record that applied by its interval, a requirement's in each
-    writer's line, any other by its start."""
+    the fence holds a user: the statement is sent again with that user's records left
+    out, and so is the history start. In the `at_speaker_fenced` case it holds the
+    decision extractor, whose records the statement sent again leaves out. The decision
+    schema picks the record that applied by its interval, a requirement's in each writer's
+    line, any other by its start."""
     from server.core.past_time import Instants
     from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
     from server.memory.app import past_time_records
@@ -4128,6 +4138,19 @@ _RECORD_SCHEMAS = ("decision", "requirement", "vendor")
 # An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
 _USER_ERASURE_ROWS = rows_by_substring(
     {"FROM loom.erasure_requests FINAL": [{"scope_type": "user_id", "scope_value": "alice"}]}
+)
+# An unfinished erasure of a person's words whose decisions reach the namespace: the fence
+# of `query_at` holds the decision extractor.
+_SPEAKER_ERASURE_ROWS = rows_by_substring(
+    {
+        "FROM loom.erasure_requests FINAL": [
+            {
+                "scope_type": "speaker",
+                "scope_value": f'{{"v":"speaker:fence","namespaces":["{NS}"],'
+                '"decisions_reach":"scope"}',
+            }
+        ]
+    }
 )
 
 
@@ -4525,6 +4548,19 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     with patch.object(pg, "enabled", return_value=True):
         doctor_rollback.rollback_checks(
             DISCLOSURE_MIGRATION - 1, query=query, pg_query=lambda sql, params: []
+        )
+
+
+async def _declassify_select(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A declassification's selection of each labelled table that holds tags, under a
+    filter by tags: tags that name no person, then tags that name a people tag of a
+    decision, under which the selection of memories keeps no `high` row."""
+    from server.memory.domain.decision_schema import OWNER_TAG
+    from server.memory.store import declassify
+
+    for tags in (("deploy",), ("deploy", f"{OWNER_TAG}ka")):
+        await declassify.select(
+            ORG, NS, declassify.Selector(tags=tags), entries=["legal#0"], removals=[], cap=50
         )
 
 
@@ -5893,6 +5929,15 @@ def cases() -> list[Case]:
             rows=_USER_ERASURE_ROWS,
         )
     )
+    out.append(
+        Case(
+            "record_query.at_speaker_fenced",
+            "server.memory.store.record_query",
+            _record_query_at,
+            {"schema_name": _RECORD_SCHEMAS},
+            rows=_SPEAKER_ERASURE_ROWS,
+        )
+    )
     out.append(Case("decision_people", "server.memory.store.decision_people", _decision_people, {}))
     out.append(
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
@@ -6101,6 +6146,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("disclosure_reads", "server.memory.store.declassify", _disclosure_reads, {}))
+    out.append(Case("declassify_select", "server.memory.store.declassify", _declassify_select, {}))
     out.append(
         Case("labelled_list_heads", "server.memory.store.declassify", _labelled_list_heads, {})
     )

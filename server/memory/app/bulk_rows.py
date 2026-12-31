@@ -1116,11 +1116,11 @@ _VERDICT_OUTCOMES: dict[str, str] = {
 
 def entry_outcomes(state: _BulkWriteState, *, lost: bool = False) -> list[str]:
     """The `loom.memory.writes` outcome of each entry, in order, read from its result once
-    the verdicts are settled: what memory.set counts for the same refusal or verdict
-    (`set_commit.count_write`). An entry that wrote no row and met neither is
-    `deduplicated`, a new key folded into another row of its bytes, or `unchanged`, a
-    restatement of what its key holds. `lost`: the commit's answer was lost, so an entry
-    whose row it held is an `error`, as memory.set counts one."""
+    the verdicts are settled: what a memory.set that waits for its verdict counts for the
+    same refusal or verdict (`set_commit.count_write`). An entry that wrote no row and met
+    neither is `deduplicated`, a new key folded into another row of its bytes, or
+    `unchanged`, a restatement of what its key holds. `lost`: the commit's answer was
+    lost, so an entry whose row it held is an `error`, as memory.set counts one."""
     outcomes: list[str] = []
     written: set[str] = set()  # the keys an earlier entry of the batch wrote a row of
     for res in state.results:

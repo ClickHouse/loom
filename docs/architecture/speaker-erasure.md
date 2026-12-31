@@ -69,7 +69,12 @@ holds, which the erasure keeps whatever it asks: a quoting one without `scrub_on
 its current version, which quotes the person, as written. The preview judges a decision
 at the head it reads; the erasure also purges one whose quote is the person's turn in an
 older version of a document it reaches (`speaker.decisions`), so the receipt's
-`decisions_purged` may count decisions the preview did not list.
+`decisions_purged` may count decisions the preview did not list. A listed decision
+carries the first 200 characters of its outcome, and none where its row is of sensitivity
+`high`: the preview is no audited read of the row, so it lists such a decision with an
+empty `outcome` and its other fields as for any decision, judges and counts it as any
+other, and leaves its text to `memory.get` or `memory.get_by_id`, which writes a
+`memory.sensitive_read` row.
 
 ## How one person is matched
 
@@ -1030,7 +1035,9 @@ the step, which runs again.
    already stores that its field refuses does not stop the rewrite: a field row that holds
    it is written again as stored, and with no field row the value is written `absent`,
    null in the record's JSON. A rewritten record's JSON holds an infinity or a NaN as its
-   text, so it stays text the JSON functions read.
+   text, so it stays text the JSON functions read. A field a record stores `unknown` or
+   `rejected` is written again in that state, with its evidence id, while its value is
+   empty or the stored one; a value the scrub changes is written as a value.
 2. Each scrubbed version's quotes, and the speaker of an edge left supporting no other
    version, are emptied under the erasure cause, which no later extraction replaces, and
    each memory version holding its text is redacted as `memory.redact` redacts one,
@@ -1111,8 +1118,20 @@ item or a label the request leaves out, is kept. The person's copies behind a mi
 are such items when the request includes their line, and left out when it leaves it.
 
 Every edge naming a page's items is read, a page at a time in the sort key's order, so no
-row is left past a cap. Under the Postgres authority a memory's head is the one Postgres
-holds.
+row is left past a cap. These reads, and those of the shadow rows and links below, compare
+their cursor column by column, so the primary index skips the rows before it. A read of
+`loom.document_link_targets` comes in that table's key order across every item it names,
+so it runs on one thread in blocks of one granule (1,024 rows): it reads the granules
+holding the edges it takes, plus up to four of each part around each item's edges, so the
+reads of an item's edges read them once, plus those granules per read. A read of
+`loom.operator_edges` comes in the order of that table's sort key. The first read of a
+page's items, whose cursor bounds nothing, reads every granule of the org that the
+`to_key` index keeps, on its threads. Each later read runs on one thread in blocks of
+1,024 rows, below that table's granule of 8,192: it reads on from its cursor through those
+granules until it holds 5,000 edges, plus the granules each part's PREWHERE reads ahead.
+On their threads, with the default blocks of about 65,000 rows, each of these reads would
+read every row past its cursor that its key range or index keeps. Under the Postgres
+authority a memory's head is the one Postgres holds.
 
 A row that records only the run that wrote it is not found. Each row found is judged
 against the person's words in the items it records as its sources

@@ -50,6 +50,8 @@ from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.item_link_rows import insert_sql
 from tests.unit.memory_rows import projection_row
 
 _IDENT = {
@@ -1880,6 +1882,62 @@ async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
     got = await _import_mod._key_heads(body, ["k"], None)
     assert read == ["c", "c~derived"] and by_id == [("acme", "c~derived")]
     assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c~derived", 5)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("kind", ["own_only", "per_item_own"])
+async def test_a_key_is_judged_against_the_writers_own_row_of_a_set_read_on_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The keys' heads read on clickhouse-local under a scope that reads set 7 of the shadow
+    on the writer's own rows alone, as a set read on those rows alone
+    (`LabelScope.own_only`) or as a readable set that carries items under per-item `own`:
+    the writer's own row there is the version its entry is compared with, as the bulk
+    write's pair read serves it (`labels.key_pairs`), and another writer's row of that set
+    is never compared. Fails when the shadow is left out, or its heads are judged with no
+    writer, which compares a re-run with no version and writes it again over the writer's
+    own row."""
+    from server.core import label_scope, per_item_scope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    def head(key: str, actor: str) -> dict[str, Any]:
+        return {
+            "org": "acme", "namespace": "c~derived", "agent": "a", "user_id": "-",
+            "session_id": "-", "memory_key": key, "version": 2, "actor": actor,
+            "label_set_id": 7, "input_namespaces": ["r1#0"],
+        }  # fmt: skip
+
+    ch = LocalCH(
+        ddl("memory"), insert_sql("loom.memory", [head("mine", "sa:x"), head("theirs", "sa:y")])
+    )
+    own = {"c~derived": frozenset({7})}
+    held = (
+        label_scope.LabelScope(targets=("c",), own_only=own, own_actor="sa:x", loaded=own)
+        if kind == "own_only"
+        else label_scope.LabelScope(
+            targets=("c",),
+            shadows={"c~derived": (7,)},
+            per_item=own,
+            own_actor="sa:x",
+            loaded=own,
+        )
+    )
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return held
+
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(reads.pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    facts = per_item_scope.RequestFacts(op="memory.import", transport="http", own_actor="sa:x")
+    sent = None if kind == "own_only" else "own"
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    with per_item_scope.bound(per_item_scope.resolve(per_item_scope.CensusClass.READ, sent, facts)):
+        got = await _import_mod._key_heads(body, ["mine", "theirs"], WHOLE_NAMESPACE)
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [
+        ("mine", "c~derived", 2)
+    ]
 
 
 def test_a_refused_entry_says_why_as_its_write_does() -> None:

@@ -450,10 +450,10 @@ async def judge_after_answer(
             session_id=input.session_id,
             run_id=input.run_id,
         )
+        if not counted:  # before the queue write: a step cancelled in it has stored its row
+            count_write(outcome)
         if owed:
             await embed_queue.queue_written([w.memory_row], ch=ch)
-        if not counted:
-            count_write(outcome)
 
 
 async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged: str) -> str:

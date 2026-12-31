@@ -2,26 +2,31 @@
 clickhouse-local: the unredacted versions of many memories and the revisions of many
 documents below their bounds, a page at a time (or their numbers alone), the census of
 an erased key bound to the version that ended its judged head, the wait rows of held
-derived documents, counted and named, and the rows whose label set carries one of the
-person's items.
+derived documents, counted and named, the rows whose label set carries one of the
+person's items, and what each read of the documents built from the items and of the
+memory edges into them reads.
 
 A defect these fail on: a redacted version judged again, a document revision read at or
 past its bound, an older copy of a revision read instead of its newest, a key's bound
 paired with another key, a later write counted as residue, a judged head that is still
 live passing the census, a wait row read through a text alias of its erasure id, a
 labelled row found by a label set id another shadow holds, or found only by its head and
-so lost once a merge folds its older versions, or a document's link into a mirror read
-past its tombstone, from another kind, document, mirror or org, or cut at a page."""
+so lost once a merge folds its older versions, a document's link into a mirror read
+past its tombstone, from another kind, document, mirror or org, or cut at a page, or a
+read of the documents built from the items or of the memory edges into them that reads
+every edge before its cursor or past its limit."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from server.erasure.store import derived_rows, hold_waits
+from server.knowledge.domain.document_links import target_key
 from server.memory.domain.lineage import MemoryKey
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, rows_read, run, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -340,3 +345,147 @@ async def test_the_links_of_found_documents_into_a_mirror_are_read_a_page_at_a_t
         (recap, MIRROR, "drive://acme/a"),
     ]
     assert await derived_rows.links_into(ORG, [("wiki", notes)], [], ch=ch) == []  # type: ignore[arg-type]
+
+
+X, Y = ("meetings", "meeting://acme/x"), ("meetings", "meeting://acme/y")
+PARTS = 2
+
+
+def _edges_part(part: int, edges: int) -> str:
+    """Part `part` of the reverse table's rows, those whose number is `part` modulo
+    `PARTS`: a live `derived_from` edge naming X and one naming Y from each of `edges`
+    documents, 1,000 edges of another kind naming each, and 100 naming each of the 20
+    items whose keys follow each one's."""
+    columns = "org, target_namespace, target_key, kind, namespace, source_uri, edge_id, version"
+    named = "concat('wiki://acme/p', leftPad(toString(number), 5, '0'))"
+    arms = []
+    for item in (X, Y):
+        tk = target_key(ORG, *item)
+        for n, kind, key, uri in (
+            (edges, "derived_from", f"{tk}", named),
+            (1_000, "rests_on", f"{tk}", "concat('wiki://acme/r', toString(number))"),
+            (2_000, "derived_from", f"{tk} + 1 + intDiv(number, 100)", "toString(number)"),
+        ):
+            arms.append(
+                f"SELECT '{ORG}', '{item[0]}', {key}, '{kind}', 'wiki', {uri},"
+                f" generateUUIDv4(number), 1 FROM numbers({n}) WHERE number % {PARTS} = {part}"
+            )
+    return f"INSERT INTO loom.document_link_targets ({columns}) " + " UNION ALL ".join(arms)
+
+
+def _kept_apart(tmp_path: Path, table: str, *inserts: str) -> KeptCH:
+    """`table` on clickhouse-local holding `inserts`, one part each: merges are off, and
+    a test that its bound counts parts fails here rather than pass on more of them."""
+    ch = KeptCH(
+        tmp_path,
+        ddl(table),
+        f"ALTER TABLE loom.{table} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+        *inserts,
+    )
+    [parts] = run(
+        [],
+        "SELECT count() AS n FROM system.parts"
+        f" WHERE database = 'loom' AND table = '{table}' AND active",
+        path=ch.path,
+    )
+    assert int(parts["n"]) == len(inserts)
+    return ch
+
+
+class _Measured:
+    """A client over `path` that keeps, of each read, the rows it took and the rows
+    ClickHouse read to answer it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.reads: list[tuple[list[dict[str, Any]], int]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows, read = rows_read(sql, params, path=self.path)
+        self.reads.append((rows, read))
+        return rows
+
+
+@pytest.mark.parametrize("edges", [8_000, 7_000])
+async def test_each_read_of_the_documents_built_from_items_reads_about_the_edges_it_takes(
+    tmp_path: Path, edges: int
+) -> None:
+    """X and Y are each named by `edges` documents, in two parts, beside edges of another
+    kind naming them and edges naming the items whose keys follow theirs: their reads take
+    2,000 edges each, and with 7,000 one read takes X's last edges and Y's first. Fails
+    when a read reads every edge of the items before its cursor (a tuple comparison the
+    primary index does not prune) or past its limit (a FINAL read in key order that merges
+    into blocks of about 65,000 rows): each reads them all, so the reads together read
+    about the square of the edges over 2,000. Each read reads at most the edges it takes
+    and four granules of each part around each item's edges it takes."""
+    ch = _kept_apart(
+        tmp_path, "document_link_targets", *(_edges_part(p, edges) for p in range(PARTS))
+    )
+    measured = _Measured(ch.path)
+
+    found = await derived_rows.documents_from(ORG, [X, Y], limit=2_000, ch=measured)  # type: ignore[arg-type]
+
+    assert [(d.source_uri, d.item_uri) for d in found] == [
+        (f"wiki://acme/p{i:05}", item[1]) for i in range(edges) for item in (X, Y)
+    ]
+    reads = [
+        (len(rows), len({r["target_key"] for r in rows}), read) for rows, read in measured.reads
+    ]
+    straddling = [1, 1, 1, 2, 1, 1, 1, 0] if edges == 7_000 else [1] * 8 + [0]
+    assert [(taken, items) for taken, items, _ in reads] == [
+        (2_000 if items else 0, items) for items in straddling
+    ]
+    over = [r for r in reads if r[2] > r[0] + 4 * 1024 * PARTS * max(r[1], 1)]
+    assert over == [], reads
+
+
+_ITEM = "meeting://acme/planning"
+# the edges of the org, one in EVERY into the item: an odd EVERY puts some in each part
+EDGE_ROWS, EVERY = 400_000, 25
+
+
+def _operator_edges_part(part: int) -> str:
+    """Part `part` of the org's memory edges, those whose number is `part` modulo
+    `PARTS`, from the memory keys `notes/0000000` on: one in `EVERY` into the item, the
+    rest into 1,000 other addresses."""
+    return (
+        "INSERT INTO loom.operator_edges (org, namespace, from_key, to_key, relation,"
+        f" created_at) SELECT '{ORG}', 'wiki', concat('notes/', leftPad(toString(number), 7,"
+        f" '0')), if(number % {EVERY} = 0, '{_ITEM}', concat('meeting://acme/other/',"
+        " toString(number % 1000))), 'derived_from', toDateTime(86400)"
+        f" FROM numbers({EDGE_ROWS}) WHERE number % {PARTS} = {part}"
+    )
+
+
+async def test_each_read_of_the_memory_edges_into_an_item_reads_on_only_to_its_limit(
+    tmp_path: Path,
+) -> None:
+    """The item is named by 16,000 memory edges spread among 384,000 others of the org,
+    in two parts, so the `to_key` index keeps every granule: its reads take 4,000 edges
+    each, five reads in all. The first, whose cursor bounds nothing, reads every granule
+    the index keeps on its threads. Fails when a later read reads every edge before its
+    cursor (a tuple comparison the primary index does not prune) or every granule past its
+    limit (a read on its threads): each reads the org's edges past its cursor, or all of
+    them, so the reads together read about the org's edges once per read. Each later read
+    reads at most the org's edges from its cursor to the last it takes and four granules
+    of each part."""
+    ch = _kept_apart(tmp_path, "operator_edges", *(_operator_edges_part(p) for p in range(PARTS)))
+    measured = _Measured(ch.path)
+
+    found = await derived_rows.memory_edges(ORG, [_ITEM], limit=4_000, ch=measured)  # type: ignore[arg-type]
+
+    assert [e.memory_key for e in found] == [f"notes/{n:07}" for n in range(0, EDGE_ROWS, EVERY)]
+    assert [len(rows) for rows, _ in measured.reads] == [4_000] * 4 + [0]
+    spans, start = [], ""
+    for rows, read in measured.reads:
+        end = " AND from_key <= {end:String}" if rows else ""
+        [span] = run(
+            [],
+            "SELECT count() AS n FROM loom.operator_edges WHERE from_key > {start:String}" + end,
+            {"start": start, "end": rows[-1]["from_key"] if rows else ""},
+            path=ch.path,
+        )
+        spans.append((int(span["n"]), read))
+        start = rows[-1]["from_key"] if rows else start
+    over = [(span, read) for span, read in spans[1:] if read > span + 4 * 8192 * PARTS]
+    assert over == [], spans

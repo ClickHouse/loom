@@ -46,7 +46,7 @@ ROWS = _insert(
 
 @pytest.fixture
 async def kept(tmp_path: Path) -> KeptCH:
-    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_reinforcement"))
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_folds"))
     await kept.execute(ROWS)
     return kept
 

@@ -672,6 +672,16 @@ purpose: a privacy removal says whether it found the document, since one that ac
 an address holding no copy would leave a mistyped request's document in place while the
 person who sent it reads it as removed.
 
+A namespace source's `document` rule is judged under the caller's label scope, its store
+figures held back first (`request_work.scope_and_withhold`): a copy whose newest row
+carries a removal entry the caller does not hold is no document of the namespace, so its
+rule is refused as `unknown_document`, as one on an address that holds nothing, before
+any copy is read, counted, sampled or deleted (`sources.document_addresses_in` with
+`scope`, through `documents.label_hidden`). A form of a Drive or Slack link that names
+such a copy is passed over for the next form, as a form with no copy is. The same holds
+when a stored rule is sent again to finish its removal: the governance pass, which reads
+every copy, still sweeps it ([labels](labels.md#reading-a-shadow)).
+
 From the moment a rule is saved the sync never fetches what it matches, and never writes
 what a length rule matches:
 
@@ -1257,18 +1267,23 @@ guessed address without the secret. Other rows still name an address by its unke
 `erasure.suppressions_remove` row that names one document, the `decision.version` row of a
 write the extractor made to a decision's versions, the `decision.cascade` rows of a
 document that left every read or came back, and the `knowledge.ingest` row of a mail
-upload. A namespace admin's document check and whoever may change a source's exclusion
-list make the server hash an address they choose, so the value binds the org and the
-namespace: a guess hashed in one namespace matches no row of another. An exclusion keys
-only the addresses it adds and those it lets back in that the list held, so a remove of an
-address the list never held keys nothing. A rotated root secret gives every address
-another value: an address check matches no keyed row written before it, and a day's check,
-which reads the values the day's rows hold, misses the rows written after it about a
-document removed or deferred before it. An absorb from another installation copies the
-team's audit rows as stored, keyed under the team's root secret (and under the team's org
-name when `--as-org` renames it), so on this deployment a document check matches none of
-them: run the document checks the team needs on its own deployment before the absorb
-([absorb a whole
+upload. A put or batch row carries the label of each copy it stored, and a placement's
+`decision.version` row and a `decision.cascade` row the label of their decision, so each
+is listed only to a reader of what it names; a cascade row about a decision whose head its
+pass did not read names no document ([audit rows of labelled
+rows](labels.md#audit-rows-of-labelled-rows)). A mail upload's copy carries no label: its
+job runs with no caller, whose reads would label it. A namespace admin's document check
+and whoever may change a source's exclusion list make the server hash an address they
+choose, so the value binds the org and the namespace: a guess hashed in one namespace
+matches no row of another. An exclusion keys only the addresses it adds and those it lets
+back in that the list held, so a remove of an address the list never held keys nothing. A
+rotated root secret gives every address another value: an address check matches no keyed
+row written before it, and a day's check, which reads the values the day's rows hold,
+misses the rows written after it about a document removed or deferred before it. An absorb
+from another installation copies the team's audit rows as stored, keyed under the team's
+root secret (and under the team's org name when `--as-org` renames it), so on this
+deployment a document check matches none of them: run the document checks the team needs
+on its own deployment before the absorb ([absorb a whole
 installation](../operations/consolidation.md#absorb-a-whole-installation)). A row an
 earlier build wrote names the address by its sha256 (`address_sha256`, `address_sha256s`,
 `released_sha256s`), and the check and the dashboard still read it. A day's check computes
