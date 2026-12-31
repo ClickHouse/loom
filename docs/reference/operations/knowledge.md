@@ -1106,7 +1106,7 @@ Preserve a namespace's documents for a legal matter: the documents of each sourc
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `reason` | `str` | required | The matter, 1-500 characters, shown to namespace admins only. |
-| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address, repositories' document sets (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
+| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address, repositories' document sets (1-500 once repeats are dropped, each address a link is held at counting as one; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
 | `dry_run` | `bool` | `False` | Answer what the hold would cover; write nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1153,7 +1153,7 @@ Add or remove a hold's targets, or change its matter.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `hold_id` | `str` | required | The hold, "H-7". |
-| `add_targets` | `list[HoldTargetInput]` | *(computed)* | Targets to add (up to 500 on the hold; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
+| `add_targets` | `list[HoldTargetInput]` | *(computed)* | Targets to add (up to 500 on the hold once repeats are dropped, each address a link is held at counting as one; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
 | `remove_targets` | `list[HoldTargetInput]` | *(computed)* | Targets to remove, at most 1,000 entries; a hold keeps at least one. |
 | `reason` | `str \| None` | `None` | The new matter, 1-500 characters; null keeps it. |
 | `dry_run` | `bool` | `False` | Answer what the change would let run, with its preview_sha256; write nothing. |

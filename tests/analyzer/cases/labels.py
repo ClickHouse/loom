@@ -323,6 +323,25 @@ async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     await record_store.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
 
 
+async def _mentor_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The insights mentor's count of a namespace's active records, which judges a record by
+    its writer's memory row too: the mentor hands its statements the scope it resolved for
+    its caller, which no handler case drives under a scope that leaves rows out."""
+    from server.insights.store.mentor import ProfileReads
+
+    reads = ProfileReads(
+        ORG,
+        NS,
+        "a",
+        86400,
+        ops=dict.fromkeys(("sets", "gets", "searches", "packs", "reads"), ()),
+        limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+        scope=await label_scope.scope(ORG, [NS]),
+        ch=ch,
+    )
+    await reads.active_records()
+
+
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
 
 
@@ -513,6 +532,14 @@ def cases() -> list[Case]:
             "label.decision_records",
             "server.memory.store.records",
             _under_forms(_decision_records),
+            {"label": FORMS},
+        )
+    )
+    out.append(
+        Case(
+            "label.mentor_records",
+            "server.insights.store.mentor",
+            _under_forms(_mentor_records),
             {"label": FORMS},
         )
     )

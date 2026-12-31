@@ -1441,14 +1441,17 @@ earlier Loom, or at those checks, which end the batch there, the rest go in the
 next batch: whole after the first such entry of one send of the queue, and after
 a later one half of what its batch left, each batch answered whole letting the
 next take twice as many, so a run of such entries is not sent whole again for
-each. One answered `failed` with a wait goes again after that wait, and a second
-wait in the same send, or one that would end after the turn stops reading, ends
-the turn as a rate limit does. No batch but a send's first goes after the turn
-stops reading, and none at all once a batch of the turn was answered after that:
-the next turn reads what was not sent. Against a server that answers the op 404,
-or a claim answer whose `server_features` does not list `put_batch`, the turn
-sends one `knowledge.source.worker.put` a document, none after the turn's
-deadline.
+each. Loom fetches the pages a batch's documents link to by one deadline for the
+call: the first document whose fetches would end after it is answered
+`not_attempted` with every later one, and those go again in batches no larger
+than that one, each under a deadline of its own. An entry answered `failed` with
+a wait goes again after that wait, and a second wait in the same send, or one
+that would end after the turn stops reading, ends the turn as a rate limit does.
+No batch but a send's first goes after the turn stops reading, and none at all
+once a batch of the turn was answered after that: the next turn reads what was
+not sent. Against a server that answers the op 404, or a claim answer whose
+`server_features` does not list `put_batch`, the turn sends one
+`knowledge.source.worker.put` a document, none after the turn's deadline.
 
 The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key
