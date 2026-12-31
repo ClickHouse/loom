@@ -1298,14 +1298,19 @@ When a call changes a decision (a key it superseded, its own key when the claims
 moved, or the outcome digest on `decision.outcome`), the answer names the documents that
 rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
 `loom.document_link_targets` for the keys, up to 1,000 documents in (namespace,
-source_uri) order; of those, the ones `link_targets.readable` lets the caller know of;
-then their heads (`link_targets.document_heads`, no title or text, following the
+source_uri) order; of those, the ones `link_targets.readable_rows` lets the caller know
+of; then their heads (`link_targets.document_heads`, no title or text, following the
 Postgres document authority), which decide the live ones and the count; then the titles
 of the ones listed, at most 20, and, where a field class is hidden from the request, the
-item values those titles are masked by. A listed document the titles read no longer finds
-is named by its source_uri, so the list and the count agree. A readable document past the
-first 1,000 is neither listed nor counted. `memory.backlinks` answers the same list for a
-decision key, up to its `limit`.
+item values those titles are masked by. The checks of `readable_rows` and their
+withheld-copies reads count in no part of the request (`item_links_read.uncounted`) and
+keep what a check notes only for a namespace with a document kept, so a document the
+caller may not read changes none of those checks' figures, no audit row and no recorded
+check. The prefix read (`document_links.resting_pages`) is counted work over the edges of
+every document, one the caller may not read too. A listed document the titles read no
+longer finds is named by its source_uri, so the list and the count agree. A readable
+document past the first 1,000 is neither listed nor counted. `memory.backlinks` answers
+the same list for a decision key, up to its `limit`.
 
 A call that revises its own key's claims stores them with the record, so the same call
 sent again after a later step failed finds them stored and names none of the documents

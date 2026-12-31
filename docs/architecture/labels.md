@@ -4878,7 +4878,24 @@ tombstoned one included.
   namespace that carries no removal entry, which a get names `readable: false` to a caller
   without a grant there. A document of another namespace's shadow, or one there that
   carries a removal, is one the list's scope cannot judge, so its edge leaves nothing out
-  (`document_links.replaced_targets_sql`). A write counts a live replaces edge naming a
+  (`document_links.replaced_targets_sql`). `links_read.serve` names a replacer a label
+  hides from the caller nowhere, not even as `readable: false`, on a get, a search page,
+  a list row or a mark's history: it judges each replacer's newest row, a deleted one
+  included, by the label condition before anything else (`documents.label_hidden`) and
+  leaves a hidden one out with its edges, with no reach check and no titles read, while
+  the `replaced` close its write made stays on the mark, naming no replacer. The reverse
+  read and every read of the replacers are private work (`item_links_read.uncounted`).
+  The label check builds the scope of a namespace that only a hidden replacer may
+  bring in, and the read that finds whether a replacer the caller cannot read is live
+  (`links_read._live_apart`) and a search's `current` prior (`links_read.superseded`)
+  read replacers of which nothing but their liveness is served: what the scopes of all
+  three note stays with them (`namespace_labels.judged_apart`), so a hidden replacer
+  moves no statement count, store part of `Server-Timing` or figure of the ledger
+  row and adds no audit row, recorded check, entry of the run's record, mark of a
+  read of a mirror or `degraded` entry and takes no count off the `include_per_item`
+  entry, while a check that could not be verified still marks the answer as the
+  server's, as a label check or a search prior's read that fails does, taking the
+  replacers it was to judge as hidden. A write counts a live replaces edge naming a
   document it writes or affects only when its writer's scope over the declaring document's
   own namespace admits that document, and a worker, which has no caller, counts every live
   edge (`link_targets.replacing`, [living documents](living-documents.md#replaces)). Mark
