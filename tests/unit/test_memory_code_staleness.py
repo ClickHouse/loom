@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import shadow_of
 from server.memory.app import code_grounding as ma
 from server.memory.app import code_link_reads
 from server.memory.app.ask import synthesis
@@ -204,6 +205,34 @@ async def test_a_memory_gets_its_line_of_the_note_whatever_type_its_writer_gave_
 async def test_another_users_memory_under_the_same_key_lends_it_no_state(monkeypatch) -> None:
     _links(monkeypatch, [_head("lunch", "bob")], [_link("lunch", "missing", user="bob")])
     assert await ma._annotate_stale_code_memories([_mem("lunch", user="alice")], _IN) is None
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_memory_is_named_by_the_links_of_its_own_row(monkeypatch) -> None:
+    """A labelled hit keeps the derived shadow its row is stored in (`_row_namespace`),
+    where the link worker wrote its links: the note names the code of that row, `m1`'s
+    changed code and `m2`'s gone code, and not the code of the target's row at `m1`'s
+    identity (the shared version beside a kept one), which is gone."""
+    shadow = shadow_of("agent-a")
+    kept = [{**_head(k), "mid": f"kept-{k}", "namespace": shadow} for k in ("m1", "m2")]
+    _links(
+        monkeypatch,
+        [_head("m1"), *kept],
+        [
+            _link("m1", "missing", qn="DB::shared_only"),
+            {**_link("m1", "changed"), "memory_id": "kept-m1"},
+            {**_link("m2", "missing", qn="DB::gone"), "memory_id": "kept-m2"},
+        ],
+    )
+    labelled = [_mem("m1"), _mem("m2")]
+    for m in labelled:
+        m._row_namespace = shadow
+    note = await ma._annotate_stale_code_memories(labelled, _IN)
+    assert note is not None
+    assert note.content_excerpt.split("\n- ")[1:] == [
+        "memory [m1] is about DB::Reader::read, which changed after it was written",
+        "memory [m2] is about DB::gone, which the code index no longer has",
+    ]
 
 
 @pytest.mark.asyncio

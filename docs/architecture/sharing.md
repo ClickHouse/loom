@@ -411,13 +411,14 @@ Under any other audience a read also leaves out:
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
   namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));
 - what the source list, a source's inspect, the catalogue and a source's update (its
-  card, its contract, its mailboxes, a chat source's channels and the team items of a
-  tracker source in the mirror) answer to a namespace's administrators or to a platform
-  admin alone, and the email addresses of a meeting's or a chat's participants: each
-  answers as to a reader who is no administrator, and a refusal of the update names a
-  chat source's channels and a mail source's mailboxes only by the ids and the addresses
-  the call sent
-  ([access follows the source](document-sources.md#access-follows-the-source),
+  card, its contract, its mailboxes, a chat source's channels, the team items of a
+  tracker source in the mirror, the probe of a tracker source with member access or of a
+  recording source in the mirror and the people a recording source's config names that
+  the call did not send) answer to a namespace's administrators or to a platform admin
+  alone, and the email addresses of a meeting's or a chat's participants: each answers
+  as to a reader who is no administrator, and a refusal of the update names a chat
+  source's channels and a mail source's mailboxes only by the ids and the addresses the
+  call sent ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
 The gate decides the audience after the caller, in every form it takes
@@ -677,22 +678,30 @@ hidden value:
   end or at both, in each cleaned form without any `*` or backtick and without any `*`,
   backtick, `<` or `>`, as a heading spells it, and in the form a
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
-  passage around a quote spells it; a form shorter than three characters is not looked
-  for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
+  passage around a quote spells it, and in each of these with its letters composed and
+  with them decomposed (an accent joined to its letter or written after it, a Hangul
+  syllable whole or as its jamo); a form shorter than three characters is not looked for,
+  and a text that holds a form longer than 1,024 characters reads `masked` whole. A
   spelling stands on whole words as a quote of a citation check does: where it starts or
   ends on a letter, a digit or an underscore, the character beside it in the text is none
   of those, and an end on punctuation or a symbol needs no word edge. A character of a
   script written without spaces between words (Han ideographs, hiragana, katakana and its
   half-width forms, Thai, Lao, Khmer, Myanmar) is a word by itself, so a spelling is found
-  beside one and anywhere in such text, as is the part of a value on a cut side. A whole
-  word is read in the text served, except in a text that spells cleaned headings; the
-  passage around a quote of an item that holds such a spelling is also read in the stored
-  words it was cut from, and reads `masked` whole where it does not read as those words do
-  once masked and compared, where they cannot be placed, and where they run past 16,384
-  characters. A text read by whole words that holds a spelling and, counted together, more
-  than 137,468 distinct characters of those scripts and private-use characters reads
-  `masked` whole, and when the item's values are more than one read takes, its texts read
-  `masked` whole;
+  beside one and anywhere in such text, as is the part of a value on a cut side. A
+  combining mark, an accent or a vowel sign written after its letter, belongs to the word
+  it is written in: where such a mark stands on one side of an end of a spelling, or of
+  the part masked on a cut side, and a letter, a digit, an underscore or another such mark
+  on the other, the letters, digits, underscores and marks of that word read `masked` with
+  it, in every text. A character drawn as nothing (a variation selector, a grapheme
+  joiner), an enclosing mark and a mark of a script written without spaces between words
+  are no such mark. A whole word is read in the text served, except in a text that spells
+  cleaned headings; the passage around a quote of an item that holds such a spelling is
+  also read in the stored words it was cut from, and reads `masked` whole where it does
+  not read as those words do once masked and compared, where they cannot be placed, and
+  where they run past 16,384 characters. A text read by whole words that holds a spelling
+  and, counted together, more than 137,468 distinct characters of those scripts and
+  private-use characters reads `masked` whole, and when the item's values are more than
+  one read takes, its texts read `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -899,12 +908,12 @@ key holds the subject, the pinned end user and each party the call runs through
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, its form with single spaces, its
-  forms as a heading is cleaned and its compared form (none of these forms is looked for
-  in a live row or an entity record), a value shorter than three characters, holding a
-  line break or of the type datetime, duration or boolean (its cell is masked, its
-  spellings in text are not), a person's handle or an address's key shorter than three
-  characters (the whole value is masked in text, the handle or key alone is not), and a
-  live leg's item hit, which names no field;
+  forms as a heading is cleaned, its compared form and each of these composed and
+  decomposed (none of these forms is looked for in a live row or an entity record), a
+  value shorter than three characters, holding a line break or of the type datetime,
+  duration or boolean (its cell is masked, its spellings in text are not), a person's
+  handle or an address's key shorter than three characters (the whole value is masked in
+  text, the handle or key alone is not), and a live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item

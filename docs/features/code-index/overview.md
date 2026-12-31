@@ -196,6 +196,15 @@ holds `.java`, `.kt` or `.kts` files then re-reads those files too ("After upgra
 below). Adding a language:
 [adding language support](../../development/adding-language-support.md).
 
+For JavaScript and TypeScript the parser can link a call through
+`this[flush]` to the `[flush]` method in the same class. It looks for
+a module-local `const flush = Symbol()` and a single instance method with
+that key. Two symbols can have the same description and still name different
+methods. An arrow function retains the enclosing method's `this`. A nested
+function with its own `this`, a shadowed key or a dynamic index does not
+establish the link. Taking a bound reference with `.bind(this)` does not count
+as calling the method.
+
 Of the programming languages, only Python and TypeScript / JavaScript have `reads` edges to
 a constant, and not for every read:
 

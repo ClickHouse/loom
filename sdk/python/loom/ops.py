@@ -21898,6 +21898,7 @@ class ErasureListRow(TypedDict, total=False):
     reversals_count: NotRequired[int]
     residue_count: NotRequired[int]
     verified_at: NotRequired[Optional[str]]
+    counts_withheld: NotRequired[bool]
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
@@ -21975,6 +21976,7 @@ class ErasureRequestOutput(TypedDict, total=False):
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
+    counts_withheld: NotRequired[bool]
     ignored_args: NotRequired[list[str]]
     memories_written_left: NotRequired[Optional[list["MemoriesWrittenLeft"]]]
     memories_written_left_truncated: NotRequired[bool]
@@ -22328,6 +22330,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     verified_at: NotRequired[Optional[str]]
     census: NotRequired[Optional[dict[str, int]]]
     copies_reached: NotRequired[Optional[list["CopyReachedOut"]]]
+    counts_withheld: NotRequired[bool]
     storage_clear_at: NotRequired[Optional[str]]
     keys_retired: NotRequired[Optional[bool]]
     purge: NotRequired[bool]
@@ -28053,10 +28056,11 @@ class Hold(TypedDict, total=False):
     released_by: NotRequired[str]
     released_at: NotRequired[Optional[str]]
     coverage: Required[list["TargetCoverage"]]
-    documents: Required[int]
+    documents: Required[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
     waiting_erasures: NotRequired[Optional[list["WaitingErasure"]]]
     conflicts: NotRequired[Optional["HoldConflicts"]]
+    counts_withheld: NotRequired[bool]
 
 
 class HoldTargetOut(TypedDict, total=False):
@@ -28068,7 +28072,7 @@ class HoldTargetOut(TypedDict, total=False):
 
 class TargetCoverage(TypedDict, total=False):
     target: Required[str]
-    documents: Required[int]
+    documents: Required[Optional[int]]
     mirrored: NotRequired[bool]
 
 
@@ -28194,15 +28198,16 @@ class KnowledgeLegalHoldReleaseOutput(TypedDict, total=False):
 
 
 class WouldRun(TypedDict, total=False):
-    deferred_deletions: NotRequired[dict[str, int]]
-    decisions_deleted: NotRequired[int]
-    decisions_retired: NotRequired[int]
-    decisions_kept: NotRequired[int]
-    erasures: NotRequired[list["WouldRunErasure"]]
-    still_held: NotRequired[list["StillHeld"]]
+    deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    decisions_deleted: NotRequired[Optional[int]]
+    decisions_retired: NotRequired[Optional[int]]
+    decisions_kept: NotRequired[Optional[int]]
+    erasures: NotRequired[Optional[list["WouldRunErasure"]]]
+    still_held: NotRequired[Optional[list["StillHeld"]]]
     truncated: NotRequired[bool]
-    documents_let_go: NotRequired[int]
-    let_go_kept: NotRequired[list["StillHeld"]]
+    documents_let_go: NotRequired[Optional[int]]
+    let_go_kept: NotRequired[Optional[list["StillHeld"]]]
+    counts_withheld: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
 
@@ -29323,7 +29328,7 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
 
 
 class DecisionsNotRestored(TypedDict, total=False):
-    "The retired decisions a document restore did not bring back, by why."
+    "The retired decisions whose row the caller is served that a restore left, by why."
 
     replaced: NotRequired[int]
     expired: NotRequired[int]
@@ -31124,6 +31129,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     retirements: NotRequired[Optional["SourceRetirements"]]
     retention_days: NotRequired[int]
     retention_scope: NotRequired[str]
@@ -31991,6 +31997,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     retention_days: NotRequired[int]
     retention_scope: NotRequired[str]
     effective_retention: NotRequired[Optional["EffectiveRetention"]]
@@ -32049,9 +32056,6 @@ class SourceExtractor(TypedDict, total=False):
     dropped: NotRequired[dict[str, int]]
     read_in_part: NotRequired[int]
     serving: NotRequired[Optional[Literal["strong", "lead"]]]
-    labels: NotRequired[Optional[int]]
-    lower_bound: NotRequired[Optional[float]]
-    labels_to_promote: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceUnresolved(TypedDict, total=False):
@@ -47874,6 +47878,7 @@ class OrgDeleteInput(TypedDict, total=False):
     immediate: NotRequired[bool]
     reason: NotRequired[str]
     reissue_receipt: NotRequired[bool]
+    version: NotRequired[Optional[int]]
 
 
 class OrgDeleteBody(TypedDict, total=False):
@@ -47881,6 +47886,7 @@ class OrgDeleteBody(TypedDict, total=False):
     immediate: NotRequired[bool]
     reason: NotRequired[str]
     reissue_receipt: NotRequired[bool]
+    version: NotRequired[Optional[int]]
 
 
 class OrgDeleteOutput(TypedDict, total=False):

@@ -15,7 +15,7 @@ from dataclasses import replace
 from html import escape
 from typing import Any, Final
 
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.core import label_scope, naming, per_item_scope, request_work
 from server.core.error_summary import error_summary
 from server.core.errors import caller_text
@@ -554,24 +554,27 @@ async def _refused_sets(
     decided by the sets the caller reads, never by the sections found. Reads nothing under
     a scope no limit clamps. A failed read of the sets' items or of the limits refuses
     every one of those sets, answers None for the mirrors, marks the answer the server's
-    and names no count (`note_uncounted`), as a failed item check does."""
+    and names no count (`note_uncounted`), as a failed item check does. The mark reaches
+    the request whatever private work the render runs in, as a stack's or a pack's does
+    under a plan that binds a mirror (`fail_closed.keeping_unverified`)."""
     if not per_item_scope.current().clamp:
         return frozenset(), frozenset()
     sets = [(shadow, s) for shadow, ids in label.per_item.items() for s in ids]
-    try:
-        carried = await labels.items_of_sets(org, sets)
-        refused = await item_check.refused_mirrors(
-            org, {i.mirror for _, items in carried.values() for i in items}
-        )
-    except Exception as e:  # noqa: BLE001 — an unread limit refuses the sets, never the render
-        log.warning(
-            "profile.render: per-item sets of org %s unchecked against their limits: %s",
-            log_value(org),
-            error_summary(e),
-        )
-        note_answered_unverified()
-        per_item_scope.note_uncounted()
-        return frozenset(sets), None
+    with keeping_unverified():
+        try:
+            carried = await labels.items_of_sets(org, sets)
+            refused = await item_check.refused_mirrors(
+                org, {i.mirror for _, items in carried.values() for i in items}
+            )
+        except Exception as e:  # noqa: BLE001 — an unread limit refuses the sets, never the render
+            log.warning(
+                "profile.render: per-item sets of org %s unchecked against their limits: %s",
+                log_value(org),
+                error_summary(e),
+            )
+            note_answered_unverified()
+            per_item_scope.note_uncounted()
+            return frozenset(sets), None
     for limit in sorted(set(refused.values())):
         per_item_scope.note_clamped(limit)
     refused_sets = frozenset(

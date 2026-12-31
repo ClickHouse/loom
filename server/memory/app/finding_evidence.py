@@ -45,9 +45,16 @@ async def revisions_for(
     scope: ReadFilters,
     ch: _CHClient | None = None,
     for_update: bool = False,
+    hashes: bool = True,
 ) -> dict[str | RowKey, dict[str, Any]]:
     """Each sampled row's ref -> its live revision (identifiers only, no value). A ref
-    whose row is no longer live has no entry."""
+    whose row is no longer live has no entry. When every sample names its row by id,
+    `ambiguous_id` is true on a revision whose id the report reads at several keys.
+    With `for_update`, `not_one_target` is true on a revision whose id has other than
+    exactly one write target: a write by id could reach another row, a row the report
+    does not read included, or the count found none. That flag decides whether a write
+    is offered, and nothing a report lists or counts. Without `hashes` no value is read
+    and no revision carries a hash."""
     refs = {r for r in (sample_ref(s) for s in samples) if r is not None}
     ids = sorted(r for r in refs if isinstance(r, str))
     identities = sorted(r for r in refs if isinstance(r, tuple))
@@ -57,7 +64,7 @@ async def revisions_for(
         scope=scope,
         memory_ids=ids,
         identities=identities,
-        hash_max_bytes=settings.namespace_report_hash_max_bytes,
+        hash_max_bytes=settings.namespace_report_hash_max_bytes if hashes else 0,
         ch=ch,
     )
     if for_update:
@@ -78,7 +85,7 @@ async def revisions_for(
             counts.update(head.memory_id for head in heads if head.tombstoned_at is None)
         for row in rows:
             if counts[row["memory_id"]] != 1:
-                row["ambiguous_id"] = True
+                row["not_one_target"] = True
     out: dict[str | RowKey, dict[str, Any]] = {}
     for row in rows:
         out[row["memory_id"]] = row
