@@ -118,6 +118,7 @@ from server.core.listed_names import quoted_scope
 from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
 from server.core.principals import EVERYONE, PUBLIC, is_platform, subject_in
+from server.core.read_envelope import WithheldReason
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations, metrics
 from server.settings import settings
@@ -839,7 +840,8 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     Each read that takes the scope notes the shadows it lets in on the running read
     (`request_work.note_admitted`), whose reply names their targets, on the open count
     the labelled rows the audience cut, and for the call the platform grants that admitted
-    the checks its build made (`LabelScope.platform_access`, `_note_taken`). Inside
+    the checks its build made and the namespaces the audience cut in them
+    (`LabelScope.platform_access`, `LabelScope.withheld`, `_note_taken`). Inside
     `item_loads_apart` a scope it builds loads its items within a bound of its own while
     the request's `ApartLoads` allow it, and within the request's bounds after."""
     from server.auth import context
@@ -859,7 +861,9 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         _note_taken(found)
         return found
     # Each gate check below reads the configured code entries: derive them once per scope.
-    # The platform grants that admit the build's checks are the scope's, noted with it.
+    # The platform grants that admit the build's checks are the scope's, noted with it, and
+    # so are the audience's cuts its checks note, which are noted for the request as well;
+    # inside `reach.noted_apart` those stay in the block, and the scope keeps none.
     # Inside `item_loads_apart`, its items load in a memo of its own while the request's
     # `ApartLoads` allow it, and the rows they loaded are charged there.
     loads = apart_loads() if _loads_apart.get() else None
@@ -867,6 +871,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     with (
         code_entries_once(),
         request_work.platform_access_held() as admitted,
+        reach.cuts_seen() as cuts,
         _items_memo_apart() if apart else nullcontext(),
     ):
         found = await _scope(_gate(auth, org), org, targets, await _removals(org))
@@ -879,6 +884,8 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
             loads.shared += 1
     if admitted:
         found = replace(found, platform_access=frozenset(admitted))
+    if cuts.withheld:
+        found = replace(found, withheld=tuple(sorted(cuts.withheld.items())))
     memo[key] = found
     _note_taken(found)
     log.debug(
@@ -909,7 +916,8 @@ def _note_taken(scope: LabelScope) -> None:
     the rows the scope leaves out are counted (`LabelScope.left_out`,
     `per_item_scope.note_rows_left_out`), and the limits that refused some of them named
     (`LabelScope.clamped`, `note_clamped`), and the platform grants that admitted its
-    build's checks noted for the call (`LabelScope.platform_access`). Decided by the sets
+    build's checks and the namespaces the audience cut in them noted for the call
+    (`LabelScope.platform_access`, `LabelScope.withheld`). Decided by the sets
     the scope reads, never by the rows a read finds, so the answer reads the same whether
     or not a row matched. A scope loaded only to check the items of the rows a read reads
     (`PerItemScope.checks_rows`) notes none of its sets that carry items: the read serves
@@ -928,6 +936,8 @@ def _note_taken(scope: LabelScope) -> None:
         per_item_scope.note_clamped(limit)
     for org, namespace in sorted(scope.platform_access):
         request_work.note_platform_access(org, namespace)
+    for namespace, reason in scope.withheld:
+        reach.note_withheld(namespace, reason)
 
 
 def _note_admitted(scope: LabelScope) -> None:
@@ -3060,9 +3070,10 @@ async def _admission(
     check in flight, which runs while any of them awaits it (`_awaited`). A check that
     raised or was cancelled fails the scopes awaiting it, and the next scope that needs it
     asks again. Each call notes the namespaces among those held that a platform grant
-    admitted the caller on (`request_work.note_platform_access`), whichever scope started
-    their checks. With `needs_persons` (a set may name a person), the context also says
-    whom the request reads as, its bot, its audience (`_person_context`) and its writer identity
+    admitted the caller on (`request_work.note_platform_access`), and the namespaces the
+    audience cut in the checks (`reach.note_withheld`), whichever scope started them.
+    With `needs_persons` (a set may name a person), the context also says whom the request
+    reads as, its bot, its audience (`_person_context`) and its writer identity
     (`reader_identity.writer_identity`). Beside it, whether the gate could not verify one
     of `names`, in this call or earlier in the request; the entries of those of `names`
     the audience cut (`_caller_admit`); and inside a count of an assistant answer
@@ -3099,6 +3110,8 @@ async def _admission(
     for name, answer in zip(checks, answers, strict=True):
         if answer.reach and answer.platform:
             request_work.note_platform_access(org, name)
+        for withheld, reason in answer.withheld:
+            reach.note_withheld(withheld, reason)
     cut = sorted(reach.withheld_namespaces().intersection(names))
     judged = _asker_cut.get()
     asker = [] if judged is None else sorted(judged.intersection(names).difference(held, cut))
@@ -3122,11 +3135,13 @@ async def _admission(
 
 
 class _Verdict(NamedTuple):
-    """The gate's answer on one label namespace (`authz.row_reach`) and whether a platform
-    grant admitted the caller there."""
+    """The gate's answer on one label namespace (`authz.row_reach`), whether a platform
+    grant admitted the caller there, and the namespaces the audience cut in the check, by
+    the reason each is noted under (`reach.note_withheld`)."""
 
     reach: bool | None
     platform: bool
+    withheld: tuple[tuple[str, WithheldReason], ...] = ()
 
 
 @dataclass
@@ -3196,15 +3211,23 @@ async def _awaited(checks: list[_GateCheck]) -> list[_Verdict]:
 async def _gate_check(org: str, namespace: str, slots: asyncio.Semaphore) -> _Verdict:
     """`authz.row_reach` on (org, namespace), holding one of `slots`, and whether a
     platform grant admitted the caller there. Unnoted (`handler_checks_unnoted`): a repeat
-    of the call need not still reach the namespace. The admission is kept off the call
-    (`request_work.platform_access_held`): the check is shared by every scope of the
-    request that asks it, so each one that is admitted notes it (`_admission`)."""
+    of the call need not still reach the namespace. The admission and the audience's cuts
+    are kept off the call (`request_work.platform_access_held`, `reach.withheld_held`):
+    the check is shared by every scope of the request that asks it, so each one notes them
+    (`_admission`). Inside a `reach.noted_apart` block the cuts are noted there, which
+    keeps them, and none is kept for a scope that takes the check outside it
+    (`citing`)."""
     from server.auth import authz
 
+    apart = reach.in_noted_apart()
     async with slots:
-        with request_work.handler_checks_unnoted(), request_work.platform_access_held() as held:
+        with (
+            request_work.handler_checks_unnoted(),
+            request_work.platform_access_held() as held,
+            nullcontext(dict[str, WithheldReason]()) if apart else reach.withheld_held() as cuts,
+        ):
             verdict = await authz.row_reach(org, namespace)
-    return _Verdict(verdict, (org, namespace) in held)
+    return _Verdict(verdict, (org, namespace) in held, tuple(sorted(cuts.items())))
 
 
 def _answered(task: asyncio.Task[_Verdict]) -> bool:

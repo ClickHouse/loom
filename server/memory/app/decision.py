@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import date, datetime
@@ -304,6 +305,19 @@ async def _decision_rows(
     return rows
 
 
+def _confidence(value: Any) -> float | None:
+    """The confidence a read serves of the stored `value`: a finite number as a float, and
+    none of any other value. A boolean, an integer past a float's range, an infinity and a
+    NaN, each of which the `number` field refuses, read as no confidence."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _row(
     key: str,
     rec: dict[str, Any],
@@ -316,7 +330,6 @@ def _row(
     """The decision read from `rec`, a record read in `namespace` with its writer's
     identity, its people fields as `read_people` serves them (`people`, when the caller
     read them already) with the reader's `addresses` of its persons."""
-    conf = rec.get("confidence")
     succ = rec.get("success")
     row = DecisionRow(
         memory_key=key,
@@ -326,7 +339,7 @@ def _row(
         reasoning=str(rec.get("reasoning") or ""),
         outcome=str(rec.get("outcome") or ""),
         alternatives=alternatives(rec),
-        confidence=float(conf) if isinstance(conf, (int, float)) else None,
+        confidence=_confidence(rec.get("confidence")),
         run_id=str(rec.get("run_id") or ""),
         realized_outcome=str(rec.get("realized_outcome") or ""),
         success=bool(succ) if isinstance(succ, bool) else None,
