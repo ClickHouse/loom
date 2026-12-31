@@ -4,9 +4,9 @@ writer leases, and the drop of what it copied to its target. A namespace erasure
 deletion's key step abort an unflipped move (`content_erasure.stop_move`); a move run aborts
 one whose target a restore replaced, and finishes one an erasure aborted, before it starts
 another (`content_move`). An org deletion passes the time it has left: an abort whose lease
-takes may run longer (`lease_wait_s`), or a drop whose wait for the move's last announced
-write is longer, is left to a later call (StillSending). Postgres mode only: ClickHouse-only
-and Loom Lite have no content shards.
+takes may run longer (`content_writer.operation_take_bound_s`), or a drop whose wait for the
+move's last announced write is longer, is left to a later call (StillSending). Postgres mode
+only: ClickHouse-only and Loom Lite have no content shards.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from server.core.content_directory import Entry
 from server.knowledge.app import content_writer
 from server.knowledge.store import content_moves
 from server.knowledge.store.content_moves import Move
-from server.settings import settings
 
 POLL_S: Final = 1.0  # not a setting: the pace of a wait's reads, which changes no outcome
 
@@ -31,14 +30,6 @@ POLL_S: Final = 1.0  # not a setting: the pace of a wait's reads, which changes 
 class StillSending(Exception):
     """A write of the move may still land on its target after the caller's time: the abort
     or the drop that waits for it is left to a later call."""
-
-
-def lease_wait_s() -> float:
-    """The longest `abort`'s lease takes run for a move run that stopped: its rows go stale
-    within a lease TTL of its last renewal, then each take waits what it owes. A take of a
-    row that a live run still holds answers WriterStarting at its deadline, which is as
-    long (`content_writer.take_for_operation`)."""
-    return settings.content_writer_lease_ttl_seconds + content_writer.take_wait_s(None)
 
 
 async def abort(entry: Entry, *, left_s: Callable[[], float] | None = None) -> None:
@@ -51,8 +42,9 @@ async def abort(entry: Entry, *, left_s: Callable[[], float] | None = None) -> N
     deletion past its stop wait too: a move run is not a writer that wait counts, and one
     that stopped unheard may still have a write to the target under way that it never
     announced, such as its flip's `placement` row. StillSending, with nothing taken, when
-    the time `left_s` gives is shorter than the takes may run (`lease_wait_s`)."""
-    wait_s = lease_wait_s()
+    the time `left_s` gives is shorter than the takes may run for a run that stopped, or try
+    for one that still holds a lease (`content_writer.operation_take_bound_s`)."""
+    wait_s = content_writer.operation_take_bound_s()
     if left_s is not None and left_s() < wait_s:
         raise StillSending(f"the abort's lease takes may wait {wait_s:.0f}s for the move's run")
     org, namespace = entry.org, entry.namespace
@@ -102,4 +94,4 @@ async def _sent_out(org: str, move_id: UUID, left_s: Callable[[], float] | None)
         await asyncio.sleep(min(left, POLL_S))
 
 
-__all__ = ["StillSending", "abort", "drop_aborted", "lease_wait_s"]
+__all__ = ["StillSending", "abort", "drop_aborted"]

@@ -1444,10 +1444,14 @@ def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
     batches, and the shard step finds nothing to drop."""
 
     async def _keys(
-        record: Deletion, left_s: Callable[[], float], abort_left_s: Callable[[], float] | None
+        record: Deletion,
+        left_s: Callable[[], float],
+        *,
+        abort_left_s: Callable[[], float],
+        leads: bool,
     ) -> bool:
         assert left_s() > 0  # its share of the pass's time left
-        assert abort_left_s is not None  # a move's abort may take the rest of the pass
+        assert abort_left_s() > 0  # the pass's time left, which a move's abort may take
         record.step = "pg"
         return True
 
@@ -1537,9 +1541,11 @@ async def test_on_a_cell_each_org_at_the_content_key_step_has_its_share_of_the_p
     store.states = dict.fromkeys(("acme", "beta", "gamma"), "deleting")
     _on_a_cell(monkeypatch, {})
     shares: dict[str, float] = {}
+    leading: dict[str, bool] = {}
 
-    async def _keys(record: Deletion, left_s: Callable[[], float], _abort_left_s: Any) -> bool:
+    async def _keys(record: Deletion, left_s: Callable[[], float], **kw: Any) -> bool:
         shares[record.org] = left_s()
+        leading[record.org] = kw["leads"]
         if record.org == "acme":
             return False  # its share ran out before its last namespace
         record.step = "pg"
@@ -1553,6 +1559,8 @@ async def test_on_a_cell_each_org_at_the_content_key_step_has_its_share_of_the_p
     # 600 s over acme, beta and gamma; then over beta and gamma; then over gamma and the
     # later steps, which beta reached.
     assert shares == pytest.approx({"acme": 200, "beta": 300, "gamma": 300}, abs=5)
+    # The first org due leads the step at each pass: acme, which is still at it.
+    assert leading == {"acme": True, "beta": False, "gamma": False}
     assert (store.records["acme"].step, store.records["acme"].rounds) == ("content_keys", 0)
     assert "the content key step of org 'acme' goes on at the next pass" in caplog.text
     assert gauges[-1] == {"waiting": 1, "stuck": 0}
@@ -1569,7 +1577,7 @@ async def test_the_content_key_step_keeps_a_share_for_the_count_and_counts_the_o
     work = org_delete._Pass(records, 600, NOW)
     shares: dict[str, float] = {}
 
-    async def _keys(record: Deletion, left_s: Callable[[], float], _abort_left_s: Any) -> bool:
+    async def _keys(record: Deletion, left_s: Callable[[], float], **_kw: Any) -> bool:
         shares[record.org] = left_s()
         work.ends = time.monotonic()  # it overran its share and took the rest of the pass
         return False

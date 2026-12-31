@@ -61,7 +61,6 @@ from server.knowledge.app import (
     content_erasure,
     content_holds,
     content_move,
-    content_move_abort,
     content_recount,
     content_restore,
     content_search,
@@ -1050,11 +1049,13 @@ async def test_an_org_deletion_aborts_an_unflipped_move_and_waits_for_its_target
     await org_deletions.save(record)
     # Less time for the abort than its lease takes may run leaves the move to a later pass,
     # however long the org's share.
-    wait_s = content_move_abort.lease_wait_s()
-    assert not await org_delete_content.key_step(record, lambda: 600.0, lambda: wait_s - 1)
+    wait_s = cw.operation_take_bound_s()
+    assert not await org_delete_content.key_step(
+        record, lambda: 600.0, abort_left_s=lambda: wait_s - 1
+    )
     assert await _move_row(org) == {"step": "copied", "target": target, "ended": False}
 
-    assert await org_delete_content.key_step(record, lambda: 600.0, lambda: wait_s)
+    assert await org_delete_content.key_step(record, lambda: 600.0, abort_left_s=lambda: wait_s)
 
     assert await _move_row(org) == {"step": "aborted", "target": target, "ended": True}
     assert (await _now(org, "docs")).state == "dropping"

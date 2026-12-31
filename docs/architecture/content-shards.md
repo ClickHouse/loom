@@ -2187,14 +2187,16 @@ and Loom Lite have no content shard:
    name order, each org at this step in an even share of the pass's time, as at the job's
    other steps: one whose share runs out stops before the next namespace, keeps the last one
    it stopped on its record, and goes on after it at the next pass. So does one whose move's
-   abort or drop would wait longer than the pass has left, and the next pass finishes it.
-   Both are measured against the pass's time, not the org's share, which could be shorter
-   than an abort's wait at every pass. That wait is the longest its lease takes run for a
-   move run that stopped: a lease TTL for the run's rows to go stale, then a take's wait.
-   One longer than a whole pass, which no pass would cover, runs with no bound. A take of a
-   row that a live run still holds fails at the same bound, which counts a round. Then one
-   Postgres transaction deletes the org's source keys, hold keys and held source keys, and
-   records the org's content id and, the first time, the commit's time as the deletion's
+   abort or drop would wait longer than the pass has left, and a later pass finishes it.
+   That bound is the pass's time left, not the org's share: a share can be shorter than an
+   abort's wait at every pass. An abort's wait is the longest its lease takes run for a move
+   run that stopped: a lease TTL for the run's rows to go stale, then a take's wait. A take
+   of a row that a live run still holds fails at the same bound, which counts a round. The
+   first org at the step leads it: the abort or drop at the first namespace it reaches in a
+   pass has no bound, since a later pass would reach that namespace no earlier. So an abort
+   longer than a whole pass starts there instead of waiting at every pass. Then one Postgres
+   transaction deletes the org's source keys, hold keys and held source keys, and records
+   the org's content id and, the first time, the commit's time as the deletion's
    `unreadable_at`; the job's record takes them only once that transaction committed. From
    that commit no sealed byte of the org opens, in a shard, a batch log or a backup, held
    versions included: an org's deletion is outside a hold's scope. The org's wraps go with

@@ -569,7 +569,7 @@ async def test_a_move_abort_waits_out_each_take_or_leaves_the_move_to_a_later_ca
     fakes.entries = [moving]
     fakes.aborted = _aborted()
     take_s = content_writer.take_wait_s(None)
-    wait_s = content_move_abort.lease_wait_s()
+    wait_s = content_writer.operation_take_bound_s()
     for short in (take_s, wait_s - 1):
         with pytest.raises(content_move_abort.StillSending):
             await ce.stop_move(moving, left_s=lambda short=short: short)

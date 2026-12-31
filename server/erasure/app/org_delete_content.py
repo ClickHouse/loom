@@ -57,7 +57,11 @@ _PROBE_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 async def key_step(
-    record: Deletion, left_s: Callable[[], float], abort_left_s: Callable[[], float] | None
+    record: Deletion,
+    left_s: Callable[[], float],
+    *,
+    abort_left_s: Callable[[], float],
+    leads: bool = False,
 ) -> bool:
     """Step 1 for `record`'s org, which then moves to its Postgres batches: each namespace
     stopped (`_stop`) in name order, then one transaction deletes the org's content keys,
@@ -65,10 +69,13 @@ async def key_step(
     `unreadable_at`, and moves the step. `record` takes the saved values once the
     transaction committed. The record's cursor keeps the last namespace stopped: once the
     time `left_s` gives it runs out, the step saves the record and returns False before the
-    next namespace, and the next pass goes on after that one. It does the same at a
-    namespace whose move's abort or drop has a wait longer than the time `abort_left_s`
-    gives (StillSending), a time that may outlast `left_s`'s, or None for no bound. True
-    once moved."""
+    next namespace, and the next pass goes on after that one.
+
+    It does the same at a namespace whose move's abort or drop has a wait longer than the
+    time `abort_left_s` gives (StillSending), which may outlast `left_s`'s. When the org
+    `leads` its pass's step, the abort or drop at the first namespace it reaches has no
+    bound: a later pass would reach that namespace no earlier, so a bound could hold it at
+    every pass. True once moved."""
     org = record.org
     org_id, _ = await content_directory.org_places(org)
     registry = await content_directory.registry()
@@ -76,14 +83,15 @@ async def key_step(
     stopped = (record.cursor or {}).get("stopped")
     # Sorted again: the cursor compares names in Python's order, not Postgres's collation.
     entries = sorted(await content_directory.org_entries(org), key=lambda e: e.namespace)
-    for entry in entries:
-        if stopped is not None and entry.namespace <= stopped:
-            continue  # a pass before stopped it: its directory row reads `dropping`
+    # A namespace a pass before stopped has its directory row `dropping` already.
+    entries = [e for e in entries if stopped is None or e.namespace > stopped]
+    for n, entry in enumerate(entries):
         if left_s() <= 0:
             await store.save(record)
             return False
+        bound = None if leads and n == 0 else abort_left_s
         try:
-            await _stop(entry, dedicated, abort_left_s)
+            await _stop(entry, dedicated, abort_left_s=bound)
         except content_move_abort.StillSending as e:
             log.info("org_delete: org %r: namespace %r waits: %s", org, entry.namespace, e)
             await store.save(record)
@@ -103,7 +111,7 @@ async def key_step(
 
 
 async def _stop(
-    entry: Entry, dedicated: set[int], abort_left_s: Callable[[], float] | None
+    entry: Entry, dedicated: set[int], *, abort_left_s: Callable[[], float] | None
 ) -> None:
     """No write of `entry`'s namespace lands from here and no read serves it.
 
@@ -111,7 +119,7 @@ async def _stop(
        after, and what an aborted move copied turns `dropping` on its target
        (`content_erasure.stop_move`). An abort whose lease takes may run longer than the
        time `abort_left_s` gives, or a drop whose wait for the move's last announced write
-       is longer, raises StillSending: the next pass does it.
+       is longer, raises StillSending, and a later pass does it. None sets no bound.
     2. Under every writer lease of the namespace, its `placement` row turns `dropping` one
        generation up and is read back, on each shard that holds its rows or keeps a flipped
        move's source copy. These leases come with no take wait: the org's stop wait has

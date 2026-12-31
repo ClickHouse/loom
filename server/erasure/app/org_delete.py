@@ -250,20 +250,21 @@ async def _content_keys(work: _Pass) -> int:
     """Step 3's content key step for each org due (`org_delete_content.key_step`), which
     moves it to its Postgres batches. Each org has an even share of the pass's time left
     (`_share`): one for each org from it on, and one for the orgs at the later steps,
-    counting an org that finished its key step earlier in this pass. A namespace's move
-    abort or drop may take what the pass has left past that share, which could be shorter
-    than the abort's lease wait (`content_move_abort.lease_wait_s`) at every pass, and has
-    no bound when that wait is longer than a whole pass, which none would cover. An org its
-    share runs out on goes on at the next pass from where it stopped, and the orgs the pass
-    ends before wait for the next, both logged with no round counted; a failure counts a
-    round. Returns the number of orgs left for the next pass."""
+    counting an org that finished its key step earlier in this pass. An org its share runs
+    out on goes on at the next pass from where it stopped, and the orgs the pass ends before
+    wait for the next, both logged with no round counted; a failure counts a round.
+
+    A namespace's move abort or drop is bounded by the pass's time left, not the org's
+    share: a share can be shorter than the abort's lease wait at every pass. The first org
+    due leads the step: the abort or drop at the first namespace it reaches has no bound,
+    since a later pass would reach that namespace no earlier. So an abort whose wait is
+    longer than a whole pass starts there instead of waiting at every pass. Returns the
+    number of orgs left for the next pass."""
     from server.erasure.app import org_delete_content
-    from server.knowledge.app import content_move_abort
 
     due = work.due(CONTENT_KEYS)
     steps = (PG_BATCHES, CONTENT_SHARDS, ERASE, DELETE, COUNT)
     waiting = 0
-    abort_left_s = work.left_s if content_move_abort.lease_wait_s() <= work.budget_s else None
     for i, record in enumerate(due):
         if work.left_s() <= 0:
             log.info(
@@ -276,7 +277,10 @@ async def _content_keys(work: _Pass) -> int:
         later = 1 if any(work.due(s) for s in steps) else 0
         share = _share(work, len(due) - i + later)
         try:
-            if not await org_delete_content.key_step(record, share, abort_left_s):
+            done = await org_delete_content.key_step(
+                record, share, abort_left_s=work.left_s, leads=i == 0
+            )
+            if not done:
                 log.info(
                     "org_delete: the content key step of org %r goes on at the next pass: "
                     "its time in this pass ran out",
