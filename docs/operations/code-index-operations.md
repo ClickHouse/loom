@@ -544,8 +544,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample, which moves no watermark, keeps no cursor and never moves a `queued`
-  entry on. Once the entry has a `git_head`, a sample runs at that commit only. At another
-  commit, or while a full run or a commit is partly indexed, it exits 2 and writes nothing.
+  entry on. Once the entry has a `git_head`, a sample and a repair of the live label run at
+  that commit only. At another commit, or while a commit or a full run (of their own label
+  or the live one) is partly indexed, they exit 2 and write nothing: files of two commits
+  under one `git_head` would give `code_crossref` links that hold at neither.
   A run of the whole tree moves a `queued` entry to `embedding` before it writes the first
   watermark, then to `ready` once the vectors cover the chunks, read with sequential
   consistency as the worker's pass reads them; a run that finds the entry already
@@ -2870,9 +2872,11 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 ```
 
 `--paths-file` is repair mode: it re-ingests only the listed paths and leaves the
-watermark alone. Files whose content is unchanged keep their chunks and embeddings;
-symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
-symbols at once.
+watermark alone. Every repair of the live label runs at the `git_head`: one that would read
+another commit, such as a branch tip the worker has not indexed yet, exits 2 and names the
+`--commit` to pass. So does one while a full run or a commit is partly indexed. Files whose
+content is unchanged keep their chunks and embeddings; symbols, facets and edges are
+re-derived. Add `--edges-second-pass` when many files gained symbols at once.
 
 **After the doc rows (migration 234).** `code_chunks.doc_lines` is the 1-indexed rows of a
 chunk's `content` that hold the unit's doc comment: the copy the chunker writes ahead of
@@ -2930,13 +2934,17 @@ nor `context_text` and needs no column addition.
 **After upgrading to a build with a new language lane**, the files of that language
 indexed before it are still text rows. `--languages LANG[,LANG]` (`csharp`, `php`,
 `kotlin`, `swift`, `scala`) is repair mode over every file of those languages under the entry's
-`path_prefixes` at the tip, listed from the commit, with the edge second pass over them
-(`--no-edges-second-pass` declines it). Every re-read chunk is new, so pass `--embed`:
-without it the chunks are stubs until `--phase embed` runs. Run it once per namespace:
+`path_prefixes` at the commit it runs at, listed from that commit, with the edge second pass
+over them (`--no-edges-second-pass` declines it). Every re-read chunk is new, so pass
+`--embed`: without it the chunks are stubs until `--phase embed` runs. Run it once per
+namespace:
 
 ```bash
 docker exec loom-workers loom code backfill --namespace "$NS" --languages csharp --embed
 ```
+
+It exits 2 while the branch tip is ahead of the index: pass the `--commit` it names, or
+run it once the worker has caught up.
 
 `code.coverage` lists such a language as "(not re-read yet)" in `text_languages` until
 then. A text row of a file outside the prefixes is not re-read, and it stays listed until

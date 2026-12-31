@@ -461,7 +461,9 @@ def _two_commits(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> tuple[Any, A
 
     async def _paths(_cfg: Any, args: Any, _head: str) -> tuple[list[str], list[str] | None]:
         paths = ["a.h", "b.cpp"]
-        return (paths[: args.limit], None) if args.limit else (paths, list(paths))
+        if code_backfill._is_repair(args):  # a sample or a repair reads the header alone
+            return paths[:1], None
+        return paths, list(paths)
 
     async def _batch(repo: Any, org: str, ns: str, chunk: list[str], **k: Any) -> str:
         held = await batch(repo, org, ns, chunk, **k)
@@ -471,7 +473,12 @@ def _two_commits(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> tuple[Any, A
     monkeypatch.setattr(code_backfill, "_backfill_head", _head)
     monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
     monkeypatch.setattr(code_backfill, "_held_batch", _batch)
+    monkeypatch.setattr(code_backfill, "_retire_orphan_contracts", _no_orphans)
     return store, plan, rows
+
+
+async def _no_orphans(*_a: object) -> None:
+    """A `--contract-facets` run's sweep, over a store that holds no contract rows."""
 
 
 def test_a_sample_of_an_older_commit_does_not_replace_the_files_of_the_indexed_one(
@@ -517,19 +524,25 @@ def test_a_sample_does_not_replace_a_file_a_stopped_run_counts_as_read(
 
 
 @pytest.mark.parametrize(
-    ("marks", "said"),
+    ("marks", "suffix", "said"),
     [
-        ({"backfill_cursor:index": "0"}, "a full index run of this entry has not ended"),
-        ({"backfill_cursor:index-twin": "1"}, "a full index run of this entry has not ended"),
-        ({"commit_slice": f"{B}..{A}:1"}, f"a commit on top of {B[:12]} is partly indexed"),
+        ({"backfill_cursor:index": "0"}, "", "has not ended"),
+        ({"backfill_cursor:index": "1"}, "-twin", "Finish that run first."),
+        (
+            {"backfill_cursor:index-twin": "1"},
+            "-twin",
+            "Finish that run first, with --embedding-model-suffix -twin.",
+        ),
+        ({"commit_slice": f"{B}..{A}:1"}, "", f"a commit on top of {B[:12]} is partly indexed"),
     ],
-    ids=["first-batch", "twin-label", "commit"],
+    ids=["first-batch", "twin-beside-a-run", "same-twin", "commit"],
 )
 def test_a_sample_is_refused_while_a_run_or_a_commit_is_in_progress(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
     capsys: pytest.CaptureFixture[str],
     marks: dict[str, str],
+    suffix: str,
     said: str,
 ) -> None:
     """Also at the commit the index is at: the sample's files may be ones the unfinished
@@ -537,7 +550,7 @@ def test_a_sample_is_refused_while_a_run_or_a_commit_is_in_progress(
     store, plan, _rows = _two_commits(monkeypatch, tmp_path)
     store.state |= {"git_head": B, **marks}
     before = dict(store.state)
-    assert _backfill(limit=1) == 2
+    assert _backfill(limit=1, embedding_model_suffix=suffix) == 2
     assert said in capsys.readouterr().err
     assert plan["batches"] == [] and store.state == before
 
@@ -550,3 +563,101 @@ def test_a_sample_runs_beside_the_cursor_of_a_commit_that_left_the_branch(
     store.state |= {"git_head": B, "commit_slice": f"{A}..{'c' * 40}:1"}
     assert _backfill(limit=1) == 0
     assert plan["batches"] == ["a.h"]
+
+
+_REPAIRS = pytest.mark.parametrize(
+    "chosen",
+    [{"paths_file": "paths.txt"}, {"languages": ("csharp",)}, {"contract_facets": True}],
+    ids=["paths-file", "languages", "contract-facets"],
+)
+
+
+@_REPAIRS
+def test_a_repair_of_another_commit_does_not_leave_an_index_of_two(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    chosen: dict[str, Any],
+) -> None:
+    """A is indexed. A repair at B that reads the header alone would leave it at B beside a
+    source at A, and crossref takes an entry with no mark for one of A's rows only."""
+    from server.code.workers import crossref
+
+    store, plan, rows = _two_commits(monkeypatch, tmp_path)
+    assert _backfill(commit=A) == 0
+    before, plan["batches"] = dict(store.state), []
+    code = _backfill(commit=B, no_edges_second_pass=True, **chosen)
+    assert crossref._settled(store.state, external=False) == (A, "")
+    assert rows == {"a.h": A, "b.cpp": A}
+    assert code == 2 and plan["batches"] == [] and store.state == before
+    said = capsys.readouterr().err
+    assert f"refusing a repair of {B[:12]}: the index is at {A[:12]}" in said
+    assert f"Pass --commit {A}" in said
+    assert _backfill(commit=A, no_edges_second_pass=True, **chosen) == 0
+    assert plan["batches"] == ["a.h"]
+
+
+@_REPAIRS
+@pytest.mark.parametrize(
+    "marks",
+    [
+        {"backfill_cursor:index": "1"},
+        {"commit_slice": f"{B}..{A}:1"},
+    ],
+    ids=["full-run", "commit"],
+)
+def test_a_repair_is_refused_while_a_run_or_a_commit_is_in_progress(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    marks: dict[str, str],
+    chosen: dict[str, Any],
+) -> None:
+    """The work that resumes counts the repaired file as read, so its commit would keep the
+    repair's row."""
+    store, plan, _rows = _two_commits(monkeypatch, tmp_path)
+    store.state |= {"git_head": B, **marks}
+    before = dict(store.state)
+    assert _backfill(**chosen) == 2
+    assert "refusing a repair: " in capsys.readouterr().err
+    assert plan["batches"] == [] and store.state == before
+
+
+@pytest.mark.parametrize(
+    "chosen", [{"paths_file": "paths.txt"}, {"limit": 1}], ids=["repair", "sample"]
+)
+def test_a_stopped_twin_run_keeps_no_repair_of_the_live_label_waiting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, chosen: dict[str, Any]
+) -> None:
+    """A twin run moves no `git_head`, so the file it skips once it resumes stays at the
+    commit the repair read, which is the one the index is at."""
+    store, plan, rows = _two_commits(monkeypatch, tmp_path)
+    store.state |= {"git_head": B, "backfill_cursor:index-twin": "1"}
+    rows |= {"a.h": A, "b.cpp": B}
+    assert _backfill(no_edges_second_pass=True, **chosen) == 0
+    assert plan["batches"] == ["a.h"] and rows == {"a.h": B, "b.cpp": B}
+    plan["batches"] = []
+    assert _backfill(embedding_model_suffix="-twin") == 0  # the run that resumes it
+    assert plan["batches"][0] == "b.cpp" and rows == {"a.h": B, "b.cpp": B}
+    assert store.state["git_head"] == B and not store.state["backfill_cursor:index-twin"]
+
+
+def test_a_repair_under_a_twin_label_runs_at_the_commit_of_its_twin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Crossref reads the served label's chunks, so a twin's repair keeps no pass from it."""
+    store, plan, _rows = _two_commits(monkeypatch, tmp_path)
+    store.state["git_head"] = A
+    chosen = {"paths_file": "paths.txt", "embedding_model_suffix": "-twin"}
+    assert _backfill(commit=B, no_edges_second_pass=True, **chosen) == 0
+    assert plan["batches"] == ["a.h"] and store.state["git_head"] == A
+
+
+@_REPAIRS
+def test_a_repair_of_an_entry_with_no_head_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, chosen: dict[str, Any]
+) -> None:
+    """No commit answers for the entry yet, so there is none to disagree with."""
+    store, plan, _rows = _two_commits(monkeypatch, tmp_path)
+    assert _backfill(no_edges_second_pass=True, **chosen) == 0
+    assert plan["batches"] == ["a.h"] and not store.state.get("git_head")

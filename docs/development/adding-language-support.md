@@ -105,7 +105,7 @@ git -C <checkout of the repository> ls-files '*.rs' > rust-paths.txt
 loom code backfill --org <org> --namespace <code-namespace> --paths-file rust-paths.txt
 ```
 
-`--paths-file` re-ingests only those repo-relative paths at the branch tip and leaves the watermark alone. Run it where the server's `.env` and the repository mirrors are, such as the workers container ([code index operations](../operations/code-index-operations.md)).
+`--paths-file` re-ingests only those repo-relative paths at the branch tip and leaves the watermark alone. While the index is at another commit it exits 2 and names the `--commit` to pass. Run it where the server's `.env` and the repository mirrors are, such as the workers container ([code index operations](../operations/code-index-operations.md)).
 
 A lane listed in `lang_text.LANE_EXTENSIONS` needs no path list: `loom code backfill --languages <lane> --embed` re-reads every file of its extensions under the entry's `path_prefixes` at the tip, embeds the new chunks and runs the edge second pass over them, and until it runs `code.coverage` names the language "(not re-read yet)" with that command as its `next_step`.
 

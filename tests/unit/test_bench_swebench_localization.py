@@ -4,7 +4,9 @@ reads the repository registry before it looks up the entry."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import contextlib
 from unittest.mock import AsyncMock
 
 import pytest
@@ -190,6 +192,42 @@ def test_the_index_step_reads_the_registry_before_it_looks_up_the_entry(
     assert looked_up == []
     # The step's counting hook takes every argument report_embed does.
     cost_accumulator.report_embed("text-embedding-3-large", 10, estimated=True)
+
+
+@pytest.mark.parametrize("fails", ["", "code", "raise"])
+def test_a_repair_step_that_fails_puts_the_watermark_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, fails: str
+) -> None:
+    """The repair runs at the watermark's commit only, so the step moves the watermark
+    first; a run that exits 2 or raises did not bring the files there."""
+    from types import SimpleNamespace
+
+    from server.cli import code_backfill
+    from server.code.app.index import gitrepo
+    from server.embedding import embedder
+
+    heads = ["a" * 40]
+    seen: list[tuple[str, str]] = []
+
+    async def set_state(_org: str, _ns: str, _key: str, value: str, detail: str = "") -> None:
+        heads.append(value)
+
+    async def backfill(args: argparse.Namespace) -> int:
+        seen.append((heads[-1], args.commit))
+        if fails == "raise":
+            raise RuntimeError("ch down")
+        return 2 if fails else 0
+
+    entries = [SimpleNamespace(path="a.py", status="M")]
+    monkeypatch.setattr(gitrepo, "diff_files", AsyncMock(return_value=entries))
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    monkeypatch.setattr(code_backfill, "_backfill", backfill)
+    repo, cfg = SimpleNamespace(set_state=set_state), SimpleNamespace(git_dir="/g")
+    step = S._repair_delta(repo, cfg, "o", "n", "a" * 40, "b" * 40, 1, str(tmp_path / "s"))
+    with pytest.raises(RuntimeError) if fails == "raise" else contextlib.nullcontext():
+        asyncio.run(step)
+    assert seen == [("b" * 40, "b" * 40)]
+    assert heads[-1] == ("a" if fails else "b") * 40
 
 
 def test_index_cost_sums_each_steps_dollars_and_counts_an_unpriced_step_apart() -> None:

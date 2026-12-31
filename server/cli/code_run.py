@@ -11,13 +11,16 @@ import logging
 import sys
 import time
 from collections.abc import Coroutine, Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import ClickHouseUnreachable, connect_declared, disconnect, reads
 from server.cli._client import printed_command, session_words
 from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
 from server.cli.dispatch import one_line_exit
 from server.code.app.index.repo_modes import repo_umask
+
+if TYPE_CHECKING:
+    from server.code.domain.index.state import IndexState
 
 log = logging.getLogger("loom.cli.code")
 
@@ -162,6 +165,33 @@ def _refresh_lease_lost(e: Exception) -> int:
         file=sys.stderr,
     )
     return 1
+
+
+def unfinished_index(state: IndexState, what: str, suffix: str = "") -> str:
+    """Why `what`, a run that writes chosen files of the live index, must wait, or "": the
+    work that resumes counts a file it has passed as read, so the file would stay at the
+    commit `what` read. A full run under another twin label is not asked about: it moves no
+    `git_head`, and what it skips keeps the rows `what` wrote."""
+    from server.code.app.index.bootstrap import CURSOR_KEY
+    from server.code.app.index.pass_stream import SLICE_KEY
+    from server.code.domain.index.compiler_tiers import state_value
+
+    for label in dict.fromkeys(("", suffix)):
+        if state_value(state, f"{CURSOR_KEY}{label}"):
+            option = f", with --embedding-model-suffix {label}" if label else ""
+            return (
+                f"refusing a {what}: a full index run of this entry has not ended, and the run "
+                f"that resumes it would skip the files the {what} writes. Finish that run "
+                f"first{option}."
+            )
+    at = state_value(state, "git_head")
+    if at and state_value(state, SLICE_KEY).startswith(f"{at}.."):
+        return (
+            f"refusing a {what}: a commit on top of {at[:12]} is partly indexed, and the pass "
+            f"that resumes it would skip the files the {what} writes. Run it once that commit "
+            "is in."
+        )
+    return ""
 
 
 async def _require_remote_read(cfg: Any) -> None:

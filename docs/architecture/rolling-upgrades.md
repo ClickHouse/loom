@@ -31553,7 +31553,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       posts no second event, and its `code.coverage.watch` answers `ready` false with
       `delivered_at` set until the tier covers the commit. A client that must not act
       before that first run checks `commit_coverage.waiting_on` once every replica runs N.
-      After a rollback, N-1 delivers each watch N held for a first run.
+      After a rollback, N-1 delivers each watch N held for a first run. N refuses a repair at
+      a commit other than the entry's `git_head`. N-1 runs it, so run repairs from N.
       `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
       delivery N-1 made stands; the mixed-version gate does not check this rule.
 

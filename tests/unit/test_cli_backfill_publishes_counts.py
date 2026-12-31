@@ -459,7 +459,8 @@ def test_a_repair_and_a_twin_leave_the_bound_of_the_watermark_they_do_not_move(
     suffix: str,
 ) -> None:
     git_dir, (pinned, _, tip) = chain
-    repo = _Namespace(_Replica({"git_head": tip, "backfill_cursor:index": ""}, chunks=2))
+    at = pinned if paths_file else tip  # a repair runs at the commit the index is at only
+    repo = _Namespace(_Replica({"git_head": at, "backfill_cursor:index": ""}, chunks=2))
     run = _index(
         monkeypatch,
         repo,
@@ -504,7 +505,9 @@ def test_a_hold_a_repair_and_a_twin_publish_at_the_unchanged_watermark(
     rc: int,
 ) -> None:
     repo = _Namespace(_Replica({"git_head": "old", "backfill_cursor:index": ""}, chunks=2))
-    assert _index(monkeypatch, repo, held=held, paths_file=paths_file, suffix=suffix) == rc
+    commit = "old" if paths_file else "new"  # a repair runs at the commit the index is at only
+    run = _index(monkeypatch, repo, held=held, paths_file=paths_file, suffix=suffix, commit=commit)
+    assert run == rc
     state = _read_back(repo)
     assert state["git_head"]["value"] == "old"
     assert state["table_counts"]["detail"] == counts_fingerprint(state) == "old||||"
@@ -538,8 +541,8 @@ def test_a_repair_or_a_sample_records_the_name_table_it_rewrote(
 ) -> None:
     # A `--paths-file` repair or a `--limit` sample rewrites names and moves no watermark:
     # its own `name_table` row is what moves the state generation. A backfill moves
-    # `git_head` and its cursor instead. A sample runs at the commit the index is at only.
-    at = "new" if limit else "old"
+    # `git_head` and its cursor instead. Both run at the commit the index is at only.
+    at = "new" if limit or paths_file else "old"
     repo = _Namespace(_Replica({"git_head": at, "backfill_cursor:index": ""}, chunks=2))
     run = _index(monkeypatch, repo, held=held, paths_file=paths_file, suffix=suffix, limit=limit)
     assert run == rc

@@ -240,7 +240,9 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "--paths-file",
         default="",
         help="repair mode: re-ingest ONLY these repo-relative paths (one per line) at "
-        "the branch tip; leaves the git_head watermark and cursor untouched",
+        "the branch tip; leaves the git_head watermark and cursor untouched. Exit 2 when the "
+        "index is at another commit (pass that one as --commit), or while a full run or a "
+        "commit is partly indexed",
     )
     p_bf.add_argument(
         "--languages",
@@ -252,7 +254,7 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "them, then runs the edge second pass over them; leaves the git_head watermark "
         "and cursor untouched. Pass --embed: every re-read chunk is new and needs a "
         "vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any "
-        "other value or a lane this build has no parser for",
+        "other value, a lane this build has no parser for, or an index --paths-file refuses",
     )
     p_bf.add_argument(
         "--contract-facets",
@@ -260,7 +262,7 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         help="repair mode over the files that carry contract facts (HTTP clients, IDL, "
         "package manifests and imports), then retires the contract facts of files the "
         "index no longer holds; leaves the git_head watermark and cursor untouched. Not "
-        "with --paths-file, --limit or --languages",
+        "with --paths-file, --limit or --languages; exit 2 for an index --paths-file refuses",
     )
     p_bf.add_argument(
         "--concurrency",

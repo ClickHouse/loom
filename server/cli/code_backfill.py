@@ -30,6 +30,7 @@ from server.cli.code_run import (
     _refresh_lease_lost,
     _repo_cfg,
     code_command,
+    unfinished_index,
 )
 from server.code.store.index.repair_evidence import capture_repair
 from server.core import leases
@@ -535,7 +536,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)
-    if refused := await _sample_refusal(repo, args, org, ns, head):
+    if refused := await _chosen_files_refusal(repo, args, org, ns, head):
         print(refused, file=sys.stderr)
         return 2
     prefixes = cfg.path_prefixes
@@ -869,35 +870,30 @@ def _repair_refusal(args: argparse.Namespace) -> str:
     return ""
 
 
-async def _sample_refusal(repo: Any, args: argparse.Namespace, org: str, ns: str, head: str) -> str:
-    """Why a `--limit` sample of `head` is refused, or "": its files would replace files
-    the index holds at another commit, or files that a full run (under any label) or a
-    commit still in progress counts as read, and no later pass reads them again."""
-    from server.code.app.index.bootstrap import CURSOR_KEY
-    from server.code.app.index.pass_stream import SLICE_KEY
+async def _chosen_files_refusal(
+    repo: Any, args: argparse.Namespace, org: str, ns: str, head: str
+) -> str:
+    """Why a `--limit` sample or a repair of `head` is refused, or "": its files would
+    replace files the index holds at another commit, or files that work in progress counts
+    as read (`unfinished_index`), and no later pass reads them again. Crossref would link
+    rows of two commits as the head's. It reads no chunk of a twin label, so a repair under
+    one is not asked."""
     from server.code.domain.index.compiler_tiers import state_value
     from server.core.ch import sequential_reads
 
-    if not getattr(args, "limit", 0):
+    sample = bool(getattr(args, "limit", 0))
+    suffix = str(getattr(args, "embedding_model_suffix", "") or "")
+    if not _is_repair(args) or (suffix and not sample):
         return ""
+    what = "sample" if sample else "repair"
     with sequential_reads():  # a replica behind the worker would hide the newest mark
         state = await repo.all_state(org, ns)
+    if refused := unfinished_index(state, what, suffix):
+        return refused
     at = state_value(state, "git_head")
-    if any(key.startswith(CURSOR_KEY) and state_value(state, key) for key in state):
-        return (
-            "refusing a sample: a full index run of this entry has not ended, and the run "
-            "that resumes it would skip the files the sample writes. Finish that run first, "
-            "under the label it had."
-        )
-    if at and state_value(state, SLICE_KEY).startswith(f"{at}.."):
-        return (
-            f"refusing a sample: a commit on top of {at[:12]} is partly indexed, and the pass "
-            "that resumes it would skip the files the sample writes. Run it once that commit "
-            "is in."
-        )
     if at and at != head:
         return (
-            f"refusing a sample of {head[:12]}: the index is at {at[:12]}, which would still "
+            f"refusing a {what} of {head[:12]}: the index is at {at[:12]}, which would still "
             f"read as complete over files of another commit. Pass --commit {at}, or run a "
             "full backfill first."
         )
