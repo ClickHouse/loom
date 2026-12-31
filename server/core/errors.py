@@ -68,6 +68,9 @@ class ValidationError(LoomServerError):
     run or add answers it with that reason for a facet rule's `field_class`, and with
     `field_class_conflict`, with `field` and `classes`, for a field two rules, or another
     source of the namespace, give two classes.
+    `insights.query` answers it with `reason` `labels_leave_rows_out` and the `table` for a
+    report over `memory_usage_totals` or `memory_record_conflicts` by a caller whose labels
+    leave out rows of the namespace.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -3030,7 +3033,10 @@ class BackendUnavailableError(LoomServerError):
     refusal is `retryable`. `person.remove` answers it with `reason: "erasure_unfinished"`
     and a 30 s wait when an erasure it started failed, or handed what was left to recovery
     near its deadline: the message names the erasure, whose receipt erasure.status reads,
-    and no namespace was released. Send the removal again; each step repeats harmlessly.
+    and the release after it did not run. When its erasure fails or refuses before it
+    answers, the wait is the refusal's own, or 1 s when it names none. Send the removal
+    again, for each spelling the message names when it names them; each step repeats
+    harmlessly.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.

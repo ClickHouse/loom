@@ -947,7 +947,7 @@ async def _recalled_rows(
     params: dict[str, Any] = {"org": input.org, "keys": keys}
     own = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))
     await request_work.withhold_store_parts_under(input.org, own)
-    names = label_scope.namespaces_sql(own, params)
+    names = label_scope.namespaces_sql(own, params, table="loom.memory")
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, memory_key, org, namespace,

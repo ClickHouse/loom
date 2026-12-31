@@ -2387,6 +2387,12 @@ observation of a page that is not live is skipped. A part is raised only on a tr
 gone, or a revised source that moved on again; a reindex or a same-revision edit raises
 nothing, and a source back to the text used marks its part `returned`. A source part's
 key is its `edge_id` and its `row_version` the edge's version read under the claim.
+Inside a request the reverse read and the effect waves, with the closes a write's new
+replaces edges add, run uncounted in it (`document_effects._write_effects`,
+[reading a shadow](labels.md#reading-a-shadow)): the pages they read, claim and write
+include those in namespaces and derived shadows the caller may not read, so none of their
+statements, rows or bytes count in its `Server-Timing` or ledger row, and its spans and
+metrics leave them out: the mark counters do not count the parts they raise and close.
 
 **The links leg.** The `code_doc_anchors_reconcile` pass gives a fifth of its budget to
 `link_pass.verify_links`, which pages each org's live edges from the `links` cursor with
@@ -2406,17 +2412,19 @@ never the code marks. A source the reader cannot read, or one gone, is served by
 state alone, with no address, title or revision, and its note is worded from the served
 view (`mark_notes.source_clause`). `use_guidance.document_guidance(built_from=...)` sets
 `freshness.source`, the worse of it and a sync state. `knowledge.inspect` serves
-`derived_from` and `derived_into`, the readable live pages naming the document: one
-reverse read takes the first 101 edges of each document, and a document left short of
-101 pages with edges left (a deleted page keeps its edges live) reads twice as many
-again, while a read takes at most 10,000 edges. The pages it reads are rows the reverse
-read found, so their checks and withheld-copies reads count in no part of the request
-(`item_links_read.uncounted`), and a check keeps what it notes only for a namespace with
-a page kept (`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility)
-describes): a page the reader may not read changes none of those checks' figures, no
-audit row and no recorded check of the request. The reverse read and its re-read
-(`document_links.naming`) are counted work over the edges of every page, one the reader
-may not read too, and whether a document reads again follows how many edges it has.
+`derived_from` and `derived_into`, the readable live pages naming the document. A read
+takes the first 101 keys of each document from the reverse table, as many documents a
+read as fit in 10,000 keys, then the live edges at those keys. A document left short of
+101 readable live pages with keys left (a deleted page keeps its edges live) reads on from
+the last key it took, twice as many keys each time up to 10,000 a read, until it holds 101
+or its keys end, so no bound cuts what it lists or `derived_into_more`; a key whose edge
+is gone moves the next read past it. The reverse reads read the keys of pages the reader
+may not read, which take places in those reads and so decide whether a document reads on
+and which pages are checked and titled. So every statement of `derived_into`, the reverse
+reads, the pages' checks and withheld-copies reads and their titles, counts in no part of
+the request (`item_links_read.uncounted`), and a page the reader may not read changes no
+figure of the request. A check keeps what it notes only for a namespace with a page kept
+(`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility) describes).
 
 **Confirm.** `link_confirm.confirm_sources` checks that the caller reads every
 `seen_source` before any part is looked up (a grant it could not read answers 503, not
@@ -2652,8 +2660,10 @@ read records before its position as current. A page of the reconcile reads the g
 for which records are behind and the version its waves write; the decisions item waits
 while the gate reads closed. The item pages those records with
 `document_parses.decisions_behind_page`, which names `org` and `parse_version` in an
-explicit `PREWHERE`, since ClickHouse moves no condition of a `FINAL` read there; a key it
-returns from an older version is read again by `needs`.
+explicit `PREWHERE`. Under `FINAL` the planner moves only sort-key conditions there, and
+only where `optimize_move_to_prewhere_if_final` is on, which is not the default on every
+supported release; `parse_version` is not in the sort key. Since `parse_version` is checked
+ahead of `FINAL`, a key the page returns from an older version is read again by `needs`.
 Once every such record is at least version 7, an item costs one scan of the org's prefix of
 `document_parses` before its short page ends it.
 

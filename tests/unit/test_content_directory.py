@@ -1311,6 +1311,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_move.py", "_open"): "writer",
     # The source writer service's endpoint, which the target reads it at.
     ("server/knowledge/app/content_move.py", "_reach"): "writer",
+    ("server/knowledge/app/content_recount.py", "marked_anywhere"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
     ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
@@ -1335,6 +1336,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/org_lists.py", "_drop_left"): "writer",
     ("server/knowledge/app/org_lists.py", "_drop_model"): "writer",
     ("server/knowledge/app/org_lists.py", "_sample"): "writer",
+    # The restored namespaces' org list rows on their other shards.
+    ("server/knowledge/app/org_lists.py", "after_shard_restore"): "writer",
     ("server/knowledge/app/org_lists.py", "relist"): "writer",
     ("server/knowledge/app/org_lists.py", "space_deleted"): "writer",
     ("server/knowledge/app/org_lists.py", "train"): "writer",

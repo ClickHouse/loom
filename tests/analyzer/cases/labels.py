@@ -122,6 +122,8 @@ _BASES = (
     "deep_evidence",
     "source_bodies",
     "evidence_support",
+    # the namespace's event refs, read beside the heads that hide them
+    "event_refs.reads",
 )
 
 
@@ -277,6 +279,18 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records._records_by_ids(ORG, NS, [_RECORD_ID], history=True)
     label = await label_scope.scope(ORG, [NS])
     await record_query.record_history_start(ORG, NS, label, ch=ch)
+
+
+async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The decision reads that judge an active record by its writer's memory row too, a
+    term rendered only under a scope that leaves rows out, which no handler case drives
+    them under: the active records of a key, of the namespace's own rows too, and a
+    version read by key and id."""
+    from server.memory.store import records as record_store
+
+    await record_store.active_decision_records(ORG, NS, ["decision:k"], ch=ch)
+    await record_store.active_decision_records(ORG, NS, ["decision:k"], own_rows=True, ch=ch)
+    await record_store.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
@@ -468,6 +482,14 @@ def cases() -> list[Case]:
             _under_forms(_record_writers),
             {"label": ("", *FORMS)},
             _RECORD_WRITERS,
+        )
+    )
+    out.append(
+        Case(
+            "label.decision_records",
+            "server.memory.store.records",
+            _under_forms(_decision_records),
+            {"label": FORMS},
         )
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))

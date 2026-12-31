@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter, defaultdict
+from collections.abc import Callable
+from functools import partial
 from io import StringIO
 from typing import Any, NamedTuple
 
@@ -166,34 +168,42 @@ def _hoist_defaults(out: dict[str, Any]) -> None:
         out.setdefault("defaults", {}).update(defaults)
 
 
-def _lean_callers(out: dict[str, Any]) -> None:
-    """The seed named once; ids only where a caller's name is ambiguous;
+def _lean_calls(out: dict[str, Any], *, incoming: bool) -> None:
+    """The seed named once; ids only where an endpoint's name is ambiguous;
     `calls` / confidence 1.0 are the defaults; zero candidate sites say
     nothing. `edges[].path` stays (the plugin reads it)."""
     edges = [e for e in out.get("edges") or [] if isinstance(e, dict)]
     if not edges:
         return
-    seeds = {e.get("to_symbol") for e in edges}
-    one_seed = len(seeds) == 1 and None not in seeds
-    if one_seed and "seed" not in out:
-        out["seed"] = seeds.pop()
-    names: dict[str, set[str]] = {}
+    names: dict[str, set[str]] = defaultdict(set)
     for e in edges:
-        names.setdefault(str(e.get("from_symbol")), set()).add(str(e.get("from_symbol_id")))
+        for field in ("from_symbol", "to_symbol"):
+            names[str(e.get(field))].add(str(e.get(field + "_id")))
+    # A common destination can be a callee or an override of the seed.
+    target = edges[0].get("to_symbol")
+    one_seed = (
+        incoming
+        and isinstance(target, str)
+        and bool(target)
+        and len(names[target]) == 1
+        and all(e.get("to_symbol") == target for e in edges)
+        and out.get("seed_symbols", [target]) == [target]
+    )
+    if one_seed:
+        out["seed"] = target
+        out.pop("seed_symbols", None)
     lean_edges = []
     for e in edges:
         row = {k: v for k, v in e.items() if not (one_seed and k == "to_symbol")}
-        if len(names.get(str(e.get("from_symbol")), ())) < 2:
-            row.pop("from_symbol_id", None)
-        row.pop("to_symbol_id", None)
+        for field in ("from_symbol", "to_symbol"):
+            if len(names[str(e.get(field))]) == 1:
+                row.pop(field + "_id", None)
         if row.get("edge_kind") == "calls":
             row.pop("edge_kind")
         if isinstance(row.get("confidence"), (int, float)) and row["confidence"] >= 0.999:
             row.pop("confidence")
         lean_edges.append(row)
     out["edges"] = lean_edges
-    if out.get("seed_symbols") == [out.get("seed")]:
-        out.pop("seed_symbols")
     cs = out.get("candidate_sites")
     if isinstance(cs, dict) and not cs.get("total"):
         out.pop("candidate_sites")
@@ -740,7 +750,12 @@ def _lessons_within(out: dict[str, Any], room: int) -> dict[str, tuple[int, int,
     return {"lessons": (0, kept, len(lessons))}
 
 
-def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
+def _search_places(
+    out: dict[str, Any],
+    served: Any,
+    arguments: dict[str, Any],
+    public_import: tuple[str, str] | None,
+) -> None:
     """The reply as places within the budget. Matching lines leave the last places first,
     then the last places do and `has_more` says so. A call that pages keeps its cursor and
     every place, because the cursor continues after the op's page. The lessons take what the
@@ -775,7 +790,7 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             out["has_more"] = True
         if budget and not paging and not arguments.get("bodies") and not out.get("abstain"):
             places = code_place_source.focus_named_function(
-                rows, places, arguments.get("query"), words
+                rows, places, arguments.get("query"), words, public_import=public_import
             )
         out["results"] = places
         carried = {"results": (0, len(places), len(rows))} if len(places) < len(rows) else {}
@@ -957,12 +972,12 @@ def _share_edit_test_source(out: dict[str, Any]) -> dict[str, Any]:
     return packed if _text_chars(packed) < _text_chars(out) else out
 
 
-_PER_OP = {
+_PER_OP: dict[str, Callable[[dict[str, Any]], None]] = {
     "code.search": _lean_search,
     "code.symbol": _lean_symbol,
     "code.edit_context": _lean_symbol,
-    "code.callers": _lean_callers,
-    "code.callees": _lean_callers,
+    "code.callers": partial(_lean_calls, incoming=True),
+    "code.callees": partial(_lean_calls, incoming=False),
     "code.outline": _lean_outline,
     "code.grep": _lean_grep,
     "code.enclosing": _lean_enclosing,
@@ -1030,6 +1045,7 @@ def lean_code(
     arguments: dict[str, Any] | None = None,
     *,
     followups: frozenset[str] = frozenset(),
+    public_import: tuple[str, str] | None = None,
 ) -> Any:
     """The MCP shape of a code.* result (see module docstring)."""
     if not isinstance(payload, dict) or op_name not in LEAN_CODE_OPS:
@@ -1073,7 +1089,7 @@ def lean_code(
             _search_preview(out)
             return out
         if search_as_places(arguments):
-            _search_places(out, payload.get("results"), arguments or {})
+            _search_places(out, payload.get("results"), arguments or {}, public_import)
             return out
     if op_name == "code.edit_context" and out.get("edit_targets") and out.get("definitions"):
         out = _share_edit_test_source(out)
