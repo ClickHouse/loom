@@ -212,9 +212,9 @@ async def test_a_clear_answers_its_counts_only_where_its_caller_is_served_every_
     locked and protected ones, whatever its caller is served, and reads only rows under the
     namespace's own name: a head it counts is kept from its caller by a removal they do not
     hold, or by removals the scope could not read, which hide every row carrying one. A
-    count there would tell the caller of a head they are not served, whatever the org check
-    of labelled rows answers (`label_scope.may_hold_labelled_rows`), which stays yes for an
-    org once it has held one and can lag a new removal on this replica."""
+    count there would tell the caller of a head they are not served. The cases set the org
+    check of labelled rows (`label_scope.may_hold_labelled_rows`) against the scope, and
+    show the handler decides by the scope and does not ask the org check."""
     import dataclasses
 
     from server.core import label_scope
@@ -223,8 +223,10 @@ async def test_a_clear_answers_its_counts_only_where_its_caller_is_served_every_
     from server.memory.app.handlers import handle_memory_clear
 
     asked: list[tuple[str, tuple[str, ...] | None]] = []
+    checked: list[str] = []
 
     async def check(org: str) -> bool:
+        checked.append(org)
         return possible
 
     async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
@@ -249,7 +251,7 @@ async def test_a_clear_answers_its_counts_only_where_its_caller_is_served_every_
     left = (1, 1) if counted else (0, 0)
     assert (out.rows_affected, out.total) == (counts, sum(counts.values()))
     assert (out.locked_skipped, out.skipped_protected) == left
-    assert asked == [("acme", ("chat",))]
+    assert (asked, checked) == ([("acme", ("chat",))], [])
 
 
 @pytest.mark.asyncio

@@ -4754,12 +4754,13 @@ every live head of its filter, and leaves the locked and protected ones, whateve
 is served, but reads only rows under the namespace's own name: a head it counts is kept from
 its caller only by a removal they do not hold. It answers its counts only where the caller's
 scope leaves out no row of the namespace (`LabelScope.leaves_out`, decided before the clear,
-which also holds where the removals could not be read), and elsewhere `{}` and 0.
+which also holds where the removals could not be read, or the org holds more than
+`label_removals_max`), and elsewhere `{}` and 0.
 `conversation.undo_import` reads, counts and tombstones a batch under both names, a page of
 whole turns a call, which holds at most `UNDO_PAGE_KEYS_PER_CALL` threads under a name and
 label set, each reconciling its vector rows apart. The removed turns a transcript's
-extraction leaves out are read under both
-names too (`removed_msg_ids`), so a kept turn an undo removed is not extracted again.
+extraction leaves out are read under both names too (`removed_msg_ids`), so a kept turn an
+undo removed is not extracted again.
 
 That erasure is an exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): the writer of a shadow turn the

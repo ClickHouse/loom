@@ -29886,13 +29886,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. In an org
       that may hold a labelled row, N answers `conversation.delete` with `rows_affected`
       `{}` and with `total` 0. Where the caller's label scope leaves out a row of the
-      namespace (a removal the caller does not hold, or removals that could not be read), N
-      answers `memory.clear` with `rows_affected` `{}` and `total`, `locked_skipped` and
-      `skipped_protected` 0; the dashboard then says the memories were forgotten without a
-      count. While both builds serve, what N-1 reports and answers for such a request still
-      counts a turn or a row the caller is not served, and a dashboard N-1 served toasts 0
-      memories forgotten for such an answer of N. A rollback needs no step.
-      `tests/unit/test_conversation_reads_store_figures.py`,
+      namespace (a removal the caller does not hold, removals that could not be read, or an
+      org with more than `label_removals_max` removal entries, where every caller's scope
+      leaves out each row that carries one), N answers `memory.clear` with `rows_affected`
+      `{}` and `total`, `locked_skipped` and `skipped_protected` 0; the dashboard then says
+      the memories were forgotten without a count. While both builds serve, what N-1 reports
+      and answers for such a request still counts a turn or a row the caller is not served,
+      and a dashboard N-1 served toasts 0 memories forgotten for such an answer of N. A
+      rollback needs no step. `tests/unit/test_conversation_reads_store_figures.py`,
       `tests/unit/test_conversation_delete.py` and `tests/unit/test_memory_clear.py` check
       N's side; the mixed-version gate does not check this rule.
 

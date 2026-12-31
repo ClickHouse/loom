@@ -181,8 +181,10 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   the namespace (a removal they do not hold, or removals that could not be read), the
   answer leaves its counts out (`rows_affected` `{}`, and `total`, `locked_skipped` and
   `skipped_protected` 0): a count would include rows the caller cannot read, and the
-  dashboard then says the memories were forgotten without a count. Cleared values receive
-  the same permanent refusal as a point deletion.
+  dashboard then says the memories were forgotten without a count. In an org with more
+  than `label_removals_max` removal entries, every row that carries one is left out of
+  every caller's scope, so a clear there answers no counts to anyone. Cleared values
+  receive the same permanent refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
