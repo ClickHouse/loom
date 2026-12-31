@@ -38,12 +38,13 @@ import numpy as np
 
 from server.auth import namespace_labels
 from server.code.app.index.instructions_lint import is_instruction_file
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.background import gather_or_cancel
-from server.core.ch import get_client
+from server.core.ch import get_client, uncounted_in_request
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.ifc import copied_class
+from server.core.listed_names import quoted_name
 from server.core.naming import is_shadow, shadow_of, target_of
 from server.core.per_item_scope import Rows
 from server.embedding.documents import fit_inputs
@@ -105,7 +106,7 @@ from server.memory.domain.sensitivity import HIGH, MEDIUM, detect_sensitivity
 from server.memory.domain.trust import hash_is_set, row_content_sha256
 from server.memory.store import instructions as store
 from server.memory.store.curator import served_days_of
-from server.memory.store.instructions import Located, LocateTooBroad, RefRow
+from server.memory.store.instructions import REFS_PER_NAMESPACE, Located, LocateTooBroad, RefRow
 from server.memory.store.reads import (
     heads_by_ids,
     label_heads_by_identity_keys,
@@ -453,6 +454,9 @@ class _Planner:
         self.located: list[Located] = []
         self.by_id12: dict[str, dict[Key, Located]] = defaultdict(dict)
         self.refs: dict[Key, RefRow] = {}
+        # The namespaces whose refs, or their shadow's, pass the read's cap: the plan
+        # proposes nothing of their memories (`read_refs`).
+        self.refs_over: set[str] = set()
         self.refs_by_id12: dict[str, list[RefRow]] = defaultdict(list)
         self.named: list[tuple[str, _Memory]] = []
         self.in_scan: set[Key] = set()
@@ -503,21 +507,53 @@ class _Planner:
     def _holds(self) -> str:
         return "holds" if len(self.namespaces) == 1 else "hold"
 
+    async def _label(self) -> label_scope.LabelScope:
+        """The request's label scope of the plan's namespaces with no requested version, as
+        the locate reads them (`locate_repo_keys`)."""
+        return label_scope.without_requested(await label_scope.scope(self.org, self.namespaces))
+
     async def read_refs(self) -> None:
         """The repository's refs under the names the locate reads, watermark rows left
         out: the plan's namespaces and their readable derived shadows, since a ref is
-        stored under its memory's own namespace. Under a token narrowed to one user only
-        that user's: a ref copies its memory's identity, so another user's memory never
-        shapes this plan."""
-        stored = await store.refs_for_repo(self.org, self.tag.removeprefix("repo:"))
-        names = label_scope.read_names(await label_scope.scope(self.org, self.namespaces))
-        for key, ref in stored.items():
-            if (
-                key[0] in names
-                and key[1] != NIL_ID
-                and row_in_read_scope(self.scope, ref.user_id, ref.session_id)
-            ):
+        stored under its memory's own namespace. Only those names are read, each whole up
+        to the read's cap, so a ref of another namespace never shapes this plan. Under a
+        token narrowed to one user only that user's are read: a ref copies its memory's
+        identity, so another user's memory never shapes this plan, nor counts toward the
+        cap. A namespace whose refs, or its shadow's, pass the cap is in `refs_over`, and
+        none of its refs is kept: which ones a read keeps depends on refs of rows under
+        sets the caller does not read. The plan proposes nothing of its memories, as the
+        locate's ceiling leaves it none, and says so. A readable shadow holds refs of
+        such rows, and the read selects them, so it runs uncounted in the request, with
+        the op alone in its `log_comment` (`ch.uncounted_in_request`): counted, it would
+        make the request's statements tell those rows. What it logs is logged once it
+        ends."""
+        names = label_scope.read_names(await self._label(), table="loom.memory")
+        with uncounted_in_request():
+            read = await store.refs_for_repo(
+                self.org, self.tag.removeprefix("repo:"), names, scope=self.scope
+            )
+        self.refs_over = {target_of(name) for name in read.over}
+        if self.refs_over:
+            over = sorted(self.refs_over)
+            degradations.partial(_PLAN, "refs_over_cap", ", ".join(over))
+            self.scanned.truncated = True
+            self.out.unavailable.append(
+                _partial(
+                    "rules from Loom",
+                    f"{', '.join(over)} {'holds' if len(over) == 1 else 'hold'} more than "
+                    f"{REFS_PER_NAMESPACE:,} instruction-file refs for this repository",
+                    f"no step brings {'its' if len(over) == 1 else 'their'} rules into a "
+                    "plan, which cannot tell which lines a review declined or kept: write "
+                    "any of them into the file by hand",
+                )
+            )
+        for key, ref in read.refs.items():
+            if key[1] != NIL_ID and target_of(ref.namespace) not in self.refs_over:
                 self.refs[key] = ref
+
+    def _refs_over(self, namespace: str) -> bool:
+        """Whether a memory of `namespace` is one the plan proposes nothing of (`read_refs`)."""
+        return target_of(namespace) in self.refs_over
 
     async def forget_unreadable(self) -> None:
         """Forget each located key, and each ref a marker of a startup file names, whose
@@ -531,8 +567,11 @@ class _Planner:
         the name it is stored under, live or deleted; a key with no head is left to the
         plan's read of every head it serves (`read_heads`), which reads in full only the
         heads it serves. A scope that reads no label column reads nothing: it holds of
-        every version of a key alike."""
-        label = await label_scope.scope(self.org, self.namespaces)
+        every version of a key alike. A marked ref of a row the scope leaves out joins the
+        read, so it runs uncounted in the request, as `read_refs` does, and with no span:
+        its statements, rows and bytes, and whether it ran, would tell such a row. What it
+        logs is logged once it ends."""
+        label = await self._label()
         if not label.reads_labels:
             return
         marked = self.files.marked
@@ -540,9 +579,13 @@ class _Planner:
         rows += [ref for ref in self.refs.values() if id12(ref.memory_id) in marked]
         if not rows:
             return
-        with traced("instructions.labels"):
+        with uncounted_in_request():
             heads = await label_heads(identity_of(self.org, r) for r in rows)
-        hidden = {key for key, head in heads.items() if not label_scope.admits(head, label)}
+        hidden = {
+            key
+            for key, head in heads.items()
+            if not label_scope.admits(head, label, table="loom.memory")
+        }
         self.located = [r for r in self.located if identity_of(self.org, r) not in hidden]
         self.refs = {
             key: ref for key, ref in self.refs.items() if identity_of(self.org, ref) not in hidden
@@ -660,7 +703,14 @@ class _Planner:
             self._add_named(as_named, memory)
 
     def _add_named(self, as_named: str, memory: _Memory) -> None:
-        if all(m.key != memory.key for _, m in self.named):
+        if self._refs_over(memory.namespace):
+            name = quoted_name(target_of(memory.namespace))
+            detail = (
+                f"{name} holds more than {REFS_PER_NAMESPACE:,} instruction-file refs for this "
+                "repository, so the plan adds none of its rules"
+            )
+            self._refuse(as_named, "not_found", detail)
+        elif all(m.key != memory.key for _, m in self.named):
             self.named.append((as_named, memory))
 
     def _refuse(self, as_named: str, reason: RefusalReason, detail: str = "") -> None:
@@ -671,10 +721,11 @@ class _Planner:
     def classify(self) -> None:
         """Each live located memory counts in `repo_tagged`, then once more: in a count
         (waiting for review, conflicted, said by the assistant or nobody known), or as an
-        automatic candidate. A named one is counted when its head is judged."""
+        automatic candidate. A named one is counted when its head is judged. One of a
+        namespace in `refs_over` counts nowhere."""
         named = {m.key for _, m in self.named}
         for r in self.located:
-            if not r.live or r.status not in _SCANNED_STATUSES:
+            if not r.live or r.status not in _SCANNED_STATUSES or self._refs_over(r.namespace):
                 continue
             key = (r.namespace, r.memory_id)
             self.scanned.repo_tagged += 1
@@ -732,12 +783,13 @@ class _Planner:
     def find_cited(self) -> None:
         """The marked lines of the sent startup files whose marker names exactly one memory
         the plan may read: one located, or one a ref knows. A memory filed under another
-        user is never one: its line is foreign and stays as it is."""
+        user is never one: its line is foreign and stays as it is. Nor is one of a
+        namespace in `refs_over`: its line stays as the file holds it."""
         sent = [p for p in self.files.startup if p in self.files.texts]
         for path in sorted(sent):
             for index, marker_id, sha8 in file_markers(self.files.docs[path]):
                 found = self._memories_of(marker_id)
-                if len(found) == 1:
+                if len(found) == 1 and not self._refs_over(found[0].namespace):
                     self.cited.append(_Cited(path, index, sha8, found[0]))
 
     def _memories_of(self, marker_id: str) -> list[_Memory]:
@@ -758,7 +810,8 @@ class _Planner:
         """The current version of each named, ranked and cited memory not read yet, deleted
         ones included; Postgres heads when that authority is on. The read is by key and
         holds no label condition, so each head is judged by the request's label scope
-        (`label_scope.admits`, inside the plan's per-item ceiling).
+        (`label_scope.admits`, inside the plan's per-item ceiling), which decides the
+        request's store figures too (`judged_under`).
 
         False when the scope leaves one out, which makes the pass void. Only a scope that
         reads a label column leaves a head out, and under one `forget_unreadable` judged
@@ -767,10 +820,12 @@ class _Planner:
         built on it is the one a plan gives without that memory."""
         wanted = [m for _, m in self.named] + self.pool + [c.memory for c in self.cited]
         keys = list(dict.fromkeys(m.identity for m in wanted if m.identity not in self.heads))
+        label = await self._label()
         with traced("instructions.heads"):
-            found = await memory_rows_by_identity_keys(keys, include_tombstoned=True)
-        label = await label_scope.scope(self.org, self.namespaces)
-        if not all(label_scope.admits(head, label) for head in found.values()):
+            found = await memory_rows_by_identity_keys(
+                keys, include_tombstoned=True, judged_under=label
+            )
+        if not all(label_scope.admits(head, label, table="loom.memory") for head in found.values()):
             return False
         self.heads |= found
         return True
@@ -786,7 +841,9 @@ class _Planner:
         nor is a set the request cannot read or this replica does not cache yet. Its label
         is read first, so no such version's text is read. A shadow with no live version
         leaves the memory deleted. Only a head deleted so is followed, so a plan whose
-        lines all stand reads nothing."""
+        lines all stand reads nothing. Both reads take the shadow's heads whatever the
+        scope admits, so the scope decides the request's store figures before them
+        (`request_work.withhold_store_parts_under`)."""
         moved = {
             (m.identity[0], shadow_of(m.namespace), *m.identity[2:]): m.identity
             for m in (c.memory for c in self.cited)
@@ -797,13 +854,18 @@ class _Planner:
         if not moved:
             return
         with traced("instructions.moved"):
+            label = await self._label()
+            await request_work.withhold_store_parts_under(self.org, label)
             stored = await label_heads_by_identity_keys(list(moved))
-            label = await label_scope.scope(self.org, self.namespaces)
-            readable = [key for key, row in stored.items() if label_scope.admits(row, label)]
+            readable = [
+                key
+                for key, row in stored.items()
+                if label_scope.admits(row, label, table="loom.memory")
+            ]
             found = await memory_rows_by_identity_keys(readable) if readable else {}
         for key in stored:
             row = found.get(key)
-            if row is not None and label_scope.admits(row, label):
+            if row is not None and label_scope.admits(row, label, table="loom.memory"):
                 self.heads[moved[key]] = row
             else:
                 self.moved.add(moved[key])
@@ -1325,11 +1387,17 @@ class _Planner:
 
     def _reason(self, adds: list[_Rule], cut: int) -> PlanReason:
         """Why nothing was added, "" when something was. `updated` and `removed` may hold
-        entries under any reason: the edits carry them. A scan cut at the locate's ceiling
-        found memories it could not read, never none."""
+        entries under any reason: the edits carry them. A scan cut at the locate's ceiling,
+        or one that left out a namespace in `refs_over`, found memories it could not read,
+        never none."""
         if adds:
             return ""
-        if self.scanned.repo_tagged == 0 and not self.cited and not self.too_broad:
+        if (
+            self.scanned.repo_tagged == 0
+            and not self.cited
+            and not self.too_broad
+            and not self.refs_over
+        ):
             return "no_repo_tagged_memories"
         if self.scanned.eligible == 0:
             return "none_eligible"
@@ -1407,6 +1475,10 @@ def _outcome(out: InstructionsPlanOutput) -> str:
 
 
 async def handle_instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
+    # The statements a plan runs past its private reads depend on rows the caller is not
+    # served: the restricted names check items only when the shadows hold a tagged rule
+    # under a set that carries items (`_Planner.name_restricted`).
+    request_work.withhold_store_parts()
     # The plan's text lands in a repository file, read by whoever reads the repository,
     # whom no item's check ran for: it reads no row whose label carries items.
     with label_scope.per_item_ceiling(Rows.NONE):

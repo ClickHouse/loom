@@ -74,7 +74,7 @@ from server.memory.app.scratchpad import note_served_blocks, run_rows
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.prompt_fence import fence, fence_label, new_nonce
-from server.memory.store import pg_working_memory
+from server.memory.store import pg_working_memory, refusals
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.observability.otel import traced
@@ -177,7 +177,10 @@ async def _block_rows(input: Any) -> list[dict[str, Any]]:
     shadow, a tombstone included: a write stamps its version above each, so a tombstone
     from a writer whose clock runs ahead cannot hide the write. The read sees the caller's
     own last write. Under the Postgres authority, the block's rows, which no tombstone
-    replaces (`pg_working_memory.heads`)."""
+    replaces (`pg_working_memory.heads`). The rows are read whatever the request's label
+    scope admits, so in an org that may hold one its caller is not served the request
+    holds its store figures back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(input.org)
     if pg.enabled():
         return await pg_working_memory.heads(_row_identity(input), input.block_key)
     with own_write_reads():
@@ -519,11 +522,17 @@ async def _delete_block(input: Any) -> bool:
 @asynccontextmanager
 async def _block_lease(input: Any) -> AsyncIterator[Callable[[bool], None]]:
     """The block's lease, held over a ClickHouse write; yields the lease's `uncertain`. A
-    lease refused before the read is retryable, append included."""
+    lease refused before the read is retryable, append included. Under the lease, before
+    the read, an unfinished erasure that may reach the block refuses the write
+    (`refusals.hold_stored`): its row, a tombstone's copy too, could land after the
+    erasure's step."""
     try:
         async with lease_writes.fenced_many(
             [_lease_name(input)], ch=_lease_client(get_client()), wait_s=_admission_wait_s()
         ) as uncertain:
+            await refusals.hold_stored(
+                input.org, input.namespace, what="A working-memory write", ch=get_client()
+            )
             yield uncertain
     except lease_writes.FenceUnavailableError as e:
         e.extra["retryable"] = True
@@ -683,16 +692,26 @@ async def _delete_pg(input: Any) -> bool:
         spared = tuple(r["namespace"] for r in rows if r["namespace"] not in gone)
         return pg_working_memory.Decided(None, pair.served is not None, spared=spared)
 
-    return (await _pg_write(identity, input, decide)).out
+    # A delete writes no text: an erasure deletes the same rows, so none holds it.
+    return (await _pg_write(identity, input, decide, held=False)).out
 
 
 async def _pg_write[T](
-    identity: dict[str, Any], input: Any, decide: pg_working_memory.Decide[T]
+    identity: dict[str, Any],
+    input: Any,
+    decide: pg_working_memory.Decide[T],
+    *,
+    held: bool = True,
 ) -> pg_working_memory.Decided[T]:
+    """The block's one Postgres transaction (`pg_working_memory.write`), which reads its
+    rows under both names whatever the request's label scope admits and deletes those
+    `decide` does not spare: in an org that may hold one its caller is not served, the
+    request holds its store figures back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(str(identity["org"]))
     try:
         with traced("working_memory.commit"):
             decided = await pg_working_memory.write(
-                identity, input.block_key, decide, actor=writer_actor() or ""
+                identity, input.block_key, decide, actor=writer_actor() or "", held=held
             )
     except pg.PostgresUnavailableError as e:
         if pg.may_have_committed(e):
@@ -1172,10 +1191,10 @@ async def handle_working_memory_append(
     pointer bookmark, and appends atomically. Under the Postgres authority an append past
     a stored block's `char_limit` whose text Postgres cannot store is refused as the store
     refuses its row (`pg_working_memory.refuse_unstorable_content`), whatever `on_overflow`
-    holds, so it archives nothing. An addition to a missing block that is longer than the
-    default limit is refused for its size first, under either authority: it has nothing
-    to archive, so its refusal names no `on_overflow` option. `label`'s set is already
-    stored (`_label`)."""
+    holds, so it archives nothing. What is left of an addition to a missing block is checked
+    against the default limit before the store sees its text, under either authority: more
+    than the limit is refused for its size and, with nothing to archive, its refusal names no
+    `on_overflow` option. `label`'s set is already stored (`_label`)."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
     kept_summary = (
         await private_echo.unechoed(input.org, input.namespace, input.compact_summary)
@@ -1431,7 +1450,14 @@ async def handle_working_memory_delete(
     """Remove the block under both names (`_deleted`), but for the shared block when the
     caller is served their own kept one, and a person's kept block, which stays theirs.
     `deleted` is false when no head was served to the caller, the answer for a missing
-    block, a hidden head removed or not."""
+    block, a hidden head removed or not. On ClickHouse an unfinished erasure that may
+    reach the block refuses before the removal's record, which is written before the
+    tombstone (`refusals.hold_stored`; the lease reads it again). A Postgres delete writes
+    no text, so no erasure holds it."""
+    if not pg.enabled():
+        await refusals.hold_stored(
+            input.org, input.namespace, what="A working-memory delete", ch=get_client()
+        )
     try:
         async with governance_journal.removal(
             "working_memory.delete",
@@ -1452,13 +1478,17 @@ async def handle_working_memory_delete(
 async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
     """The identity's live blocks in `block_key` order, only `block_keys` when given: per
     key the newest live row the request's label scope admits (after FINAL, so each name's
-    newest version decides, and a tombstone retires the row of its own name alone)."""
+    newest version decides, and a tombstone retires the row of its own name alone). The
+    read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
+    label = await label_scope.scope(input.org, [input.namespace])
+    await request_work.withhold_store_parts_under(input.org, label)
     if pg.enabled():
         return await pg_working_memory.blocks(
             _row_identity(input), input.block_keys, int(input.limit)
         )
     params = _identity_params(input)
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    names = label_scope.namespaces_sql(label, params)
     where = [_identity_where(names)]
     if input.block_keys:
         where.append("block_key IN {keys:Array(String)}")

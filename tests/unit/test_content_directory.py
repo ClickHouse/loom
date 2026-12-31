@@ -12,16 +12,18 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import random
 import re
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, grant_cache, naming
+from server.core import content_directory, content_load, content_placement, grant_cache, naming
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
@@ -328,20 +330,95 @@ def test_a_documents_bucket_is_the_first_8_bytes_of_its_shard_key() -> None:
     assert content_directory.doc_bucket(bytes([0x40]) + bytes(15), 4) == 1
 
 
-def test_writer_buckets_take_up_to_16_on_one_shard_and_64_spread() -> None:
-    with pytest.raises(ShardRefused):
+def test_writer_buckets_take_up_to_16_on_one_shard_and_64_on_each_shard_spread() -> None:
+    with pytest.raises(ShardRefused, match="1 to 16"):
         content_directory.check_ranges(content_directory.one_entry(5, 17), 17)
-    with pytest.raises(ShardRefused):
-        content_directory.check_ranges((ShardRange(0, 64, 5), ShardRange(65, 65, 6)), 66)
-    # Entries that split the buckets on one shard count as one shard.
-    with pytest.raises(ShardRefused, match="on 1 shard"):
-        content_directory.check_ranges((ShardRange(0, 31, 5), ShardRange(32, 63, 5)), 64)
-    content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 15, 5)), 16)
-    content_directory.check_ranges((ShardRange(0, 31, 5), ShardRange(32, 63, 6)), 64)
+    with pytest.raises(ShardRefused, match="at most 64"):
+        content_directory.check_ranges((ShardRange(0, 64, 5), ShardRange(65, 129, 6)), 130)
+    # No cap on the total: three shards of 64.
+    spread = (ShardRange(0, 63, 5), ShardRange(64, 127, 6), ShardRange(128, 191, 7))
+    content_directory.check_ranges(spread, 192)
+    content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 47, 6)), 48)
+    with pytest.raises(ShardRefused, match="a multiple of 3"):
+        content_directory.check_ranges(
+            (ShardRange(0, 9, 5), ShardRange(10, 19, 6), ShardRange(20, 31, 7)), 32
+        )
+    # A shard holds one contiguous range: two entries on one shard are refused, apart or
+    # side by side.
+    with pytest.raises(ShardRefused, match="one contiguous range"):
+        content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 15, 5)), 16)
+    with pytest.raises(ShardRefused, match="one contiguous range"):
+        content_directory.check_ranges(
+            (ShardRange(0, 7, 5), ShardRange(8, 15, 6), ShardRange(16, 23, 5)), 24
+        )
     with pytest.raises(ShardRefused, match="once, in order"):
         content_directory.check_ranges((ShardRange(0, 3, 5), ShardRange(5, 7, 6)), 8)
     with pytest.raises(ShardRefused, match="every writer bucket"):
         content_directory.check_ranges((ShardRange(0, 3, 5),), 8)
+
+
+def test_a_bucket_ranges_keys_are_those_its_documents_begin_with() -> None:
+    """A split's copies, checks and drop select a range's rows by the first 8 bytes of
+    their document keys, so the range's keys are exactly those `doc_bucket` places in it."""
+    for n, first, last in ((16, 8, 15), (48, 24, 31), (48, 0, 0), (7, 3, 5), (64, 63, 63)):
+        lo, hi = content_directory.bucket_keys(first, last, n)
+
+        def bucket(key8: int, n: int = n) -> int:
+            return content_directory.doc_bucket(key8.to_bytes(8, "big") + bytes(8), n)
+
+        assert (bucket(lo), bucket(hi)) == (first, last)
+        if first:
+            assert bucket(lo - 1) == first - 1
+        if last < n - 1:
+            assert bucket(hi + 1) == last + 1
+    assert content_directory.bucket_keys(0, 15, 16) == (0, (1 << 64) - 1)
+
+
+def test_a_split_moves_the_start_or_the_end_of_one_shards_range() -> None:
+    entry = _entry(shards=content_directory.one_entry(5, 16), writer_buckets=16)
+    assert content_directory.moved_ranges(entry, 8, 15, 6) == (
+        ShardRange(0, 7, 5),
+        ShardRange(8, 15, 6),
+    )
+    assert content_directory.moved_ranges(entry, 0, 7, 6) == (
+        ShardRange(0, 7, 6),
+        ShardRange(8, 15, 5),
+    )
+    assert content_directory.moved_ranges(entry, 0, 15, 6) == (ShardRange(0, 15, 6),)
+    with pytest.raises(ShardRefused, match="start or end"):
+        content_directory.moved_ranges(entry, 4, 11, 6)
+    with pytest.raises(ShardRefused, match="on that shard already"):
+        content_directory.moved_ranges(entry, 8, 15, 5)
+    spread = _entry(shards=(ShardRange(0, 23, 5), ShardRange(24, 47, 6)), writer_buckets=48)
+    assert content_directory.moved_ranges(spread, 32, 47, 7) == (
+        ShardRange(0, 23, 5),
+        ShardRange(24, 31, 6),
+        ShardRange(32, 47, 7),
+    )
+    with pytest.raises(ShardRefused, match="one shard's entry"):
+        content_directory.moved_ranges(spread, 20, 27, 7)
+    with pytest.raises(ShardRefused, match="on that shard already"):
+        content_directory.moved_ranges(spread, 32, 47, 5)
+    # 15 buckets cannot spread over two shards: a bucket count that is not a multiple of the
+    # shards is refused.
+    odd = _entry(shards=content_directory.one_entry(5, 15), writer_buckets=15)
+    with pytest.raises(ShardRefused, match="a multiple of 2"):
+        content_directory.moved_ranges(odd, 8, 14, 6)
+
+
+def test_a_shard_owns_the_keys_of_its_buckets_of_a_spread_namespace() -> None:
+    one = _entry(shards=content_directory.one_entry(5, 16), writer_buckets=16)
+    spread = _entry(ns_id=12, shards=(ShardRange(0, 7, 5), ShardRange(8, 15, 6)), writer_buckets=16)
+    assert one.owned(5) is None
+    assert spread.owned(5) == content_directory.bucket_keys(0, 7, 16)
+    assert spread.owned(6) == content_directory.bucket_keys(8, 15, 16)
+    assert spread.owned(7) is None
+    assert content_directory.owned_keys([one, spread], 6) == {12: spread.owned(6)}
+
+
+def test_neighbouring_entries_on_one_shard_merge() -> None:
+    ranges = (ShardRange(0, 7, 5), ShardRange(8, 11, 5), ShardRange(12, 15, 6))
+    assert content_directory.merged(ranges) == (ShardRange(0, 11, 5), ShardRange(12, 15, 6))
 
 
 def test_a_namespaces_writer_leases_name_each_bucket() -> None:
@@ -358,11 +435,18 @@ def test_a_namespaces_writer_leases_name_each_bucket() -> None:
 
 class _Conn:
     """A transaction's connection over registry rows: the statements `_pick` and
-    `register_shard` send."""
+    `register_shard` send. `loads` holds the totals recorded on a shard's row, by shard;
+    a shard with none was never metered."""
 
-    def __init__(self, shards: Sequence[Shard] = (), warehouses: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        shards: Sequence[Shard] = (),
+        warehouses: Sequence[str] = (),
+        loads: Mapping[int, content_load.Load] | None = None,
+    ) -> None:
         self.shards = list(shards)
         self.warehouses = set(warehouses)
+        self.loads = loads or {}
         self.inserted: list[tuple[Any, ...]] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -370,7 +454,7 @@ class _Conn:
             return [vars(s) for s in self.shards if s.warehouse == args[0]]
         assert "kind = 'pooled'" in sql
         return [
-            vars(s)
+            {**vars(s), **_load_row(self.loads.get(s.shard))}
             for s in self.shards
             if s.state == "active" and (s.org == args[0] or s.kind == "pooled")
         ]
@@ -418,17 +502,159 @@ async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
     assert await content_directory.serving_shards() == [1, 3]
 
 
+Load = content_load.Load
+HOUR = datetime(2001, 2, 3, 4, tzinfo=UTC)
+
+
+def _load_row(load: Load | None) -> dict[str, Any]:
+    if load is None:
+        return {"metered_hour": None, "stored_bytes": 0, "written_bytes": 0, "search_cpu_us": 0}
+    return {"metered_hour": load.hour, **{k: v for k, v in vars(load).items() if k != "hour"}}
+
+
+@pytest.fixture
+def no_shard_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shard choice reads Postgres alone: a candidate's ClickHouse is never reached."""
+
+    async def refused(*args: Any) -> Any:
+        raise AssertionError("the shard choice reached a content shard")
+
+    monkeypatch.setattr(content_directory.ch, "content_shard_client", refused)
+
+
+@pytest.fixture
+def seeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Placement's draw from a fixed seed, so each count below is the same every run."""
+    monkeypatch.setattr(content_load, "_RANDOM", random.Random(0))
+
+
+async def _picks(conn: _Conn, org: str = "initech", times: int = 400) -> Counter[int]:
+    return Counter([(await content_directory._pick(conn, org, None)).shard for _ in range(times)])
+
+
+@pytest.mark.usefixtures("no_shard_reads", "seeded")
 async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
     conn = _Conn(SHARDS)
     assert (await content_directory._pick(conn, "acme", None)).shard == 3
-    # Never another org's dedicated shard: an org with none goes to a pooled one.
-    assert (await content_directory._pick(conn, "initech", None)).shard == 1
-
-
-async def test_with_no_metering_place_takes_the_first_pooled_shard() -> None:
-    assert (await content_directory._pick(_Conn(SHARDS), "initech", None)).shard == 1
+    # Never another org's dedicated shard: an org with none goes to a pooled one, either
+    # of the two while none is metered.
+    assert set(await _picks(conn)) == {1, 2}
     with pytest.raises(ShardRefused, match="no active content shard"):
         await content_directory._pick(_Conn(), "initech", None)
+
+
+@pytest.mark.usefixtures("no_shard_reads", "seeded")
+async def test_place_reads_the_totals_recorded_on_the_candidates_rows() -> None:
+    """Of the pooled shards, or of an org's dedicated shards, the less used takes more of
+    the namespaces: by stored bytes, written bytes or search CPU."""
+    loads = {1: Load(HOUR, stored_bytes=1 << 29), 2: Load(HOUR, stored_bytes=1 << 28)}
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[2] > picks[1] > 0
+    # Shard 2 holds less, but takes nine tenths of the writes.
+    loads[2] = Load(HOUR, stored_bytes=1 << 28, written_bytes=900)
+    loads[1] = Load(HOUR, stored_bytes=1 << 29, written_bytes=100)
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[1] > picks[2] > 0
+    # And the search CPU counts as the writes do.
+    loads[2] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=10)
+    loads[1] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=90)
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[2] > picks[1] > 0
+    dedicated = (*SHARDS, _shard(5, "dedicated", "acme", "w2"))
+    loads[3] = Load(HOUR, stored_bytes=1 << 29)
+    loads[5] = Load(HOUR, stored_bytes=1 << 28)
+    picks = await _picks(_Conn(dedicated, loads=loads), "acme")
+    assert picks[5] > picks[3] > 0 and set(picks) == {3, 5}
+
+
+DRAWS = 10_000
+
+
+def _choose(candidates: Sequence[tuple[int, int, Load | None]], seed: int = 0) -> Counter[int]:
+    rng = random.Random(seed)
+    return Counter([content_load.by_free_capacity(candidates, rng) for _ in range(DRAWS)])
+
+
+def _drawn_by_use(candidates: Sequence[tuple[int, int, Load | None]], uses: list[float]) -> None:
+    """Each candidate takes its weight's share of the draws, within 0.02, its weight
+    1 / (use + 0.1) with `uses` worked out by hand from the candidates' totals."""
+    weights = [1 / (u + 0.1) for u in uses]
+    picks = _choose(candidates)
+    for (shard, _, _), weight in zip(candidates, weights, strict=True):
+        assert abs(picks[shard] / DRAWS - weight / sum(weights)) < 0.02, (shard, picks)
+
+
+def test_each_measure_counts_against_its_fair_share_however_many_candidates() -> None:
+    """A shard's use is its largest share of the stored bytes, written bytes and search
+    CPU, over its share of the target bytes: ten shards half full and a new one, which
+    takes more than its tenth while it carries its share of the writes and less once it
+    carries 40% of them; with two, a shard's bytes and writes weigh alike."""
+    half = Load(HOUR, stored_bytes=50, written_bytes=6)
+    old = [(n, 100, half) for n in range(1, 11)]
+    # 50 of 500 stored bytes and 6 of 66 written, over 100 of 1,100 target bytes.
+    _drawn_by_use([*old, (11, 100, Load(HOUR, written_bytes=6))], [1.1] * 10 + [1.0])
+    _drawn_by_use([*old, (11, 100, Load(HOUR, written_bytes=40))], [1.1] * 10 + [4.4])
+    # 50 of 100 is fuller than 60 of 1,000: each one's bytes over its target's share.
+    _drawn_by_use([(1, 100, Load(HOUR, 50)), (2, 1000, Load(HOUR, 60))], [5.0, 0.6])
+    # Nine tenths of the writes against 60 of the 70 stored bytes: about even.
+    busy = Load(HOUR, stored_bytes=10, written_bytes=9)
+    _drawn_by_use([(1, 100, busy), (2, 100, Load(HOUR, 60, written_bytes=1))], [1.8, 12 / 7])
+    cpu = Load(HOUR, stored_bytes=10, search_cpu_us=9)
+    _drawn_by_use([(1, 100, cpu), (2, 100, Load(HOUR, 60, search_cpu_us=1))], [1.8, 12 / 7])
+
+
+def test_two_shards_whose_use_is_close_split_an_hours_creations() -> None:
+    """With two candidates, the same totals all hour: neither takes every namespace, and a
+    shard at a tenth of its target that took 96% of the hour's writes takes about as many
+    as one at 95% of its target that took 4%."""
+    close = [(1, 1000, Load(HOUR, 500, 10)), (2, 1000, Load(HOUR, 499, 10))]
+    _drawn_by_use(close, [1000 / 999, 1.0])
+    written = Load(HOUR, stored_bytes=10, written_bytes=96)
+    stored = Load(HOUR, stored_bytes=95, written_bytes=4)
+    _drawn_by_use([(1, 100, written), (2, 100, stored)], [1.92, 2 * 95 / 105])
+
+
+def test_a_shard_past_its_target_is_passed_over_while_another_has_room() -> None:
+    """Shard 1, full, is the less used by its shares, since the others take every write."""
+    full = Load(HOUR, stored_bytes=100)
+    busy = Load(HOUR, stored_bytes=90, written_bytes=99)
+    assert set(_choose([(1, 100, full), (2, 100, busy), (3, 100, busy)])) == {2, 3}
+    # With none under its target, all are drawn from: 100 and 150 of 250 stored bytes.
+    _drawn_by_use([(1, 100, full), (2, 100, Load(HOUR, stored_bytes=150))], [0.8, 1.2])
+
+
+def test_an_hours_creations_spread_over_the_shards_the_least_used_taking_most() -> None:
+    """The same totals all hour: each shard takes a share by its use, the most used the
+    smallest; shards alike take alike."""
+    loads = [(n, 100, Load(HOUR, stored_bytes=10 * n)) for n in range(1, 5)]
+    _drawn_by_use(loads, [0.4, 0.8, 1.2, 1.6])
+    _drawn_by_use([(n, 100, Load(HOUR)) for n in range(1, 4)], [0.0] * 3)
+
+
+def test_a_shard_never_metered_counts_as_its_fair_share() -> None:
+    """Neither empty nor full: a shard the worker has not yet metered takes more than one
+    over its share and less than one under it; with no shard metered, each is as likely
+    as the next."""
+    over, under = Load(HOUR, written_bytes=9), Load(HOUR, written_bytes=1)
+    _drawn_by_use([(1, 100, None), (2, 100, over), (3, 100, under)], [1.0, 1.8, 0.2])
+    _drawn_by_use([(n, 100, None) for n in range(1, 4)], [1.0] * 3)
+
+
+def test_a_shard_whose_totals_trail_the_newest_by_over_an_hour_is_left_out() -> None:
+    """The worker records the totals of a shard it reaches, so one that stopped answering
+    keeps its last record, however low: left out once it trails the newest by more than
+    an hour, while one an hour behind, which the pass has not reached yet, and one never
+    metered stay. When every record is as old, all stay."""
+    live = Load(HOUR, stored_bytes=1000)
+    stale = Load(HOUR - timedelta(hours=2), stored_bytes=1)
+    behind = Load(HOUR - timedelta(hours=1), stored_bytes=1)
+    assert _choose([(1, 2000, stale), (2, 2000, live)]) == {2: DRAWS}
+    assert set(_choose([(1, 2000, behind), (2, 2000, live)])) == {1, 2}
+    # Left out of the sums too: shard 2 is the one metered candidate, at its fair share, so
+    # it takes as many as shard 3, never metered.
+    picks = _choose([(1, 2000, stale), (2, 2000, live), (3, 2000, None)])
+    assert picks[1] == 0 and abs(picks[2] - picks[3]) < 0.04 * DRAWS
+    assert set(_choose([(1, 2000, stale), (2, 2000, stale)])) == {1, 2}
 
 
 async def test_place_and_a_move_refuse_another_orgs_dedicated_shard() -> None:
@@ -1026,7 +1252,9 @@ CALLER_ROLES = {
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
-    ("server/knowledge/app/content_cutover.py", "cutover_namespace"): "writer",
+    ("server/knowledge/app/content_capacity.py", "_namespace_chunks"): "writer",
+    ("server/knowledge/app/content_shard_add.py", "add"): "writer",
+    ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",
@@ -1034,10 +1262,20 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_holds.py", "_read_back"): "writer",
     ("server/knowledge/app/content_holds.py", "kept_source_keys"): "writer",
     ("server/knowledge/app/content_holds.py", "apply_rule"): "writer",
+    ("server/knowledge/app/content_holds.py", "_rule_on_source_copy"): "writer",
     ("server/knowledge/app/shard_reads.py", "_held_keys"): "search",
     ("server/knowledge/app/content_search.py", "held_on"): "search",
     ("server/knowledge/store/shard_segments.py", "_held"): "search",
     ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
+    ("server/knowledge/app/content_move_abort.py", "drop_aborted"): "writer",
+    ("server/knowledge/app/content_move.py", "_check_target"): "writer",
+    # The placement rows of each shard the namespace spans, which the flip moves to the
+    # next generation.
+    ("server/knowledge/app/content_move.py", "_drain"): "writer",
+    ("server/knowledge/app/content_move.py", "_next_generation"): "writer",
+    ("server/knowledge/app/content_move.py", "_open"): "writer",
+    # The source writer service's endpoint, which the target reads it at.
+    ("server/knowledge/app/content_move.py", "_reach"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
     ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
@@ -1047,8 +1285,10 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_restore.py", "_restore_database"): "writer",
     ("server/knowledge/app/content_restore.py", "restore_org"): "writer",
     ("server/knowledge/app/content_restore.py", "restore_shard"): "writer",
+    ("server/knowledge/app/content_restore.py", "_set_back"): "writer",
     ("server/knowledge/app/content_sync.py", "_embedding_backlog"): "writer",
     ("server/knowledge/app/content_term_stats.py", "_turn"): "writer",
+    ("server/knowledge/app/content_writer.py", "_send_to_source_copies"): "writer",
     ("server/knowledge/app/content_writer.py", "_heads"): "writer",
     ("server/knowledge/app/embed_drain.py", "_spent"): "writer",
     ("server/knowledge/app/embed_drain.py", "_turn"): "writer",
@@ -1102,6 +1342,8 @@ RAW_CLIENTS = {
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
     ("server/knowledge/app/content_search.py", "_fresh_client"),
+    # A shard's registration makes its tables before the shard is registered.
+    ("server/knowledge/app/content_shard_add.py", "add"),
 }
 
 
@@ -1156,13 +1398,17 @@ def test_a_shard_client_is_made_from_an_endpoint_only_where_its_role_was_resolve
     assert set(_server_calls(_RAW)) == RAW_CLIENTS
 
 
-def test_only_a_restore_applies_the_shard_schema() -> None:
-    """Of the server, only a shard's restore imports the shard schema's runner, for the
-    database it restored from a backup an older build may have taken; no boot makes a
-    content database, and the switch to content shards adds its caller."""
+def test_only_a_restore_and_a_registration_apply_the_shard_schema() -> None:
+    """Of the server, only a shard's restore, for the database it restored from a backup an
+    older build may have taken, and a shard's registration, for the database it registers,
+    import the shard schema's runner; no boot makes a content database, and the switch to
+    content shards adds its caller."""
     importers = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
         if re.search(r"\bimport content_migrate\b|schema\.content_migrate\b", path.read_text())
     }
-    assert importers == {"server/knowledge/app/content_restore.py"}
+    assert importers == {
+        "server/knowledge/app/content_restore.py",
+        "server/knowledge/app/content_shard_add.py",
+    }

@@ -357,11 +357,12 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
   and MCP. Exact symbol matches include their complete retained source in automatic
   body mode; incomplete source is disclosed as elided.
   An MCP search reply lists places: path, span, definition, the rank each leg gave
-  it and its matching lines. It carries source when the call asks with
-  `bodies: "auto"`, and for a first result of at most 30 lines that no other result
-  competes with. A session re-reads a reply on every later request, so source the
-  caller did not ask to read costs more than the read it saves. For a reply of places
-  the op runs without a response budget and the call's `token_budget` bounds the
+  it and its matching lines. A call can ask for source with `bodies: "auto"`.
+  By default, the first result can carry its source when no other result competes
+  with it and the source is at most 30 lines. It must fit alongside every place
+  before MCP adds matching lines. A session re-reads a reply on every later request, so
+  source the caller did not ask to read costs more than the read it saves. For a reply
+  of places the op runs without a response budget and the call's `token_budget` bounds the
   places: a budget on the op would elide the bodies the matching lines come from.
   MCP result shaping retains requested definition bodies without a separate size cap.
   Chunk responses omit a presentation prefix only when its entire text already

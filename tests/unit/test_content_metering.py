@@ -21,6 +21,7 @@ from annotated_types import Ge, Le
 
 from scripts.codegen import content_schema
 from server.core import ch, org_quota
+from server.core.content_load import Load
 from server.knowledge.app import content_metering as app
 from server.knowledge.app import content_quotas
 from server.knowledge.domain import content_metering as cm
@@ -364,6 +365,77 @@ def test_stored_rows_meter_each_namespace_of_an_org_that_takes_work() -> None:
     assert rows[0]["namespace"] == "docs-1" and rows[0]["hour"] == HOUR.replace(tzinfo=None)
 
 
+def test_chunk_rows_count_each_metered_namespaces_segments_rows() -> None:
+    spaces = _spaces((5, 1, "active", "acme"), (5, 2, "dropping", "acme"), (5, 3, "active", "acme"))
+    segments = [
+        store.TableShare(5, 2, 7, 70),
+        store.TableShare(5, 1, 10, 800),
+        store.TableShare(5, 3, 0, 0),
+    ]
+    rows = app.chunk_rows(segments, spaces, HOUR)
+    assert [(r["ns_id"], r["metric"], r["value"]) for r in rows] == [(1, cm.CHUNKS, 10)]
+    assert (rows[0]["org"], rows[0]["hour"]) == ("acme", HOUR.replace(tzinfo=None))
+
+
+def test_the_shards_load_counts_every_tables_rows() -> None:
+    """The stored total counts the namespaces not metered and the worker's own rows too."""
+    shares = {
+        "segments": [store.TableShare(5, 1, 10, 800), store.TableShare(6, 1, 3, 30)],
+        "metering": [store.TableShare(0, 0, 4, 9)],
+    }
+    assert app.shard_load(shares, written=120, search_cpu=0, hour=HOUR) == Load(HOUR, 839, 120)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_shards_usage_reads_the_hours_writes_and_the_newest_metered_cpu() -> None:
+    """Written bytes of the given hour over every namespace; search CPU of the newest hour
+    its marker names, an older hour's left out; the shard's own rows left out."""
+    h1, h2 = HOUR + timedelta(hours=1), HOUR + timedelta(hours=2)
+    rows = [
+        (5, 1, h1, cm.WRITTEN_BYTES, 40),
+        (6, 1, h1, cm.WRITTEN_BYTES, 2),
+        (5, 1, h2, cm.WRITTEN_BYTES, 1000),
+        (5, 1, HOUR, cm.SEARCH_CPU, 900),
+        (5, 1, h1, cm.SEARCH_CPU, 30),
+        (6, 1, h1, cm.SEARCH_CPU, 5),
+        (0, 0, HOUR, cm.marker(cm.SEARCH_CPU), 1),
+        (0, 0, h1, cm.marker(cm.SEARCH_CPU), 1),
+        (0, 0, h1, cm.WRITTEN_BYTES, 77),
+    ]
+    setup = [_ddl("metering"), *(_metering(r) for r in rows)]
+    params = {
+        "cpu_marker": cm.marker(cm.SEARCH_CPU),
+        "written": cm.WRITTEN_BYTES,
+        "cpu": cm.SEARCH_CPU,
+        "written_hour": h1.replace(tzinfo=None),
+    }
+    [found] = clickhouse_local.run(setup, store._SHARD_USAGE, params)
+    assert (int(found["written_bytes"]), int(found["search_cpu_us"])) == (42, 35)
+    # No hour metered and none written: nothing.
+    [empty] = clickhouse_local.run([_ddl("metering")], store._SHARD_USAGE, params)
+    assert (int(empty["written_bytes"]), int(empty["search_cpu_us"])) == (0, 0)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_namespaces_chunks_are_summed_at_the_newest_hour_of_stored_bytes() -> None:
+    h1, h2 = HOUR + timedelta(hours=1), HOUR + timedelta(hours=2)
+    rows = [
+        (5, 1, h1, cm.CHUNKS, 100),
+        (5, 1, h2, cm.CHUNKS, 120),
+        (5, 2, h2, cm.CHUNKS, 30),
+        (5, 2, h2, cm.STORED_BYTES, 9000),
+        (0, 0, h1, cm.marker(cm.STORED_BYTES), 1),
+        (0, 0, h2, cm.marker(cm.STORED_BYTES), 1),
+    ]
+    setup = [_ddl("metering"), *(_metering(r) for r in rows)]
+    params = {"stored_marker": cm.marker(cm.STORED_BYTES), "chunks": cm.CHUNKS}
+    found = clickhouse_local.run(setup, store._NAMESPACE_CHUNKS, params)
+    assert sorted((r["org"], r["namespace"], int(r["chunks"])) for r in found) == [
+        ("acme", "docs", 30),
+        ("acme", "docs", 120),
+    ]
+
+
 def test_search_rows_split_each_statements_cpu_over_the_namespaces_it_read() -> None:
     """To the org of its quota key: all of it to the one namespace its tag names, split by
     chunks over several, and over every one of the org's namespaces on the shard when its
@@ -404,6 +476,13 @@ class Shard:
         self.failing: set[str] = set()
         self.reads: list[tuple[Any, ...]] = []
         self.inserts: list[tuple[list[dict[str, Any]], str]] = []
+        # What the shard's namespaces wrote in an hour and its newest hour's search CPU, and
+        # the hours their reads named.
+        self.usage = (0, 0)
+        self.usage_hours: list[datetime] = []
+        # The totals recorded on the shard's row, and whether the record fails.
+        self.loads: list[tuple[int, Load]] = []
+        self.record_fails = False
 
     async def markers(self, c: Any) -> dict[str, datetime]:
         return dict(self.marked)
@@ -426,6 +505,16 @@ class Shard:
         self.reads.append(("cpu", lo))
         return self.cpu
 
+    async def shard_usage(self, c: Any, written_hour: datetime) -> tuple[int, int]:
+        assert c == "writer"
+        self.usage_hours.append(written_hour)
+        return self.usage
+
+    async def record_load(self, shard: int, load: Load) -> None:
+        if self.record_fails:
+            raise RuntimeError("Postgres down")
+        self.loads.append((shard, load))
+
     async def insert(self, c: Any, rows: list[dict[str, Any]], token: str) -> None:
         ch._check_attempt()
         assert c == "writer"
@@ -439,7 +528,16 @@ class Shard:
 @pytest.fixture
 def shard(monkeypatch: pytest.MonkeyPatch) -> Iterator[Shard]:
     s = Shard()
-    for name in ("markers", "placements", "tables", "table_shares", "search_cpu", "insert"):
+    names = (
+        "markers",
+        "placements",
+        "tables",
+        "table_shares",
+        "search_cpu",
+        "shard_usage",
+        "insert",
+    )
+    for name in names:
         monkeypatch.setattr(store, name, getattr(s, name))
 
     async def writer(shard: int) -> str:
@@ -457,6 +555,7 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> Iterator[Shard]:
     monkeypatch.setattr(app.content_directory, "writer_client", writer)
     monkeypatch.setattr(app.content_directory, "search_client", search)
     monkeypatch.setattr(app.content_directory, "get_shard", get_shard)
+    monkeypatch.setattr(app.content_directory, "record_load", s.record_load)
     monkeypatch.setattr(app.org_registry, "work_refused", refused)
     monkeypatch.setattr(settings, "content_metering_log_lag_seconds", 300)
     monkeypatch.setattr(settings, "content_metering_backfill_hours", 2)
@@ -475,19 +574,26 @@ def _now(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
 async def test_a_pass_meters_each_due_hour_once_with_its_marker(
     shard: Shard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each due hour of search CPU, then the hour's stored bytes, each in one insert with
-    its marker under its own token, the chunks the CPU split read reused for the stored
-    bytes; a later pass in the same hour meters nothing and is idle; the next hour's reads
-    the chunks the CPU split needs and every table's bytes, each within the scan bound."""
+    """Each due hour of search CPU, then the hour's stored bytes with the namespaces' chunks,
+    each in one insert with its marker under its own token, the chunks the CPU split read
+    reused for the stored bytes, then the shard's totals recorded; a later pass in the same
+    hour meters nothing and is idle; the next hour's reads the chunks the CPU split needs
+    and every table's bytes, each within the scan bound."""
     _now(monkeypatch, HOUR + timedelta(minutes=10))
+    shard.usage = (70, 50)
     result = await app.meter([3])
     assert (result.shards, result.stored_hours, result.search_hours) == (1, 1, 2)
     metrics = [[r["metric"] for r in rows] for rows, _ in shard.inserts]
     assert metrics == [
         [cm.SEARCH_CPU, cm.marker(cm.SEARCH_CPU)],
         [cm.SEARCH_CPU, cm.marker(cm.SEARCH_CPU)],
-        [cm.STORED_BYTES, cm.marker(cm.STORED_BYTES)],
+        [cm.STORED_BYTES, cm.CHUNKS, cm.marker(cm.STORED_BYTES)],
     ]
+    stored = {r["metric"]: r["value"] for r in shard.inserts[2][0]}
+    assert (stored[cm.STORED_BYTES], stored[cm.CHUNKS]) == (400, 4)
+    assert shard.loads == [(3, Load(HOUR, 400, 70, 50))]
+    # The writes read are the hour's before the stored bytes'.
+    assert shard.usage_hours == [HOUR - timedelta(hours=1)]
     tokens = [token for _, token in shard.inserts]
     assert len(set(tokens)) == 3 and all(t.startswith("metering:") for t in tokens)
     hours = [HOUR - timedelta(hours=2), HOUR - timedelta(hours=1)]
@@ -723,6 +829,28 @@ async def test_stored_bytes_are_metered_whatever_the_search_cpu_read_does(
     assert cm.SEARCH_CPU not in shard.marked and cm.STORED_BYTES in shard.marked
 
 
+async def test_a_record_that_fails_keeps_the_hours_rows_and_waits_for_the_next_hour(
+    shard: Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The quota's rows go in first; a record that fails is noted, and placement reads the
+    last hour's totals until the next hour's are recorded."""
+    _now(monkeypatch, HOUR + timedelta(minutes=10))
+    shard.record_fails = True
+    ctx = app.pass_context.begin("content_metering")
+    try:
+        result = await app.meter([3])
+    finally:
+        app.pass_context.clear()
+    assert (result.shards, result.stored_hours, ctx.count) == (0, 1, 1)
+    assert cm.STORED_BYTES in shard.marked and shard.loads == []
+    shard.record_fails = False
+    await app.meter([3])
+    assert shard.loads == []
+    _now(monkeypatch, HOUR + timedelta(hours=1, minutes=10))
+    await app.meter([3])
+    assert shard.loads == [(3, Load(HOUR + timedelta(hours=1), 400))]
+
+
 async def test_one_shard_failing_leaves_the_others_metered(
     shard: Shard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -896,6 +1024,35 @@ async def test_an_org_never_read_is_checked_against_nothing_until_its_read_lands
     assert quotas.reads == ["acme"]
     refused = content_quotas.refused("acme", [write, write], [None, None], {})
     assert refused == {0: Refusal.QUOTA_DOCUMENTS, 1: Refusal.QUOTA_DOCUMENTS}
+
+
+async def test_an_orgs_usage_is_read_as_the_orgs_own_and_not_the_batchs(
+    quotas: Quotas, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every batch of the org shares the read of its usage, so its statements carry their
+    own tag and the org's tenant key, and the batch keeps its own. They send no quota key:
+    a content shard meters a select with one as that org's search CPU. Fails when the
+    read counts under the `-` tenant key: the reads of every org's usage would then share
+    the slots the tenant reserve leaves one key."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    read = content_quotas.read
+
+    async def noted(org: str, hour: datetime) -> cm.Usage:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await read(org, hour)
+
+    monkeypatch.setattr(content_quotas, "read", noted)
+
+    async def batch() -> tuple[str, str, str]:
+        ch.set_query_tag("knowledge.write req-1")
+        ch.set_quota_key("acme:alice")
+        await content_quotas.prime("acme")
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(batch()) == ("knowledge.write req-1", "acme:alice", "-")
+    assert seen == [("content_quotas", "", "acme")]
 
 
 async def test_the_byte_quotas_refuse_writes_and_never_an_erasure(

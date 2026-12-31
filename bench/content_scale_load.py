@@ -75,6 +75,7 @@ from server.knowledge.store import vector_codes as code_store
 from server.settings import settings
 
 ORG = "scale-content"
+ANSWERS_ORG = f"{ORG}-answers"  # the org content_scale_answers writes its sets under
 NAMESPACES = tuple(f"ns{i}" for i in range(8))
 # How documents are dealt over NAMESPACES, by index modulo its length: the first namespace
 # takes 3 in 10, so the one-namespace class's slice (2.58 x 10^6 chunks at rung L) is past
@@ -114,7 +115,7 @@ def neighbour(k: int) -> str:
 
 
 def ladder_orgs() -> list[str]:
-    return [ORG, *(neighbour(k) for k in range(1, max(NEIGHBOUR_COUNTS) + 1))]
+    return [ORG, *(neighbour(k) for k in range(1, max(NEIGHBOUR_COUNTS) + 1)), ANSWERS_ORG]
 
 
 @dataclass(frozen=True)
@@ -245,7 +246,8 @@ def document_of(uri: str) -> int:
 
 
 def entry_of(doc: corpus.Document, group: Group) -> Entry:
-    """A document's write: one segment a chunk, its windows laid end to end."""
+    """A document's write: one segment a chunk, its windows laid end to end, each with its
+    context."""
     segments, start = [], 0
     for i, text in enumerate(doc.texts):
         segments.append(Segment(i, len(doc.texts), start, start + len(text), text))
@@ -255,7 +257,7 @@ def entry_of(doc: corpus.Document, group: Group) -> Entry:
         source_uri=doc.uri,
         op=Op.WRITE,
         segments=tuple(segments),
-        contexts=("",) * len(segments),
+        contexts=doc.contexts or ("",) * len(segments),
         group=group,
         revision=1,
         content_sha256=hashlib.sha256(whole.encode()).hexdigest(),
@@ -758,8 +760,16 @@ def generator_embeds(queries: Sequence[corpus.Query]) -> Iterator[None]:
     by_text = {q.text: [float(x) for x in q.vector] for q in queries}
     if len(by_text) != len(queries):
         raise ValueError("two queries share a text")
+    with answered_embeds(by_text):
+        yield
 
-    async def documents_vector(text: str, model: str) -> list[float] | None:
+
+@contextlib.contextmanager
+def answered_embeds(by_text: Mapping[str, list[float]]) -> Iterator[None]:
+    """A search's query embed answered, in this process, with the vector `by_text` holds for
+    its text; a text it holds none of loses its search's vector leg."""
+
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float] | None:
         return by_text.get(text)
 
     with mock.patch.object(content_embedding, "documents_vector", documents_vector):

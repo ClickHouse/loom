@@ -39,6 +39,7 @@ def ver(key: str, mid: str, minutes: float, sha: str, *, agent: str = "a", **kw:
         stamped_at=stamp,
         content_sha256=sha,
         actor=kw.pop("actor", f"human:{agent}"),
+        namespace=kw.pop("namespace", NS),
         **kw,
     )
 
@@ -289,7 +290,7 @@ async def test_a_lagging_history_is_read_again_once_published(
     from server.memory.store import pg_memory
 
     revised = ver("assumption/pg", "up", 6, "u3")
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", revised.version)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", revised.version)}
     waits = _publication(monkeypatch, lambda: store.versions.append(revised))
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
     assert found[DEP].state == "changed"
@@ -312,7 +313,7 @@ async def test_a_labelled_rows_lagging_history_waits_for_the_shadows_writes(
 
     shadow = naming.shadow_of(NS)
     revised = ver("assumption/pg", "up", 6, "u3")
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", revised.version)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", revised.version)}
     waits: list[list[str]] = []
 
     async def admit(org: str, namespaces: list[str], owed: int) -> bool:
@@ -335,7 +336,7 @@ async def test_a_history_lagging_past_the_wait_answers_unknown(
 ) -> None:
     from server.memory.app.pg_admission import ProjectionBehindError
 
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", 1)}
 
     def behind() -> None:
         raise ProjectionBehindError("earlier writes have not reached search yet")
@@ -354,7 +355,7 @@ async def test_a_failed_read_and_a_lagging_namespace_write_one_note(
     """Fails when the handler of a failed read and the code after it each write a note, or
     when the note drops the failure or a namespace's own reason: a read that ends in the
     handler names both in one `upstream_unavailable` note and raises nothing."""
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", 1)}
     other = upstream.RowRef("other", "a", "-", "-", "decisions/db")
     read = upstream._namespace_notes
     lagged = asyncio.Event()
@@ -433,7 +434,7 @@ async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
         return stored
 
     monkeypatch.setattr(operator_edges, "watched_edge_rows", watched_edge_rows)
-    store.heads = {("a", "-", "-", "assumption/new"): ("new", 1)}
+    store.heads = {(NS, ("a", "-", "-", "assumption/new")): ("new", 1)}
     plan = await upstream_settle.plan_link(
         _edge_row("assumption/new"), reaffirm=False, successor_key=None
     )
@@ -443,7 +444,7 @@ async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
     # row at the old key is committed but not flushed yet.
     replaced = replace(store.versions[2], version=store.versions[2].version + 1)
     store.versions.append(replace(replaced, status="superseded", superseded_by="s2"))
-    store.heads = {("b", "-", "-", "assumption/pg"): ("up-b", 1)}
+    store.heads = {(NS, ("b", "-", "-", "assumption/pg")): ("up-b", 1)}
     stored.append(_edge_row("assumption/pg"))
 
     async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
@@ -1494,3 +1495,49 @@ async def test_the_notes_of_the_upstream_read_reach_the_answer(
     with degradations.scoped() as noted:
         await output._current_hits(_window_ctx(), [_hit("decisions/db", 0.05)], None)
     assert noted == ["memory.search: upstream_unavailable (TimeoutError)"]
+
+
+async def test_a_successor_stored_in_a_shadow_the_request_reads_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled write stored the row that superseded a departed upstream row in the
+    namespace's derived shadow. Fails when the successor is read by id in the namespace
+    alone: the note names no successor for a row the request reads. Under a set the
+    request does not read, none is named."""
+    from server.core import label_scope, naming
+    from server.memory.store import reads
+
+    def row(mid: str, namespace: str, **over: Any) -> MemoryRow:
+        return MemoryRow(
+            memory_id=mid, org="o", namespace=namespace, agent="a", user_id="-",
+            session_id="-", memory_key=f"decisions/{mid}", memory_type="decision",
+            value="pick a store => ClickHouse", confidence=1.0, version=1, pinned=False,
+            created_at=T0, expires_at=None, actor="human:ana@acme.com", **over,
+        )  # fmt: skip
+
+    shadow = naming.shadow_of(NS)
+    held = [
+        row("11111111-1111-4111-8111-111111111111", NS, status="superseded",
+            superseded_by="22222222-2222-4222-8222-222222222222"),
+        row("22222222-2222-4222-8222-222222222222", shadow, label_set_id=7),
+    ]  # fmt: skip
+    departed, successor = (r.memory_id for r in held)
+
+    async def stored(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        return [r for r in held if r.memory_id in ids and r.namespace in params["lk_n"]]
+
+    def reading(*sets: int) -> None:
+        async def load(org: str, targets: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=targets, shadows={shadow: sets})
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
+    now = datetime.now(UTC)
+    reading(7)
+    found = await upstream.successor_chains("o", NS, [departed], scope=WHOLE_NAMESPACE, now=now)
+    named, actor = found[departed]
+    assert (named is not None and named.memory_id, actor) == (successor, "human:ana@acme.com")
+    reading(8)
+    found = await upstream.successor_chains("o", NS, [departed], scope=WHOLE_NAMESPACE, now=now)
+    assert found[departed] == (None, "human:ana@acme.com")

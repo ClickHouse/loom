@@ -38,6 +38,7 @@ from server.core.naming import named
 from server.core.per_item_scope import Rows
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.llm.embedding_route import Stored
 from server.memory.api.models_admin import (
     ConsolidateMember,
     ConsolidationRunRow,
@@ -1092,14 +1093,22 @@ async def _write_canonical(
     policy = await _summary_policy(input, canonical_value)
     sensitivity = _summary_sensitivity(cluster, canonical_value)
     high = sensitivity == "high"
+    label = _merged_label(cluster)
+    # The summary's text is stored where its label puts it, under the label's removals.
+    stored = Stored(
+        input.org,
+        input.namespace if label is None else labels.store_namespace(input.namespace, label),
+        () if label is None else label.reach_removed,
+    )
     try:  # before any key is claimed or read
         embedding = (
-            None if high else await document_vector(embedder, canonical_value, path="memory")
+            None
+            if high
+            else await document_vector(embedder, canonical_value, path="memory", stored=stored)
         )
     except Exception as e:  # re-raised: the cluster is recorded as failed
         log.warning("consolidate: the summary's embed failed: %s", error_summary(e))
         raise _EmbedFailed() from e
-    label = _merged_label(cluster)
     canonical_key, head = await _summary_target(
         input,
         cluster,

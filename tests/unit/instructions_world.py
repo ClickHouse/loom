@@ -22,7 +22,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.naming import target_of
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
 from server.memory.app import instructions, instructions_plan
 from server.memory.app.embedder_calibration import CalibrationResult
@@ -30,7 +30,7 @@ from server.memory.app.event_ref_reads import Marked
 from server.memory.app.reinforcement import Folded, FoldKey
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import marker_for
-from server.memory.store.instructions import LeftOutHead, Located, LocateTooBroad, RefRow
+from server.memory.store.instructions import LeftOutHead, Located, LocateTooBroad, RefRow, RepoRefs
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
@@ -73,6 +73,8 @@ class World:
     taken_up: list[str] = field(default_factory=list)
     scope: ReadFilters = WHOLE_NAMESPACE
     too_broad: bool = False
+    # The names whose refs pass the refs read's cap.
+    refs_over: frozenset[str] = frozenset()
     fake_embedder: bool = True
     embed_error: Exception | None = None
     # Texts embedded to one shared vector: the close-match tier reads them as equal.
@@ -233,9 +235,20 @@ class World:
             and r.user_id in ("-", "", user_id)
         ][:cap]
 
-    async def refs_for_repo(self, org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
+    async def refs_for_repo(
+        self, org: str, repo_id: str, names: Sequence[str], *, scope: ReadFilters | None = None
+    ) -> RepoRefs:
+        """The refs under `names` that `scope` reads, as the store binds them."""
         assert (org, repo_id) == (ORG, self.tag.removeprefix("repo:"))
-        return dict(self.refs)
+        return RepoRefs(
+            {
+                key: ref
+                for key, ref in self.refs.items()
+                if key[0] in names
+                and (scope is None or row_in_read_scope(scope, ref.user_id, ref.session_id))
+            },
+            self.refs_over & frozenset(names),
+        )
 
     async def marked_memories(
         self,
@@ -283,10 +296,15 @@ class World:
         }
 
     async def rows_by_keys(
-        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool = False
+        self,
+        keys: list[tuple[str, ...]],
+        *,
+        include_tombstoned: bool = False,
+        judged_under: label_scope.LabelScope | None = None,
     ) -> dict[tuple[str, ...], MemoryRow]:
         """Each key's head, as the store's read of them gives it: a deleted one only with
-        `include_tombstoned`."""
+        `include_tombstoned`. `judged_under` decides only the request's store figures, which
+        this world does not count."""
         if keys:  # the store sends no statement for no key
             self.head_reads.append(list(keys))
         return {

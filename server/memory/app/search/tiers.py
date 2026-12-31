@@ -44,6 +44,17 @@ def _reader_user_id(input: Any) -> str:
     return uid if uid and uid != "-" else "*"
 
 
+def _tier_sessions(input: Any) -> tuple[str, list[str]]:
+    """The session axis of the tier's identity and the session set its rows are kept to.
+    A read bounded to a session reads that session, inside the set when it names one too;
+    a read bounded to a set alone reads every session of the set ("*", the repository
+    wildcard, under the set); a read bounded to neither reads the rows written for no
+    session ("-")."""
+    session_ids = [str(s) for s in getattr(input, "session_ids", None) or []]
+    session_id = str(getattr(input, "session_id", None) or "")
+    return session_id or ("*" if session_ids else "-"), session_ids
+
+
 def _tier_window(tier_rows: list[Any], hits: list[Any], input: Any) -> list[Any]:
     """Compose a tier (anchor_first / recent_first rows) with the similarity hits: the tier
     sits inside `top_k` and displaces the tail."""
@@ -67,7 +78,9 @@ async def _prepend_tier(
 ) -> tuple[list[Any], int]:
     """Run-scoped tier: place the request's `anchor_first` oldest / `recent_first` newest
     memories of this identity (and of `run_id` when the request names one) ahead of the
-    similarity hits, de-duplicated, within top_k. Rows carry score_components[tier] = 1.0 and
+    similarity hits, de-duplicated, within top_k. The identity's session is the one the
+    read is bounded to; a read bounded to a session set reads the rows of the set's
+    sessions (`_tier_sessions`). Rows carry score_components[tier] = 1.0 and
     rank_score 0, so a consumer can tell the tier from a match. Returns the hits and how
     many tier rows it read the Postgres authority no longer serves; `counted`, the versions
     already counted as dropped, gains this tier's. A row an instruction file of the
@@ -79,16 +92,18 @@ async def _prepend_tier(
         from server.memory.api.models_search import _MemorySearchHit
         from server.memory.store import Identity, list_by_namespace
 
+        session_id, session_ids = _tier_sessions(input)
         ident = Identity(
             org=input.org,
             namespace=input.namespace,
             agent=str(getattr(input, "agent", "*") or "*"),
             user_id=_reader_user_id(input),
-            session_id=str(getattr(input, "session_id", None) or "-"),
+            session_id=session_id,
         )
         run_id = str(getattr(input, "run_id", "") or "")
         rows = await list_by_namespace(
             ident,
+            session_ids=session_ids,
             order_by=_TIER_ORDER[tier],
             limit=n * 4 if run_id else n,
             # The request's hard filter, matched exactly as every memory.search leg does.

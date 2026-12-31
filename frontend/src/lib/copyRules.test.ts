@@ -373,6 +373,17 @@ describe("outcomeWords", () => {
       expect(sentence).not.toMatch(banned);
     }
   });
+
+  // Fails when a decision's or another kind's row refused for a label stored apart reads as
+  // a label too wide, whose fix never lets the row through, or does not say what the owner
+  // can do: narrow the rule, or have the default label here cover the source.
+  it("words a kind's row refused for its label otherwise than a label too wide", () => {
+    const kind = outcomeWords("refused", "kind_row_apart");
+    expect(kind).not.toBe(outcomeWords("refused", "label_too_wide"));
+    expect(kind).toMatch(/decision/);
+    expect(kind).toMatch(/Narrow the rule's type, key prefix or tags/);
+    expect(kind).toMatch(/default label cover the source/);
+  });
 });
 
 describe("what a preview and a run say", () => {
@@ -401,7 +412,8 @@ describe("what a preview and a run say", () => {
     expect(full.lines).toEqual([
       "2 memories would be proposed to team's reviewers.",
       "1 is already in team.",
-      "3 wait: a rule holds at most 25 undecided proposals and 23 are undecided now.",
+      // The bound counts proposals this caller may not see; `pending` is the ones it sees.
+      "3 wait: a rule holds at most 25 undecided proposals, counting any that some readers do not see, and you see 23 undecided now.",
       "8 are held back.",
     ]);
     // In the order the table words them; codes this dashboard does not know are one line.
@@ -419,7 +431,7 @@ describe("what a preview and a run say", () => {
     expect(one.lines).toEqual([
       "1 memory would be proposed to team's reviewers.",
       "2 are already in team.",
-      "1 waits: a rule holds at most 25 undecided proposals.",
+      "1 waits: a rule holds at most 25 undecided proposals, counting any that some readers do not see.",
       "1 is held back.",
     ]);
   });
@@ -528,7 +540,8 @@ describe("runWords", () => {
     }
     // The sentences, each under its outcome and code.
     expect(runWords("ran", "")).toBeNull();
-    const waiting = "Waiting: 25 proposals undecided. Decide some and the next run proposes more.";
+    const waiting =
+      "Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more.";
     expect(runWords("waiting", "deferred")).toBe(waiting);
     // A viewer whose reason is withheld still reads why the run proposed nothing.
     expect(runWords("waiting", null)).toBe(waiting);
@@ -674,12 +687,20 @@ describe("a rule's schedule in words", () => {
     expect(models).toContain(`schedule_hours: int | None = Field(default=None, ge=0, le=${SCHEDULE_MAX_HOURS})`);
   });
 
-  // Fails when a write that failed is left out of the line, or a zero is printed for it.
+  // Fails when a write that failed is left out of the line, or a zero is printed for it;
+  // or when the count of undecided proposals, which every reader of the namespace reads
+  // alike, is worded as the rule's whole count, which a run that waits holds at its limit.
   it("says what the last run proposed and what is undecided", () => {
-    expect(lastRunCounts({ applied: 3, failed: 0 })).toBe("proposed 3");
-    expect(lastRunCounts({ applied: 1234, failed: 2 })).toBe("proposed 1,234, 2 could not be written");
-    expect(lastRunCounts({ applied: 0, failed: 0 })).toBe("proposed 0");
-    expect(undecidedWords({ pending: 25 })).toBe("Undecided: 25");
+    expect(lastRunCounts({ applied: 3, failed: 0 })).toBe("proposed 3 that every reader here sees");
+    expect(lastRunCounts({ applied: 1234, failed: 2 })).toBe(
+      "proposed 1,234 that every reader here sees, 2 could not be written",
+    );
+    expect(lastRunCounts({ applied: 0, failed: 0 })).toBe("proposed 0 that every reader here sees");
+    expect(undecidedWords({ pending: 23 })).toBe("Undecided proposals every reader here sees: 23");
+    // A run that waited, with fewer than the limit counted on the line above it.
+    expect(runWords("waiting", "deferred")).toMatch(
+      /^Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see\./,
+    );
   });
 
   // Fails when a rule that selects more than a run covers, or an answer that does not say

@@ -168,8 +168,8 @@ def _labelled_by_agent(db: KeptCH, namespace: str) -> list[tuple[str, int]]:
 def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
     """The key's served reads and their agents as the worklist's served order counts them
     (`by_key_sql`), read through the whole ranking statement of `n` (`worklist.ranked`),
-    whose own namespace condition binds its values beside the served order's: M1 is named
-    as changed evidence, so each live copy of it the request reads is a row."""
+    whose own namespace condition binds its values beside the served order's. Only the
+    target copy of M1 needs review, even when the shadow is readable."""
     rows = asyncio.run(
         worklist.ranked(
             "o",
@@ -177,10 +177,11 @@ def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
             naive_utc_now().date() - timedelta(days=30),
             10,
             scope=WHOLE_NAMESPACE,
-            evidence_ids=[M1],
+            evidence_rows=[(M1, "n", "w", "-", "-", "k")],
             ch=db,  # type: ignore[arg-type]
         )
     )
+    assert [r["namespace"] for r in rows] == ["n"]
     (key,) = {(r["memory_key"], int(r["served_count"]), int(r["served_agents"])) for r in rows}
     return key
 
@@ -408,8 +409,8 @@ def test_a_credited_search_raises_the_figures_of_a_copy_its_readers_labels_admit
     )
     assert asyncio.run(credit) == 1
     _reading(monkeypatch, READ_SET)
-    totals = asyncio.run(reads.usage_totals_by_id("o", shadow, [S1], ch=db))  # type: ignore[arg-type]
-    counted = usage_counters.raised({}, totals.get(S1))
+    totals = asyncio.run(reads.usage_totals_of_rows("o", [(shadow, S1)], ch=db))  # type: ignore[arg-type]
+    counted = usage_counters.raised({}, totals.get((shadow, S1)))
     rows = asyncio.run(served.served_by_agent("o", shadow, "k", ch=db))  # type: ignore[arg-type]
     figures = served_totals(rows, counted["recall_count"], counted["last_recalled_at"])
     assert (figures["served_count"], figures["last_served_at"]) == seen

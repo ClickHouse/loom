@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import Counter
 from dataclasses import dataclass
 from itertools import batched
 from math import ceil
@@ -14,9 +15,11 @@ from typing import Any, NamedTuple
 
 from starlette.exceptions import HTTPException
 
+from server.code.app.common import optional_read_scale
 from server.code.app.index.pr_overlay import TYPE_KINDS
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.resolve import _indexed_commit
+from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.index.test_gate import is_test_path
 from server.code.store.index import CodeRepo
 from server.code.store.index.edges import EDGE_READ_IDS_MAX
@@ -41,24 +44,27 @@ class _Node(NamedTuple):
     file: int
     declaration: int
     row: Row
+    parent: str
 
 
 class _ReadLimit(TimeoutError):
     """No more read attempts fit, even when time remains."""
 
 
-def _deadline(started: float | None) -> float:
+def _read_budget(started: float | None) -> _ReadBudget:
     now = time.monotonic()
     spent = max(request_work.age_s(), now - started if started is not None else 0.0)
     target = budgets.effective_budget_ms("code.files", OP_BUDGETS_P99_MS["code.files"]) / 1000
-    # The latency target can extend the shared allowance up to two reads' worth.
-    # A small target still permits the ordinary single statement's worth of work.
-    return now + min(_SECONDS, max(_STATEMENT_S, target - spent - _RESERVE_S))
+    scale = optional_read_scale()
+    # Keep the single-statement floor fixed when the listing used the spare time.
+    allowance = min(_SECONDS * scale, max(_STATEMENT_S, target - spent - _RESERVE_S))
+    return _ReadBudget(now + allowance, min(_STATEMENT_S * scale, allowance))
 
 
 @dataclass
 class _ReadBudget:
     deadline: float
+    statement_s: float
     left: int = _MAX_READS
     reserved: int = 1  # Even a single link needs an owner read.
 
@@ -68,6 +74,34 @@ class _ReadBudget:
         if time.monotonic() >= self.deadline:
             raise TimeoutError
         self.left -= 1
+
+
+def _function_parents(file: Row, rows: list[Row]) -> dict[str, str]:
+    """A nested Python def shares the enclosing function's chunk."""
+    if file.get("lang") != "python" or not file["path"].endswith(".py"):
+        return {}
+    prefix = module_scope(file["path"]) + "::"
+    counts = Counter(d["qualified_name"] for d in file["declarations"])
+    functions = {
+        r["qualified_name"]: r
+        for r in rows
+        if r["tier"] == "treesitter"
+        and r["indexed_commit"] == file["indexed_commit"]
+        and r["kind"] == "function"
+        and counts[r["qualified_name"]] == 1
+        and r["qualified_name"].startswith(prefix)
+        and r["qualified_name"].rpartition("::")[2] == r["name"]
+    }
+    parents = {}
+    for name, child in functions.items():
+        parent = functions.get(name.rpartition("::")[0])
+        if (
+            parent
+            and parent["start_line"] < child["start_line"]
+            and child["end_line"] <= parent["end_line"]
+        ):
+            parents[child["symbol_id"]] = parent["symbol_id"]
+    return parents
 
 
 def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
@@ -80,7 +114,9 @@ def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
             (r["qualified_name"], r["start_line"], r["end_line"]): j
             for j, r in enumerate(file["declarations"])
         }
-        for row in rows.get(file["path"], ()):
+        group = rows.get(file["path"], [])
+        parents = _function_parents(file, group) if not test else {}
+        for row in group:
             if row["tier"] != "treesitter":
                 continue
             # A compiler row may have replaced another parser owner of the same ID.
@@ -95,7 +131,7 @@ def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
             if j is not None and not test:
                 # The listing has already checked name, kind, path and revision.
                 dest = tied if file["declarations"][j]["tier"] == "scip" else nodes
-                dest[sid] = _Node(i, j, row)
+                dest[sid] = _Node(i, j, row, parents.get(sid, ""))
     # Optional ties must leave enough reads to verify every node.
     if len(nodes) + len(tied) <= min(_MAX_SYMBOLS, _MAX_READS // 2 * EDGE_READ_IDS_MAX):
         nodes.update(tied)
@@ -103,28 +139,45 @@ def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
 
 
 async def _verified_owners(
-    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Node], endpoints: set[str]
-) -> set[str]:
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    nodes: dict[str, _Node],
+    endpoints: set[str],
+    parents: set[str],
+) -> tuple[set[str], set[str]]:
     # Look beyond the symbol table even for a full listing. Two platform
     # files can share a declaration ID, leaving only one row in that table.
     model = served_model_label(settings.embedding_model)
     verified: set[str] = set()
-    for ids in batched(sorted(endpoints), EDGE_READ_IDS_MAX):
-        rows = await repo.chunk_tag_owners(org, ns, list(ids), model)
-        # Local functions can be part of an outer chunk with no separate
-        # tag. Keep unrelated pairs that have both witnesses.
-        present = {r["symbol_id"] for r in rows}
-        if len(rows) != len(present) or not present.issubset(ids):
-            return set()
+    whole: set[str] = set()
+    for ids in batched(sorted(endpoints | parents), EDGE_READ_IDS_MAX):
+        rows = await repo.chunk_tag_owners(
+            org, ns, list(ids), model, with_function=not parents.isdisjoint(ids)
+        )
+        counts = Counter(r["symbol_id"] for r in rows)
+        if not counts.keys() <= set(ids) or any(n > 2 for n in counts.values()):
+            return set(), set()
         for row in rows:
-            expected = nodes[row["symbol_id"]].row
+            sid = row["symbol_id"]
+            expected = nodes[sid].row
             if (
-                row["path"] != expected["path"]
+                counts[sid] != 1
+                or row["path"] != expected["path"]
                 or _indexed_commit(row["indexed_commit"]) != expected["indexed_commit"]
             ):
-                return set()
-        verified.update(present)
-    return verified
+                if sid in endpoints:
+                    return set(), set()
+                continue
+            if sid in endpoints:
+                verified.add(sid)
+            if sid in parents and tuple(row["function_chunk"]) == (
+                expected["qualified_name"],
+                expected["start_line"],
+                expected["end_line"],
+            ):
+                whole.add(sid)
+    return verified, whole
 
 
 async def _read(
@@ -187,22 +240,30 @@ async def _read(
                 disputed.add(edge["from_symbol_id"])
             else:
                 observations.add((edge["from_symbol_id"], edge["to_symbol_id"], kind))
-    # A disputed pair can spend the last owner read on its other endpoint.
-    endpoints = {
-        sid
-        for caller, callee, _ in observations
+    # A disputed caller can share its enclosing chunk with another caller.
+    observations = {
+        (caller, callee, kind)
+        for caller, callee, kind in observations
         if caller not in disputed and callee not in disputed
-        for sid in (caller, callee)
     }
+    endpoints = {sid for caller, callee, _ in observations for sid in (caller, callee)}
     edge_batches = ceil(len(nodes) / EDGE_READ_IDS_MAX)
     owner_batches = ceil(len(endpoints) / EDGE_READ_IDS_MAX)
     if edge_batches + owner_batches > _MAX_READS or owner_batches > budget.left:
         raise _ReadLimit
     budget.reserved = 0
-    verified = await _verified_owners(repo, org, ns, nodes, endpoints) if endpoints else set()
+    # Parent tags can use spare slots, never an extra batch. Check the
+    # child's own tag too, including on paths outside the listing.
+    parents = {nodes[caller].parent for caller, _, kind in observations if kind == "calls"}
+    parents.intersection_update(nodes)
+    parents.difference_update(disputed)
+    if len(endpoints | parents) > owner_batches * EDGE_READ_IDS_MAX:
+        parents.intersection_update(endpoints)
+    verified, whole = await _verified_owners(repo, org, ns, nodes, endpoints, parents)
     links: dict[int, set[Link]] = {}
     for caller, callee, kind in observations:
-        if caller not in verified or callee not in verified:
+        # The site supplies the caller's path. The target needs its own tag.
+        if callee not in verified or (caller not in verified and nodes[caller].parent not in whole):
             continue
         source, target = nodes[caller], nodes[callee]
         links.setdefault(source.file, set()).add(
@@ -227,7 +288,7 @@ def _project(files: list[Row], nodes: dict[str, _Node], links: dict[int, set[Lin
     for i, group in links.items():
         for a, j, b, _ in group:
             ends.update(((i, a), (j, b)))
-    for i, j, row in nodes.values():
+    for i, j, row, _ in nodes.values():
         if (i, j) in ends and files[i]["declarations"][j]["tier"] == "scip":
             result[i]["declarations"][j] = {k: row[k] for k in files[i]["declarations"][j]}
     return result
@@ -247,7 +308,7 @@ async def linked_files(
 
     with code_span("files.links") as span:
         try:
-            budget = _ReadBudget(_deadline(started))
+            budget = _read_budget(started)
             nodes = _nodes(files, rows)
             if len(nodes) > _MAX_SYMBOLS or len({n.file for n in nodes.values()}) < 2:
                 return None
@@ -256,7 +317,7 @@ async def linked_files(
                 ch.stops_when_cut(),
                 ch.sequential_reads(),
                 ch.checked_read_attempts(budget.charge),
-                ch.statement_timeout(_STATEMENT_S),
+                ch.statement_timeout(budget.statement_s),
                 ch.statement_ceilings(
                     max_rows_to_read=250_000,
                     max_bytes_to_read=32 << 20,

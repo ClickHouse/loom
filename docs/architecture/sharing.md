@@ -414,7 +414,8 @@ Under any other audience a read also leaves out:
   card, its contract, its mailboxes and a chat source's channels) answer to a
   namespace's administrators or to a platform admin alone, and the email addresses of a
   meeting's or a chat's participants: each answers as to a reader who is no
-  administrator
+  administrator, and a refusal of the update names a chat source's channels and a mail
+  source's mailboxes only by the ids and the addresses the call sent
   ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
@@ -492,6 +493,12 @@ under every audience. A token bound to an audience gets its `initialize` and
 surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it
 with `audience_unsupported`: the primer is the caller's own. A bot registered with
 `require_audience` gets each of these surfaces without its profile.
+
+The stored answer of a keyed call is kept for the audience it was answered for. A call
+sent again with its idempotency key replays it while the audience is sent the same and,
+for a person, resolves to the same person and narrows the read as it did; a call that
+differs in one of them answers 409 `IDEMPOTENT_CONFLICT` and writes nothing
+([idempotency](../reference/http-api.md#idempotency)).
 
 | Refusal                         | When                                                                                                                                                       |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -644,16 +651,46 @@ hidden value:
   grep line cut around its match, a title a labelled list or a declassification's dry run
   cut to its answer's bound) also masks the part of a value it begins or ends with on each
   cut side, at least three characters, as the cut can split a value in two; a whole value
-  such as a title or a tag masks only whole spellings. Spellings that overlap in a text
-  read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
-  and the text is counted under the class of each that does not lie inside another. A
-  person value also matches its handle, an address its key. Each spelling is looked for as
-  stored, with every run of whitespace read as one space, as a heading spells it, and in
-  the form a [citation check](../features/knowledge.md#checking-a-quote) compares text in,
-  as the passage around a quote spells it; a form shorter than three characters is not
-  looked for, and a text that holds a form longer than 1,024 characters reads `masked`
-  whole. When the item's values are more than one read takes, its texts read `masked`
-  whole;
+  such as a title or a tag masks only whole spellings. A text that spells headings as they
+  are cleaned (a section's path and address, an outline's entry, a stale section's label
+  with the texts of its document's open drafts, the location a covering row or a line of
+  the file hook names a section by) is read without the word edge, as a cleaned heading
+  can spell a value with a letter beside it: a spelling is found wherever its characters
+  stand, the part a cut side holds included, and each word it stands in reads `masked`
+  with it. A line of the file hook is composed around its location as so read, past the
+  words that name a copied repository's file by its field, and the line is then read by
+  whole words, the words and fence markers Loom adds to it included. Spellings that
+  overlap in a text read as one `masked`, as does the part masked on a cut side with a
+  spelling it overlaps, and the text is counted under the class of each that does not lie
+  inside what another reads `masked`. A spelling that values of two classes share is
+  counted under one of the two; in one item, under the class of the value stored in that
+  spelling rather than of a value it is a form of. A person value also matches its handle,
+  an address its key. Each spelling is looked for as stored, with every run of whitespace
+  read as one space, in that form without the inline markup, the closing `#` run and the
+  heading id a heading is cleaned of, in it also without the opening `#` run or `<hN>`
+  tags of a spelling that is a heading line or the one `<hN>` tag a spelling begins or
+  ends with, in the text after the first `>` of a spelling that begins inside the
+  attributes of a tag (the text before that `>` holds `=` or a quote and no `<`), in each
+  of these as a heading is cleaned that closes a bracket the spelling leaves open at its
+  start, at its end or at both, in each cleaned form without any `*` or backtick and
+  without any `*`, backtick, `<` or `>`, as a heading spells it, and in the form a
+  [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
+  passage around a quote spells it; a form shorter than three characters is not looked
+  for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
+  spelling stands on whole words as a quote of a citation check does: where it starts or
+  ends on a letter, a digit or an underscore, the character beside it in the text is none
+  of those, and an end on punctuation or a symbol needs no word edge. A character of a
+  script written without spaces between words (Han ideographs, hiragana, katakana and its
+  half-width forms, Thai, Lao, Khmer, Myanmar) is a word by itself, so a spelling is found
+  beside one and anywhere in such text, as is the part of a value on a cut side. A whole
+  word is read in the text served, except in a text that spells cleaned headings; the
+  passage around a quote of an item that holds such a spelling is also read in the stored
+  words it was cut from, and reads `masked` whole where it does not read as those words do
+  once masked and compared, where they cannot be placed, and where they run past 16,384
+  characters. A text read by whole words that holds a spelling and, counted together, more
+  than 137,468 distinct characters of those scripts and private-use characters reads
+  `masked` whole, and when the item's values are more than one read takes, its texts read
+  `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -816,7 +853,9 @@ note. The binding's `health` figures are counts and are served.
 A mirrored copy is masked by its namespace's declarations, a derived shadow by its
 target's. Each process keeps an org's declarations as it keeps a grant map, until a
 profile apply that changes them moves the org's `field_classes` watermark, and a mirror's
-owner once read; the classes a grant lists come with the grant map. A read whose
+owner once read; the classes a grant lists come with the grant map. The pattern a mask
+compiles from an item's spellings stays in the process's bounded cache of compiled
+patterns until newer patterns displace it; no op reads that cache. A read whose
 declarations, mirror owners, grants or item values cannot be read answers 503
 `field_classes_unavailable` (retry 5 s) and serves nothing. The answer of a write that is
 stored (a metadata update, a dataset approval, a draft decision, each corrections op but
@@ -857,12 +896,13 @@ key holds the subject, the pinned end user and each party the call runs through
 
 Limits, each served as it stands:
 
-- a value the text words otherwise than the stored value, its form with single spaces and
-  its compared form (the two forms are not looked for in a live row or an entity record),
-  a value shorter than three characters, holding a line break or of the type datetime,
-  duration or boolean (its cell is masked, its spellings in text are not), a person's
-  handle or an address's key shorter than three characters (the whole value is masked in
-  text, the handle or key alone is not), and a live leg's item hit, which names no field;
+- a value the text words otherwise than the stored value, its form with single spaces, its
+  forms as a heading is cleaned and its compared form (none of these forms is looked for
+  in a live row or an entity record), a value shorter than three characters, holding a
+  line break or of the type datetime, duration or boolean (its cell is masked, its
+  spellings in text are not), a person's handle or an address's key shorter than three
+  characters (the whole value is masked in text, the handle or key alone is not), and a
+  live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item
@@ -1232,6 +1272,40 @@ this granule size. Under the Postgres authority it reads the subject's rows alon
 head's `(lower(subject), org)` index. There a group change re-reads, per principal that
 asks, the groups listing that principal, on the member rows' `(org, member)` index, in
 place of the org's groups, and the tree comes from its head.
+
+So what a grant map or an org value reads depends on other principals' rows, and whether a
+request reads it at all on their changes since the last read. Other reads of the access
+path do too:
+
+- the gate's read of one namespace's grants (`authz.read_grant_role`), for a check that
+  holds no known grant there: a delegated token's creator, a flat token on a namespace
+  it holds no grant on, a service account that inherits. It takes in every principal's
+  grants there, and under ClickHouse-only the rest of their granules;
+- every read of a subject's accounts and aliases (`aliases._rows`, `aliases._tie_rows`,
+  `aliases.account_handles`, `alias_rows.admitted`, `alias_rows.holders_of` and
+  `aliases.held_by_loom_principal` with its namespaces), whatever reads it: the spellings
+  the gate ties to a subject, the login handle an address folds onto, the spellings a
+  join, an inheriting service account's creator or a revocation reaches, the alias holders
+  a grant listing folds, the accounts that hold a user's spellings, and whether an account
+  holds an address a namespace admin's export of a person names, among others. Under
+  ClickHouse-only each reads every account of the org, or every alias;
+- the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
+  namespace of the org, and the registry snapshots the Postgres authority keeps of an
+  org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the
+  process caches of [query attribution](clickhouse.md#query-attribution) are;
+- under ClickHouse-only, the read of the namespaces a flat or delegated token's grants
+  name, which scans the org's grants as a grant map does.
+
+Each is the private work of the request that starts it (`ch.uncounted_in_request`): it
+counts in no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure
+of the request's ledger row, and its statements carry the first word of the query tag in
+`log_comment`, the op or a tag the read sets itself, with no request id. A request that
+joins the read or is served the cached value counts nothing either. The request's `app` and
+`handler` times include the wait, and a failure reaches the request as it does outside
+private work. An org-wide scope's restricted verdicts take the caller's grant map, read
+once, and when the map is read, read no namespace's grants. A worker pass or a CLI
+run counts what it reads and waits for; a grant-cache read-ahead runs with no work bag
+bound, so nothing counts it.
 
 ## Erasure
 

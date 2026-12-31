@@ -340,12 +340,15 @@ async def test_the_sdk_sends_the_revision_and_the_people_fields(server: _Server)
     from loom import Agent
 
     async with Agent(org="acme", namespace="eng", agent="a") as agent:
-        await agent.decision.review(MID, "correct", if_match_sha256=SHA, due=date(2026, 12, 1))
+        await agent.decision.review(
+            MID, "correct", if_match_sha256=SHA, if_version=str(2**60 + 1), due=date(2026, 12, 1)
+        )
         await agent.decision.review(MID, "decline", proposed_revision_id="p1")
         server.queue.append(_page())
         await agent.decision.review_queue(kind="owner_inactive", origin="document")
     correct, decline = server.reviews
     assert correct["fields"] == {"due": "2026-12-01"}
+    assert correct["if_version"] == str(2**60 + 1) and "if_version" not in decline
     assert (decline["action"], decline["proposed_revision_id"]) == ("decline", "p1")
     assert "fields" not in decline
     (queued,) = server.queued

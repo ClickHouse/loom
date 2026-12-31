@@ -15,7 +15,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_params
 from server.core.ch import sequential_reads_active
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, ErasureUnfinished, ValidationError
 from server.core.log_every import LogEvery
 from server.memory.api.models_observe import ObserveCrystallizeInput, ObserveRecordInput
 from server.memory.app import blacklist_guard, capture_landing, fix_records
@@ -459,7 +459,7 @@ async def _fleet_at(_migration: int) -> bool:
 @pytest.mark.parametrize(
     ("error", "may_pass"),
     [
-        (refusals.ErasureUnfinished("an erasure runs"), True),
+        (ErasureUnfinished("an erasure runs"), True),
         (BackendUnavailableError("down"), True),
         (ConnectionResetError("reset"), True),
         (RuntimeError("a bug of our own"), False),
@@ -481,7 +481,7 @@ async def test_a_landing_not_refused_for_good_leaves_the_entry(
     out = await capture_landing.land([entry], ch=_InboxCH())
     assert (out.landed, out.refused, out.left, out.waiting) == (0, 0, 1, int(may_pass))
     assert out.stopped == ({entry.org} if may_pass else set())
-    waits = isinstance(error, refusals.ErasureUnfinished)
+    waits = isinstance(error, ErasureUnfinished)
     assert out.erasing == ({entry.org} if waits else set())
     assert deleted == []
     assert landing[0].drops == []
@@ -511,7 +511,7 @@ async def test_an_org_with_a_row_left_stops_its_other_entries_and_no_other_orgs(
         for i in range(20)
     ]
     others = [_entry(_row(org="calm"), at=_NOW + timedelta(seconds=i)) for i in range(3)]
-    fail[held[0].row["memory_id"]] = refusals.ErasureUnfinished("an erasure runs")
+    fail[held[0].row["memory_id"]] = ErasureUnfinished("an erasure runs")
     out = await capture_landing.land(held + others, ch=_InboxCH())
     # The failed write of 16 is left whole, not tried row by row, and the org's other 4, of
     # another namespace, wait for a later pass; the other org's write is its own.
@@ -569,7 +569,7 @@ async def test_rows_tried_one_by_one_are_left_each_with_its_own_error(
     monkeypatch.setattr(capture_landing, "_LEFT", LogEvery(0.0))
     refused, waiting, stuck = (_entry(at=_NOW + timedelta(seconds=i)) for i in range(3))
     fail[refused.row["memory_id"]] = ValidationError("refused", reason="forgotten")
-    fail[waiting.row["memory_id"]] = refusals.ErasureUnfinished("an erasure runs")
+    fail[waiting.row["memory_id"]] = ErasureUnfinished("an erasure runs")
     fail[stuck.row["memory_id"]] = RuntimeError("a bug")
     with caplog.at_level(logging.WARNING, logger=capture_landing.__name__):
         out = await capture_landing.land([refused, waiting, stuck], ch=_InboxCH())
@@ -759,7 +759,7 @@ async def test_patterns_not_read_leave_the_entry_and_stop_its_org(
 @pytest.mark.parametrize(
     ("error", "holds"),
     [
-        (refusals.ErasureUnfinished("an erasure runs"), True),
+        (ErasureUnfinished("an erasure runs"), True),
         (BackendUnavailableError(suite_gate.SUITES_UNREAD), True),
         (RuntimeError("a bug on the org's path"), True),
         (ValidationError("refused", reason="forgotten"), False),
@@ -831,7 +831,7 @@ async def test_a_sessions_landing_stops_at_a_read_with_an_entry_left(
 ) -> None:
     _, deleted, fail = landing
     first = [_entry(_row(memory_key=f"obs:s:{j}")) for j in range(2)]
-    fail[first[0].row["memory_id"]] = refusals.ErasureUnfinished("an erasure runs")
+    fail[first[0].row["memory_id"]] = ErasureUnfinished("an erasure runs")
     reads: list[int] = []
 
     async def _of_session(**_scope: Any) -> list[Entry]:
@@ -1091,7 +1091,7 @@ def test_the_intake_wait_reads_only_unfinished_erasures() -> None:
     # A finished user erasure of another user requested since the acceptance holds back
     # nothing: only units -1 rows are erasures still running.
     refusals._wait_for_erasures([_since("user_id", "other")], "n", "u", frozenset({"s"}))
-    with pytest.raises(refusals.ErasureUnfinished):
+    with pytest.raises(ErasureUnfinished):
         refusals._wait_for_erasures(
             [{"units": -1, "erasure_type": "user_id", "erasure_value": "other"}],
             "n",
@@ -1269,9 +1269,9 @@ async def test_the_sweep_leaves_out_of_the_age_the_orgs_whose_captures_wait_for_
     stuck = _entry(_row(org="mixed"), at=_NOW - timedelta(minutes=5))
     waiting = _entry(_row(org="mixed"), at=_NOW - timedelta(minutes=4))
     inbox = [erasing, stuck, waiting]
-    fail[erasing.row["memory_id"]] = refusals.ErasureUnfinished("an erasure runs")
+    fail[erasing.row["memory_id"]] = ErasureUnfinished("an erasure runs")
     fail[stuck.row["memory_id"]] = RuntimeError("a bug")
-    fail[waiting.row["memory_id"]] = refusals.ErasureUnfinished("an erasure runs")
+    fail[waiting.row["memory_id"]] = ErasureUnfinished("an erasure runs")
     counted: list[list[str]] = []
 
     async def _aged(*_a: Any, **_kw: Any) -> list[Entry]:

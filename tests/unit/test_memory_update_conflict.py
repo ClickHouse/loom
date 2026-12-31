@@ -85,6 +85,7 @@ class _StubCH:
         return [
             {
                 "memory_id": _ID_A,
+                "namespace": "personal",
                 "agent": "cursor",
                 "user_id": "-",
                 "session_id": "-",
@@ -124,7 +125,7 @@ def wired(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr("server.memory.store.get_by_id", _get_by_id)
 
         async def _namespaces_of_id(
-            _org: str, memory_id: str, *, strong: bool, own_actor: str = ""
+            _org: str, memory_id: str, *, strong: bool, own_actor: str = "", label: Any = None
         ) -> list[str]:
             assert strong  # the update acts on the holder it finds
             return [row.namespace] if memory_id == row.memory_id else []
@@ -638,6 +639,7 @@ async def _revise_as_pipeline(row: MemoryRow, **files: Any) -> Any:
         "personal",
         _ID_A,
         "Deploys happen on Thursday",
+        at_key=update_mod.key_in_namespace(row),
         if_match_sha256=served_content_sha256(row.value),
         if_match_files=row.files,
         **files,
@@ -663,6 +665,7 @@ async def test_a_pipelines_revision_keeps_the_rows_writer_and_is_derived(wired, 
             "personal",
             _ID_A,
             "Deploys happen on Friday",
+            at_key=update_mod.key_in_namespace(row),
             if_match_sha256="0" * 64,
             if_match_files=[],
         )
@@ -671,6 +674,7 @@ async def test_a_pipelines_revision_keeps_the_rows_writer_and_is_derived(wired, 
         "personal",
         _ID_P,
         "Deploys happen on Friday",
+        at_key=update_mod.key_in_namespace(row),
         if_match_sha256=planned_on,
         if_match_files=[],
     )
@@ -784,6 +788,26 @@ async def test_a_pipelines_revision_is_refused_over_a_head_held_or_retired_since
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("under_lock", [True, False])
+async def test_an_adoption_cannot_replace_an_intervening_tag_edit(
+    wired, pipeline, monkeypatch, under_lock: bool
+) -> None:
+    row = _row(**_ACTIVE, tags=["decision:proposed"])
+    ch, calls = wired(ConflictResult(verdict="clear", peers=[]), row=row)
+    changed = _row(**_ACTIVE, tags=["verified"], version=row.version + 1)
+    reads = iter([row if under_lock else changed, changed])
+
+    async def get_by_id(memory_id: str, **_: Any) -> MemoryRow:
+        return next(reads)
+
+    monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
+    with pytest.raises(PreconditionFailedError):
+        await _revise_as_pipeline(row, tags=["decision:adopted"], if_match_version=row.version)
+    assert ch.inserts == [] and calls.check == [] and calls.embedding_rows == []
+    assert pipeline == []
+
+
+@pytest.mark.asyncio
 async def test_a_pipelines_revision_is_refused_over_a_head_whose_files_changed(
     wired, pipeline, monkeypatch
 ) -> None:
@@ -859,11 +883,11 @@ async def test_adoption_lands_beside_resolver_band_peer(wired, pipeline, monkeyp
     with the owed mark on its vector row, and every column but the revised ones is the
     head's (the write-path rule)."""
     from server.memory.app import pipeline as mp
-    from server.memory.app.pipeline_state import WorkflowState
+    from server.memory.app.pipeline_state import AdoptionTarget, WorkflowState
     from server.memory.domain import memory_stage
     from server.memory.domain.provenance import pipeline_actor
     from server.memory.store.conflict_resolver import OWED_MARK
-    from server.memory.store.rows import build_memory_version_row
+    from server.memory.store.rows import build_memory_version_row, key_in_namespace
     from server.settings import settings
     from tests.unit.test_conflict_stage import _row as _peer_row
     from tests.unit.test_conflict_stage import _RowsCH
@@ -920,8 +944,9 @@ async def test_adoption_lands_beside_resolver_band_peer(wired, pipeline, monkeyp
         "tags": ["decision"],
         "source_message_indices": [0],
     }
+    target = AdoptionTarget(_ID_A, head.namespace, key_in_namespace(head), head.version)
     with pipeline_actor("human:alice"):
-        assert await mp._adopt(state, [(fact, _ID_A)]) == []
+        assert await mp._adopt(state, [(fact, target)]) == []
     assert state.adopted == 1 and not calls.marked
     ((_, rows),) = ch.inserts
     assert calls.embedding_rows[0]["conflict_checked_at"] == OWED_MARK

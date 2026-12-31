@@ -92,6 +92,7 @@ from server.memory.store import usage as usage_store
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
     PEER_LIMIT,
+    fill_pinned_peers,
     head_written_before,
     not_renamed_key,
     peer_candidates,
@@ -396,7 +397,9 @@ async def nearest_peer_rows(
         if inside and from_heads:
             rows = await _peer_heads(params, inside, label)
         elif inside:
-            sql = label_scope.fill(_PEER_ROWS_SQL + written_before(params), label, params)
+            sql = label_scope.fill(
+                _PEER_ROWS_SQL + written_before(params), label, params, table="loom.memory"
+            )
             rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
         live = {_ident(r): r for r in rows}
         out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
@@ -430,7 +433,7 @@ async def _indexed_keys(
     serves are scanned. A scan method proposes none before any of those is weighed."""
     if method not in memory_vector_leg.INDEXED_METHODS:
         return None
-    if label.narrows or label_scope.read_names(label) != [params["ns"]]:
+    if label.narrows or label_scope.read_names(label, table="loom.memory") != [params["ns"]]:
         return None
     if params["mt"] in excluded_from_unfiltered_search():
         return None
@@ -466,7 +469,7 @@ async def _pinned_past(
     under."""
     bound = scope_and(scope, params, "m") + not_renamed_key(params, "m")
     rows = await ch.query_all(
-        label_scope.fill(pinned_peers_sql(bound), label, params), params=params
+        fill_pinned_peers(pinned_peers_sql(bound), label, params), params=params
     )
     return [dict(r) for r in rows if _ident(r) not in seen]
 
@@ -495,16 +498,19 @@ async def _peer_heads(
     """Stage B from the Postgres heads: each candidate's head of the write's type that is
     live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), that
     `label` admits and, for a check made once its own row is in, written before it
-    (`head_written_before`), as `peer_row` shapes it."""
+    (`head_written_before`), as `peer_row` shapes it. The heads are read whatever `label`
+    admits, so it decides the request's store figures first
+    (`request_work.withhold_store_parts_under`)."""
     from server.memory.store import pg_memory
 
+    await request_work.withhold_store_parts_under(params["org"], label)
     heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
         for h in heads.values()
         if h.get("memory_type") == params["mt"]
         and _live_peer(h)
-        and label_scope.admits(h, label)
+        and label_scope.admits(h, label, table="loom.memory")
         and head_written_before(h, params)
     ]
 
@@ -574,7 +580,7 @@ async def _foreign_pinned_rows(
     params = {**params, **fact_scope.peer_params(write_scope)}
     with query_step_tag(PEER_STEP):
         label = await _peer_label(params, label_set_id)
-        sql = label_scope.fill(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
+        sql = fill_pinned_peers(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
         pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
 
@@ -1113,11 +1119,15 @@ async def type_config_for(cfg_task: Any, ident: Any, memory_type: str) -> Any:
 async def auto_reinforce_peer(ident: Any, peer_id: str, *, ch: Any, cfg: Any = None) -> None:
     """The `merge` verdict's evidence bump on the restated row: under the
     type's conflict policy, else the namespace's (`auto_reinforce` default),
-    one `evidence` usage event on the peer. An OKF import's write (`is_okf_trace`)
-    records it only while its agent has none on the peer: the import sends a merged
-    concept again on every run. Fail-open; never raises. `ident` carries org /
-    namespace / memory_type / agent / source_trace; `cfg` a `WriteConfig` whose type
-    row and policy are reused when present."""
+    one `evidence` usage event on the peer, recorded under the write's namespace. Only a
+    write stored in its namespace bumps a peer (a labelled one, stored apart, adds no
+    evidence), and such a write is judged beside the namespace's own rows alone
+    (`label_scope.beside_write`), so the peer is stored there: its id names no kept
+    version of it in the derived shadow. An OKF import's write (`is_okf_trace`) records it
+    only while its agent has none on the peer: the import sends a merged concept again on
+    every run. Fail-open; never raises. `ident` carries org / namespace / memory_type /
+    agent / source_trace; `cfg` a `WriteConfig` whose type row and policy are reused when
+    present."""
     try:
         import server.memory.store as memory_repo
 
@@ -1132,7 +1142,7 @@ async def auto_reinforce_peer(ident: Any, peer_id: str, *, ch: Any, cfg: Any = N
         if policy != DEFAULT_CONFLICT_POLICY or not peer_id:
             return
         if is_okf_trace(ident.source_trace) and await usage_store.evidence_recorded_by(
-            ident.org, ident.namespace, [peer_id], ident.agent, ch=ch
+            ident.org, [(ident.namespace, peer_id)], ident.agent, ch=ch
         ):
             return
         await memory_repo.record_usage_event(
@@ -1489,7 +1499,8 @@ async def mark_peers_conflicted(
     # row's write is still listed in the new row's `conflict_with` (the peer write
     # below skips it); closing that would need the new row's write confirmed, and
     # a mark is best effort.
-    heads = await memory_repo.heads_by_ids(org, namespace, peer_ids, strong=True)
+    # The namespace's own heads alone: no shadow row is flagged.
+    heads = await memory_repo.own_heads_by_ids(org, namespace, peer_ids, strong=True)
 
     live = [p for p in peer_ids if (row := heads.get(p)) is not None and row.status in _MARKABLE]
     # Strong: the row was just written (or revised under its own id), and a stale
