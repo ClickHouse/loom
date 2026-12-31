@@ -1733,7 +1733,7 @@ async def _hold_change_waiting_erasures(client: _SettingsRecorder) -> None:
     """The erasures a hold update or release lets finish: one statement at sequential
     consistency, and no erasure where no row waits."""
     gone = ["a" * 64]
-    assert await _would_run_erasures("org-a", "a", 1, gone, ch=client) == []  # type: ignore[arg-type]
+    assert await _would_run_erasures("org-a", "a", 1, gone, scope=None, ch=client) == []  # type: ignore[arg-type]
     assert _sent_with(client) == [("SELECT toString(erasure_id) AS eid, any(", 1, 0)]
 
 
@@ -2750,10 +2750,8 @@ async def _code_orphan_reads(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", query_all)
         repo = CodeRepo()
         tables = (*orphans.FACET_TABLES, "code_registrations")
-        await orphans.retire_orphan_rows(repo, "acme", "code-app", tables, grace_s=1800, limit=10)
-        await orphans.oversize_leftovers(
-            repo, "acme", "code-app", model="m", grace_s=1800, limit=10
-        )
+        await orphans.retire_orphan_rows(repo, "acme", "code-app", tables, limit=10)
+        await orphans.oversize_leftovers(repo, "acme", "code-app", model="m", limit=10)
     # The recorder keeps each statement's first 120 characters.
     statements = " ".join(sql for sql, _ in client.sent)
     for read in (
