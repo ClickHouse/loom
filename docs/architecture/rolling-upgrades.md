@@ -29838,8 +29838,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads but the org-wide lookup of a bare key's namespace hints
       (`records.namespaces_holding`), the `working_memory.*` ops and the knowledge writes by
       address among them. `upstream_reads.holds_state_rows`, which reads no key, holds them
-      too, because `heads_filled` builds its statement. Its `Server-Timing` carries no `ch`
-      or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
+      too, because `heads_filled` builds its statement. Such a request's `Server-Timing`
+      carries no `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
       `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while both builds serve,
       the figures N-1 reports for such a request still grow with a row at the key that the
       caller is not served. Both builds answer the same body and write the same rows, but
