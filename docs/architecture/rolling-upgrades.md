@@ -6943,6 +6943,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      or `loom migrate` applies migration files, the migration fence runs it first, ahead
      of the other steps), `table_copied:org_model_calls`, which copies each org's
      model-call switch but those of orgs deleting or deleted,
+     `table_copied:org_embedding_endpoints`, which copies each org's embedding routes
+     except those of orgs being deleted or already deleted,
      `table_copied:namespace_types`, which copies the namespaces' memory types but those of
      orgs deleting or deleted and keeps the ClickHouse table, `table_copied:org_retention`,
      which copies each org's default retention but those of orgs deleting or deleted and

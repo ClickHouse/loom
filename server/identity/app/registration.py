@@ -116,7 +116,7 @@ async def ledger_retention(org: str, *, ch: _CHClient | None = None) -> tuple[in
     days = (
         own_days,
         int(default.get("retention_days") or 0),
-        int(settings.retention_agent_events_days or 0),
+        settings.retention_agent_events_days,
         *(
             state.default_days
             for table, state in recorded.items()
