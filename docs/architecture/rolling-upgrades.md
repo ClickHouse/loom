@@ -31278,7 +31278,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_scope_bounds.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1136. **The mail limits' counts, a join's and a source removal's search for the admins to
+1190. **The mail limits' counts, a join's and a source removal's search for the admins to
       mail, every read of a bot's row or a subject's revocations by key and the router
       index's reads of who still holds an address count in no request's work** (no
       migration, no setting, no wire field; no stored row changes shape). Inside an HTTP
