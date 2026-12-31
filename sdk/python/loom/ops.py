@@ -28053,10 +28053,11 @@ class Hold(TypedDict, total=False):
     released_by: NotRequired[str]
     released_at: NotRequired[Optional[str]]
     coverage: Required[list["TargetCoverage"]]
-    documents: Required[int]
+    documents: Required[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
     waiting_erasures: NotRequired[Optional[list["WaitingErasure"]]]
     conflicts: NotRequired[Optional["HoldConflicts"]]
+    counts_withheld: NotRequired[bool]
 
 
 class HoldTargetOut(TypedDict, total=False):
@@ -28068,7 +28069,7 @@ class HoldTargetOut(TypedDict, total=False):
 
 class TargetCoverage(TypedDict, total=False):
     target: Required[str]
-    documents: Required[int]
+    documents: Required[Optional[int]]
     mirrored: NotRequired[bool]
 
 
@@ -28194,15 +28195,16 @@ class KnowledgeLegalHoldReleaseOutput(TypedDict, total=False):
 
 
 class WouldRun(TypedDict, total=False):
-    deferred_deletions: NotRequired[dict[str, int]]
-    decisions_deleted: NotRequired[int]
-    decisions_retired: NotRequired[int]
-    decisions_kept: NotRequired[int]
-    erasures: NotRequired[list["WouldRunErasure"]]
-    still_held: NotRequired[list["StillHeld"]]
+    deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    decisions_deleted: NotRequired[Optional[int]]
+    decisions_retired: NotRequired[Optional[int]]
+    decisions_kept: NotRequired[Optional[int]]
+    erasures: NotRequired[Optional[list["WouldRunErasure"]]]
+    still_held: NotRequired[Optional[list["StillHeld"]]]
     truncated: NotRequired[bool]
-    documents_let_go: NotRequired[int]
-    let_go_kept: NotRequired[list["StillHeld"]]
+    documents_let_go: NotRequired[Optional[int]]
+    let_go_kept: NotRequired[Optional[list["StillHeld"]]]
+    counts_withheld: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
 
@@ -31124,6 +31126,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     retirements: NotRequired[Optional["SourceRetirements"]]
     retention_days: NotRequired[int]
     retention_scope: NotRequired[str]
@@ -31991,6 +31994,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     retention_days: NotRequired[int]
     retention_scope: NotRequired[str]
     effective_retention: NotRequired[Optional["EffectiveRetention"]]

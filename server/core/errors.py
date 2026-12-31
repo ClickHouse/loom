@@ -2167,11 +2167,11 @@ class OrgExistsError(LoomServerError):
     wrote or a `backfill` row the host's `loom org admin add` wrote, whose owner claim
     `org.update reissue_owner_claim` issues. Or the org was placed before the directory
     registered it, a placed org has the name under another spelling, or with no router a
-    sign-up names an org in use. Any create or sign-up, and the host's command, also refuse
-    an org that an absorb begun here and not landed brings
-    (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an org the
-    directory holds, though not one an absorb brings until it lands; or create the org under
-    another name."""
+    sign-up names an org in use. Any create or sign-up, the host's command and, with no
+    router, an org admin grant also refuse an org that an absorb begun here and not landed
+    brings (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an
+    org the directory holds, though not one an absorb brings until it lands; or create the
+    org under another name."""
 
     code = "ORG_EXISTS"
     status_code = 409

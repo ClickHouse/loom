@@ -515,14 +515,15 @@ async def test_the_calls_moves_of_the_namespace_leave_a_head_they_did_not_plan_f
 @pytest.mark.parametrize(
     ("scope", "exact"), [(_HIDES, True), (_HOLDS, False)], ids=["unheld", "held"]
 )
-async def test_a_head_written_after_the_apply_read_it_refuses_the_calls_exact_write(
+async def test_a_head_written_after_the_apply_read_it_is_left_by_the_calls_exact_write(
     monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, exact: bool
 ) -> None:
     """On ClickHouse: `kept_out`'s head is the one the plan read when the apply reads it,
     and a write carrying the removal lands before the call's tombstone. Fails when the
-    call of a caller who does not hold the removal writes the tombstone over that write,
-    which its fenced check of the heads refuses with 503 `ADMISSION_CONTENDED`, or when the
-    call of a caller who reads the namespace whole checks it."""
+    call of a caller who does not hold the removal writes the tombstone over that write, or
+    answers 503 where its fenced check of the heads refuses the batch and the batch read
+    again leaves the key as gone already, or when the call of a caller who reads the
+    namespace whole checks it."""
     world, plan = _moved(monkeypatch, scope)
     plan.reinstate.clear()
     plan.remove[:] = [a for a in plan.remove if a.memory_key == "kept_out"]
@@ -535,9 +536,9 @@ async def test_a_head_written_after_the_apply_read_it_refuses_the_calls_exact_wr
 
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _then_written)
     if exact:
-        with pytest.raises(pg_memory.AdmissionContendedError):
-            await _apply_and_count(world, plan)
+        out = await _apply_and_count(world, plan)
         assert world.inserted == []
+        assert (out.remove, out.skipped_already_gone) == (0, 1)
     else:
         out = await _apply_and_count(world, plan)
         assert (out.remove, [r["memory_key"] for r in world.inserted]) == (1, ["kept_out"])
