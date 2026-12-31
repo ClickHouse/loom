@@ -19,7 +19,14 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import audit_label, ch_params, governance_journal, label_scope, request_work
+from server.core import (
+    audit_label,
+    ch_params,
+    governance_journal,
+    label_scope,
+    replica_versions,
+    request_work,
+)
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -861,6 +868,67 @@ async def share_heads(
         )
 
 
+# What an episode version of a document stored in a derived shadow takes of its head: its
+# label, and the hash of its text, which says whether a new episode's parse is the head's.
+_MARK_HEAD = ("label_set_id", "reach_removed", "content_sha256")
+
+
+async def mark_label_heads(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each source's newest row as `get_many_by_uris` finds it with `own_write`, a deleted
+    one included, `_MARK_HEAD` only, no text (`head_columns`), whatever the request's label
+    scope admits: the label each episode version of a document stored in a derived shadow
+    carries (`mark_writes.write_wave`), read under the documents' claims. That label decides
+    who reads the episode, so each statement is a decision statement."""
+    with query_step_tag("mark_label_heads"), decision_reads():
+        return await head_columns(
+            org, namespace, source_uris, _MARK_HEAD, deleted=True, own_write=True, ch=ch
+        )
+
+
+# The label of each named version of a document: its row of `loom.documents` while one is
+# stored, which outranks its chunks (a relabel may have rewritten theirs), else its chunks'.
+_VERSION_LABELS = """
+SELECT namespace, source_uri, version, argMax(label, own) AS label FROM (
+    SELECT namespace, source_uri, version, (label_set_id, reach_removed) AS label, 1 AS own
+    FROM loom.documents WHERE org = {org:String}
+      AND (namespace, source_uri, version) IN {keys:Array(Tuple(String, String, UInt64))}
+    UNION ALL
+    SELECT namespace, source_uri, doc_version AS version,
+           (label_set_id, reach_removed) AS label, 0 AS own
+    FROM loom.chunks WHERE org = {org:String}
+      AND (namespace, source_uri, doc_version) IN {keys:Array(Tuple(String, String, UInt64))}
+)
+GROUP BY namespace, source_uri, version LIMIT {n:UInt32}"""
+
+
+async def labels_of_versions(
+    org: str, keys: Sequence[tuple[str, str, int]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, int], label_scope.RowLabel]:
+    """(namespace, source_uri, version) -> the label set and removals of each named
+    version of a document: from its row of `loom.documents` while a merge has not taken it,
+    else from the chunks written with it; a version with neither is absent. The keys bound
+    a slice at a time. A decision statement read sequentially consistent: the label is what
+    an episode a pass raises from that version's parse carries (`mark_writes.write_wave`),
+    which a reach erasure of it finds the episode by."""
+    wanted = sorted(set(keys))
+    with query_step_tag("labels_of_versions"), decision_reads(), sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            _VERSION_LABELS,
+            {"org": org, "keys": wanted, "n": len(wanted)},
+            "keys",
+        )
+    return {
+        (str(r["namespace"]), str(r["source_uri"]), int(r["version"])): (
+            int(r["label"][0]),
+            tuple(r["label"][1]),
+        )
+        for r in rows
+    }
+
+
 _SOURCE_METADATA = (
     "source_uri",
     "version",
@@ -1241,6 +1309,40 @@ async def live_versions(
         params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
     )
     return {str(r["source_uri"]): int(r["version"]) for r in rows}
+
+
+# `live_versions` as one replica holds it: each source's index in the list asked, and the
+# version of its live document.
+_LIVE_ON_REPLICA_SQL = (
+    "SELECT indexOf({uris:Array(String)}, source_uri) AS i, version AS v "
+    "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL LIMIT {n:UInt32}"
+)
+
+
+async def live_versions_on_replicas(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    cluster: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, int]] | None:
+    """`live_versions` as each replica of `cluster` holds them, one dict per replica, in
+    one statement (`replica_versions.versions_on_replicas`): on a self-hosted
+    ReplicatedMergeTree a replica may not hold yet a row another acknowledged, and no read
+    on one replica, a sequentially consistent one included, rules that out. Each replica
+    reads its own parts, and one that does not answer fails the statement. None when
+    fewer distinct servers answered than the cluster lists."""
+    if not source_uris:
+        return []
+    params = {"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)}
+    found = await replica_versions.versions_on_replicas(
+        ch or _default_client(), cluster, [("documents", _LIVE_ON_REPLICA_SQL)], params
+    )
+    if found is None:
+        return None
+    return [{source_uris[i - 1]: v for i, v in replica.items()} for replica in found["documents"]]
 
 
 class PageDocument(TypedDict):

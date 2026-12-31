@@ -2821,6 +2821,7 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
         limit=11,
         since_s=1_700_000_000,
         margin_s=60,
+        world=None,
     )
     # The fence's leg is the store's own text, with the ledger's shared predicate: the
     # users of the erasures unfinished since the read's start, less the clock margin.

@@ -32,6 +32,8 @@ class FakeNGramEmbedder:
     usage_reporter: ClassVar[str] = ""
     # A route's answers are kept as the endpoint sends them (`routed`).
     route_unit: ClassVar[bool] = False
+    # The role of the route that stands in for it: the deployment's embedder.
+    route_role: str = "served"
     # Not a setting: the most tokens one input may hold, a hosted model's.
     max_input_tokens: ClassVar[int] = 8191
 
