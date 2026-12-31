@@ -44,8 +44,12 @@ moved on after the caller's read, its recovery reads the key's head or the key h
 the caller is served, for a delete of one version of a key of a searchable type
 (`memory.delete_version`, and the deletes `memory.apply` and `memory.set_from_messages` make
 at the version they read), whose put-back of the chunks that version shares reads rows the
-caller may not be served, and for a blacklist sweep (`blacklist.sweep`, or `blacklist.add`
-with `sweep`), which also removes matches its caller cannot read. They are omitted too for a
+caller may not be served, for a blacklist sweep (`blacklist.sweep`, or `blacklist.add`
+with `sweep`), which also removes matches its caller cannot read, and for a request that
+resolves a document's `decisions:` entries for a writer narrowed to a user or a session, or
+looks up the other namespaces that hold a bare decision key
+([decision states](../architecture/decision-lineage.md#a-decisions-version-and-digests)),
+whose reads take rows the caller cannot read. They are omitted too for a
 read by key, id or working-memory block, at a past time too, under a label scope that can
 leave a version at the key out, and, in an org that may hold a labelled row, for every such
 read, a write's read of a key's head or versions and a change request's settling included,
@@ -80,7 +84,8 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`, 
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, `memory.delete_version`, a version delete, a blacklist sweep, a
-label scope, or a read at a key or a knowledge write by address in an org that may hold a
+narrowed writer's `decisions:` entries or a bare decision key's namespace hint, a label
+scope, or a read at a key or a knowledge write by address in an org that may hold a
 labelled row (above) is a held request, over HTTP and MCP alike. Its ledger row leaves out
 the statement figures: it has no `out_ch_statements`, `out_ch_read_rows`,
 `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`,

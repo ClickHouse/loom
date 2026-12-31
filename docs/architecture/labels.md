@@ -1129,13 +1129,14 @@ a block not yet sent reads the same with and without hidden decisions) and a ren
 working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
 plain filter of the names it decides on has the figures held back where labels may be, as a
 read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
-lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
-rows and bytes it reads grow with the active decision records at the key that the caller's
-labels admit in namespaces the caller does not read. By the same sort as above, a read under
-the plain filter at a key in a granule at the edge of its namespace's rows reads the rows
-there of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach.
-In an org that may hold a labelled row the org check holds the read's figures back anyway;
-in an org that holds none, nothing holds them back for those rows.
+lookup (`records.namespaces_holding`) whose rows and bytes grow with the active decision
+records at the key in namespaces the caller does not read, and the checks after it count
+one statement per readable holder: a request that looks a hint up holds its figures back
+whatever the lookup finds (`decision_targets.namespace_hints`). By the same sort as above,
+a read under the plain filter at a key in a granule at the edge of its namespace's rows
+reads the rows there of a neighbouring namespace (`team-eu` beside `team`), which the
+caller may not reach. In an org that may hold a labelled row the org check holds the read's
+figures back anyway; in an org that holds none, nothing holds them back for those rows.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

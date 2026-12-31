@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Final, Literal, NamedTuple, cast
 
 from server.auth.authz import row_in_scope
+from server.core import request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
@@ -462,7 +463,14 @@ async def _resolve_in(
     authorities. A key whose writer's rows all left takes its state over those rows alone
     (`key_states` under `scope`), as a reader's is read (`reader_states`): how it left and
     its successor are the writer's, whatever rows outside its scope hold the key. Under a
-    narrowed scope the namespace's read looks up no successor, which no answer takes."""
+    narrowed scope the namespace's read looks up no successor, which no answer takes, and
+    the request holds its store figures back before it, whatever the read finds: it reads
+    every user's rows at the keys, so the ladder's rows and bytes, its state statement and
+    the moves read follow rows the writer does not read. Its result decides the answer
+    and the stored state of a linked key, so it runs as counted work, not private work,
+    which would also hide the request's bag from what the read notes there."""
+    if scope.narrowed:
+        request_work.withhold_store_parts()
     found = await _read(
         org, namespace, keys, scope=WHOLE_NAMESPACE, now=None, successors=not scope.narrowed
     )
@@ -497,11 +505,15 @@ async def namespace_hints(
     caller's read scope (`scope`, else the request's; one that does not resolve hints
     nothing), in name order; () for a key with none. The write answer asks it for its
     writer, a document read for its reader, so a hint never names a namespace the person
-    shown it cannot read."""
+    shown it cannot read. The holders are read across the org, namespaces the caller does
+    not read and rows outside its scope included, and each candidate it reads is checked
+    by a statement of its own, so the request holds its store figures back before the
+    first read, whatever it finds."""
     wanted = sorted({k for k in keys if is_decision_key(k)})
     reader = _caller_scope(scope)
     if reader is None or not wanted:
         return dict.fromkeys(wanted, ())
+    request_work.withhold_store_parts()
 
     async def hint(key: str) -> tuple[str, ...]:
         # One more than the candidates checked: `home_ns` may be among them.

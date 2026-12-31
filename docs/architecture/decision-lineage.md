@@ -1256,6 +1256,18 @@ the key, or a row the caller's labels leave out, changes neither the departure n
 successor, nor whether the successor's key is read. A scope that does not resolve, or a
 namespace without the grant, reads no state.
 
+A write's reads hold its store figures back where they can follow rows its writer does not
+read (`request_work.withhold_store_parts`), decided before the read, whatever it finds. A
+writer narrowed to a user or a session judges liveness over every user's rows at the keys:
+the rows and bytes of the ladder, its state statement and the moves read grow with another
+user's rows there, so its request's `Server-Timing` and ledger row carry no `ch` or `pg`
+figures. That read decides the answer and the state a linked key's edge stores, so it is
+counted work, not private work. A bare key's namespace hint reads where the key is held
+across the org, namespaces the caller does not read included, and checks each readable
+holder with a statement of its own, so a write or a document read that looks one up holds
+its figures back too. A writer that reads the whole namespace, in an org that holds no
+labelled row, keeps its figures when it looks up no hint.
+
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
 

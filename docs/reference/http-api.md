@@ -586,6 +586,9 @@ Loom omits the database details from `Server-Timing` if the request:
   deletes `memory.apply` and `memory.set_from_messages` make at the version they read),
   whose put-back of the chunks that version shares reads rows the caller may not be served;
 - sweeps with a blacklist pattern (`blacklist.sweep`, or `blacklist.add` with `sweep`);
+- resolves a document's `decisions:` entries for a writer whose read scope is narrowed to a
+  user or a session, or looks up the other namespaces that hold a bare decision key
+  ([decision states](../architecture/decision-lineage.md#a-decisions-version-and-digests));
 - reads memory by key, id or working-memory block under a label scope that can leave out a
   version at the key;
 - or, in an org that may hold a labelled row, reads memory by key, id or block at all, a

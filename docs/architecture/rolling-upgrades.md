@@ -29865,6 +29865,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_targets.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1144. **A narrowed writer's decision references and a bare key's namespace hint hold the
+      request's store figures back** (no migration, no setting, no stored form, no wire
+      field; `decision_targets.resolve_refs`, `decision_targets.namespace_hints`). N holds
+      back the statement count, rows and bytes read of a request that resolves a
+      document's `decisions:` entries for a writer whose read scope is narrowed to a user
+      or a session, whose read of the namespace takes every user's rows at the keys, and of
+      a request that looks up where a bare decision key is held, a read across the org.
+      Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with
+      another user's rows at a named key or with the namespaces that hold a bare key. Both
+      builds answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_decision_targets.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

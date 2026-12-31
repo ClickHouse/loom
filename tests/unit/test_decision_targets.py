@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.core.errors import AuthInsufficientError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.app import decision_targets as dt
@@ -19,6 +20,8 @@ from server.memory.domain.upstream import Version
 from server.memory.store import records, upstream_reads
 from server.memory.store.past_time import KeyId
 from server.memory.store.records import DecisionRecord, RecordHistory, ScopedRow
+from server.observability.event_args import request_work_columns
+from server.transport.http import server_timing_header
 
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 NOW = T0 + timedelta(days=1)
@@ -93,6 +96,11 @@ class Store:
             if row_in_read_scope(scope, v.user_id, v.session_id)
         ]
         versions = {k: [v for v in held if v.memory_key == k] for k in keys}
+        # Counted as the real read is: the ladder's rows and bytes grow with the versions it
+        # reads, and a moved row sends the moves read.
+        counted(sum(map(len, versions.values())))
+        if any(v.moved_from for vs in versions.values() for v in vs):
+            counted(1)
         return upstream.KeysRead(versions, set(), dict(self.heads.get(namespace, {})))
 
     async def record_history(self, org: str, namespace: str, keys: list[str], **_: Any):
@@ -125,10 +133,26 @@ class Store:
         return out
 
     async def namespaces_holding(self, org: str, key: str, *, limit: int, **_: Any) -> list[str]:
+        # Read across the org: its rows grow with every namespace holding the key.
+        counted(len(self.holders.get(key, [])))
         return self.holders.get(key, [])[:limit]
 
     async def row_in_scope(self, org: str, namespace: str, *_: Any, **__: Any) -> bool:
         return namespace in self.viewer
+
+
+def counted(rows: int) -> None:
+    """One statement of the fake store, noted on the request's bag as `ch.py` notes one."""
+    request_work.note_ch_summary(
+        {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000 * (rows + 1)}
+    )
+
+
+def store_figures(bag: request_work.RequestWork) -> tuple[dict[str, str], str]:
+    """The ledger row's request columns and the `Server-Timing` a request that reads the
+    whole namespace would carry, from `bag`."""
+    with request_work.bind(bag):
+        return request_work_columns(bag), server_timing_header(1, narrowed=False)
 
 
 @pytest.fixture
@@ -516,6 +540,72 @@ async def test_a_narrowed_writer_reads_no_successor_of_rows_outside_its_scope(
     assert found[(NS, D)].code == "not_live" and left is not None
     assert (left.departure, left.successor_key) == ("retired", "")
     assert store.id_reads == []
+
+
+async def test_a_narrowed_writers_store_figures_are_the_same_whatever_rows_outside_its_scope_hold(
+    store: Store,
+) -> None:
+    """A's own row at D was withdrawn and its row at D2 stands. The second world adds B's
+    rows at both keys, one moved in from another key. The write reads the namespace's
+    rows whoever wrote them, so its ladder's rows and bytes and the moves read follow
+    B's rows: A's answer, its ledger row's store figures and `Server-Timing` must be the
+    same in both worlds. A writer that reads the whole namespace keeps its figures."""
+    own = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 10, user="A", tombstoned_at=T0 + timedelta(minutes=10)),
+        ver(D2, "mA2", 0, user="A"),
+    ]
+    others = [
+        ver(D, "mB", 0, user="B"),
+        ver(D, "mB", 20, user="B", status="superseded", superseded_by="mS"),
+        ver(D3, "mS", 20, user="B"),
+        ver(D2, "mB2", 5, user="B", moved_from=("mX", D4)),
+    ]
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    async def written(rows: list[Version], scope: ReadFilters) -> tuple[Any, ...]:
+        store.versions[NS] = rows
+        bag = request_work.RequestWork()
+        with request_work.bind(bag):
+            found = await dt.resolve_refs(
+                "o", [(NS, D), (NS, D2)], home_ns=NS, may_read_ns=reads, scope=scope
+            )
+        codes = {r: (f.code, f.state.departure if f.state else None) for r, f in found.items()}
+        return (codes, *store_figures(bag))
+
+    alone, beside = await written(own, OWN_A), await written(own + others, OWN_A)
+    assert alone == beside
+    assert alone[0] == {(NS, D): ("not_live", "retired"), (NS, D2): ("linkable", None)}
+    assert "out_ch_statements" not in alone[1] and "ch;" not in alone[2]
+    whole = await written(own, WHOLE_NAMESPACE)
+    assert whole[1]["out_ch_statements"] == "1" and "ch;" in whole[2]
+
+
+async def test_a_hints_store_figures_are_the_same_whatever_namespaces_hold_the_key(
+    store: Store,
+) -> None:
+    """The holders of a bare key are read across the org, in namespaces the caller does not
+    read too: the second world adds one it holds no grant on. The hint, the ledger row's
+    store figures and `Server-Timing` must be the same in both, for a writer that reads
+    the whole namespace too."""
+    store.rows = {"n1": {D: [ScopedRow("A", "-", "human:ann", 1, True)]}}
+
+    async def reads(ns: str) -> bool:
+        return ns in (NS, "n1")
+
+    async def hinted(holders: list[str], scope: ReadFilters) -> tuple[Any, ...]:
+        store.holders = {D: holders}
+        bag = request_work.RequestWork()
+        with request_work.bind(bag):
+            found = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads, scope=scope)
+        return (found, *store_figures(bag))
+
+    for scope in (WHOLE_NAMESPACE, OWN_A):
+        alone, beside = await hinted(["n1"], scope), await hinted(["n0", "n1"], scope)
+        assert alone == beside and alone[0] == {D: ("n1",)}
+        assert "out_ch_statements" not in alone[1] and "ch;" not in alone[2]
 
 
 async def test_unknown_bare_key_names_three_readable_namespaces(store: Store) -> None:
