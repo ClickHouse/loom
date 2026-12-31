@@ -34790,7 +34790,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1292. **A `knowledge.get` notes what its marks read of the address noted only when it serves
+1320. **A `knowledge.get` notes what its marks read of the address noted only when it serves
       the row there** (no migration, no setting, no stored form, no wire field;
       `document_reads._marks_apart`). Both builds start the marks read of the address beside
       the row's read. That read checks and reads the decisions the parse record there names,
