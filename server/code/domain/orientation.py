@@ -8,6 +8,7 @@ from typing import Any
 
 from server.code.domain.draft_doc import code
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
+from server.code.domain.extract.py_layouts import is_manifest_path
 from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.index.test_conventions import in_type_test_dir
 from server.code.domain.index.test_gate import is_test_path
@@ -397,8 +398,10 @@ def source_lines(chunks: list[Row]) -> Excerpts:
     found: Excerpts = defaultdict(dict)
     for chunk in chunks:
         rows = found[chunk["path"]]
+        # Indentation joins continuation lines in a Python package manifest.
+        manifest = is_manifest_path(chunk["path"])
         for i, raw in enumerate(retained_source_lines(chunk) or [], chunk["start_line"]):
-            line = raw.strip()
+            line = raw.rstrip("\r\n") if manifest else raw.strip()
             if rows.setdefault(i, line) != line:
                 rows[i] = ""
     return found

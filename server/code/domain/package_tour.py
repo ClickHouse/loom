@@ -193,7 +193,7 @@ def _lines(
     # The symbol store also holds overload declarations. A missing or
     # ellipsis-only ending cannot establish an implementation.
     end = source.get(target["path"], {}).get(target["end_line"], "")
-    if not end.strip() or end.partition("#")[0].rstrip(" ;\t").endswith("..."):
+    if not end.strip() or end.lstrip().startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
         return None
     definition = _quote(source, target["path"], target["start_line"])
     if (

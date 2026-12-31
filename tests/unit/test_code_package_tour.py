@@ -146,6 +146,7 @@ async def test_ranked_example_preserves_counts_order_and_budget() -> None:
         "variable",
         "class",
         "stub",
+        "stub with trailing comment",
         "wrong path",
         "stale",
         "compiler",
@@ -164,6 +165,9 @@ async def test_package_map_falls_back_on_missing_evidence(fault: str, counted: b
         repo.sites.pop()
     if fault == "class":
         repo.symbols[2]["kind"] = "class"
+    if fault == "stub with trailing comment":
+        repo.files[repo.impl] = "def encode(x):\n    ...\n    # abstract"
+        repo.symbols[1]["end_line"] = 3
     if fault == "stub":
         repo.files[repo.impl] = "def encode(x):\n    ...  # abstract"
     if fault == "variable":
@@ -272,3 +276,13 @@ def test_other_projects_cannot_supply_the_source_root_of_a_command() -> None:
     )
     assert not package.resolved_scripts(commands, {"other/parcel/cli.py"})
     assert package.resolved_scripts(commands, {"lib/parcel/cli.py"})
+
+
+async def test_retained_setup_cfg_preserves_indented_package_and_command() -> None:
+    repo = _Package()
+    del repo.files["pyproject.toml"]
+    repo.files["setup.cfg"] = (
+        "[options]\npackage_dir =\n    =lib\n"
+        "[options.entry_points]\nconsole_scripts =\n    parcel = parcel.cli:send"
+    )
+    assert "command declared at `setup.cfg:6`" in await repo.render()
