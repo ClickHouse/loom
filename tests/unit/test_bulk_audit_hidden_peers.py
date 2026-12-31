@@ -1,18 +1,24 @@
-"""A `memory.bulk_set` audit row names no verdict a row some reader of the namespace may
-not read decided.
+"""A `memory.bulk_set` audit row names no verdict a peer carrying a removal entry decided.
 
-The batch path writes only unlabelled rows, and its conflict check reads the rows the
-writer's label scope admits (`label_scope.beside_write`): among them a row of the target
-that carries a removal, which a reader that lacks a lapsed entry of it is not served. The
-batch's one audit row is filed under the namespace, where that reader lists it. So the
-check also reaches the verdict the rows every reader reads reach alone
-(`ConflictResult.unlabelled`), and an entry whose verdict differs from it is named in
-neither `merged` nor `rejected_pinned` and counted in neither `duplicates` nor
-`conflicted`: a reader is served the row a batch would leave without that peer, an entry
-the peer kept from landing named as one never sent. An entry whose verdict an unlabelled
-row reached is named as before, a labelled row read beside it or not. The row keeps only
-the labels of the rows it wrote, so its writer is served it whatever removals the writer
-holds later.
+The batch path writes only unlabelled rows, and its conflict check reads the target's own
+rows the writer's label scope admits, less every row that carries a lapsed removal entry
+(`label_scope.beside_write`): its peers are unlabelled rows and rows that carry a removal
+entry standing at the write, never a shadow row, a labelled row or a row whose entry
+lapsed. The batch's one audit row is filed under the namespace and judged when it is
+listed (`audit_label.served`): a removal entry standing at the write may lapse later or go
+unread for a reader at list time, who is then not served the peer but still lists the row.
+So the check also reaches the verdict the rows that carry no removal reach alone
+(`ConflictResult.unlabelled`), and an entry whose verdict differs from it, or that retires
+or marks a peer it does not, is named in neither `merged` nor `rejected_pinned` and
+counted in neither `duplicates` nor `conflicted`: that reader is served the row a batch
+would leave without that peer, an entry the peer kept from landing named as one never
+sent. An entry whose verdict an unlabelled row reached is named as before, a row carrying a
+removal entry read beside it or not. The row keeps only the labels of the rows it wrote, so
+its writer is served it whatever removals the writer holds later.
+
+The two label scopes stand for the two times: `WRITER` is the writer's at the write, when
+the peer's entry stands (nothing unheld), and `READER` another reader's at list time, once
+the entry lapsed and that reader does not hold it (`unheld`).
 """
 
 from __future__ import annotations
@@ -38,7 +44,8 @@ from server.observability import audit
 
 ORG, NAMESPACE = "o", "n"
 REMOVAL = "finance#0:default_label"
-# The writer holds the removal's lapsed entry; another reader of the namespace does not.
+# The writer at the write, when the peer's removal entry stands, and another reader of the
+# namespace at list time, once the entry lapsed and that reader does not hold it.
 WRITER = LabelScope(targets=(NAMESPACE,))
 READER = LabelScope(targets=(NAMESPACE,), unheld={NAMESPACE: (REMOVAL,)})
 # The entry the peer is near; the other entry of the batch meets no peer.
@@ -85,7 +92,8 @@ def _named(subject: dict[str, Any]) -> dict[str, Any]:
 
 
 def _peer(**columns: Any) -> dict[str, Any]:
-    """A stored row of the namespace as the peer read returns it, carrying the removal."""
+    """A stored row of the namespace as the peer read returns it, carrying the removal
+    entry."""
     return {
         "memory_id": "p1",
         "memory_key": "peer",
@@ -224,8 +232,8 @@ async def _served(
 async def test_a_reader_is_served_the_batch_row_it_would_be_without_a_peer_hidden_from_it(
     monkeypatch: pytest.MonkeyPatch, gate: list[dict[str, Any]], verdict: str
 ) -> None:
-    """Two worlds, a peer that carries a removal the reader lacks and none: the reader is
-    served the same audit row in both, an entry that lands beside the peer as one that
+    """Two worlds, a peer carrying a removal entry that stood at the write and lapsed for the
+    reader since, and none: the reader is served the same audit row in both, an entry that lands beside the peer as one that
     met none and an entry the peer kept from landing as one never sent. Fails when the
     row names a verdict reached on that peer (`merged`, `rejected_pinned`) or counts one
     (`duplicates`, `conflicted`); its writer is served it either way."""
@@ -285,8 +293,8 @@ _BESIDE = {
 async def test_a_verdict_a_row_every_reader_reads_reached_is_named_beside_a_hidden_row(
     monkeypatch: pytest.MonkeyPatch, gate: list[dict[str, Any]], verdict: str, sent: int
 ) -> None:
-    """Two worlds, a row that carries a removal the reader lacks read beside the unlabelled
-    peer that decides the near entry's verdict, and none: the reader is served the same
+    """Two worlds, a row carrying a removal entry that lapsed for the reader since the write,
+    read beside the unlabelled peer that decides the near entry's verdict, and none: the reader is served the same
     audit row in both, naming the verdict, for the near entry sent once and twice. Fails
     when a row read beside the peer, which decides nothing, takes the entry out of the
     row."""
@@ -369,8 +377,8 @@ def test_a_verdict_is_filed_later_as_its_entry_is_named(unlabelled: str | None) 
 
 
 def test_the_audit_row_names_its_entries_in_the_order_they_were_sent() -> None:
-    """Fails when an entry a labelled row decided takes another entry of its key out of
-    its place: `merged` would read [j, k] where the batch without the labelled row names
+    """Fails when an entry a row carrying a removal entry decided takes another entry of its
+    key out of its place: `merged` would read [j, k] where the batch without that row names
     [k, j], and a batch past the row's 50 names would name another set."""
     rows = [
         {"memory_key": k, "memory_id": f"id-{k}", "memory_type": "semantic", "tags": []}
@@ -394,8 +402,9 @@ def test_the_audit_row_names_its_entries_in_the_order_they_were_sent() -> None:
     assert (plan.merged, plan.audited.merged) == (["k", "j", "k"], ["k", "j"])
 
 
-# The peers of the cases settled after the insert: L carries the removal the reader lacks
-# and outranks the batch's rows, so its retirement is refused; P carries none and retires.
+# The peers of the cases settled after the insert: L carries a removal entry that lapsed
+# for the reader since the write and outranks the batch's rows, so its retirement is
+# refused; P carries none and retires.
 _L = ConflictPeer(memory_id="L", memory_key="l", similarity=0.9, pinned=False, canonical="")
 _P = ConflictPeer(memory_id="P", memory_key="p", similarity=0.9, pinned=False, canonical="")
 
@@ -544,8 +553,8 @@ async def test_a_verdict_carries_the_one_the_rows_every_reader_reads_reach_alone
     gate: list[dict[str, Any]], row: dict[str, Any], labelled: bool
 ) -> None:
     """Fails when a batch's check loses the verdict its unlabelled rows reach alone once it
-    read a row that carries a label (`audit_label.label_of`), the only place a batch learns
-    it, or carries one when it read no such row, or a point write's check, which nothing
+    read a row that carries a label (`audit_label.label_of`: for a batch, a removal entry
+    standing at the write), the only place a batch learns it, or carries one when it read no such row, or a point write's check, which nothing
     reads it for, reaches it."""
     peer = {**_peer(**_CASES["conflict"][1]), "reach_removed": []}
     assert (await _check([{**peer, **row}], batch=False)).unlabelled is None
@@ -564,7 +573,8 @@ async def test_a_verdict_carries_the_one_the_rows_every_reader_reads_reach_alone
 def test_every_peer_read_keeps_the_removals_its_rows_carry() -> None:
     """The peer statements read each row's `reach_removed`, and a Postgres head keeps it on
     its way to the check. Fails when one stops reading it: a peer that carries a removal
-    would read as one every reader of the namespace is served."""
+    entry, which may lapse later for a reader, would read as one every reader of the
+    namespace is served whenever its row is listed."""
     for sql in (conflict_candidates._PEER_ROWS_SQL, conflict_candidates.pinned_peers_sql()):
         columns = sql.split("FROM loom.memory", 1)[0]
         assert re.search(r"\breach_removed\b", columns), sql
@@ -585,7 +595,7 @@ async def test_a_postgres_head_the_writer_holds_reaches_the_check_with_its_remov
     monkeypatch: pytest.MonkeyPatch, gate: list[dict[str, Any]]
 ) -> None:
     """Stage B from the Postgres heads (`conflicts._peer_heads`) keeps a head that carries a
-    removal its writer holds, leaves out one whose removal the writer lacks, and hands the
+    removal entry standing at the write, leaves out one whose entry lapsed, and hands the
     kept one to the check with its removal, so the check reaches the verdict without it
     too. Fails when the head loses `reach_removed` on the way."""
     lacked = "hr#0:default_label"

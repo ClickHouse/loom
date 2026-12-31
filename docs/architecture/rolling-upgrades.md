@@ -34646,22 +34646,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1315. **A batch's audit row names no verdict a labelled row decided** (no migration,
-      setting, stored form or wire field; `ConflictResult.unlabelled` in
+1315. **A batch's audit row names no verdict a peer carrying a removal entry decided** (no
+      migration, setting, stored form or wire field; `ConflictResult.unlabelled` in
       `conflicts.check_on_commit`, `BulkVerdictPlan.audited`,
       `bulk_set._audit_bulk_write`). The audit row of a `memory.bulk_set`, `memory.import`
       or `memory.set_from_messages` batch differs by build when an entry's conflict check
-      read a row carrying a removal and the rows it read that carry none reach another
-      verdict alone, or one that retires or marks fewer peers. N leaves such an entry out
-      of `merged` and `rejected_pinned` and out of the `duplicates` and `conflicted`
-      counts. N-1 names and counts it, so its row tells a reader of the namespace that
-      lacks the removal that a row near that entry exists, as before the upgrade. An entry
-      whose verdict the unlabelled rows reach alone is named on both builds. The call's
-      answer is the same on both builds, and each reads the rows the other writes. N's
-      peer statements read `reach_removed` beside the columns N-1 reads. The audit rows
-      are ordinary ones, and those written before the upgrade keep what they name: a
-      rollback needs no step. `tests/unit/test_bulk_audit_hidden_peers.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      read a row carrying a removal entry standing at the write, which may lapse later or
+      go unread for a reader at list time, and the rows it read that carry none reach
+      another verdict alone, or one that retires or marks fewer peers. N leaves such an
+      entry out of `merged` and `rejected_pinned` and out of the `duplicates` and
+      `conflicted` counts. N-1 names and counts it, so once the entry lapses, or while it
+      is unread for a reader, its row tells that reader, who is not served the peer, that
+      a row near that entry exists, as before the upgrade. An entry whose verdict the
+      unlabelled rows reach alone is named on both builds. The call's answer is the same
+      on both builds, and each reads the rows the other writes. N's peer statements read
+      `reach_removed` beside the columns N-1 reads. The audit rows are ordinary ones, and
+      those written before the upgrade keep what they name: a rollback needs no step.
+      `tests/unit/test_bulk_audit_hidden_peers.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

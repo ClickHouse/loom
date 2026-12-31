@@ -5047,25 +5047,32 @@ it carries the entry of each labelled row it counts, named or not, and
 `knowledge.bulk_add`'s batch row carries the entries the request noted at the address of
 every document it counts: neither is served to a reader of only some of the rows its
 `count` counts. `memory.bulk_set`'s row carries the entries of the rows it wrote and no
-peer's, so it names no verdict a labelled row decided. The batch's conflict check reads
-the rows the writer's label scope admits, among them a row of the target that carries a
-removal. When a row it read carries a label, the check also reaches the verdict the rows
-it read that carry none reach alone (`ConflictResult.unlabelled`). An entry whose verdict
-differs from that one, or retires or marks a peer that one does not, is in neither
-`merged` nor `rejected_pinned` and counted in neither `duplicates` nor `conflicted`
+peer's, so it names no verdict a peer carrying a removal entry decided. The batch's
+conflict check reads the target's own rows the writer's label scope admits, less every row
+that carries a lapsed removal entry (`label_scope.beside_write`): its peers are unlabelled
+rows and rows that carry a removal entry standing at the write, never a shadow row, a
+labelled row or a row whose entry lapsed. Every reader of the namespace is served such a
+peer when the batch is written, but the batch's row is judged when it is listed
+(`audit_label.served`), and a removal entry standing at the write may lapse later or go
+unread for a reader at list time, who is then not served the peer. So when a row it read
+carries a removal entry, the check also reaches the verdict the rows it read that carry
+none reach alone (`ConflictResult.unlabelled`). An entry whose verdict differs from that
+one, or retires or marks a peer that one does not, is in neither `merged` nor
+`rejected_pinned` and counted in neither `duplicates` nor `conflicted`
 (`BulkVerdictPlan.audited`), and so are a repeat of it and the conflict its substitution
 becomes under the review rule or a refused retirement. An entry whose verdict the
-unlabelled rows reach alone is named, a labelled row read beside them or not. A reader
-that lacks the removal is served no verdict a labelled row decided: an entry that landed
-beside such a row is named as if it were missing, and one it kept from landing as one
-never sent. The verdict reached alone is reached over the unlabelled rows the check read:
-a labelled row takes a place among the nearest rows a check reads, so an unlabelled row it
-pushed out is in neither verdict. An entry a labelled row moved from one verdict that
-lands to another is named under neither, so the audit row then differs from the one the
-batch would write without that row, as the entry's own stored row does. Its entries stay
-those of the rows it wrote, so the removals a peer carries never decide whether its writer
-is served it. The `memory.copy_rule.run` row of a preview or run carries the entry of each
-labelled copy whose state it counts, beside those the request noted of the proposals it
+unlabelled rows reach alone is named, a row carrying a removal entry read beside them or
+not. A reader the peer's entry lapsed or went unread for is served no verdict such a row
+decided: an entry that landed beside it is named as if it were missing, and one it kept
+from landing as one never sent. The verdict reached alone is reached over the unlabelled
+rows the check read: a row carrying a removal entry takes a place among the nearest rows a
+check reads, so an unlabelled row it pushed out is in neither verdict. An entry such a row
+moved from one verdict that lands to another is named under neither, so the audit row then
+differs from the one the batch would write without that row, as the entry's own stored row
+does. Its entries stay those of the rows it wrote, so the removals a peer carries never
+decide whether its writer is served it. The `memory.copy_rule.run` row of a preview or run
+carries the entry of each labelled copy whose state it counts, beside those the request
+noted of the proposals it
 wrote. It carries no candidate's entry: its counts over the source are answered only to a
 reader of the source who holds every removal entry of it ([copy
 rules](copy-rules.md#who-reads-a-runs-record)). The row of a preview, the owner's run or a
