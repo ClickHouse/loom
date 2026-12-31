@@ -6711,6 +6711,7 @@ bc4d445cd3c1	SELECT count() AS n FROM loom.document_mark_events WHERE (org = {or
 bc60b234dcec	SELECT agent, user_id, session_id, memory_key, sha, score FROM ( SELECT agent, user_id, session_id, memory_key, sha, (greatest( arraySum(arrayMap( t -> if(positionCaseInsensitive(e.content_excerpt, t)
 bc633d6cef0e	SELECT count() AS n FROM loom.document_facets WHERE org = {org:String} AND namespace = {ns:String}
 bc645686b580	SELECT toString(record_id) AS rid, org, namespace, identity_agent AS agent, user_id, session_id, memory_key FROM loom.memory_records FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) A
+bc670004583c	WITH trigger != ? AS supervised, supervised AND startsWith(process, {host:String}) AS on_host SELECT argMaxIf(pass_finished, pass_started, on_host) AS host_finished, argMaxIf(status, pass_started, on_
 bc6be9650402	ALTER TABLE loom.conversation_embeddings UPDATE is_saved = false, saved_at = NULL, tombstoned_at = {when:DateTime} WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND t
 bc719f965c6b	SELECT source_uri, count() AS n FROM loom.dataset_rows WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND doc_version < transform(source_uri, {uris:Array(S
 bc850aac9916	SELECT owner_uri AS owner, (alias_key, namespace, canonical_address, owner_uri) AS k, max(version) AS top FROM loom.address_alias_owners WHERE org = {org:String} AND namespace = {ns:String} AND owner_
@@ -7815,7 +7816,6 @@ db89fb347de1	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 db9615b86e42	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
 db9c9455609f	SELECT namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri, memory_id, source_name, section, doc_revision, origin, item_type, item_time, quotes, outcome_quote_sha256, check_fl
 dba4103aafba	SELECT count() AS n FROM loom.document_blobs WHERE org = {org:String} AND namespace IN {ns:Array(String)}
-dba689801cf5	WITH trigger != ? AS supervised, supervised AND startsWith(process, {host:String}) AS on_host SELECT argMaxIf(pass_finished, pass_started, on_host) AS host_finished, argMaxIf(status, pass_started, on_
 dbae81e8de4d	SELECT count() AS sources, countIf(j.has_document = ? AND NOT j.replaced) AS without_document, countIf(j.replaced) AS replaced, sum(j.pending) AS pending, sum(j.processing) AS processing, sum(j.ready)
 dbb952e78a48	SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)})))
 dbbbdf896881	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em

@@ -140,8 +140,8 @@ def test_a_private_pass_that_declares_nothing_writes_the_row_it_wrote_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a private pass with no declared count gains a detail or another field
-    than its wait, or when that wait is the one the loop chose rather than the interval:
-    an idle, behind or retry wait would tell how the private work went."""
+    than its interval and wait, or when that wait is the one the loop chose rather than the
+    interval: an idle, behind or retry wait would tell how the private work went."""
     with pass_context.ensure_pass(WORKER) as ctx:
         ctx.private_work = True
         row = _row(monkeypatch, ctx)
@@ -157,9 +157,10 @@ def test_a_private_pass_that_declares_nothing_writes_the_row_it_wrote_before(
         "namespace",
         "trigger",
         "detail",
+        "interval_s",
         "next_wait_s",
     }
-    assert row["next_wait_s"] == INTERVAL
+    assert row["interval_s"] == row["next_wait_s"] == INTERVAL
 
 
 def test_a_pass_that_did_no_private_work_keeps_its_counts(

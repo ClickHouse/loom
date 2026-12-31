@@ -633,7 +633,7 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         state.trigger = "first_pass"
     elif waits and last is not None and last.finished is not None:
         boot_wait, state.trigger = _delay_until_due(
-            spec, stagger, last.finished, wait=last.wait, cut=last.cut
+            spec, stagger, last.finished, wait=last.wait, interval=last.interval, cut=last.cut
         )
     # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
     # runs its own entries.
@@ -663,31 +663,28 @@ DUE_SPREAD_SECONDS = 300.0
 
 
 def _delay_until_due(
-    spec: WorkerSpec, stagger: float, last: datetime, *, wait: float, cut: bool
+    spec: WorkerSpec, stagger: float, last: datetime, *, wait: float, interval: float, cut: bool
 ) -> tuple[float, str]:
-    """The first delay of a worker whose last pass (`_last_passes`) finished at `last`,
-    chose to `wait` that long before the next and was `cut` short by a stop or not, and the
-    first pass's trigger.
+    """The first delay of a worker whose last pass (`_last_passes`) finished at `last`, ran
+    with `interval`, chose to `wait` that long before the next (`_record_status_row`) and
+    was `cut` short by a stop or not, and the first pass's trigger.
 
-    The delay is the time left until `last` plus `wait` (none once that has passed, at most
-    `wait` whatever a skewed clock wrote), plus the phase its name picks within the shorter
-    of DUE_SPREAD_SECONDS and its crc32 `stagger`. The wait is the one the pass's row
-    recorded (`next_wait_s`): its idle, behind, failed leg's, failure's or interval wait, 0
-    for a pass a stop cut that was no rerun, the interval for a cut rerun
-    (`_record_cancelled`). It counts no longer than the longest wait the current settings
-    give, the interval, idle or behind wait, so a setting lowered before the restart
-    applies to the first pass. A cut pass with no wait is a rerun, which resumes from the
-    cursor `resume_cursor` reads (none for a sharded worker on a host that left none). The
-    trigger is `rerun` for a rerun, `overdue` when the pass was already due, else
-    `interval`."""
+    The pass is due at `min(last, now) + wait`, so a skewed clock adds no more than `wait`.
+    A wait no longer than `interval` counts at most the current interval, and a longer one,
+    an idle wait, at most the current idle interval (the longest wait without one), so a
+    lowered interval or idle interval holds no first pass to the old one. The delay is the
+    time left until the due time plus the phase its name picks within the shorter of
+    DUE_SPREAD_SECONDS and its crc32 `stagger`. The trigger is `rerun` for a cut pass with
+    no wait, which resumes from the cursor `resume_cursor` reads, `overdue` once the due
+    time has passed, else `interval`."""
     now = time.time()
     age = now - last.timestamp()
-    longest = max(
-        spec.interval_seconds,
-        spec.idle_interval_seconds or 0.0,
-        spec.behind_interval_seconds or 0.0,
-    )
-    wait = min(wait, float(longest))
+    current = float(spec.interval_seconds)
+    if wait > interval:
+        bound = spec.idle_interval_seconds or max(current, spec.behind_interval_seconds or 0.0)
+    else:
+        bound = current
+    wait = min(wait, float(bound))
     rerun = cut and wait <= 0
     due = min(last.timestamp(), now) + wait
     left = max(0.0, due - now)
@@ -875,16 +872,19 @@ def _record_status_row(
     (from the registry outcome the pass wrote), what it read and spent (the work bag and the
     cost accumulator, peeked before the ledger drains it), the trigger, the cursor, the last
     namespace the pass reached (pass_context.set_namespace) and `next_wait`, the wait the
-    loop takes before the next pass. A pass that did private source work records its
-    interval instead: an idle, behind or retry wait would tell how the private work went.
-    Idle passes write a row too. Never raises."""
+    loop takes before the next pass, which a restart counts its first pass from
+    (`_delay_until_due`): its idle, behind or interval wait, a failed leg's retry or a
+    failure's backoff (`next_interval_seconds`, `failure_hold_seconds`), 0 for a pass a stop
+    cut, or its interval when it was a rerun (`_record_cancelled`). A pass that did private
+    source work records its interval instead: an idle, behind or retry wait would tell how
+    the private work went. Idle passes write a row too. Never raises."""
     ctx = partial if partial is not None else pass_context.current()
     if state is not None and ctx is not None and ctx.cursor:
         state.cursor = ctx.cursor
     if ctx is not None and ctx.private_work:
         interval = float(spec.interval_seconds) if spec is not None else 0.0
         _record_private_status(
-            name, started, success, ctx, state, error, cancelled, next_wait=interval
+            name, started, success, ctx, state, error, cancelled, interval=interval
         )
         return
     try:
@@ -962,10 +962,9 @@ def _record_private_status(
     error: BaseException | None,
     cancelled: bool,
     *,
-    next_wait: float,
+    interval: float,
 ) -> None:
-    """The row of a pass that did private source work, with `next_wait`, the interval
-    `_record_status_row` gives it."""
+    """The row of a pass that did private source work. Its wait is its `interval`."""
     try:
         failed = not success or bool(ctx.count) or error is not None or cancelled
         at, _ = status_store.wall_from_monotonic(started)
@@ -985,7 +984,8 @@ def _record_private_status(
             namespace=ctx.namespace,
             trigger=state.trigger if state is not None else "",
             detail=status_store.detail_text({"code": code, **counts}) if counts else "",
-            next_wait_s=next_wait,
+            interval_s=interval,
+            next_wait_s=interval,
         )
         if state is not None:
             state.trigger = "interval" if success else "retry_backoff"

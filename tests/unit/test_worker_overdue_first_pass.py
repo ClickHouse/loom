@@ -2,9 +2,8 @@
 
 A worker whose last pass in this deployment family (on this pod, for a workers pod's sharded
 worker) is known runs its first pass when the wait that pass chose ends (its row's
-`next_wait_s`: 0 for a pass a stop cut that was no rerun, never longer than the current
-settings' longest wait), plus a phase its name picks within DUE_SPREAD_SECONDS; an unknown
-last pass keeps the crc32 stagger (fail-quiet)."""
+`next_wait_s`, bounded by the current settings), plus a phase its name picks within
+DUE_SPREAD_SECONDS; an unknown last pass keeps the crc32 stagger (fail-quiet)."""
 
 from __future__ import annotations
 
@@ -48,12 +47,15 @@ async def _begin(
     due: bool = False,
     cut: bool = False,
     wait: float | None = None,
+    interval: float | None = None,
 ) -> tuple[float, str]:
     """`_begin_loop` at NOW, the worker's last pass finished at `finished`, cut by a stop
-    when `cut`, having chosen `wait` (its interval by default)."""
+    when `cut`, having run with `interval` and chosen `wait` (each the spec's interval by
+    default)."""
     monkeypatch.setattr(supervisor.time, "time", ManualClock(t=NOW).time)
-    chosen = spec.interval_seconds if wait is None else wait
-    last = status_store.LastPasses(finished, None, cut=cut, wait=chosen)
+    ran = spec.interval_seconds if interval is None else interval
+    chosen = ran if wait is None else wait
+    last = status_store.LastPasses(finished, None, cut=cut, wait=chosen, interval=ran)
     read = AsyncMock(return_value=last)
     monkeypatch.setattr(status_store, "last_passes", read)
     monkeypatch.setattr(status_store, "resume_cursor", AsyncMock(return_value=""))
@@ -214,14 +216,26 @@ async def test_the_first_pass_waits_the_wait_the_last_pass_chose(
 
 
 @pytest.mark.parametrize(
-    ("spec", "wait", "seconds_ago", "left", "trigger"),
+    ("spec", "interval", "wait", "seconds_ago", "left", "trigger"),
     [
         # The interval was lowered from a day to an hour; the last pass finished 2 h ago.
-        (_spec(interval=3600.0), DAY, 7200.0, 0.0, "overdue"),
-        (_spec(interval=3600.0), DAY, 1800.0, 1800.0, "interval"),
+        (_spec(interval=3600.0), DAY, DAY, 7200.0, 0.0, "overdue"),
+        (_spec(interval=3600.0), DAY, DAY, 1800.0, 1800.0, "interval"),
+        # The interval of a worker whose idle wait is longer was lowered from 900 to 300.
+        (
+            WorkerSpec("knowledge_source_sync", 300.0, AsyncMock(), idle_interval_seconds=1800.0),
+            900.0,
+            900.0,
+            60.0,
+            240.0,
+            "interval",
+        ),
+        # A behind wait chosen under a longer interval counts at most the current one.
+        (_spec(interval=3600.0), DAY, 7200.0, 600.0, 3000.0, "interval"),
         # The idle interval was lowered from an hour to ten minutes.
         (
             WorkerSpec("graph_relink", 60.0, AsyncMock(), idle_interval_seconds=600.0),
+            60.0,
             3600.0,
             100.0,
             500.0,
@@ -230,28 +244,49 @@ async def test_the_first_pass_waits_the_wait_the_last_pass_chose(
         # A behind wait longer than the interval is one the current settings still give.
         (
             WorkerSpec("w", 60.0, AsyncMock(), behind_interval_seconds=600.0),
+            60.0,
+            600.0,
+            100.0,
+            500.0,
+            "interval",
+        ),
+        # A lowered behind wait applies from the pass after the first: the row keeps no
+        # kind of wait, and 600 s is within the interval.
+        (
+            WorkerSpec("content_recount", DAY, AsyncMock(), behind_interval_seconds=60.0),
+            DAY,
             600.0,
             100.0,
             500.0,
             "interval",
         ),
     ],
-    ids=["interval-lowered-overdue", "interval-lowered", "idle-lowered", "behind-kept"],
+    ids=[
+        "interval-lowered-overdue",
+        "interval-lowered",
+        "interval-lowered-under-a-longer-idle",
+        "interval-lowered-under-a-behind-wait",
+        "idle-lowered",
+        "behind-kept",
+        "behind-lowered",
+    ],
 )
 @pytest.mark.asyncio
 async def test_a_setting_lowered_before_the_restart_bounds_the_wait(
     monkeypatch: pytest.MonkeyPatch,
     spec: WorkerSpec,
+    interval: float,
     wait: float,
     seconds_ago: float,
     left: float,
     trigger: str,
 ) -> None:
-    """Fails when the first pass waits a wait its last pass chose under a longer interval
-    or idle interval than the current settings give: an interval lowered from a day to an
-    hour would hold the first pass up to a day after the restart."""
+    """The last pass ran with `interval`. Fails when the first pass waits a wait its last
+    pass chose under a longer interval or idle interval than the current settings give: an
+    interval lowered from a day to an hour would hold the first pass up to a day after the
+    restart, also on a worker whose idle wait is longer than its interval."""
     finished = datetime.fromtimestamp(NOW - seconds_ago, UTC)
-    delay, got = await _begin(monkeypatch, spec, finished, wait=wait)
+    delay, got = await _begin(monkeypatch, spec, finished, wait=wait, interval=interval)
     assert got == trigger and delay == pytest.approx(left + _phase(spec))
 
 
@@ -288,8 +323,10 @@ async def test_a_sharded_worker_on_a_workers_pod_is_due_from_this_pods_pass(
             return {
                 "host_finished": host,
                 "host_wait": DAY,
+                "host_interval": DAY,
                 "finished": _ago(1.0),
                 "last_wait": DAY,
+                "last_interval": DAY,
                 "succeeded": _ago(1.0),
             }
 
@@ -382,11 +419,12 @@ _ZERO = "1970-01-01 00:00:00.000"
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     """Fails when the read misses a pass a stop cut, which is due again at once, takes a
-    pass of another deployment, takes another host's pass for one host, takes the wait of
-    another pass than the newest, takes an operator's run or a cut pass's late row for the
-    newest pass or that late row's cursor for the newest cursor, or counts a pass that did
-    not end ok or idle as a success; or when a row written before the wait was recorded
-    reads another wait than the interval, or 0 for a pass a stop cut that was no rerun."""
+    pass of another deployment, takes another host's pass for one host, takes the wait or
+    the interval of another pass than the newest, takes an operator's run or a cut pass's
+    late row for the newest pass or that late row's cursor for the newest cursor, or counts
+    a pass that did not end ok or idle as a success; or when a row written before the wait
+    was recorded reads another wait than the interval, or 0 for a pass a stop cut that was
+    no rerun."""
     rows = ", ".join(
         f"('{w}', '{label}', '{process}', '{s}', '{g}', '{at}')"
         for w, label, process, s, g, at in _PASSES
@@ -409,22 +447,31 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
         "FROM values('l String, p String, s String, b DateTime64(3), f DateTime64(3), c String', "
         f"('{GREEN}', '{POD0}', 'cancelled', '2026-03-02 08:50:00', '2026-03-02 09:40:00', 'k=1'), "
         f"('{GREEN}', 'loom-workers-0:8', 'ok', '2026-03-02 09:00:00', '2026-03-02 09:30:00', 'k=2'))",
-        # Rows that record the wait their pass chose: the newest one's is read.
+        # Rows that record the wait their pass chose and the interval it ran with: the
+        # newest one's are read.
         "INSERT INTO loom.worker_status (pass_id, worker, instance_label, process, status, "
         "trigger, interval_s, next_wait_s, pass_started, pass_finished, version) "
-        "SELECT generateUUIDv4(), 'chosen', l, p, s, 'interval', 3600, n, t, t, 1 "
-        "FROM values('l String, p String, s String, n Float32, t DateTime64(3)', "
-        f"('{GREEN}', '{POD0}', 'ok', 600, '2026-03-02 09:00:00'), "
-        f"('{GREEN}', '{POD1}', 'cancelled', 0, '2026-03-02 08:00:00'), "
-        f"('{GREEN}', '{POD1}', 'idle', 7200, '2026-03-02 07:00:00'))",
+        "SELECT generateUUIDv4(), 'chosen', l, p, s, 'interval', i, n, t, t, 1 "
+        "FROM values('l String, p String, s String, i Float32, n Float32, t DateTime64(3)', "
+        f"('{GREEN}', '{POD0}', 'ok', 1800, 600, '2026-03-02 09:00:00'), "
+        f"('{GREEN}', '{POD1}', 'cancelled', 900, 0, '2026-03-02 08:00:00'), "
+        f"('{GREEN}', '{POD1}', 'idle', 3600, 7200, '2026-03-02 07:00:00'))",
     ]
 
-    def last(worker: str, host: str = "") -> tuple[object, ...]:
+    def read(worker: str, host: str = "") -> dict[str, object]:
         params = {"worker": worker, "family": "deploy:workers:", "host": host}
         (row,) = run(setup, status_store.LAST_PASSES_SQL, params)
+        return row
+
+    def last(worker: str, host: str = "") -> tuple[object, ...]:
+        row = read(worker, host)
         host_columns = ("host_finished", "host_status", "host_wait")
         family_columns = ("finished", "last_status", "last_wait", "succeeded")
         return tuple(row[c] for c in host_columns + family_columns)
+
+    def intervals(worker: str, host: str = "") -> tuple[object, object]:
+        row = read(worker, host)
+        return row["host_interval"], row["last_interval"]
 
     ten, nine, eight = (f"2026-03-02 {h}:00:00.000" for h in ("10", "09", "08"))
     hour = 3600
@@ -458,14 +505,17 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     ]
     assert last("chosen") == (nine, "ok", 600, nine, "ok", 600, nine)
     assert last("chosen", "loom-workers-1:") == (eight, "cancelled", 0, nine, "ok", 600, nine)
+    assert intervals("chosen") == (1800, 1800)
+    assert intervals("chosen", "loom-workers-1:") == (900, 1800)
+    assert intervals("chosen", "a1b2c3d4e5f6:") == (0, 1800)
 
 
 @pytest.mark.parametrize(
-    ("host_finished", "host_status", "host_wait", "finished", "cut", "wait"),
+    ("host_finished", "host_status", "host_wait", "finished", "cut", "wait", "interval"),
     [
-        (datetime(2026, 3, 1, 7), "ok", 600.0, datetime(2026, 3, 1, 7), False, 600.0),
-        (datetime(2026, 3, 1, 7), "cancelled", 0.0, datetime(2026, 3, 1, 7), True, 0.0),
-        (datetime(1970, 1, 1), "", 0.0, FAMILY_FINISHED, True, 3600.0),
+        (datetime(2026, 3, 1, 7), "ok", 600.0, datetime(2026, 3, 1, 7), False, 600.0, 900.0),
+        (datetime(2026, 3, 1, 7), "cancelled", 0.0, datetime(2026, 3, 1, 7), True, 0.0, 900.0),
+        (datetime(1970, 1, 1), "", 0.0, FAMILY_FINISHED, True, 3600.0, 3600.0),
     ],
     ids=["this-host", "this-host-cut", "family"],
 )
@@ -477,11 +527,12 @@ async def test_a_host_with_no_pass_of_its_own_takes_the_familys(
     finished: datetime,
     cut: bool,
     wait: float,
+    interval: float,
 ) -> None:
     """Fails when a sharded worker on a host with no pass recorded, such as a container
     whose host name changes at each deploy, reads no last pass and so waits its crc32
-    stagger, when a host with its own pass takes the family's instead, or when the cut mark
-    or the wait comes from another pass than the one the time does."""
+    stagger, when a host with its own pass takes the family's instead, or when the cut
+    mark, the wait or the interval comes from another pass than the one the time does."""
 
     class _CH:
         async def query_one(self, *_: object) -> dict[str, object]:
@@ -490,15 +541,17 @@ async def test_a_host_with_no_pass_of_its_own_takes_the_familys(
                 "host_finished": host_finished,
                 "host_status": host_status,
                 "host_wait": host_wait,
+                "host_interval": 900.0 if host_status else 0.0,
                 "finished": family,
                 "last_status": "cancelled",
                 "last_wait": 3600.0,
+                "last_interval": 3600.0,
                 "succeeded": family,
             }
 
     got = await status_store.last_passes("w", "deploy:workers:", this_host=True, ch=_CH())
-    want = (finished.replace(tzinfo=UTC), FAMILY_FINISHED.replace(tzinfo=UTC), cut, wait)
-    assert got == want
+    family = FAMILY_FINISHED.replace(tzinfo=UTC)
+    assert got == (finished.replace(tzinfo=UTC), family, cut, wait, interval)
 
 
 @pytest.mark.asyncio
@@ -508,4 +561,4 @@ async def test_the_store_read_is_fail_quiet() -> None:
             raise RuntimeError("no clickhouse")
 
     got = await status_store.last_passes("w", "deploy:workers:", ch=_Broken())
-    assert got == (None, None, False, 0.0)
+    assert got == (None, None, False, 0.0, 0.0)

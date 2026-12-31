@@ -219,9 +219,7 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
 `server/workers/supervisor.py` runs each enabled worker as its own asyncio task:
 
 - **First pass.** A worker whose last pass is recorded runs its first pass once the wait
-  that pass chose has passed since it finished (its interval, idle, behind, failed leg's
-  retry or failure backoff wait, at most the longest the current settings give; none after
-  a pass a stop cut that was no rerun), one with none recorded waits
+  that pass chose has passed since it finished, one with none recorded waits
   `crc32(name) % interval`, and one whose output table is empty runs at once
   ([how workers run](../reference/workers.md#how-workers-run) gives the whole rule).
 - **Deadline.** A pass past `min(4 × interval, 900 s)`, floored at 60 s (unless the worker

@@ -558,24 +558,27 @@ async def latest_rows(
 
 # When this worker's newest supervisor pass in this process's deployment family (every
 # colour of `deploy:workers:*`, never an iso or a bench server's rows) finished, how it
-# ended and the wait its loop chose after it, and when its newest pass that ended ok or idle
-# finished. The newest pass is the one that started last: a stop slower than its drain
-# writes the cut pass's row after the next holder's pass, stamped when it lands, and that
-# row must not pass for the newest. The `host_` columns are the same, limited to rows whose
-# `process` (`hostname:pid`) starts with `{host}` ('' matches every host). A manual pass
-# carries the label and process of the pod it ran in, for one scope, so it neither sets the
-# due time nor hides a cut pass; it still counts as a success. The first pass after a
-# restart is due the newest pass's wait after it finished; the success age starts at the
-# last success.
+# ended, the wait its loop chose after it and the interval it ran with, and when its newest
+# pass that ended ok or idle finished. The newest pass is the one that started last: a stop
+# slower than its drain writes the cut pass's row after the next holder's pass, stamped when
+# it lands, and that row must not pass for the newest. The `host_` columns are the same,
+# limited to rows whose `process` (`hostname:pid`) starts with `{host}` ('' matches every
+# host). A manual pass carries the label and process of the pod it ran in, for one scope, so
+# it neither sets the due time nor hides a cut pass; it still counts as a success. The first
+# pass after a restart is due the newest pass's wait after it finished, a wait its interval
+# and the current settings bound (`supervisor._delay_until_due`); the success age starts at
+# the last success.
 LAST_PASSES_SQL = f"""
 WITH trigger != 'manual' AS supervised,
      supervised AND startsWith(process, {{host:String}}) AS on_host
 SELECT argMaxIf(pass_finished, pass_started, on_host) AS host_finished,
        argMaxIf(status, pass_started, on_host) AS host_status,
        argMaxIf(next_wait_s, pass_started, on_host) AS host_wait,
+       argMaxIf(interval_s, pass_started, on_host) AS host_interval,
        argMaxIf(pass_finished, pass_started, supervised) AS finished,
        argMaxIf(status, pass_started, supervised) AS last_status,
        argMaxIf(next_wait_s, pass_started, supervised) AS last_wait,
+       argMaxIf(interval_s, pass_started, supervised) AS last_interval,
        maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}})
@@ -585,12 +588,13 @@ WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}
 class LastPasses(NamedTuple):
     """When a worker's newest pass finished, and one that ended ok or idle; None for none.
     `cut`: a stop cut the newest pass short (`cancelled`); `wait`: the seconds its loop
-    chose to wait after it (0 for a cut pass that was no rerun)."""
+    chose to wait after it; `interval`: the interval it ran with."""
 
     finished: datetime | None
     succeeded: datetime | None
     cut: bool = False
     wait: float = 0.0
+    interval: float = 0.0
 
 
 # The first `:` segment of a deployment process's label (`deploy:<role>[:<colour>]`); an
@@ -610,12 +614,12 @@ def label_family(label: str) -> str:
 async def last_passes(
     worker: str, family: str, *, this_host: bool = False, ch: Any = None, timeout_s: float = 5.0
 ) -> LastPasses:
-    """When `worker`'s newest pass in `family` finished, whether a stop cut it and the wait
-    it chose, and when one last ended ok or idle, in one read; each None when there is none,
-    both when the store cannot answer (the caller then keeps the stagger and counts the
-    success age from its own start). With `this_host`, the newest pass is this host's, or
-    the family's when this host has none (a container whose host name changes at each
-    deploy, a pod a scale-up added)."""
+    """When `worker`'s newest pass in `family` finished, whether a stop cut it, the wait it
+    chose and the interval it ran with, and when one last ended ok or idle, in one read;
+    each None when there is none, both when the store cannot answer (the caller then keeps
+    the stagger and counts the success age from its own start). With `this_host`, the newest
+    pass is this host's, or the family's when this host has none (a container whose host
+    name changes at each deploy, a pod a scale-up added)."""
     params = {"worker": worker, "family": family, "host": _this_host() if this_host else ""}
     try:
         client = ch if ch is not None else _client()
@@ -625,13 +629,19 @@ async def last_passes(
         log.debug("%s: last passes not read (%s: %s)", worker, type(e).__name__, e)
         return LastPasses(None, None)
     row = row or {}
+    # This host's newest pass, else the family's.
+    prefix = "host_"
     finished = _finished(row.get("host_finished"))
-    status, wait = row.get("host_status"), row.get("host_wait")
     if finished is None:
+        prefix = "last_"
         finished = _finished(row.get("finished"))
-        status, wait = row.get("last_status"), row.get("last_wait")
-    succeeded = _finished(row.get("succeeded"))
-    return LastPasses(finished, succeeded, cut=status == "cancelled", wait=float(wait or 0.0))
+    return LastPasses(
+        finished,
+        _finished(row.get("succeeded")),
+        cut=row.get(f"{prefix}status") == "cancelled",
+        wait=float(row.get(f"{prefix}wait") or 0.0),
+        interval=float(row.get(f"{prefix}interval") or 0.0),
+    )
 
 
 def _finished(value: Any) -> datetime | None:

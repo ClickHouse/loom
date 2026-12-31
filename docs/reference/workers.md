@@ -42,11 +42,14 @@ starts one asyncio task per enabled spec and owns its loop:
   wait, a failed leg's retry or a failure's backoff. It is the wait the loop
   then slept, except for a worker held for an LLM, which sleeps the held wait
   and records the one before it, since a held worker reads no last pass at
-  start. The wait counts no longer than the longest the current settings give
-  (the interval, idle or behind wait), so a setting lowered before the restart
-  applies to the first pass, and a raised one from the pass after it. The last
-  pass is the newest any process of this deployment ran; a sharded worker on a
-  workers pod takes its own pod's when it has one. A pass an operator ran
+  start. A wait no longer than the interval the pass ran with counts at most the
+  current interval, and a longer one at most the current idle interval (for a
+  worker with none, its interval or behind wait, whichever is longer), so an
+  interval or idle interval lowered before the restart applies to the first
+  pass. Any other lowered setting (a behind wait, the failed leg retry, the
+  backoff), and any raised one, applies from the pass after it. The last pass is
+  the newest any process of this deployment ran; a sharded worker on a workers
+  pod takes its own pod's when it has one. A pass an operator ran
   (`trigger = 'manual'`) sets no due time.
 - **A pass a stop cut.** Its row records no wait, so the next pass is due at
   once, plus the same name phase, and resumes from its cursor; a sharded worker
