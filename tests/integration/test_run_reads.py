@@ -218,7 +218,9 @@ async def test_a_parent_past_its_retention_is_no_run(
     ("where", "params", "index"),
     [
         pytest.param(NS_EQ, {"ns": "r1"}, "ns_bloom", id="namespace"),
-        pytest.param(ns_list_predicate(NS_EQ), {"ns": ["r1", "r2"]}, "ns_bloom", id="namespaces"),
+        pytest.param(
+            ns_list_predicate(NS_EQ), {"ns": ["r1", "r2"]}, "ns_bloom", id="namespace-list"
+        ),
         pytest.param(RUN_READ_READER, {"spellings": ["p1@example.com"]}, "user_bloom", id="user"),
         pytest.param(
             table_session_pred(steps_ledgers.RUN_READS_TABLE),
@@ -237,11 +239,11 @@ async def test_a_parent_past_its_retention_is_no_run(
 async def test_a_read_under_each_step_filter_is_pruned_by_its_skip_index(
     client: Any, raw: Any, where: str, params: dict[str, Any], index: str
 ) -> None:
-    """The filter is the step's own, for each erasure that deletes run reads: a
-    namespace's, a list of namespaces', a user's, a session's and a person's. The plan is
-    read over a row of the case's own org, for a statement that reads a column: a table
-    with no part answers a plan that reads nothing, and a count the primary key answers
-    alone reads no part, so neither plan names an index."""
+    """The filter is the step's own, for each step of `steps_ledgers` that deletes run
+    reads: a namespace's, a list of namespaces', a user's, a session's and a person's. The
+    plan is read over a row of the case's own org, for a statement that reads a column: a
+    table with no part answers a plan that reads nothing, and a count the primary key
+    answers alone reads no part, so neither plan names an index."""
     org = unique_org("runreads")
     await _seed(client, [_read(org, "run:x0", "r1", BOT)])
     plan = "\n".join(

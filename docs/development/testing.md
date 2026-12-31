@@ -358,12 +358,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   end-user issuer or S3 store, so a marked file or case needs none of them.
   `bash dev/clickhouse_release.sh oldest` prints that image; it reads the minor from
   `MIN_VERSION` in `server/core/schema/preflight.py`. Mark a file
-  `pytestmark = pytest.mark.oldest_clickhouse`, or the one case of a file that does
-  with `@pytest.mark.oldest_clickhouse`, when it asserts something ClickHouse answers
-  differently by release: what a projection or an index holds after a delete or a
-  merge, a statement, setting or grant an older release refuses, a plan, a measured
-  read. A file that only names a release in a comment is not marked, and a marked file
-  or case still runs in its part. To reproduce a failure, start that image with
+  `pytestmark = pytest.mark.oldest_clickhouse`, or a case alone with
+  `@pytest.mark.oldest_clickhouse`, when it asserts something ClickHouse answers
+  differently by release: what a projection or an index holds after a delete or a merge,
+  a statement, setting or grant an older release refuses, a plan, a measured read. A
+  file that only names a release in a comment is not marked, and a marked file or case
+  still runs in its part. To reproduce a failure, start that image with
   `LOOM_CLICKHOUSE_IMAGE` set for `dev/ci_start_clickhouse.sh`, migrate it and run the
   marked cases against a server on it. The job does not run `make schema-check`:
   `schemas/schema.sql` is dumped on the release `latest` names, and the oldest release
