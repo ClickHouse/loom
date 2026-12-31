@@ -30921,6 +30921,66 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1178. **`namespace.rollback` judges the namespace's own keys as it judges the shadow's
+      when a removal hides rows of the namespace from its caller, and under Postgres waits
+      only for the revisions its caller reads** (no migration, no setting, no wire field;
+      no stored row changes shape). On N, when the caller's label scope leaves out rows of
+      the namespace itself (a lapsed removal entry it does not hold, or removals it could
+      not read; `namespace_rollback.leaves_out`), the plan of the namespace holds the keys
+      the caller sees change, as for the shadow: `reinstate`, `remove`, the `skipped_*`
+      counts, `sample`, `truncated`, `held`, `held_total`, the `as_of` refusals and the
+      audit row leave out what such a removal hides, the oldest version that bounds
+      `as_of` is the oldest the caller reads of the namespace, and a key of the namespace
+      whose head the caller reads and whose version then such a removal hides counts under
+      `remove` and is tombstoned by the call under its head's label, as a key created
+      since is. In such a name, and in the shadow, N's call writes each key, to reinstate
+      as to remove, only over the head its plan read: a head written since, under the
+      Postgres authority a revision ClickHouse had not published when the plan read it
+      included, is left and counted under `skipped_already_gone`, and the checks before
+      any write and the suite hold leave it out; on ClickHouse N's write checks those
+      heads again under its fences, so a head written after the apply read it answers 503
+      `ADMISSION_CONTENDED`, but for one protected since, or deleted under a live version
+      written back, which has the batch written again and the key left, as under
+      Postgres. N's suite hold compares a row of the shadow with the namespace's head of
+      its key only when the caller reads that head, and holds the key otherwise. N-1
+      reinstates over such a head, judges it in its suite hold, compares a row of the
+      shadow with a namespace head the caller does not read, and on ClickHouse writes over
+      a head written after its read. The task after the answer writes the namespace's keys
+      whose head the caller does not read before the shadow's. An applied call of such a
+      caller marks its ledger row as one that touched a labelled row. Under the Postgres
+      authority N's call waits for a name the caller reads whole at its barrier and, of
+      the other names, for the revisions whose journal row its scope admits or is not
+      found, read in one statement of at most 1,000 rows, owed deliveries and delivery
+      markers together (503 `PROJECTION_BEHIND` past it), and on self-managed replicas
+      confirms only the delivery markers of those revisions, in a confirm of its own; both
+      waits share one `LOOM_PG_PROJECTION_WAIT_MS`, which the statement's own time does
+      not count toward. A direct write's marker in a name whose rows the caller may not
+      read whole holds no rollback; in a name the caller reads whole it is confirmed at
+      the barrier, as on N-1, so a captured chunk there can still hold the call or make it
+      answer 503. N's task waits up to a minute for every revision of the names it writes
+      before its first read, and a task that stops before it counts a key, whatever
+      stopped it, ends logged, with an audit row of every count 0 and `completed: false`
+      that no reader is served, and one whose only counted keys turned protected since its
+      read audits them under the labels of the rows it kept; N-1 writes neither row. N-1
+      counts, names and checks every key of the namespace whatever removals its rows
+      carry, refuses the whole rollback 409 `CHECKS_REQUIRED` or 422 for one of them,
+      writes them in the caller's batches, the version then of such a key back over its
+      head too, bounds `as_of` by the namespace's oldest version read by its name alone,
+      and waits for both names whole and for every marker of them, so its 503
+      `PROJECTION_BEHIND` can follow a write to a row the caller does not read. While both
+      builds serve, the same rollback can answer other counts, refusals and 503s by the
+      replica that served it. Both builds take the same lease and mark, so their tasks of
+      a namespace are ordered by the mark as two tasks of one build are, and an N-1 call
+      writes in its batches keys of the namespace that the task of an earlier N call
+      leaves as written since that call. Both builds write every other key by its own
+      history, so those rows are alike, and each reads what the other wrote, the audit row
+      of an N task that stopped before it counted a key too, which N-1 serves to no reader
+      either: its one label entry is one no label scope admits. No operator step is needed
+      and a rollback needs none. `tests/unit/test_rollback_removal_totals.py` checks N's
+      side, and the `integration-postgres` job runs N's statements
+      (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
+      check this rule.
+
 1178. **`cost.summary` joins a call's compute by the call tag the server minted for it**
       (migration 544: `call_tag` on `loom.agent_events` and
       `loom.agent_events_private`, a `UUID` that reads the zero UUID where no tag was
