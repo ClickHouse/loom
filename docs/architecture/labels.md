@@ -1836,9 +1836,8 @@ decision read, a platform grant's admission (`request_work.platform_access_held`
 audience cut (`reach.withheld_held`) and the mark of a read of a mirror that the item
 checks of a decision namespace's label scope make (`request_work.mirror_marks_held`).
 Inside the read a held mark reads as made (`request_work.mirror_marked`,
-`request_work.http_mirror_marked`), so the read's later work turns private and its logs,
-metrics and spans are dropped; outside it, the request reads its own mark alone. They are
-noted once the answer serves the row at the address. They are dropped when it serves a
+`request_work.http_mirror_marked`); outside it, the request reads its own mark alone.
+They are noted once the answer serves the row at the address. They are dropped when it serves a
 shadow's document or a mirror's copy, which a marks read of its own judges, or no
 document. The read builds its label scopes, gate checks and item loads in memos of its
 own (`context.request_memos_apart`), since a build notes an unverified check only when it
@@ -1856,8 +1855,9 @@ and whether it is written as a marked call's, the answer's `degraded`, the
 `namespace.platform_access` and `live.leg` audit rows, the `loom.read.audience` tick and
 an MCP batch entry's answer are the same with and without a hidden document at the
 address. The read's statements still count in the request, whose figures are held back
-as above, it still records its spans, and a grant read that fails inside it still logs
-its warning.
+as above, and its logs, metrics and spans are recorded, a failed grant read's warning
+included, until its item checks read a mirror; from then on its work is private and they
+are dropped, as in any read of a mirror.
 
 Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
 `served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses

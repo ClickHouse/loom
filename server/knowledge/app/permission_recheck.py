@@ -49,7 +49,7 @@ from typing import Final
 
 from server.auth.jwt import AuthInfo
 from server.core import cut_deadline, request_work
-from server.core.fresh import Fresh, RecheckOutcome
+from server.core.fresh import Fresh, FreshItem, RecheckOutcome
 from server.core.read_envelope import Applied, CoverageNotes
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_documents
@@ -213,10 +213,8 @@ async def recheck(
         return reader, bot, row["namespace"], row["source_uri"]
 
     async def one(namespace: str, row: PageDocument) -> RecheckOutcome | None:
-        item = fresh.item_of(org, namespace, row)
-        # A kind with no reader, or a copy outside a mirror, whose audit row would be
-        # filed under the collection: never asked.
-        if item is None or not item.mirrored:
+        item = _asked_item(org, namespace, row)
+        if item is None:
             return "unavailable"
         # Counted before the first await, so concurrent asks never pass `most`; one past it
         # is not kept, so another page of the request asks.
@@ -234,7 +232,7 @@ async def recheck(
     if todo and broker.reaches_upstream(deadline):
         if (deferred := _deferred.get()) is not None:
             deferred.due |= any(
-                _asks_source(org, namespace, row) for namespace, row in todo.values()
+                _asked_item(org, namespace, row) is not None for namespace, row in todo.values()
             )
             return [done.get(at(row), "unavailable") for _, row in targets]
         got = await asyncio.gather(*(one(namespace, row) for namespace, row in todo.values()))
@@ -244,11 +242,12 @@ async def recheck(
     return [done.get(at(row), "unavailable") for _, row in targets]
 
 
-def _asks_source(org: str, namespace: str, row: PageDocument) -> bool:
-    """Whether `recheck` asks a source about the copy `row`: one a reader re-reads in a
-    mirror."""
+def _asked_item(org: str, namespace: str, row: PageDocument) -> FreshItem | None:
+    """The copy `row` as `recheck` asks its source about it: one a reader re-reads in a
+    mirror. None for a kind with no reader, or a copy outside a mirror, whose audit row
+    would be filed under the collection: never asked."""
     item = fresh.item_of(org, namespace, row)
-    return item is not None and item.mirrored
+    return item if item is not None and item.mirrored else None
 
 
 def revoked(auth: AuthInfo | None) -> set[Key]:
@@ -438,9 +437,11 @@ def _unadmitted(refs: Sequence[str], n: int, notes: CoverageNotes) -> list[str]:
 
 __all__ = [
     "RECHECK_TAIL_S",
+    "Deferred",
     "asks",
     "clamp",
     "deadline",
+    "deferring",
     "item_notes",
     "kept_of",
     "left_out",

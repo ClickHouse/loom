@@ -1008,6 +1008,7 @@ __all__ = [
     "header_names_audience",
     "in_noted_apart",
     "login_handle",
+    "login_handles_apart",
     "narrowed",
     "note_cuts",
     "note_label_withheld",

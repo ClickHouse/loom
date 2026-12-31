@@ -71,8 +71,9 @@ COPY = {"namespace": "vault~items", "source_uri": "items/1"}
 # fails, a platform grant admits the caller on the vault, the request's audience cuts it,
 # the decision read fails, the read of the address's open marks fails, a gate check the
 # build of the vault's label scope makes cannot verify, the vault's check reads a mirror,
-# or it reads, while the store cannot answer, the caller's login handle, its collection's
-# limits or the source's recheck of `COPY`.
+# it reads, while the store cannot answer, the caller's login handle, its collection's
+# limits or the source's recheck of `COPY`, or it rechecks `COPY` as a copy outside a
+# mirror, which no source is asked about.
 Failing = Literal[
     "grant",
     "platform",
@@ -84,6 +85,7 @@ Failing = Literal[
     "login",
     "limits",
     "recheck",
+    "unasked",
 ]
 FAILING: tuple[Failing, ...] = get_args(Failing)
 
@@ -92,8 +94,8 @@ class _Seen(NamedTuple):
     """What a get left: its answer, whether the request was marked answered unverified,
     its `degraded` entries, the (org, namespace) pairs a platform grant admitted the caller
     on, the namespaces the request's audience cut, whether it was marked as one that
-    read a mirror, and what each ask of `COPY`'s source got, each a leg that files a
-    `live.leg` audit row."""
+    read a mirror, what each ask of `COPY`'s source got, each a leg that files a
+    `live.leg` audit row, and how many marks reads of the address ran."""
 
     out: KnowledgeGetOutput
     unverified: bool
@@ -102,6 +104,7 @@ class _Seen(NamedTuple):
     withheld: list[str]
     mirrored: bool
     asked: list[str]
+    reads: int
 
 
 def _row(namespace: str) -> documents.DocumentRow:
@@ -161,7 +164,7 @@ def _install(
             except ConnectionError:
                 return None
             return True
-        if failing == "recheck":
+        if failing in ("recheck", "unasked"):
             # The item check confirms the copy (`ReadPlan.confirm`); one its source does
             # not admit now is withheld, and the vault's items read as unreachable.
             deadline = time.monotonic() + 30
@@ -214,7 +217,7 @@ def _install(
     monkeypatch.setattr(authz, "row_reach", grant)
     monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
     monkeypatch.setattr(per_item_limits.namespaces_repo, "per_item_limits", read_limits)
-    item = SimpleNamespace(mirrored=True, copy_namespace=COPY["namespace"])
+    item = SimpleNamespace(mirrored=failing != "unasked", copy_namespace=COPY["namespace"])
     monkeypatch.setattr(permission_recheck.fresh, "item_of", lambda *_a: item)
     monkeypatch.setattr(permission_recheck.fresh, "verify", verify)
     monkeypatch.setattr(marks_read.document_marks, "open_reads", open_reads)
@@ -254,6 +257,7 @@ async def _get(
     answer serves, and the directory answers once it ended. A caller is bound for `scope`,
     so the request's memos are live."""
     ended = asyncio.Event()
+    reads: list[None] = []
     real = marks_read.marks_for
 
     async def marks_for(org: str, docs: Any, **kw: Any) -> Any:
@@ -261,6 +265,7 @@ async def _get(
             return await real(org, docs, **kw)
         finally:
             if list(docs) == [KEY]:
+                reads.append(None)
                 ended.set()
 
     async def own_row(_input: KnowledgeGetInput) -> documents.DocumentRow | None:
@@ -306,6 +311,7 @@ async def _get(
         withheld,
         bag.mirror_marked,
         asked,
+        len(reads),
     )
 
 
@@ -352,6 +358,7 @@ async def test_a_record_at_an_address_whose_row_is_not_served_marks_nothing(
         ("login", (True, [], [], [], False)),
         ("limits", (True, [], [], [], False)),
         ("recheck", (False, [], [], [], False)),
+        ("unasked", (False, [], [], [], False)),
     ],
 )
 async def test_the_served_row_s_marks_read_notes_what_it_noted(
@@ -365,10 +372,12 @@ async def test_the_served_row_s_marks_read_notes_what_it_noted(
     is kept for the `loom.read.audience` tick; a read of a mirror marks the request; a
     failed decision read and a failed read of the marks are noted in `degraded`. A check
     that left the copy's source unasked has the marks read again once the row is served,
-    after the row's read, and that read asks it."""
+    after the row's read, and that read asks it; a copy no source is asked about leaves
+    nothing due, and the marks are read once."""
     seen = await _get(monkeypatch, recorded=True, served=_row(NS), failing=failing)
     assert _left(seen) == left
     assert seen.asked == (["answered"] if failing == "recheck" else [])
+    assert seen.reads == (2 if failing == "recheck" else 1)
     if failing == "grant":
         assert [(r.declared, r.state, r.readable) for r in seen.out.rests_on or []] == [
             (DECISION, "not_linked", False)
@@ -430,6 +439,7 @@ async def test_a_held_mirror_mark_reads_as_made_inside_its_block_alone() -> None
         assert diagnostics.public_diagnostics()
         assert not request_work.mirror_marked() and not bag.mirror_marked
         assert not owner.mirror_marked
-    with request_work.mirror_marks_held() as again, request_work.mirror_marks_unnoted():
-        request_work.mark_mirrored()
-    assert not again.marked and not bag.mirror_marked
+        # A `mirror_marks_unnoted` block inside keeps its mark off the record too.
+        with request_work.mirror_marks_held() as again, request_work.mirror_marks_unnoted():
+            assert request_work.mark_mirrored()
+        assert not again.marked and not bag.mirror_marked and not owner.mirror_marked
