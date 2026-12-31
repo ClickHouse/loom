@@ -64,6 +64,7 @@ STABLE = SimpleNamespace(
     input_model=MemorySetInput,
     stores_content=False,
     per_item_only=False,
+    ingest=False,
 )
 
 

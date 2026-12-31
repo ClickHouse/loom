@@ -1251,22 +1251,26 @@ its record op writes with it are stored in the namespace itself: a write of a de
 or another kind's row under a label apart from the namespace is refused
 (`label_too_wide`), a `memory.move` of one included, and so is a copy of one
 (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) whose label would store it
-apart. A `memory.consolidate` summary or a `namespace.restore` can store such a row in the
-derived shadow, where it pairs with no record.
-A record goes with the version it was written with among the key's versions under
-the target, found by its stamp and the text it states, once that version is redacted, by
-this call or an earlier one, and is not of the live head's run of copies. The record of a
+apart; a `namespace.restore` leaves such a row of its file out. A `memory.consolidate`
+summary can store such a row in the derived shadow, where it pairs with no record. A
+record goes with the version it was written with among the key's versions under the
+target, found by its stamp and the text it states, once that version is redacted, by this
+call or an earlier one, and is not of the live head's run of copies. The record of a
 version no redaction scrubbed stays even when it states the redacted text. A record that
 could be either of two versions with its text, an earlier one and a later one, goes only
-once both are redacted. A record whose text no version under the target holds, written
-beside a version stored in the derived shadow, goes only with a redaction of that version. A
-version stored in the derived shadow keeps no record, so the count does not depend on one
-the caller is not served. The key's other records keep every field; a conflict row that
-named the deleted record goes with it, and so does a decision proposal built on it
+once both are redacted. A record a person erasure emptied states no text and is paired
+with the version it was written with by the stamp it was first written at, which the
+erasure's rewrite keeps; it goes only with a call that names that version, or an earlier
+one whose text that version copies, and a removal an earlier call left pending for it
+waits for such a call. A record whose text no version under the target holds, written
+beside a version stored in the derived shadow, goes only with a redaction of that version.
+A version stored in the derived shadow keeps no record, so the count does not depend on
+one the caller is not served. The key's other records keep every field; a conflict row
+that named the deleted record goes with it, and so does a decision proposal built on it
 (`loom.decision_proposals`), which holds the record with the changes its source stated. A
 decision's lineage edges stay: their quotes are the source document's words, which the
-decision cascade empties once the document is removed for privacy, and so does an erasure of
-the document's writer or namespace.
+decision cascade empties once the document is removed for privacy, and so does an erasure
+of the document's writer or namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
 that kind's record here, whether Loom or a caller registered the schema
@@ -1458,13 +1462,17 @@ version it was written over, and the rollback's audit row names who rolled back
   writes that version back.
 - In the shadow, and in the namespace when the caller's reads of it leave rows out, the
   call writes a key, to delete or to set back, only over the live row it read: a live row
-  written since, whatever its label, is left and counts under `skipped_already_gone`.
-  Under the Postgres authority that covers a write committed before the call that
-  ClickHouse did not hold yet when the call read the history. A live row written after the
-  call read it again stops the write with 503 `ADMISSION_CONTENDED` after its earlier
-  batches landed: send the same rollback again to finish it. A key whose live row was
-  protected since that read, or, for a set-back, deleted since, is left instead, and the
-  call goes on.
+  written since, whatever its label, is left and counts under `skipped_already_gone`;
+  `sample` and `held` do not name the key; and no required suite, blacklist pattern or
+  deletion check judges the key by it. Under the Postgres authority that covers a write
+  committed before the call that ClickHouse did not hold yet when the call read the
+  history. A live row written while the call writes its batch, protected since that read
+  or, for a set-back, deleted since, is left the same way: the batch reads its live rows
+  again and leaves that key, and the call goes on. When a batch's live rows keep changing
+  past `LOOM_PG_ADMISSION_ROUNDS` reads, or, under the Postgres authority, when the
+  organisation's blacklist or grants change while a batch is written, the call stops with
+  503 `ADMISSION_CONTENDED`: the batches before it stay, the audit row records what was
+  written with `completed: false`, and the same rollback can be sent again to finish it.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does not
   read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.
@@ -1491,23 +1499,23 @@ version it was written over, and the rollback's audit row names who rolled back
   reads is written as a delete of its live row, under that row's label, so the caller is
   listed nothing of a key it was not told of. A key that a required suite holds, that a
   blacklist pattern or a deletion refuses, or whose live row only a person may change is
-  left as it is, and so is a batch whose write fails; the call answers and audits the
-  same, and a key that comes into the caller's reads is counted as planned. These writes
-  leave an audit row of their own, with `apart: true`, that counts the keys written, those
-  a check `left` and those whose live row turned protected since (`skipped_protected`),
-  says whether the pass read every key and wrote every page it read (`completed`), and
-  carries the label of every row written, left or kept and every row under them, so only a
-  reader who reads all of them is served it. When they stop before they count any key,
-  because a read failed, every batch failed, the writes of a later rollback of the whole
-  namespace started first, the server shut down or, under Postgres, their wait for
-  publication (below) ran out, the server logs it and their audit row says
-  `completed: false` with every count 0, a row no reader is served, since what stopped
-  them can turn on rows the caller may not read. A server that shuts down while they run
-  stops them after a few seconds and logs the namespace and the instant: send the same
-  rollback again to write the keys left. Sending the same rollback again writes no key
-  twice: a key already at its version as of the instant is not planned again. A key whose
-  rows the caller stops reading between the plan and the answer is counted and not named,
-  in `sample`, `held` or a refusal.
+  left as it is, and a write that fails leaves the rest of its page, the keys it did not
+  write, as they are; the call answers and audits the same, and a key that comes into the
+  caller's reads is counted as planned. These writes leave an audit row of their own, with
+  `apart: true`, that counts the keys written, those a check `left` and those whose live
+  row turned protected since (`skipped_protected`), says whether the pass read every key
+  and wrote every page it read (`completed`), and carries the label of every row written,
+  left or kept and every row under them, so only a reader who reads all of them is served
+  it. When they stop before they count any key, because a read failed, every batch failed,
+  the writes of a later rollback of the whole namespace started first, the server shut
+  down or, under Postgres, their wait for publication (below) ran out, the server logs it
+  and their audit row says `completed: false` with every count 0, a row no reader is
+  served, since what stopped them can turn on rows the caller may not read. A server that
+  shuts down while they run stops them after a few seconds and logs the namespace and the
+  instant: send the same rollback again to write the keys left. Sending the same rollback
+  again writes no key twice: a key already at its version as of the instant is not planned
+  again. A key whose rows the caller stops reading between the plan and the answer is
+  counted and not named, in `sample`, `held` or a refusal.
 - Under the [Postgres authority](../../architecture/storage-authority.md) the call first
   waits until ClickHouse holds the committed writes it reads, within one wait for the
   namespace and its shadow together, and answers 503 `PROJECTION_BEHIND` when they are not
@@ -1734,9 +1742,15 @@ any other change to the row breaks it.
 
 `counts` names the rows of the third kind when there are any: `written_as_content`, of
 them `kept` (kept for the caller) and `labelled` (labelled by what the caller read), and
-`skipped_foreign_person`. A kept or labelled row carries the tag
-`restored:<snapshot_id>`, so the Memories list can show them. A restore answers 503 when
-a grant, the sealing root or the caller's reads cannot be read, and writes nothing.
+`skipped_foreign_person`. A kept or labelled row carries the tag `restored:<snapshot_id>`,
+so the Memories list can show them. A decision's, requirement's, hypothesis's or
+experiment's row, or one tagged a decision, whose label from any of the three would store
+it apart from the namespace is not written, since its typed record is stored in the
+namespace, and nor is such a row that matches a stored version the caller does not read,
+wherever that version is stored; `skipped_kind_row_apart` counts those. Save such a row's
+text with `memory.set` under a type of no kind and without the `decision` tag. A restore
+answers 503 when a grant, the sealing root, the caller's reads or the label state cannot be
+read, and writes nothing.
 
 During a rolling upgrade, a replica of the earlier build can answer a restore. That build
 does not read `labelled_memories`: it restores the rest of the file, answers
