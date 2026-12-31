@@ -730,13 +730,33 @@ async def label_hidden(
     held back by that scope first (`judged_scope`), whether or not the condition leaves a
     row of the namespace out: the caller reads the target's rows at these addresses,
     counted, before or after."""
+    judged = await label_judged(
+        org, namespace, source_uris, own_write=own_write, ch=ch, scope=scope
+    )
+    return judged[1]
+
+
+async def label_judged(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    own_write: bool = False,
+    ch: _CHClient | None = None,
+    scope: label_scope.LabelScope | None = None,
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """`label_hidden`'s judgement with the rows it keeps: the newest row of each source the
+    label condition keeps, by address, with its version and label columns, and apart from
+    them the sources it leaves out. Both empty, with no read, while the condition leaves no
+    row of the namespace out, so a derived shadow's sources always come with their rows."""
     if scope is None:
         scope = await judged_scope(org, namespace)
     else:
         await request_work.withhold_store_parts_under(org, scope)
     if not source_uris or not scope.leaves_out(namespace):
-        return set()
-    return (await _by_label(org, namespace, source_uris, scope, ch, own_write))[1]
+        return {}, set()
+    kept, hidden = await _by_label(org, namespace, source_uris, scope, ch, own_write)
+    return {uri: rows[0] for uri, rows in kept.items()}, hidden
 
 
 async def label_split(
