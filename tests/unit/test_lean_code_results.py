@@ -221,12 +221,12 @@ def test_one_callee_is_the_destination_and_the_seed_is_the_caller() -> None:
 def test_callers_keep_an_override_target_distinct_from_the_query_seed() -> None:
     payload = {
         "seed_symbols": ["base::send"],
-        "edges": [_edge("m::caller", 9, to_symbol="child::send", via_override=True)],
+        "edges": [_edge("m::caller", 9, to_symbol="child::send", via_override="child::send")],
     }
     out = lean_code("code.callers", payload)
     assert out["seed_symbols"] == ["base::send"] and "seed" not in out
     assert out["edges"][0]["to_symbol"] == "child::send"
-    assert out["edges"][0]["via_override"] is True
+    assert out["edges"][0]["via_override"] == "child::send"
 
 
 @pytest.mark.parametrize("op", ["code.callers", "code.callees"])
