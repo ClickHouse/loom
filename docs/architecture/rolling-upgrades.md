@@ -31510,9 +31510,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       longer the key's live head, scrubs it, stamps the call's time and stores the marker
       alone as its reason, in `loom.memory` and `loom.memory_versions` and, under the
       Postgres memory authority, in the heads and the revision journal; the version's
-      `loom.memory_redactions` row holds the call's reason. N-1 scrubs the same rows and
-      stamps the call's `reason` and `redacted_by` on that version, as on any other. N
-      refuses a `reason` that starts with `expired:anonymize` (422 `VALIDATION_FAILED`);
+      `loom.memory_redactions` row holds the call's reason. N-1 does not apply this rule.
+      N refuses a `reason` that starts with `expired:anonymize` (422 `VALIDATION_FAILED`);
       N-1 takes it and stores it. So while both serve, the reason such a version holds
       after a redaction, and whether such a `reason` is refused, follow the build that
       served the call: send a redaction of a version an expiry anonymized once every
