@@ -9,12 +9,15 @@ for a listed name or counts them, and quotes a value it refuses cut as an
 error's text is. A write refused for a value sends no statement that changes
 a row: those cases run through the record write handler, at a key and with no
 key, and through the write of a closed version, over a recording ClickHouse
-fake. The coercion cases are pure functions — no CH.
+fake. A number no float holds is refused. A text field stores such a number as
+its text, in the record's text too, and refuses a text UTF-8 cannot encode.
+The coercion cases are pure functions — no CH.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import patch
@@ -313,6 +316,121 @@ def test_a_write_refused_for_a_value_sends_no_statement_that_changes_a_row(
     )
     assert refusal is not None, "the write was stored"
     assert refusal.detail["code"] == code
+    assert _changes(ch) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "ran", "sent"),
+    [
+        pytest.param("yes", [0], [_RECORD, _FIELDS], id="stored"),
+        pytest.param("maybe", [], [], id="refused"),
+    ],
+)
+def test_a_closed_version_makes_its_callers_write_once_its_fields_are_checked(
+    value: str, ran: list[int], sent: list[tuple[str, str]]
+) -> None:
+    """Fails when the write a closed version's caller makes before it (`before`, which
+    closes the version said before it) runs for a version a field refuses, or after the
+    version's own inserts: it runs once, with no statement of the version sent yet, and
+    never for a refused version."""
+    made: list[int] = []
+
+    async def before() -> None:
+        made.append(len(_changes(records.get_client())))
+
+    async def closed(record: MemoryRecordWriteInput) -> str:
+        return await records.write_closed_record(record, before=before)
+
+    refusal, ch = _attempt(
+        {"f": {"value": value}}, declared=[{"field_name": "f"} | _BOOLEAN], key="k1", write=closed
+    )
+    assert (refusal is None) == bool(sent)
+    assert made == ran and _changes(ch) == sent
+
+
+# A number no float holds, as a write sends it, and how its refusal quotes it.
+_NOT_FINITE = [
+    pytest.param(10**400, str(10**400), id="integer-past-a-float"),
+    pytest.param(float("inf"), "inf", id="infinity"),
+    pytest.param(float("-inf"), "-inf", id="negative-infinity"),
+    pytest.param(float("nan"), "nan", id="nan"),
+    pytest.param("1e999", "'1e999'", id="text-past-a-float"),
+    pytest.param("Infinity", "'Infinity'", id="text-infinity"),
+    pytest.param("nan", "'nan'", id="text-nan"),
+]
+
+
+@pytest.mark.parametrize(
+    ("declared", "kind"),
+    [pytest.param(_NUMBER, "number", id="number"), pytest.param(_INTEGER, "integer", id="integer")],
+)
+@pytest.mark.parametrize(("value", "shown"), _NOT_FINITE)
+def test_a_number_no_float_holds_is_refused_and_stores_nothing(
+    declared: dict[str, Any], kind: str, value: Any, shown: str
+) -> None:
+    """Fails when a number or integer field takes a number no float holds: an integer
+    past a float's range, an infinity, a NaN, or a text that reads as one of them. One
+    raises where the value is converted; a number field stores another, which the JSON of
+    the record has no token for. Each is refused as a value of the field, and the write
+    sends no statement that changes a row."""
+    refusal, ch = _attempt({"f": {"value": value}}, declared=[{"field_name": "f"} | declared])
+    assert refusal is not None, "the write was stored"
+    assert refusal.status_code == 400
+    assert refusal.detail == {
+        "code": "BAD_FIELD_VALUE",
+        "message": f"field 'f': expected a finite {kind}, got {shown}",
+        "field": "f",
+    }
+    assert _changes(ch) == []
+
+
+_TEXT = {"field_type": "string"}
+
+
+def _no_constant(token: str) -> Any:
+    raise AssertionError(f"the record's text holds {token}, which JSON has no token for")
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        pytest.param(float("nan"), "nan", id="nan"),
+        pytest.param(float("inf"), "inf", id="infinity"),
+        pytest.param(float("-inf"), "-inf", id="negative-infinity"),
+    ],
+)
+def test_a_text_field_stores_a_number_json_has_no_token_for_as_its_text(
+    value: float, text: str
+) -> None:
+    """Fails when the record text of a stored write holds `NaN` or `Infinity`: a text
+    field takes a number as its text, which its field row stores, and the record's text
+    holds that text too, so it stays one ClickHouse's JSON functions read."""
+    declared = [{"field_name": name} | _TEXT for name in ("f", "g")]
+    refusal, ch = _attempt({"f": {"value": value}, "g": {"value": "kept"}}, declared=declared)
+    assert refusal is None
+    (record,) = ch.inserted("loom.memory_records")
+    stored = json.loads(record["record_json"], parse_constant=_no_constant)
+    assert stored == {"f": text, "g": "kept"}
+    rows = {r["field_name"]: r["value_string"] for r in ch.inserted("loom.memory_record_fields")}
+    assert rows == {"f": text, "g": "kept"}
+
+
+@pytest.mark.parametrize("through", list(_WRITES))
+def test_a_text_utf8_cannot_encode_is_refused_and_stores_nothing(through: str) -> None:
+    """Fails when a text field takes a text UTF-8 cannot encode, half of a surrogate pair,
+    which no field row stores: it is refused as a value of the field, quoted as its
+    escape, and the write sends no statement that changes a row."""
+    write, key, _sent = _WRITES[through]
+    refusal, ch = _attempt(
+        {"f": {"value": "a\ud800b"}}, declared=[{"field_name": "f"} | _TEXT], key=key, write=write
+    )
+    assert refusal is not None, "the write was stored"
+    assert refusal.status_code == 400
+    assert refusal.detail == {
+        "code": "BAD_FIELD_VALUE",
+        "message": "field 'f': expected text UTF-8 can encode, got 'a\\ud800b'",
+        "field": "f",
+    }
     assert _changes(ch) == []
 
 

@@ -982,6 +982,7 @@ async def test_conflicts_list_drops_peers_outside_the_scope() -> None:
 
     located = [
         {
+            "namespace": "n",
             "memory_id": "m1",
             "memory_key": "k",
             "memory_type": "semantic",

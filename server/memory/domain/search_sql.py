@@ -175,21 +175,13 @@ def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e", *, table
     return label_scope.namespaces_sql(label_of(q), params, alias=alias, table=table)
 
 
-def fact_table(q: SearchQuery) -> str:
-    """The table the fact leg's namespace condition lets the reader's own per-item rows in
-    through (`names_sql`): the embeddings, or none for a search at another time, whose
-    as-of set and other statements serve none of them (`store.past_time_search`), so its
-    vector leg ranks none either."""
-    return "" if q.as_of_set is not None else EMBEDDINGS
-
-
 def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
     """`q`'s namespace names alone (`label_scope.key_sql`), the same for every version of a
     row: the pruning term of a PREWHERE, and the term of a read that serves no row of its
     own, which leaves the rows to `names_sql`: a key set (the parent keys a date join reads,
     key match's pre-check) or an idf count. A shadow the reader reads its own rows of is
     among the names, as `names_sql` lets them in."""
-    return label_scope.key_sql(label_of(q), params, alias=alias, table=fact_table(q))
+    return label_scope.key_sql(label_of(q), params, alias=alias, table=EMBEDDINGS)
 
 
 def identity_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
@@ -300,7 +292,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     vector = (_MODEL_TEST, "e.embedding_dim > 0") if ranked else ()
     # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
-    names = names_sql(q, params, table=fact_table(q))
+    names = names_sql(q, params, table=EMBEDDINGS)
     identity = ["e.org = {org:String}", names, "e.scope = {scope:String}"]
     if ranked:
         params.update(model=q.embedding_model, q=q.query_vec, top_k=int(q.top_k))

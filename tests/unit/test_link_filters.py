@@ -20,6 +20,7 @@ from server.auth.fanout import Split
 from server.core import diagnostics, label_scope, request_work
 from server.core.errors import ValidationError
 from server.core.field_classes import EVERY, MASKED, Declaration
+from server.core.label_scope import ItemRef
 from server.core.tag_sql import TagFilter
 from server.identity.domain import relations
 from server.identity.domain.relations import AttributeDef, RelationDef
@@ -51,6 +52,7 @@ from server.knowledge.domain.kinds.github_boards import BoardId, board_address
 from server.knowledge.store import field_classes as classes_store
 from server.knowledge.store.item_links import CandidateFilter
 from server.memory.app import decision_ends, records
+from server.memory.app.decision_ends import DecisionEnd
 from server.memory.app.decision_ends import resolve as RESOLVE_DECISIONS
 from server.observability import degradations
 from server.settings import settings
@@ -941,6 +943,44 @@ async def test_a_link_to_a_decision_counts_nowhere_while_the_decisions_are_unrea
         assert await linked(address=ISSUE, **DECIDED_OUT) == ()
         notes = degradations.current()
     assert "knowledge: decisions_unread (ConnectionError)" in notes, notes
+
+
+# A per-item decision of `pub`, stored in its mirror, and the item of the mirror it governs
+# from, whose list admits the reader.
+PER_ITEM_MIRROR = "acl-00112233445566778899aabb"
+GOVERNING = "chat://acme/general/1700000000.000100#source-1"
+REFERENCES_OUT = {"relations": ["references"], "direction": "out"}
+
+
+async def test_both_filters_note_the_item_a_per_item_decision_they_count_governs_from(
+    world: FilterWorld,
+) -> None:
+    """Fails when `linked_to` keeps a document on its link to a per-item decision, or
+    `not_linked` leaves one out on it, without noting the item the decision governs from
+    as an item read: the check that admitted the decision notes nothing, so the filter's
+    own note is the only one, and without it a write drawn from the search reaches people
+    the item's list does not admit."""
+    stored = decision_address(PER_ITEM_MIRROR, "db-choice")
+    world.per_item[stored] = DecisionEnd(
+        PER_ITEM_MIRROR,
+        "Use the column store",
+        "derived",
+        shown="pub",
+        shown_address=decision_address("pub", "db-choice"),
+        access="per_item",
+        item=GOVERNING,
+    )
+    for uri in (ISSUE, FIX):
+        world.doc(uri)
+    world.link(ISSUE, ISSUE, stored)
+
+    with request_work.collect_served() as served:
+        # the item a filter keeps, where it is stored
+        assert await linked(address=ISSUE, **REFERENCES_OUT) == ((PER_ITEM_MIRROR, stored),)
+    assert served.items == {ItemRef(PER_ITEM_MIRROR, GOVERNING)}
+    with request_work.collect_served() as served:
+        assert await unlinked(not_linked=REFERENCES_OUT) == (("pub", ISSUE),)
+    assert served.items == {ItemRef(PER_ITEM_MIRROR, GOVERNING)}
 
 
 async def test_a_busy_candidate_is_read_to_its_first_link(
