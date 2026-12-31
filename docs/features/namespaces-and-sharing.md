@@ -1826,16 +1826,23 @@ apply, runs a read of its own; in a namespace with no labels every caller under 
 scope shares one, so forty such calls at once, from one member of the namespace or from
 forty, cost two reads of each kind.
 The `upstream_changed`, `link_suggestion`, `change_request`, `learning`,
-`misleading_memory`, `question`, `correction`, `names_replaced` and
-`skill_evidence_changed` kinds are the exception: their answers depend on the caller, so
-each one's read is shared only by the calls of one caller under one principal. The last
-judges each memory a skill cites under the caller's labels in the namespace it is cited
-in, which the label scope of the worklist's namespace does not cover.
+`misleading_memory`, `question`, `correction`, `names_replaced`, `skill_evidence_changed`,
+`labelled_output`, `discussion_decision`, `decision_owner_inactive`,
+`decision_owner_unadmitted`, `publication_requested`, `publication_declined`,
+`label_item_gone` and `kept_person_inactive` kinds are the exception: their answers depend
+on the caller, so each one's read is shared only by the calls of one caller under one
+principal and one token, for one audience and per-item scope. The token and the audience
+decide what such a read finds in other namespaces: `skill_evidence_changed` judges each
+memory a skill cites under the caller's labels in the namespace it is cited in, which the
+label scope of the worklist's namespace does not cover.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
-the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
-in each call it answers, and a read is cancelled once every call it answers was
-cancelled. Nothing is kept once the calls are answered.
+the caller whose ClickHouse quota they count against. Each call it answers notes the rows
+the read served as if it had read them on its own: they go on the
+[record of the call's run reads](runs.md#run-reads-and-parent-runs), and their labels on
+the call's audit rows that name them. A read that fails is `unavailable` in each call it
+answers, which still notes the rows it read, and a read is cancelled once every call it
+answers was cancelled. Nothing is kept once the calls are answered.
 
 #### Who looks after an item
 

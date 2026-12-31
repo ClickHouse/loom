@@ -3242,34 +3242,49 @@ def test_calls_of_one_subject_under_two_principals_share_no_read(
     assert asyncio.run(scenario()).reads == 3
 
 
-@pytest.mark.parametrize("moved", ["item_view", "narrowed"])
+@pytest.mark.parametrize("moved", ["item_view", "audience"])
 def test_calls_of_one_principal_under_two_per_item_views_share_no_read(
     monkeypatch: pytest.MonkeyPatch, moved: str
 ) -> None:
     """Fails when a call is answered by the read of the same principal's call made under
-    another per-item scope or audience: a lister that checks items' lists, such as
-    `discussion_decision` with a collection's per-item decisions, would serve a call sent
-    without `include_per_item` the items the other call's scope serves."""
+    another per-item scope or audience, one label scope of the namespace for both: a
+    lister that checks items' lists, such as `discussion_decision` with a collection's
+    per-item decisions, would serve a call sent without `include_per_item` the items the
+    other call's scope serves, and a call for a group the items its caller alone reads."""
+    from contextlib import nullcontext
+
+    from server.auth import reach
+    from server.core import label_scope
+
     _ch([]).install(monkeypatch)
     _as(monkeypatch, "writer")
-    views = iter([False, True, False])
-    view = {"item_view": lambda: False, "narrowed": lambda: False}
-    view[moved] = lambda: next(views)
-    monkeypatch.setattr(
-        worklist_app, "namespace_labels", SimpleNamespace(item_view=view["item_view"])
-    )
-    monkeypatch.setattr(worklist_app, "reach", SimpleNamespace(narrowed=view["narrowed"]))
+    moves = [False, True, False]
+    views, narrowed = iter(moves), iter(moves if moved == "audience" else [False] * 3)
+    if moved == "item_view":
+        monkeypatch.setattr(
+            worklist_app, "namespace_labels", SimpleNamespace(item_view=lambda: next(views))
+        )
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset())
+    group = reach.Reach(org="o", audience=reach.Audience("group", "x", "group:x"))
+
+    def started() -> asyncio.Task[NamespaceWorklistOutput]:
+        with reach.bound(group) if next(narrowed) else nullcontext():
+            return asyncio.create_task(_call())
 
     async def scenario() -> _Numbered:
         (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
-        first = asyncio.create_task(_call())
+        first = started()
         await lister.reading.wait()
-        other = asyncio.create_task(_call())
+        other = started()
         await _asked()
         # The other view's call reads at once; the first view's second call waits for the
         # read after the first.
-        again = asyncio.create_task(_call())
+        again = started()
         await _asked()
         assert (lister.reads, lister.running) == (2, 1)
         lister.gate.set()
@@ -3438,6 +3453,154 @@ def test_two_callers_of_the_skill_evidence_kind_share_no_read(
         # The memory read is noted on each request that read it, and on no other.
         assert work.labelled_noted is (who == "ann"), who
         assert bool(work.row_labels) is (who == "ann"), who
+
+
+@pytest.mark.parametrize("moved", ["audience", "token"])
+def test_calls_of_one_caller_that_read_for_two_scopes_share_no_read(
+    monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    """Fails when the read of a kind outside `ANY_CALLER` is shared by two calls of one
+    caller, with one role, principal and label scope of the worklist's namespace, whose
+    reads differ elsewhere: one for `group:a` beside one for `group:b`, both narrowed, or
+    one under a token whose `namespaces` claim names `x` beside one under a token that
+    names `n` alone. The skill evidence kind judges a memory cited in `x` under the label
+    scope of `x`, which only the first of each pair reads: the second would be told that
+    the cited memory lives."""
+    from server.auth import reach
+    from server.auth.context import current_auth, set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.operations.base import Role
+
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "writer")
+
+    def reads_x() -> bool:
+        if moved == "audience":
+            bound = reach.current()
+            return bound is not None and bound.audience.name == "a"
+        auth = current_auth()
+        return auth is not None and "x" in auth.namespaces
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        # One scope of `n` for every call; of `x`, only the first of the pair reads set 7.
+        reads = targets == ("x",) and reads_x()
+        return LabelScope(targets=targets, shadows={"x~derived": (7,)} if reads else {})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    kind = worklist_rules.SKILL_EVIDENCE_CHANGED
+
+    async def call(reads: bool) -> NamespaceWorklistOutput:
+        if moved == "token":
+            names = ("n", "x") if reads else ("n",)
+            set_current_auth(
+                AuthInfo(
+                    subject="ann",
+                    org="o",
+                    namespaces=names,
+                    roles=(Role.WRITER,),
+                    is_service_account=False,
+                )
+            )
+            return await _call()
+        group = "a" if reads else "b"
+        with reach.bound(reach.Reach(org="o", audience=reach.Audience("group", group, group))):
+            assert reach.narrowed()
+            return await _call()
+
+    async def scenario() -> tuple[_CitedRead, list[NamespaceWorklistOutput]]:
+        (lister,) = _table(monkeypatch, _kind(kind), **{kind: _CitedRead(kind)}).values()
+        first = asyncio.create_task(call(True))
+        await lister.reading.wait()
+        # The first call's scope asks again, then the other scope, while the first read runs.
+        later = [asyncio.create_task(call(reads)) for reads in (True, False)]
+        await _asked()
+        lister.gate.set()
+        return lister, await asyncio.gather(first, *later)
+
+    lister, answers = asyncio.run(scenario())
+    # The skill is listed exactly to the call whose scope does not read the cited memory,
+    # which read on its own.
+    assert [_read_number(out, kind) for out in answers] == [0, 0, 1]
+    assert lister.reads == 3
+
+
+class _RowsNoted(_Numbered):
+    """A numbered lister whose every read notes, for the request it runs under, what a
+    read that serves `_CITED` notes there: the row's label for the audit rows that name
+    it, and the row on the run's record of its reads. Then it answers, or fails as its
+    `fails` says."""
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        from server.core import audit_label, request_work
+
+        audit_label.note(_CITED)
+        request_work.note_served_row("x~derived", label_set_id=7, reach_removed=[])
+        return await super().__call__(org, namespace, limit, caller)
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["answers", "fails"])
+@pytest.mark.parametrize("any_caller", [False, True], ids=["per-caller", "any-caller"])
+def test_every_call_a_shared_read_answers_notes_what_the_read_noted(
+    monkeypatch: pytest.MonkeyPatch, any_caller: bool, fails: bool
+) -> None:
+    """Fails when what a lister's read notes of the rows it reads stays with the request
+    of the call the read runs under: each other call it answers would leave its audit rows
+    without the label of a row they name, its ledger row with the call's arguments, and
+    its run's record of reads without the row, so a write drawn from the answer would
+    carry none of the row's labels. A read that fails leaves its notes in each call too,
+    as the call's own read would: it touched the rows."""
+    from server.core import audit_label, request_work
+
+    _ch([]).install(monkeypatch)
+    subjects = iter(["ann", "ann", "bob"] if any_caller else ["ann"] * 3)
+
+    async def caller(org: str, namespace: str) -> Caller:
+        return Caller("writer", next(subjects))
+
+    monkeypatch.setattr(namespace_worklist, "caller_on", caller)
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset({"report"} if any_caller else ()))
+
+    async def call() -> NamespaceWorklistOutput:
+        with request_work.collect_served():
+            return await _call()
+
+    def started() -> tuple[asyncio.Task[NamespaceWorklistOutput], Any]:
+        work = request_work.RequestWork()
+        with request_work.bind(work):
+            return asyncio.create_task(call()), work
+
+    async def scenario() -> list[tuple[NamespaceWorklistOutput, Any]]:
+        lister = _RowsNoted("report", fails=(2,) if fails else ())
+        _table(monkeypatch, _kind("report"), report=lister)
+        calls = [started()]
+        await lister.reading.wait()
+        # Two calls ask while the first read runs: the read after it answers both, under
+        # the request of the call that asked first.
+        calls += [started(), started()]
+        await _asked()
+        lister.gate.set()
+        answers = [(await task, work) for task, work in calls]
+        assert lister.reads == 2
+        return answers
+
+    label = audit_label.label_of(_CITED)
+    for n, (out, work) in enumerate(asyncio.run(scenario())):
+        if fails and n:
+            assert [(k.kind, k.cause) for k in out.not_listed] == [("report", "unavailable")]
+        else:
+            assert _read_number(out) == min(n + 1, 2)
+        assert work.labelled_noted, n
+        assert work.row_labels == {
+            ("o", "x", "cited"): [label],
+            ("o", "x", _CITED["memory_id"]): [label],
+        }, n
+        assert (work.served.namespaces, work.served.label_sets) == (
+            {"x"},
+            {("x~derived", 7)},
+        ), n
 
 
 class _Unread:

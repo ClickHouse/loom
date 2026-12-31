@@ -2004,6 +2004,45 @@ def test_a_model_row_records_only_the_label_columns_its_read_selected() -> None:
     assert served.fallback_shadows == {"team~derived"} and served.fallback_targets == set()
 
 
+def test_a_read_kept_apart_notes_its_rows_for_each_request_that_takes_them() -> None:
+    """Fails when a note made inside `rows_apart` reaches the request the block runs
+    under, or when a request that takes the block's notes (`note_rows`) misses one: a
+    field of the run's record, a label of a labelled row or the mark that the request
+    touched one. A shared read runs under one request and answers others."""
+    from server.core import audit_label
+
+    row = {
+        "org": "acme",
+        "namespace": "team~derived",
+        "memory_key": "k",
+        "label_set_id": 41,
+        "input_namespaces": [],
+        "reach_removed": ["e1#0:everyone"],
+    }
+    ran, took = request_work.RequestWork(), request_work.RequestWork()
+    with request_work.bind(ran), request_work.collect_served() as ran_served:
+        with request_work.rows_apart() as kept:
+            request_work.note_served_row(
+                "team~derived", label_set_id=41, reach_removed=["e1#0:everyone"]
+            )
+            request_work.note_served("plain")
+            request_work.note_served_aside("side~derived", label_set_id=None, reach_removed=None)
+            request_work.note_served_item("mirror", "doc://1")
+            request_work.note_served_item_set(9)
+            request_work.note_admitted({"team~derived": [41]}, {"team~derived": ["e1"]})
+            request_work.note_served_unknown()
+            audit_label.note(row)
+    assert (ran_served, ran.row_labels, ran.labelled_noted) == (Served(), {}, False)
+    # Every field of the record holds a note, so a take that leaves one out shows.
+    assert all(getattr(kept.served, f.name) for f in dataclasses.fields(Served))
+    with request_work.bind(took), request_work.collect_served() as took_served:
+        request_work.note_admitted({"team~derived": [40]}, {})
+        request_work.note_rows(kept)
+    assert took_served == dataclasses.replace(kept.served, admitted={"team~derived": {40, 41}})
+    assert took.row_labels == {("acme", "team", "k"): [audit_label.label_of(row)]}
+    assert took.labelled_noted
+
+
 _MEMORY_ROW: dict[str, Any] = {
     "memory_id": "m1",
     "org": "acme",

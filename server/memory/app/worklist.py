@@ -30,11 +30,15 @@ A call holds one ClickHouse statement at a time, whatever kinds the table has: a
 calls as the pool has slots run at once with none waiting for a slot, and a kind added
 to the table takes none from the calls beside it.
 
-A lister's read runs once at a time for one kind, namespace, limit, upstream key and read
-scope, and for whether the call reads sequentially (`_shared`): the calls that ask for it
-while it runs share the read after it, whoever makes them (`ANY_CALLER`), so forty of them
-at once cost two reads of each kind and not forty. A note the read made (`degradations`)
-is listed in each call it answers. Nothing is kept once they are answered.
+A lister's read runs once at a time for one kind, namespace, limit, upstream key, read
+scope and label scope, and for whether the call reads sequentially (`_shared`): the calls
+that ask for it while it runs share the read after it, whoever makes them (`ANY_CALLER`),
+so forty of them at once cost two reads of each kind and not forty. The read of any other
+kind is shared only by the calls of one caller under one principal, token, per-item scope
+and reach. The rows the read served are noted for each call it answers, as the call's own
+read would note them, whether the read answers or fails: on the run's record of reads, and
+with their labels for the request's audit rows. So are the degradations of a read that
+answers. Nothing is kept once they are answered.
 """
 
 from __future__ import annotations
@@ -46,11 +50,13 @@ import logging
 from collections.abc import Awaitable, Callable, Hashable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.assistant.app.feedback import answer_reports_waiting
 from server.auth import namespace_labels, reach
-from server.core import label_scope
+from server.auth.context import current_auth
+from server.auth.jwt import AuthInfo
+from server.core import label_scope, request_work
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
@@ -750,25 +756,36 @@ async def _with_runs(
 
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
-# depends on (the caller, with the request's principal and the per-item scope and audience
-# its item checks run under, only for a kind outside `ANY_CALLER`, and the upstream key),
-# the request's read scope, its label scope over the namespace (`LabelScope.cache_key`)
-# and whether the request reads sequentially. Two calls with the same key are answered the
-# same.
+# depends on (the caller, with the request's principal, its token, the per-item scope its
+# item checks run under and the reach it reads for, only for a kind outside `ANY_CALLER`,
+# and the upstream key), the request's read scope, its label scope over the namespace
+# (`LabelScope.cache_key`) and whether the request reads sequentially. Two calls with the
+# same key are answered the same.
 _ReadKey = tuple[
     str,
     str,
     str,
     int,
-    tuple[Caller, str, Hashable, bool] | None,
+    tuple[Caller, str, AuthInfo | None, Hashable, reach.Reach | None] | None,
     str | None,
     ReadFilters,
     tuple[Any, ...],
     bool,
 ]
-# What one read answers the calls that share it: the lister's answer and the notes the
-# read made.
-_Noted = tuple[_Read, list[degradations.Entry]]
+
+
+class _Noted(NamedTuple):
+    """What one read answers the calls that share it: the lister's answer, or the error
+    its read raised, and what the read noted, which each call notes for its own request
+    (`_note`): the degradations of an answer (a failed read keeps none: its kind is
+    unavailable), and the rows it read and served (`request_work.rows_apart`), which a
+    failed read keeps, as a call's own read would have left them noted."""
+
+    answer: _Read | Exception
+    degraded: list[degradations.Entry]
+    rows: request_work.RowsNoted
+
+
 # The read of a key that has not started: the calls that ask for it are answered by it.
 _next: dict[_ReadKey, asyncio.Task[_Noted]] = {}
 # The read of a key that runs: the one in `_next` starts when it ends.
@@ -825,11 +842,25 @@ def _turn_ended(key: _ReadKey, ended: asyncio.Task[_Noted]) -> None:
 
 
 async def _noted(lister: Lister, org: str, namespace: str, limit: int, caller: Caller) -> _Noted:
-    """A lister's answer with the notes its read made. The read runs under the request
-    of one of the calls it answers, so the notes are kept out of that request's list:
-    each call lists them when it takes the answer. A read that fails keeps none."""
-    with degradations.scoped() as notes:
-        return await lister(org, namespace, limit, caller), notes
+    """A lister's answer, or the error its read raised, with what the read noted. The read
+    runs under the request of one of the calls it answers, so its notes are kept out of
+    that request: each call notes them for its own when it takes the answer (`_note`)."""
+    with degradations.scoped() as degraded, request_work.rows_apart() as rows:
+        try:
+            answer = await lister(org, namespace, limit, caller)
+        except Exception as e:  # noqa: BLE001 — a failed read's rows are still noted in each call
+            return _Noted(e, [], rows)
+    return _Noted(answer, degraded, rows)
+
+
+def _note(noted: _Noted) -> _Read:
+    """The answer of a read another call may share, once what the read noted is noted for
+    this call's request, as its own read would have noted it; the read's error raised."""
+    request_work.note_rows(noted.rows)
+    if isinstance(noted.answer, Exception):
+        raise noted.answer
+    degradations.restore(noted.degraded)
+    return noted.answer
 
 
 async def _entries(
@@ -840,9 +871,9 @@ async def _entries(
     caller: Caller,
     upstream_key: str | None = None,
 ) -> _Read | NotListed:
-    """One lister's answer with its read's notes listed in this call, or the kind as
-    unavailable when its read fails. `upstream_key` narrows the `UPSTREAM_CHANGED` kind
-    to the rows resting on that key."""
+    """One lister's answer, once what its read noted is noted for this call's request
+    (`_note`), or the kind as unavailable when its read fails. `upstream_key` narrows the
+    `UPSTREAM_CHANGED` kind to the rows resting on that key."""
     try:
         lister: Lister = (
             LISTERS[kind.kind]
@@ -855,13 +886,21 @@ async def _entries(
             namespace,
             limit,
             # A lister that reads its caller may read the request's principal: one
-            # subject is two principals under a person's token and an agent's. It may
-            # check items' lists too (`decision_mirror.admit`), whose answer the request's
-            # per-item scope and audience move: a call without `include_per_item` is
-            # served no item.
+            # subject is two principals under a person's token and an agent's. It reads
+            # under the request's token, whose claims bound what it reads past the
+            # namespace, and for its audience, which moves the label scope of every
+            # other namespace it reads. It may check items' lists too
+            # (`decision_mirror.admit`), whose answer the request's per-item scope and
+            # audience move: a call without `include_per_item` is served no item.
             None
             if kind.kind in ANY_CALLER
-            else (caller, acting_actor(), namespace_labels.item_view(), reach.narrowed()),
+            else (
+                caller,
+                acting_actor(),
+                current_auth(),
+                namespace_labels.item_view(),
+                reach.current(),
+            ),
             upstream_key,
             request_scope(),
             # A lister reads the namespace's rows under the request's label scope, which
@@ -872,9 +911,7 @@ async def _entries(
             # shares no read with a call that reads plain.
             sequential_reads_active(),
         )
-        answer, notes = await _shared(key, lambda: _noted(lister, org, namespace, limit, caller))
-        degradations.restore(notes)
-        return answer
+        return _note(await _shared(key, lambda: _noted(lister, org, namespace, limit, caller)))
     except Exception as e:  # noqa: BLE001 — one kind's read must not hide the others
         return _unavailable(kind, e)
 

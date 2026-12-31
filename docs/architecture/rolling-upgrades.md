@@ -32799,6 +32799,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_worklist.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1248. **A worklist read several calls share notes the rows it served in each of them, and
+      a kind read per caller is shared only by the calls of one token and one reach** (no
+      migration, no setting, no wire field, no stored form; `worklist._noted`,
+      `worklist._note`, `request_work.rows_apart`). N keeps what a lister's read notes of
+      the rows it reads and serves out of the request it runs under, and notes it in each
+      call the read answers, whether the read answers or fails: the rows go on each
+      call's record of its run reads, and their labels on that call's audit rows that name
+      them. N-1 notes them in the request of the call that started the read alone, so
+      another call the read answers records none of them. N shares the read of a kind
+      outside `worklist.ANY_CALLER` only among the calls of one caller under one
+      principal, token, per-item scope and reach; N-1 shares it among the calls of one
+      caller under one principal and per-item scope whose audience narrows alike, so a
+      call for one group, or under a token whose claims name other namespaces, can be
+      answered by a read made for another. No read is shared between processes, so each
+      build decides for the calls it serves; both store the same rows, and a rollback
+      needs no step. `tests/unit/test_namespace_worklist.py` and
+      `tests/unit/test_run_reads_record.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
