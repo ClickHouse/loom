@@ -619,8 +619,8 @@ async def test_a_found_decision_of_sensitivity_high_is_found_without_its_outcome
 ) -> None:
     """A decision whose row is of sensitivity `high` is found with an empty outcome and
     with every other field as for a row of no label: its judgement, class, sources, turn
-    quotes, runs, frozen reason, quoted versions and `versioned`, over a pinned row whose
-    texts hold a run of the person's words. The outcome of the unlabelled row is its
+    quotes, runs, frozen reason, quoted versions and `versioned`, over a pinned row and
+    texts that hold a run of the person's words. The outcome of the unlabelled row is its
     current record's, and its row's text with no record version."""
     said = "We will ship the export on Friday after the review"
     store.edges = [_edge(K1, (_quote(said, turn_id=2),))]

@@ -1823,9 +1823,10 @@ async def test_a_decision_with_no_listed_outcome_is_listed_and_recorded(
     world: World, monkeypatch: pytest.MonkeyPatch, found_by: str
 ) -> None:
     """A decision found with an empty outcome, by a page of documents or by its people
-    fields alone, is listed and recorded as `listed`: a quoting one with its id, key,
-    source and frozen mark, a naming one with its id and `by_field`. Fails when the
-    block or the record leaves out a decision that has no outcome to list."""
+    fields alone, is listed with an empty outcome and recorded as `listed`: a quoting
+    one with its id, key, source and frozen mark, a naming one with its id and
+    `by_field`. Fails when the block or the record leaves out a decision that has no
+    outcome to list."""
 
     async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str]]:
         return {k: (k[4].removeprefix("decision."), "", "") for k in keys}
