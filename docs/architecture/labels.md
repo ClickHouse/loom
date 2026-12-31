@@ -1131,24 +1131,25 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 `decision_record_history`, and `records._run_records`, which `run_decision_keys` and
 `decision.decisions_for_runs` read, so a block not yet sent reads the same with and without
 hidden decisions), the review records of decisions stored in a derived shadow
-(`decision_reviews.records_of` with `apart`, which `decision.review`, `decision.review_queue`
-and the trust a served decision carries fold: the table holds no label, so every record of
-such a decision is read and a record made on a version the scope does not read is dropped
-after), the status of the version a withdraw was made on, which `decision.review` reads
-after the decision's head (`history.status_at_version`, and under Postgres the journal's read
-before it), and a render of working-memory blocks (`working_memory._render_rows`). The two
-review reads render the condition for the history (`loom.memory_versions`), so a version of
-the reader's own rows of a set read on those rows alone counts, as it does in the head read.
-A write that passes one of them the
-plain filter of the names it decides on has the figures held back where labels may be, as a
-read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
-lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
-rows and bytes it reads grow with the active decision records at the key that the caller's
-labels admit in namespaces the caller does not read. By the same sort as above, a read under
-the plain filter at a key in a granule at the edge of its namespace's rows reads the rows
-there of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach.
-In an org that may hold a labelled row the org check holds the read's figures back anyway;
-in an org that holds none, nothing holds them back for those rows.
+(`decision_reviews.records_of` with `apart`, which `decision.review`, `memory.verify`,
+`stewardship.review`, `decision.review_queue` and the trust a served decision carries fold:
+the table holds no label, so every record of such a decision is read and a record made on a
+version the scope does not read is dropped after), the status of the version a withdraw was
+made on, which `decision.review` reads after the decision's head
+(`history.status_at_version`, and under Postgres the journal's read before it), and a render
+of working-memory blocks (`working_memory._render_rows`). A write that passes one of these
+reads the plain filter of the names it decides on has the figures held back where labels may
+be, as a read does. The two review reads render the condition for the history
+(`loom.memory_versions`), so a version of the reader's own rows of a set read on those rows
+alone counts, as it does in the head read. The namespaces a decision part's bare key is
+hinted in are found by an org-wide lookup (`records.namespaces_holding`) that holds nothing
+back: its statement counts, and the rows and bytes it reads grow with the active decision
+records at the key that the caller's labels admit in namespaces the caller does not read. By
+the same sort as above, a read under the plain filter at a key in a granule at the edge of
+its namespace's rows reads the rows there of a neighbouring namespace (`team-eu` beside
+`team`), which the caller may not reach. In an org that may hold a labelled row the org
+check holds the read's figures back anyway; in an org that holds none, nothing holds them
+back for those rows.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -3220,10 +3221,11 @@ holds, over which a confirm is both offered and judged a repeat), while their wi
 back the record behind it. The review queue folds the same records: where the request reads
 a shadow, it reads them once its heads name the version of each row it serves
 (`review_queue._stored_records`), and otherwise beside its heads
-(`review_queue._heads_and_records`); its page
-statements count a record of a row stored in a shadow toward a filter, the marked view or a
-count only where made at that row's key on a version the request reads
-(`store.review_queue._counted`). The projection a review writes into the row's attestation
+(`review_queue._heads_and_records`); its page statements count a record of a row stored in
+a shadow toward a filter, the marked view or a count only where made at that row's key on a
+version the request reads (`store.review_queue._counted`), its condition rendered for the
+history as the records read renders it, so a version of the reader's own rows of a set read
+on those rows alone counts in both. The projection a review writes into the row's attestation
 columns, and the reads behind a review's own writes other than its repeats, read every
 record of the id: the upgrade record a review stores for an attestation no record explains,
 the record a withdraw takes back (`own_standing`), which can be the caller's own on a

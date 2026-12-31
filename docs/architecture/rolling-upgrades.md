@@ -29829,11 +29829,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_claims.document_pair`, `decision_reviews.records_of` with no `apart`,
       `records.held_decision_record_history`, and a copy rule's, a user correction's or a
       move's read of every row at a key): `memory.search`, `memory.get` and
-      `memory.get_by_id` at a past time or with their `upstream_changes`, `memory.history`,
-      `memory.chain`, `memory.delete`, `memory.backlinks`, `memory.provenance`,
-      `memory.export_evidence`, `memory.proposal_decide`, `memory.copy_rule.run`,
-      `memory.user_corrections.accept`, `memory.move`, `decision.pr_block`,
-      `decision.review`, `decision.review_queue`, `run.get`, the linked runs' decisions of
+      `memory.get_by_id` at a past time, with their `upstream_changes` or serving a
+      decision's review or people fields, `memory.list` and `conflicts.list` serving those
+      fields, `memory.history`, `memory.chain`, `memory.delete`, `memory.backlinks`,
+      `memory.provenance`, `memory.export_evidence`, `memory.proposal_decide`,
+      `memory.copy_rule.run`, `memory.user_corrections.accept`, `memory.move`,
+      `decision.pr_block`, `decision.review`, `decision.review_queue`, `memory.verify`,
+      `stewardship.review`, `knowledge.suites.decision_sample`,
+      `knowledge.suites.decision_label`, `run.get`, the linked runs' decisions of
       `code.why`, `code.catch_up` and `code.review_brief`, the decision parts of knowledge
       reads but the org-wide lookup of a bare key's namespace hints
       (`records.namespaces_holding`), the `working_memory.*` ops and the knowledge writes by
@@ -29842,13 +29845,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       carries no `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
       `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while both builds serve,
       the figures N-1 reports for such a request still grow with a row at the key that the
-      caller is not served. Both builds answer the same body and write the same rows, but
-      for a reader with label sets read on their own rows alone: on N, `decision.review`
-      reads the status of a version of the reader's own rows of such a set, and
-      `decision.review`, `decision.review_queue` and a served decision's trust fold the
-      records made on one, which N-1 left out. A rollback needs no step.
-      `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      caller is not served. For a reader with a label set read on its own rows alone, the
+      builds answer and write differently about a decision stored in a derived shadow: on N,
+      `decision.review` reads the status of a version of the reader's own rows of such a
+      set; `decision.review`, `decision.review_queue`, `memory.verify`, `stewardship.review`
+      and a served decision's review fields fold the records made on one; and the review
+      queue counts them in its filters, its marked view and its total. N-1 leaves those
+      records out, so a confirm whose earlier record sits on such a version is a repeat on N
+      and stores no record, where N-1 stores another. Otherwise both builds answer the same
+      body and write the same rows. A rollback needs no step: N-1 offers such a reader the
+      confirm again. `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

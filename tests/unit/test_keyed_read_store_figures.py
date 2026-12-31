@@ -19,11 +19,10 @@ A defect these fail on: a read at keys or ids under a scope that reads a label s
 shadow, that leaves rows of the namespace out by their removals or that lets in a version an
 open publication request names, or, in an org that may hold a labelled row, under the plain
 filter or a scope that names a shadow, whose request keeps its store figures, under either
-memory authority; a read that holds them back only after a statement has run (`_SEEN`); a
-write's head read or own-writer
-read that keeps them in an org that may hold a labelled row; a read under the plain filter
-or a shadow's name, a write's head read or an own-writer read that holds them back in an
-org that holds none; a choice
+memory authority; a read that holds them back only after a statement has run
+(`ch_fake.holds_figures`); a write's head read or own-writer read that keeps them in an org
+that may hold a labelled row; a read under the plain filter or a shadow's name, a write's
+head read or an own-writer read that holds them back in an org that holds none; a choice
 that follows whether the read found a row; a `memory.get_by_id`, `memory.update_by_id`,
 `memory.dedup_resolve` or Postgres `memory.record.write` whose figures tell a row its
 caller is not served from no row; a check of a namespace an in-process caller named that
@@ -93,7 +92,7 @@ from server.observability import audit, degradations
 from server.operations.base import Role
 from server.transport.http import server_timing_header
 from tests.unit import principals
-from tests.unit.ch_fake import HoldSeeingCH, RecordingCH
+from tests.unit.ch_fake import HoldSeeingCH, RecordingCH, holds_figures, pg_statement
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
 from tests.unit.memory_rows import projection_row
 from tests.unit.test_memory_get_if_version import _row
@@ -196,34 +195,6 @@ def _request() -> Iterator[request_work.RequestWork]:
         yield request_work.begin()
 
 
-# Whether the request held its store figures back at each statement of the read
-# `_withheld` runs, ClickHouse's and the Postgres stand-ins' alike.
-_SEEN: list[bool] = []
-
-
-async def _withheld(read: Read, ch: HoldSeeingCH | None = None) -> bool:
-    """Whether the request bag holds its store figures back once `read` ran in it; one that
-    does held them back before its first statement too."""
-    _SEEN.clear()
-    work = request_work.RequestWork()
-    with request_work.bind(work):
-        await read(ch or HoldSeeingCH(strict=False, seen=_SEEN))
-    held = work.store_parts_withheld
-    assert not held or all(_SEEN), "a statement ran before the read held the figures back"
-    return held
-
-
-def _statement(answer: Callable[[], Any]) -> Callable[..., Awaitable[Any]]:
-    """A stand-in for a Postgres read that answers `answer()` and notes in `_SEEN` whether
-    the request held its store figures back when it ran."""
-
-    async def run(*_: Any, **__: Any) -> Any:
-        _SEEN.append(request_work.store_parts_withheld())
-        return answer()
-
-    return run
-
-
 @pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize("name", sorted(READS))
 @pytest.mark.parametrize(
@@ -233,7 +204,7 @@ async def test_a_read_at_keys_under_a_scope_that_leaves_rows_out_holds_its_figur
     name: str, scope: LabelScope, scope_of: Callable[[LabelScope], None]
 ) -> None:
     scope_of(scope)
-    assert await _withheld(READS[name])
+    assert await holds_figures(READS[name])
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -250,7 +221,7 @@ async def test_a_read_at_keys_under_the_plain_filter_holds_them_where_labels_may
     decides."""
     scope_of(PLAIN)
     asked = org_labels(possible)
-    assert await _withheld(READS[name]) is possible
+    assert await holds_figures(READS[name]) is possible
     assert set(asked) == {ORG}
 
 
@@ -267,7 +238,7 @@ async def test_a_read_at_keys_decides_its_hold_on_the_scope_the_request_holds(
     figures back even where the org check answers that the org holds no labelled row."""
     scope_of(CARRIES_A_REQUEST)
     org_labels(False)
-    assert await _withheld(READS[name])
+    assert await holds_figures(READS[name])
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -302,7 +273,9 @@ async def test_a_read_of_a_namespaces_own_heads_holds_its_figures_back_by_its_sc
     hold rows of a shadow sorted beside it."""
     scope_of(scope)
     org_labels(possible)
-    assert await _withheld(lambda ch: memory_repo.own_heads_by_ids(ORG, NS, [MID], ch=ch)) is held
+    assert (
+        await holds_figures(lambda ch: memory_repo.own_heads_by_ids(ORG, NS, [MID], ch=ch)) is held
+    )
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -316,7 +289,7 @@ async def test_a_read_under_a_shadows_own_name_holds_its_figures_back_where_labe
     asked = org_labels(possible)
     in_shadow = memory_repo.Identity(org=ORG, namespace=SHADOW, agent="a")
     assert (
-        await _withheld(
+        await holds_figures(
             lambda ch: memory_repo.get_by_key(in_shadow, "k", scope=WHOLE_NAMESPACE, ch=ch)
         )
         is possible
@@ -337,7 +310,7 @@ async def test_a_writers_own_rows_read_by_id_hold_its_figures_back_where_labels_
     scope_of(PLAIN)
     asked = org_labels(possible)
     assert (
-        await _withheld(
+        await holds_figures(
             lambda ch: memory_repo.get_by_id(
                 MID, org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, ch=ch, own_actor="human:ana"
             )
@@ -353,10 +326,10 @@ async def test_the_scope_decides_never_the_row_found(
     found: bool, scope_of: Callable[[LabelScope], None]
 ) -> None:
     scope_of(READS_A_SET)
-    ch = HoldSeeingCH(strict=False, seen=_SEEN)
+    ch = HoldSeeingCH(strict=False)
     if found:
         ch.on("FROM loom.memory FINAL", [projection_row(org=ORG, namespace=NS, agent="a")])
-    assert await _withheld(READS["get_by_key"], ch)
+    assert await holds_figures(READS["get_by_key"], ch)
 
 
 @pytest.mark.parametrize(
@@ -376,7 +349,7 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
     org_labels: Callable[[bool], list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    none, nothing = _statement(lambda: None), _statement(dict)
+    none, nothing = pg_statement(lambda: None), pg_statement(dict)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "head_by_key", none)
     monkeypatch.setattr(pg_memory, "head_by_id", none)
@@ -385,7 +358,7 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
     scope_of(scope)
     org_labels(possible)
     for name in ("get_by_key", "get_by_id", "get_many_by_keys", "versions_by_ids"):
-        assert await _withheld(READS[name]) is (scope is READS_A_SET or possible), name
+        assert await holds_figures(READS[name]) is (scope is READS_A_SET or possible), name
 
 
 # The reads of a key's or an id's heads whatever the caller reads: a write's head read and
@@ -421,7 +394,7 @@ async def test_a_read_whatever_the_caller_reads_holds_its_figures_back_where_lab
     org that holds no label set and no removal entry, no row is hidden from any reader."""
     scope_of(PLAIN)
     asked = org_labels(possible)
-    assert await _withheld(WRITE_READS[name]) is possible
+    assert await holds_figures(WRITE_READS[name]) is possible
     assert set(asked) == {ORG}
 
 
@@ -474,7 +447,7 @@ async def test_a_read_in_private_work_holds_nothing_back(
             await READS["get_by_key"](ch)
             await WRITE_READS["live_heads_of_key"](ch)
 
-    assert not await _withheld(private)
+    assert not await holds_figures(private)
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
