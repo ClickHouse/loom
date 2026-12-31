@@ -1130,10 +1130,13 @@ def accounts(table: _Table, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 
 async def _memory_search() -> None:
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search import handler
 
+    # Every other field at its default, so a field the handler starts reading has a value.
+    request = MemorySearchInput(org="acme", namespace="ns", agent="a", query="why")
     with pytest.raises(LookupError):
-        await handler.handle_memory_search(_with_org("acme"))
+        await handler.handle_memory_search(request)
 
 
 async def _knowledge_search() -> None:

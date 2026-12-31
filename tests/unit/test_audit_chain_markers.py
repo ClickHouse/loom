@@ -76,8 +76,11 @@ OTHER_DELETES: dict[str, str] = {
     "server.erasure.app.content_compaction._rewrite": (
         "rewrites the content shard tables of `content_passes.DROPPED`"
     ),
-    "server.knowledge.app.content_cutover.cutover_namespace": (
+    "server.knowledge.app.content_cutover._cutover_namespace": (
         "deletes from a content shard the rows a stopped copy of the namespace left there"
+    ),
+    "server.knowledge.app.content_restore._restore_database": (
+        "drops a copy of the content shard and removes namespaces no longer placed there"
     ),
     "server.knowledge.app.content_restore.Leftover.remove": (
         "deletes from the tables of a replaced content shard's old database"
@@ -87,6 +90,12 @@ OTHER_DELETES: dict[str, str] = {
     ),
     "server.knowledge.app.content_restore._copy_back": (
         "deletes an org's rows of the content shard tables a restore then copies back"
+    ),
+    "server.knowledge.app.content_restore._drop_unowned": (
+        "deletes from a restored content shard the rows of writer buckets another shard holds"
+    ),
+    "server.knowledge.app.content_move._drop_buckets": (
+        "deletes from a split's source shard the rows of the writer buckets it moved"
     ),
 }
 _Def = ast.FunctionDef | ast.AsyncFunctionDef

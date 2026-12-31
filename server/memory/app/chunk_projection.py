@@ -15,6 +15,7 @@ from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
 from server.llm import customer
+from server.llm.embedding_route import Stored
 from server.memory.app.projection_errors import record_input_projection_failure
 from server.memory.app.sensitive_passages import embed_chunks_of
 from server.memory.domain import chunk_shape
@@ -261,12 +262,12 @@ def _note_truncation(input: Any, truncated_chars: int) -> None:
     )
 
 
-async def _embed_chunks(embedder: Any, texts: list[str]) -> list[list[float]]:
+async def _embed_chunks(embedder: Any, texts: list[str], stored: Stored) -> list[list[float]]:
     """One batch embed; on failure one embed per chunk, an unembeddable chunk
     answering []. A held call (`customer.HOLDS`) raises: no chunk is
     unembeddable then, and the caller keeps the projection to retry."""
     try:
-        return await document_vectors(embedder, texts, path="memory")
+        return await document_vectors(embedder, texts, path="memory", stored=stored)
     except customer.HOLDS:
         raise
     except Exception as e:  # noqa: BLE001 — falls back to one embed per chunk
@@ -274,7 +275,7 @@ async def _embed_chunks(embedder: Any, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
         for i, chunk in enumerate(texts):
             try:
-                out.append(await document_vector(embedder, chunk, path="memory"))
+                out.append(await document_vector(embedder, chunk, path="memory", stored=stored))
             except customer.HOLDS:
                 raise
             except Exception as chunk_error:  # noqa: BLE001 — this chunk stays unembedded
@@ -355,11 +356,13 @@ async def write_memory_chunks(
     chunk_payloads = [
         (i, chunk, line_start, line_end) for i, (chunk, line_start, line_end) in enumerate(chunks)
     ]
+    # Stored where `input` names: a derived shadow for chunks of a `label`.
+    stored = Stored(input.org, input.namespace, (label or {}).get("reach_removed") or ())
     embedded = await embed_chunks_of(
         text,
         ranges,
         [chunk for _, chunk, _, _ in chunk_payloads],
-        lambda texts: _embed_chunks(embedder, texts),
+        lambda texts: _embed_chunks(embedder, texts, stored),
     )
 
     rows: list[dict[str, Any]] = []
@@ -452,7 +455,6 @@ async def write_memory_chunks(
                 payload={
                     "session_id": session_id,
                     "chunk_count": len(rows),
-                    "source_resource_id": source_resource_id,
                     "chunks": [list(span) for span in spans],
                     "evidence_refs": [list(ref) for ref in evidence_line_refs],
                 },

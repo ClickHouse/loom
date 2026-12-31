@@ -136,20 +136,26 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       const at = new Date(asOf).toISOString();
       setHeld(null);
       const preview = await rollbackNamespace(identity, at, true);
-      if (preview.reinstate + preview.remove === 0) return toast("Every memory already stands as it did then.", "info");
       // The apply would be refused whole: the panel says which memories, and asks nothing.
       const total = preview.held_total ?? 0;
       if (total > 0) return setHeld({ entries: preview.held ?? [], total });
-      const more = preview.truncated ? " (the first 5,000 keys)" : "";
+      // The counts can take in memories past the run's bound (those that come back into the
+      // caller's reads), so the bound is named for what it leaves, not for what is counted.
+      const more = preview.truncated ? " More change past this run's bound: run it again for them." : "";
       // What rests on the rows it changes, counted over the preview's sample of them.
       const keys = (preview.sample ?? []).map((m) => m.memory_key);
       const resting = keys.length > 0 ? await countRestingOn(identity, keys) : null;
       const changed = preview.reinstate + preview.remove;
+      // The preview counts only the memories the caller can read; the rollback also returns
+      // the others, so a preview of none still asks, in words that say nothing of them.
       const ok = await confirmAction({
         title: `Roll ${identity.namespace} back to ${asOf.replace("T", " ")}?`,
-        message: `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted${more}.${
-          resting ? ` ${rollbackAdds(resting.n, resting.atLeast || changed > keys.length)}` : ""
-        }`,
+        message:
+          changed === 0
+            ? "Every memory you can read already stands as it did then."
+            : `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted.${more}${
+                resting ? ` ${rollbackAdds(resting.n, resting.atLeast || changed > keys.length)}` : ""
+              }`,
         confirmLabel: "Roll back",
         danger: true,
       });
@@ -180,13 +186,15 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       setRestored(null);
       const r = await restoreNamespace(identity.org, identity.namespace, payload);
       if (!r.restored) return toast("This snapshot was already restored here", "info");
-      if (r.counts.written_as_content || r.counts.skipped_foreign_person) {
+      const foreign = r.counts.skipped_foreign_person ?? 0;
+      const apart = r.counts.skipped_kind_row_apart ?? 0;
+      if (r.counts.written_as_content || foreign || apart) {
         setRestored({ counts: r.counts, tag: restoredTag(r.snapshot_id ?? "") });
       }
       const erased = r.counts.erased_skipped ? `, ${r.counts.erased_skipped} skipped as erased` : "";
-      // `memories` is the file's count; the erased ones in it, and those kept for another
-      // person, were not written.
-      const written = r.counts.memories - r.counts.erased_skipped - (r.counts.skipped_foreign_person ?? 0);
+      // `memories` is the file's count; the erased ones in it, those kept for another
+      // person and the kinds' rows a label could store apart were not written.
+      const written = r.counts.memories - r.counts.erased_skipped - foreign - apart;
       toast(`Restored ${written} memories${erased}`, "ok");
     });
 
@@ -404,6 +412,18 @@ function restoredText(counts: RestoreCounts): string {
   const foreign = counts.skipped_foreign_person ?? 0;
   if (foreign > 0) {
     parts.push(`${memories(foreign)} that only another person reads ${foreign === 1 ? "was" : "were"} not written.`);
+  }
+  const apart = counts.skipped_kind_row_apart ?? 0;
+  if (apart > 0) {
+    const one = apart === 1;
+    const kinds = one
+      ? "decision, requirement, hypothesis or experiment was"
+      : "decisions, requirements, hypotheses or experiments were";
+    parts.push(
+      `${fmtInt(apart)} ${kinds} not written: a label could store ${one ? "it" : "each"} apart from the namespace, ` +
+        `away from its typed record. ${one ? "It is" : "They are"} among the file's rows of those types or tagged ` +
+        "decision; save the text under a type of no kind and without the decision tag to keep it.",
+    );
   }
   return parts.join(" ");
 }

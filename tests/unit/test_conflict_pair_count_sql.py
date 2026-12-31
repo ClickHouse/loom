@@ -337,4 +337,7 @@ async def test_the_duplicate_clusters_hold_the_duplicates_the_worklist_lists(
         ch=_LocalCH(ddl("memory"), *_REPORTED_ROWS),  # type: ignore[arg-type]
     )
     assert cluster.canonical_id == _id("c0")
-    assert sorted(str(d[1]) for d in cluster.dups) == ["k-d0", "k-d1"]
+    assert sorted((d.memory_key, d.memory_id) for d in cluster.dups) == [
+        ("k-d0", _id("d0")),
+        ("k-d1", _id("d1")),
+    ]

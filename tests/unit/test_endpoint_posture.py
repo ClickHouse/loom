@@ -253,3 +253,26 @@ async def test_a_batch_keeps_namespaces_apart_even_when_they_render_one_identity
         ("secret", [0, 2]),
         ("open", [1]),
     ]
+
+
+async def test_an_org_with_an_embedding_route_keeps_its_namespaces_apart() -> None:
+    """A routed org's batch is split by namespace, so each call is wholly inside its
+    route's scope or outside it; another org's rows share one call. While the routes are
+    unread every org's are kept apart."""
+    from server.llm import customer
+    from tests.unit.switch_state import routes_read_now, routes_unread
+    from tests.unit.test_embedding_route import _route
+
+    rows = [
+        customer.Attribution(org, ns)
+        for org, ns in (("acme", "a"), ("acme", "b"), ("beta", "a"), ("beta", "b"))
+    ]
+    routes_read_now({"acme": _route(org="acme")})
+    groups = await customer.groups(rows)
+    assert [(who.org, who.namespace, at) for who, at in groups.items()] == [
+        ("acme", "a", [0]),
+        ("acme", "b", [1]),
+        ("beta", "", [2, 3]),
+    ]
+    routes_unread()
+    assert list((await customer.groups(rows)).values()) == [[0], [1], [2], [3]]

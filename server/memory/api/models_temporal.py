@@ -179,7 +179,8 @@ class MemoryBacklinksOutput(AudienceEcho):
     # and relation, however many rows that key holds. A change here raises an upstream
     # note through each. Uncapped, unlike `links_in`.
     dependents_total: int = 0
-    # Distinct live evidence items (belief sources) that support this key.
+    # Distinct live evidence items (belief sources) of the key's live memories you read;
+    # those of a deleted memory or of a row you do not read are not counted.
     evidence_count: int = 0
     # Other memories sharing an entity with this key, most shared first
     # (up to four shared entities listed per memory).
@@ -426,25 +427,21 @@ class MemoryChange(BaseModel):
     user_id: str
     session_id: str
     memory_key: str
-    # `deleted`: the version at `until` is a delete. `added`: no version at `since`, or
-    # one that was not in force. `restored`: in force again after a delete that ended it.
+    # `deleted`: the newest version at `until` is a delete. `added`: no version at
+    # `since`, or one that was not in force. `restored`: in force again after a delete.
     # `retired`: in force at `since` and not at `until`. `revised`: any other change.
     kind: ChangeKind
-    # The key's version at `since`, as a number and as a decimal string, and when it was
-    # recorded; null when the key had none. A key's version at a time is the one a read
-    # by key then serves: its newest, or for a key with versions under the namespace and
-    # its derived shadow, the newest of the name whose version stands there.
+    # The key's newest version at `since`, as a number and as a decimal string, and
+    # when it was recorded; null when the key had none.
     version_before: int | None = None
     version_before_text: str | None = None
     recorded_before: datetime | None = None
-    # The key's version at `until`, likewise.
+    # The key's newest version at `until`, likewise.
     version_after: int
     version_after_text: str = ""
     recorded_after: datetime
-    # When the change took effect: the latest of `recorded_after`, the time a judged
-    # retirement names, and, where the version at `until` lies under the other name, the
-    # time from which its name's version last stood in place of the other's, never before
-    # `since`.
+    # When the change took effect: the time a judged retirement names, else
+    # `recorded_after`.
     changed_at: datetime
     # The writer, class and trace the after version stores. A version that changes only
     # the row's state carries the writer of the version it was written over: for a

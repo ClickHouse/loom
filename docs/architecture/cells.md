@@ -626,11 +626,16 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   times, then answers 404: its registry holds only its own orgs, so another cell's org or a
   typo would reload forever.
 - **Writes and removal.** Each writer of an account's contact email, active flag or link
-  posts its row (account creation, a link, a relink, an unlink, a claim release, a namespace
-  delete, a register or restore that reactivates or deactivates an account), and a grant
-  stored under an email posts an invited row. Under `personal` an account writer posts
-  before its write and runs both within `CLAIM_TTL_S`, so a failure leaves at most a row
-  with no account, and a failed post fails the write; an owner claim's redeem posts the
+  posts its row (account creation, a link, a relink, an unlink, a claim release and its
+  retry, a namespace delete, a register or restore that reactivates or deactivates an
+  account), and a grant stored under an email posts an invited row. A write that takes an
+  address off an account removes its row unless another active account of the org names it,
+  and posts it back invited while a live grant of the org is stored under it; the retry of a
+  claim release cut off after it cleared the account does so for each address the account
+  keeps in `released_aliases`. Under `personal` a writer that gives an account its row posts
+  it before the write and runs both within `CLAIM_TTL_S`, so a failure leaves at most a row
+  with no account. Only an add posted before its account write fails that write; every post
+  that follows a write already stored is best effort. An owner claim's redeem posts the
   owner's row before it spends the claim. Under `fixed` every post is best effort and runs
   on its own, so no write waits for the router; a failed one is counted on
   `loom.identity_index.posts_skipped`. A deleted org's rows and verified domains go with its
@@ -2061,6 +2066,9 @@ the move does with the org's rows there and how it finds them.
   wherever a move opens.
 - `registry`: `loom.orgs`, never copied: C2 writes the org's row under its own
   `change_seq` after the flip begins, and a copy would land C1's there.
+- `attached`: the org's dedicated content shards and their warehouses, which the operator
+  registers at C2 before `plan` and removal takes from C1
+  ([content shards](#content-shards)).
 - `refused`: tables whose rows stop a move at `plan`.
 
 A table's rule names how its copy differs from a plain one: `staged` (below), and the rules
@@ -2155,7 +2163,8 @@ xid or a snapshot from before the step's commit (at most `--wait`, 60 s by defau
    sets reads the `org` column alone, and only the org's granules where the table's sorting
    key starts with `org`.
 2. **The Postgres fence.** `draining -> moving`, then the wait. The write pause starts.
-3. **Deliveries.** Every delivery and outbox row of the org at C1 has gone out.
+3. **Deliveries.** Every delivery and outbox row of the org at C1 has gone out, and no C1
+   content writer holds a lease of the org ([content shards](#content-shards)).
 4. **The ClickHouse fence.** A constraint `loom_out_<move>_<owner>`, `CHECK org != '<org>'`,
    added with `alter_sync = 2` to every C1 table the inventory classes `fenced`
    (`server/cli/cell_move_fence.py`) and proved by name in `create_table_query` on every
@@ -2374,6 +2383,90 @@ its backup (`server/cli/cell_restore_moves.py`).
 - In both cases it drops every move constraint (`loom_out_*`) and deletes every move record,
   except the stopped move's constraints and records; with no move stopped it also drops the
   move's fence, which a backup taken during a move brings back.
+
+### Content shards
+
+An org's documents live in [content shards](content-shards.md), databases of warehouses that
+neither cell's ClickHouse holds, so a move copies none of them. Both cells reach every row
+by the same ids instead: org and namespace ids carry the number of the cell that issued
+them, and so does a shard's id, and `loom content shard add --shard <id>` registers at
+another cell a shard under the id its first cell gave it, never one with that cell's own
+number ([content directory](content-directory.md#ids)). Before `plan`, the operator
+registers at C2 each of the org's dedicated shards and each pooled shard its namespaces sit
+on, or moves a namespace off a pooled shard to one both cells hold (`loom content move`)
+while C1 stays the org's authority: the target's `placement` row names C1. C2's content
+backups then take a backup of each shard it backs up itself. The move carries the content
+directory's rows of the org (`content_namespaces`, `content_orgs`, its namespace moves, key,
+restore and permission feed rows) as `fenced` tables, and the cell's batch logs, term
+statistics and org lists, which name shards and namespaces by those ids, as `fenced`
+ClickHouse tables (`server/cli/cell_move_content.py`):
+
+- **Blockers.** `plan` and the check before the seal refuse while a namespace of the org is
+  not `active`, a namespace move or a restore of the org's has not ended, C2 does not hold
+  one of those shards under the same id, kind, warehouse and database, or holds it
+  `replaced`, C2 holds no complete backup of one it backs up itself that started after both
+  C1's last restore of it ended and the newest namespace move of the org onto it flipped, C2
+  holds the warehouse of one of the org's dedicated shards for another shard, C2's directory
+  gives the org's id to another org, or C1 holds a batch log row of the org's id that names
+  no org, written before C1's upgrade to this build. The refusal names the command that
+  registers a missing shard at C1's target size, which placement weighs it by, with the
+  services C1 holds for a warehouse C2 has not registered. A restore of the shard at C2
+  after the move starts from C2's newest backup, and a namespace move at C1 waits only for a
+  backup at C1's own path: without such a backup here, it would start from one that lacks
+  what that restore wrote back or that move copied, or from none. The move finds the batch
+  logs by `org` and would leave a row that names none behind, while a restore at C2 from a
+  backup that started no more than an hour after the row was written replays it. A restore
+  may name an older backup than C2's newest, or on a Cloud warehouse any service backup, so
+  no backup bounds those rows: `plan` passes once the logs' 9-day TTL has dropped them.
+- **Writers.** From the Postgres fence on, each C1 content writer releases the org's buckets
+  once their queues are empty, after the batch's closing record, stopping a training check
+  that waits or runs; `apply` waits until every writer lease row of the org at C1 is
+  released, or expired by more than the send bound, before the ClickHouse fence, which would
+  refuse their batch log rows. The last pass copies those rows, and a take at C2 closes C1's
+  last epoch from them.
+- **The switch.** C2's 9c transaction moves each of the org's namespaces one generation on
+  and writes a released lease row for each writer bucket
+  (`content_directory.next_generation`). Once it commits, C2 takes C1's records of the
+  finished whole shard restores of the org's shards, so it refuses, as C1 does, a backup of
+  a restore's target that started before the restore ended, and sets `replaced` its row of
+  each of the org's dedicated shards that a restore at C1 replaced: C2 may hold one from
+  before that restore, whose service may be lost, and no C2 pass reaches it then. Of a
+  pooled shard that each cell restored, C2 goes by its own record, whose target its backups
+  of the shard wait on before they go (`content_restores.restores`). Then each shard's
+  `placement` row of each namespace names C2 at the new generation: a C1 holder that is
+  still running, at the old one, fails the head-insert guard, and a C2 writer fails it until
+  that row lands. A re-run, and `recover`, write what is missing.
+- **Removal.** Before C1's deletes, each namespace of the org leaves an id-only `dropped`
+  `placement` row, names cleared and `cell` naming C2, on each of C1's pooled shards that
+  holds no row of it, as a namespace move's drop leaves one on its source: a restore that
+  rewinds C1's Postgres issues those ids again, and the next placement on any of them
+  refuses them. Then, as the move's own session, which the move's fence admits, C1's rows of
+  the org's dedicated shards, the warehouses no other shard of C1 names, those shards'
+  restore records and C1's writer lease rows of the org go. C1's backups of those shards go
+  last, at C1's destination: one of a shard a restore at C1 replaced at once, since C1 backs
+  up none of those, and the others once C1's stale bound has passed and no backup look of C1
+  holds the shard's lease or backup of it runs. That look reads the shards at C2, since C1
+  no longer names them and a re-run must find them, and passes a shard C2 holds `replaced`
+  whose service does not answer. No C1 process reaches them again, and without this they
+  would keep the org's documents past the backup window erasure counts on.
+- **The passes.** Between the fences a pooled shard both cells hold has two masking passes,
+  compactions, hold release legs and org list checks walking it; each leaves out an org its
+  cell's registry lists in a state that refuses work, so only the cell that serves the org
+  works on its rows.
+
+A shard both cells hold is backed up by each cell that backs it up itself, under its own
+directory ([backups](content-shards.md#backups)): until removal an org's dedicated shards
+have two chains, and a pooled shard registered at both cells keeps two for as long as both
+hold it, the backup storage and its writes doubled, and each cell restores its own
+namespaces of it. An operator who wants one chain moves the org's namespaces onto a pooled
+shard of C2 before `plan`; C1 must hold that shard too to run the move. A warehouse whose
+ClickHouse Cloud service backs it up keeps one set of backups whichever cells hold its
+shards.
+
+The content keys of the org move under the `reseal` rule, which this build does not carry,
+so `plan` still refuses an org with content keys. Content shards replace the org split for
+content: an org outgrows its cell's pooled shards onto dedicated ones, and a split of the
+control cell moves no document.
 
 ## The org directory
 
@@ -2677,14 +2770,14 @@ org created before owner claims: a platform admin issues one with
   mails nothing. `org.update(reissue_owner_claim)` with `owner_email` binds the new claim to
   that address and mails it there; the row's address stays as it is. A resend of the reissue
   would name the version it moved, so a mail not taken answers the new version with
-  `emailed` false, and the caller reissues again at it. An org admin of the org, or a
-  platform admin, reads the address with `org.owner.get`, which with no router answers none
-  for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
-  with `org.owner.set` on a token of the org that its principal uses itself and that holds
-  org_admin among its own roles (`authz.org_reach`): a platform admin's token, of the org or
-  of another, and a `*`, scoped or delegated token are refused, as is a third-party client's
-  session. With no router the change gives an org in use with no row its row first, as the
-  host's `loom org admin add` does. The address is stored trimmed and lowercased, with no
+  `emailed` false, and the caller reissues again at it. An org admin of the org reads the
+  address with `org.owner.get`, which with no router answers none for an org in use with no
+  row and 404 for a name in no use. Only an org admin changes it, with `org.owner.set` on a
+  token of the org that its principal uses itself and that holds org_admin among its own
+  roles (`authz.org_reach`): a platform admin's token, of the org or of another, and a `*`,
+  scoped or delegated token are refused, as is a third-party client's session. With no
+  router the change gives an org in use with no row its row first, as the host's
+  `loom org admin add` does. The address is stored trimmed and lowercased, with no
   confirmation mail: the dashboard shows it to every admin of the org. The org's cell serves
   both ops, and the router takes the change only from the cell the org is placed on (404 for
   another) and only for an active or suspended org. No audit row holds the address, since
@@ -2823,6 +2916,12 @@ another org.
   so `org.update state=suspended` of an active org writes none. A cell's copy of the row
   holds no schedule, so a carry after a directory restore that posts `active` or
   `suspended` clears it too ([reconciling](#reconciling-after-a-restore-or-a-claim)).
+- **The version.** A call may name the row's `version` its caller read. A call that would
+  write a row at another version is refused with 409 `PRECONDITION_FAILED`, reason
+  `version`, as `org.update` is; one that changes nothing answers the row as it is, so a
+  resend of a call that landed still answers the deletion under way. The Orgs page's delete
+  and start name the version of the row they show, so neither deletes an org another
+  platform admin reactivated since the page loaded.
 - **The write.** On a cell, the cell that serves the call asks the router: the first cell
   for a platform admin, and the org's own cell for an org admin, as for its other org
   admin changes. The router accepts `POST /cells/v1/cells/<cell>/orgs/delete` from the
@@ -2881,10 +2980,12 @@ another org.
   steps no `org` column reaches (instance transfers, the link target check worker's cursors,
   the document bucket, the external backends), the org's usage meter totals, kept in the
   record, and one delete a ClickHouse table naming every org due, up to 1,000, never while
-  the table's last one runs; the content writers' [batch
-  logs](content-writers.md#the-batch-log), with no `org` column, take theirs by the content
-  ids the deletions recorded at the content key step. While a `loom authority migrate`
-  pre-copy exists, each org is then deleted from its Postgres too, refusals included
+  the table's last one runs. A replicated `loom.namespaces` partitioned by org loses each
+  org's partition instead, one statement an org
+  ([why](clickhouse.md#deletes-and-mutations)). The content writers' [batch
+  logs](content-writers.md#the-batch-log) take theirs by the content ids the deletions
+  recorded at the content key step. While a `loom authority migrate` pre-copy exists, each
+  org is then deleted from its Postgres too, refusals included
   ([authority migration](authority-migration.md)), in transactions of at most
   `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of
   the pass's time, never less than one Postgres statement's bound
@@ -2903,8 +3004,15 @@ another org.
   `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again, but leaves
   a deletion still in its stop wait to that wait. A delete still failing is found again by
   every org that reaches its table, so clear it first: fix its cause, or end it with
-  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. One org's
-  failed erase step holds up no other org. The calls a deleting or deleted org's clients
+  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. A partition
+  drop of `loom.namespaces` leaves no mutation to kill, and one that fails holds its own org
+  alone. It counts a round when ClickHouse refused it, or when its time ran out in a pass
+  that had more than half of its budget for the drops; one ClickHouse could not take at that
+  moment, or not sent for want of time, is sent at the next pass, counts none and keeps its
+  org in the `loom.org_delete.waiting_orgs` gauge. The worker's `org_delete` line naming
+  `loom.namespaces` gives the cause of each. For a drop whose time ran out, check Keeper's
+  health and the table's rows in `system.replication_queue`. One org's failed erase step
+  holds up no other org. The calls a deleting or deleted org's clients
   still send are refused, and their request rows name no org, so the count does not find
   them. A count that found nothing keeps in the record each store it counted, at 0, and
   when: the receipt answers them.
@@ -2985,7 +3093,8 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   the directory's, so the later write wins whatever the clocks say. A grant of a live row
   and a revocation of a revoked one write nothing, as on a cell, and the read under the
   lease is what tells `org.admin.add` and `org.admin.remove` whether the call changed the
-  row. A refused account write
+  row. A grant reads the absorbs begun here under that lease too, answering `ORG_EXISTS` for
+  an org one brings and writing nothing. A refused account write
   revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
   and revokes nothing; a write cut off after its insert was sent keeps the lease until its
   TTL, so a revoke of that org answers 503 `OVERLOADED` until then. The redeem's revoke of

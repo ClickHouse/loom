@@ -187,8 +187,8 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
     above the asked one hides a key, when a key that holds a full list of versions
     above the asked one is judged without the versions below it, when the newest version
     of such a key is judged over versions below its list, which a read by key of it does
-    not hold, when a version asked is read without its text, or when the versions or the
-    bounds are read in more than one statement."""
+    not hold, when a version asked is read without its text, or when the versions are
+    read in more than one statement."""
     from datetime import UTC, datetime
 
     from server.memory.store import past_time as store
@@ -242,9 +242,8 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
             row("long_kept", low, []),
         ],
     }
-    # Each read of the versions asked, and of their bounds: the versions asked.
+    # Each read of the versions asked: the versions asked.
     reads: list[list[Any]] = []
-    bounded: list[list[Any]] = []
 
     async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
         reads.append(list(asked))
@@ -259,23 +258,26 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
             for key, version in asked
         }
 
-    async def version_bounds_and_heads(org: str, namespace: str, asked: Any, **_: Any) -> Any:
-        bounded.append(list(asked))
+    async def bounds_and_heads(org: str, namespace: str, ids: Any, bound: int, **_: Any) -> Any:
         bounds = {
-            (key, version): store.KeyBounds(
-                newest=history[key][0].version,
-                last_delete=None,
-                key_delete=None,
-                next_above=None,
-                anonymized_through=None,
-                high=False,
-                first_write=written,
-                newest_sha256="",
-                newest_status="active",
-            )
-            for key, version in asked
+            key: {
+                "n": store.KeyBounds(
+                    newest=history[key][0].version,
+                    last_delete=None,
+                    next_above=None,
+                    anonymized_through=None,
+                    high=False,
+                    first_write=written,
+                    newest_sha256="",
+                    newest_status="active",
+                )
+            }
+            for key in ids
         }
-        heads = {key: store.Head(history[key][0].version, None, None, written) for key, _ in asked}
+        heads = {
+            key: {"n": store.Head(history[key][0].version, None, None, written, "active")}
+            for key in ids
+        }
         return bounds, heads, None
 
     async def fence_and_sizes(*_: Any) -> Any:
@@ -285,7 +287,7 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
         return set()
 
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    monkeypatch.setattr(store, "version_bounds_and_heads", version_bounds_and_heads)
+    monkeypatch.setattr(store, "bounds_and_heads", bounds_and_heads)
     monkeypatch.setattr(past_time, "_fence_and_sizes", fence_and_sizes)
     monkeypatch.setattr(past_time, "_refused", refused)
     monkeypatch.setattr(past_time, "request_scope", lambda: None)
@@ -316,5 +318,5 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
     for target in kept:
         served = read.answers[target].row
         assert served is not None and served.value == "the text", target
-    # One statement reads every version asked at itself, and one reads their bounds.
-    assert reads == bounded == [targets]
+    # One statement reads every version asked at itself.
+    assert reads == [targets]

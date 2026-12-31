@@ -10,7 +10,7 @@ from server.auth.context import current_auth, listing_hidden_from
 from server.auth.login import platform_roles
 from server.auth.personal_namespace import PROVISIONED_NAMESPACE_PREFIX
 from server.core import org_admins, pg, pg_grants, pg_mirrors
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, get_client, uncounted_in_request
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.grant_sql import UNENDED_GRANT, VERIFIED_EMAIL_SQL
@@ -208,8 +208,12 @@ async def _clickhouse_page(
 
 async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[str, Any]]:
     """Each subject's contact email, verified email, password presence and whether it is a
-    person by its namespace rows (`_PERSON_ROW`). Under Postgres from the registry's and the
-    links' heads."""
+    person by its namespace rows (`_PERSON_ROW`). Under Postgres from the registry's head
+    within the org, with the links' head read by key, and counted. Under ClickHouse-only one
+    statement that reads every account of the org and the org's SSO links, with the rest of
+    their granules (`VERIFIED_EMAIL_SQL`), so inside a request it is private work and the
+    request counts none of it, the org's own rows included, as with a grant fold; a failure
+    still raises."""
     if pg.enabled():
         return await pg.fetch_rows(
             """
@@ -228,8 +232,7 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
             pg.storable(subjects),
             PROVISIONED_NAMESPACE_PREFIX,
         )
-    return await ch.query_all(
-        """
+    sql = """
         SELECT owner_email AS subject,
                -- An owner's other rows (a personal namespace) name no email.
                anyIf(contact_email, contact_email != '') AS contact,
@@ -239,9 +242,10 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
         FROM loom.namespaces FINAL
         WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
         GROUP BY owner_email
-        """.replace("{verified}", VERIFIED_EMAIL_SQL).replace("{person}", _PERSON_ROW),
-        params={"org": org, "subjects": subjects, "personal": PROVISIONED_NAMESPACE_PREFIX},
-    )
+        """.replace("{verified}", VERIFIED_EMAIL_SQL).replace("{person}", _PERSON_ROW)
+    params = {"org": org, "subjects": subjects, "personal": PROVISIONED_NAMESPACE_PREFIX}
+    with uncounted_in_request():
+        return await ch.query_all(sql, params=params)
 
 
 async def _activity(

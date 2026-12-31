@@ -11,15 +11,18 @@ text its writer deleted) and the label check (a key that is `high` in any versio
 `high` in every one). `memory.history` applies the same checks to the versions it
 lists (`history_guard`). The versions are read with their label columns, those the
 request may not read too, and the request's label scope judges the version that
-decides: one it leaves out hides the key, and no version below it answers instead.
-The statements leave out another person's kept version (`label_scope.unkept_and`), so
-it decides nothing among the versions, while one that is the newest version of its row
-key is still that row key's hidden head, which the head check drops the key for.
-`read_scope` answers one page of a namespace's keys the same way: one statement names
-the page's keys in key order, and the keys are then read as `read_keys` reads them,
-under the caller-shaped row limit, so a scope too large to read is refused before it is
-read. A key those checks drop takes no place on a page: the page is the one a scope
-that never held the key answers with.
+decides: one it leaves out hides the key, and no version below it answers instead. Each
+name a key is held under, the target and each readable shadow, is judged apart over its
+own versions, bounds and head, and a read by key picks across the names as the live read
+picks a head (`judge_names`), so a row the request cannot read under one name changes no
+answer under another. The statements leave out another person's kept version
+(`label_scope.unkept_and`), so it decides nothing among a name's versions, while one
+that is the newest version under its name is still that name's head, which the request
+may not read, so that name contributes nothing. `read_scope` answers one page of a
+namespace's keys the same way: one statement names the page's keys in key order, and
+the keys are then read as `read_keys` reads them, under the caller-shaped row limit, so
+a scope too large to read is refused before it is read. A key those checks drop takes
+no place on a page: the page is the one a scope that never held the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
@@ -48,14 +51,14 @@ A read of the past writes nothing: no touch, no recall count, no usage event.
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import islice
 from typing import Any, Literal
 
 from server.core import audit_label, label_scope, pg
-from server.core.ch import caller_shaped, get_client, sequential_reads
+from server.core.ch import caller_shaped, get_client, sequential_reads, uncounted_in_request
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
     BackendUnavailableError,
@@ -79,26 +82,33 @@ from server.core.past_time import (
 )
 from server.core.read_envelope import Coverage
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import row_in_read_scope
+from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.app import per_item_marks
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.past_time import (
     CHANGE_KINDS,
     Decision,
+    LadderVersion,
     Verdict,
     counts_from,
     decide,
-    lines_unread,
-    standing_lines,
-    superseded_from,
+    key_delete,
+    overtaken,
+    takes_over,
 )
-from server.memory.domain.temporal_sql import LIVE_STATUSES
-from server.memory.store import history as history_store
+from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
 from server.memory.store import past_time as store
 from server.memory.store import refusals as refusal_store
 from server.memory.store.history import HistoryVersion
-from server.memory.store.past_time import Head, KeyBounds, KeyId, Registration, VersionId
+from server.memory.store.past_time import (
+    ByName,
+    Head,
+    KeyBounds,
+    KeyId,
+    Registration,
+    VersionId,
+)
 from server.memory.store.refusals import ReadProbe
 from server.memory.store.rows import MemoryRow, read_memory_value, version_time
 from server.settings import settings
@@ -174,17 +184,25 @@ class Fence:
     # consolidation wrote.
     users: frozenset[str] = frozenset()
     # A speaker erasure whose decision reach covers the namespace: the extractor's
-    # versions are dropped (the decisions it purges), every other version is served.
+    # versions and typed records are dropped (the decisions it purges), every other
+    # version is served.
     extractor: bool = False
 
+    def drops_writer(self, agent: str, user_id: str, session_id: str) -> bool:
+        """Whether the fence drops everything this writer wrote, its memory keys and its
+        typed records alike: any writer's when the fence covers the namespace, a fenced
+        user's, and the decision extractor's (`EXTRACTOR_WRITER`) when a speaker erasure
+        is unfinished. `record_query._unfenced` is the same rule in SQL."""
+        return (
+            self.whole
+            or user_id.lower() in self.users
+            or (self.extractor and (agent, user_id, session_id) == EXTRACTOR_WRITER)
+        )
+
     def drops(self, rows: Sequence[MemoryRow | HistoryVersion], key: KeyId) -> bool:
-        if self.whole:
+        if self.drops_writer(key[0], key[1], key[2]):
             return True
-        if self.extractor and key[:3] == (EXTRACTOR_AGENT, "-", "-"):
-            return True
-        if not self.users:
-            return False
-        return key[1].lower() in self.users or any(
+        return bool(self.users) and any(
             r.user_id.lower() in self.users or _CONSOLIDATED in r.tags for r in rows
         )
 
@@ -202,15 +220,15 @@ class KeyAnswer:
     high: bool = False
     # The text matches a deletion and is not served.
     refused: bool = False
-    # A delete under the name the served version lies under is at or above it: the
-    # version is retained history of its line, probed as such (`KeyBounds.retains`).
-    retained: bool = False
     # The head check or the fence hid the key: it answers as one that never existed.
     dropped: bool = False
     gaps: frozenset[str] = frozenset()
     # For a key no version decided (a head check's `not_retained` or `pending`, a delete),
     # its newest version read: the row a list that leaves rows out judges the key by.
     newest: MemoryRow | None = None
+    # A delete under the served version's own name lies above it: the version is history
+    # that delete kept, which the refusal probe reads with the erasure-only scope.
+    retained: bool = False
 
     @property
     def verdict(self) -> Verdict:
@@ -312,32 +330,24 @@ def head_verdict(
 
 
 def _since(row: MemoryRow, bounds: KeyBounds) -> Since:
-    """`deleted` when a delete that ended the key lies above the version
-    (`KeyBounds.key_delete`: not one stamped while the key's version under the other name
-    was served, which ended its own line alone); `current` when none does and the version
-    a read with no time field serves has its content and status (a touch, a verification
-    or an entity re-emit is not a change); `changed` otherwise."""
-    if bounds.key_delete is not None and bounds.key_delete > row.version:
+    """`deleted` when a delete of the key lies above the version; `current` when none
+    does and the key's newest version has its content and status (a touch, a
+    verification or an entity re-emit is not a change); `changed` otherwise."""
+    if bounds.last_delete is not None and bounds.last_delete > row.version:
         return "deleted"
     same = bounds.newest_sha256 == str(row.content_sha256) and bounds.newest_status == row.status
     return "current" if same else "changed"
 
 
 def _superseded_at(row: MemoryRow, rows: Sequence[MemoryRow], bounds: KeyBounds) -> datetime | None:
-    """When the first version above `row` began to count (`counts_from`): the lower of
-    the times the versions read above it under its name count from, as a judged
-    retirement counts from its `invalid_at`, after its stamp, and the first time above
-    the bound the bounds statement finds (`KeyBounds.next_above`). For a read of one
-    exact version of two names, the time its lines' turns above the bound date
-    (`superseded_from`)."""
-    if bounds.turns_above is not None:
-        at = superseded_from(row.version, bounds.turns_above)
-        return None if at is None else version_time(at)
-    above = (
-        counts_from(r) for r in rows if r.namespace == row.namespace and r.version > row.version
-    )
-    nxt = min((t for t in (*above, bounds.next_above) if t is not None), default=None)
-    return None if nxt is None else version_time(nxt)
+    """When the name's version moves off `row`: the first time a version of the name above
+    it counts from (`counts_from`), of those read and the first above the bound
+    (`KeyBounds.next_above`). A judged retirement counts from when it took effect, after
+    its stamp, so a version stamped above it may count first."""
+    above = [counts_from(r) for r in rows if r.version > row.version]
+    if bounds.next_above is not None:
+        above.append(bounds.next_above)
+    return version_time(min(above)) if above else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,20 +405,8 @@ def judge(
     judges the version that decides, one withheld for its unstated start too: one it
     leaves out answers as a key that never existed. A delete decides as the delete it
     is, which serves no version, so a hidden version never gives its place to the
-    version below it. Of the key's two names, one whose newest version at the bound the
-    request may not read, or which is a delete, or which is not served, decides nothing
-    beside one whose newest version ranks above it on those (`standing_lines`), as a read
-    with no time field leaves out a head the request may not read and a delete, and
-    serves a served one first; a read of one exact version reads every name's. The
-    statements read at most `VERSIONS_PER_KEY` versions of each name: a full page cuts
-    the answer where its name stands, or where it holds no version at the bound beside a
-    name that does (`lines_unread`)."""
-    standing = (
-        rows
-        if instants.version is not None
-        else standing_lines(rows, instants.record_ns, lambda r: label_scope.admits(r, label))
-    )
-    newest = max(standing, key=lambda r: r.version, default=None)
+    version below it."""
+    newest = max(rows, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
         if verdict is None:
@@ -426,28 +424,18 @@ def judge(
         return absent("retention_window", verdict="not_retained")
     if state == "pending" or bounds is None or head is None:
         return absent("pending", verdict="pending")
-    # A name's full page may leave versions below it unread: the answer can be cut. A
-    # version of an earlier life of the key that the window has removed: within a life
-    # `created_at` does not rise as the version falls, so when the window has removed the
-    # lowest version of a page it has removed every unread one below it, and the page is
-    # not cut. A restored snapshot can carry an older `created_at` at a newer version;
-    # the answer there is still `not_retained`, which serves nothing.
-    pages: dict[str, list[MemoryRow]] = {}
-    for r in rows:
-        pages.setdefault(r.namespace, []).append(r)
-    full = {
-        name
-        for name, page in pages.items()
-        if len(page) >= store.VERSIONS_PER_KEY
-        and not aged_out(min(page, key=lambda r: r.version).created_at, window, now)
-    }
-    if instants.version is None and lines_unread(rows, instants.record_ns, full):
-        cut: Decision[MemoryRow] = Decision("no_recorded_assertion", cut=True)
-        return KeyAnswer(cut, high=bounds.high, gaps=frozenset({"cut"}), newest=newest)
-    truncated = any(r.namespace in full for r in standing)
-    retained = [r for r in standing if not aged_out(r.created_at, window, now)]
+    # A full page may leave versions below it unread: the answer can be cut.
+    truncated = len(rows) >= store.VERSIONS_PER_KEY
+    # A version of an earlier life of the key that the window has removed. Within a
+    # life `created_at` does not rise as the version falls, so when the window has
+    # removed the lowest version read it has removed every unread one below it, and
+    # the page is not cut. A restored snapshot can carry an older `created_at` at a
+    # newer version; the answer there is still `not_retained`, which serves nothing.
+    if truncated and aged_out(min(rows, key=lambda r: r.version).created_at, window, now):
+        truncated = False
+    rows = [r for r in rows if not aged_out(r.created_at, window, now)]
     decision = decide(
-        retained,
+        rows,
         instants.record_ns,
         instants.world,
         served=rule.record_served if instants.world is None else rule.world_served,
@@ -463,18 +451,308 @@ def judge(
     gaps = {"cut"} if decision.cut else set()
     row = decision.row
     decider = row if row is not None else decision.withheld
-    if decider is not None and not label_scope.admits(decider, label):
+    if decider is not None and not label_scope.admits(decider, label, table="loom.memory_versions"):
         return absent()
     if row is None:
         return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps), newest=newest)
     return KeyAnswer(
         decision,
         recorded_at=version_time(row.version),
-        superseded_at=_superseded_at(row, retained, bounds),
+        superseded_at=_superseded_at(row, rows, bounds),
         since=_since(row, bounds),
         high=bounds.high,
-        retained=bounds.retains(row.namespace, row.version),
         gaps=frozenset(gaps),
+        retained=bounds.last_delete is not None and bounds.last_delete > row.version,
+    )
+
+
+def judge_names(
+    key: KeyId,
+    rows: Sequence[MemoryRow],
+    bounds: Mapping[str, KeyBounds],
+    heads: Mapping[str, Head],
+    instants: Instants,
+    *,
+    window: Window | None,
+    fence: Fence,
+    label: LabelScope,
+    stated_dates_only: bool,
+    now: datetime,
+    rule: ReadRule = KEY_RULE,
+) -> KeyAnswer:
+    """What one key answers under the names the request reads it under (`ByName`): each
+    name, the target and each readable shadow, is judged apart (`judge`) over its own
+    versions and head, as the live read resolves a head under each name, and the answer
+    is the one a read by key serves (`_picked`), or a name's cut where which one that is
+    turns on versions below its page (`_cut_below`). A key is one row across its names:
+    `bounds` carry the facts of the key's whole history across the names whose head the
+    request may read (`key_wide`, which `bounds_and_heads` applies), `high` and the
+    expiry's anonymize, and the answer's `since` is dated against the head a read by key
+    serves today (`served_head`), and its `superseded_at` against every name whose head
+    the check serves (`_dated`). Where the head check does not serve the name of the
+    head served today, its answer stands for the key: `pending` or `not_retained`, as
+    the version that name held at the bound is not known, or one that never existed, as
+    for a key held under one name whose head the check drops. Where it serves that name
+    but another name's head is above that name's history (`pending`) and that head's
+    life began by the bound (`_began_by`), the answer adds `pending`, whichever version
+    it serves: the row the history lacks may be the one a read at the bound served. A
+    version the request may not read hides the key under its own name alone, and a name
+    whose head it may not read contributes nothing. The erasure fence judges the key
+    over its versions under every name."""
+    if fence.drops(rows, key):
+        return _never(instants)
+    names = sorted({*bounds, *heads, *(r.namespace for r in rows)})
+    answers = {
+        name: judge(
+            key,
+            [r for r in rows if r.namespace == name],
+            bounds.get(name),
+            heads.get(name),
+            instants,
+            window=window,
+            fence=fence,
+            label=label,
+            stated_dates_only=stated_dates_only,
+            now=now,
+            rule=rule,
+        )
+        for name in names
+    }
+    today = served_head(heads, now)
+    serving = serving_names(heads, bounds, window, now)
+    if today is not None and today[0] not in serving:
+        return answers[today[0]]
+    picked = _picked(answers, instants)
+    answer = _cut_below(answers, picked, rows) or _dated(
+        picked, rows, bounds, heads, today, serving, label, instants.record_ns
+    )
+    behind = any(
+        head_verdict(head, bounds.get(name), window, now) == "pending"
+        and _began_by(head, instants.record_ns)
+        for name, head in heads.items()
+    )
+    return replace(answer, gaps=answer.gaps | {"pending"}) if behind else answer
+
+
+def _began_by(head: Head, record_ns: int) -> bool:
+    """Whether the life `head` belongs to may have begun by the stamp `record_ns`: its
+    first write is no later than the settle window after it, the test the statement that
+    reads the heads the history lacks applies (`store.first_write_by`)."""
+    return as_aware_utc(head.created_at).timestamp() <= store.first_write_by(record_ns)
+
+
+def _picked(answers: Mapping[str, KeyAnswer], instants: Instants) -> KeyAnswer:
+    """Of a key's answers under each name, the one a read by key serves, as the live read
+    picks a head (`reads.WILDCARD_KEY_ORDER`): a served version before any other answer,
+    and of those one of a served status first (`SERVED_STATUSES`); any answer before one
+    of a key the name holds nothing of; then the newest version decided or read; the
+    first name in order on a tie. A key held under no name answers as one that never
+    existed."""
+
+    def rank(answer: KeyAnswer) -> tuple[bool, bool, bool, int]:
+        row = answer.row or answer.decision.withheld or answer.newest
+        served = answer.found and row is not None and row.status in SERVED_STATUSES
+        return answer.found, served, not answer.dropped, 0 if row is None else row.version
+
+    return max(answers.values(), key=rank) if answers else _never(instants)
+
+
+def _cut_below(
+    answers: Mapping[str, KeyAnswer], picked: KeyAnswer, rows: Sequence[MemoryRow]
+) -> KeyAnswer | None:
+    """The answer of a name whose page of versions the bound filled with none that decides
+    (`Decision.cut`), where a version of it below the page could be picked over `picked`:
+    which name a read by key serves then turns on versions the read did not reach, so the
+    key answers as cut. Only a version below the lowest one read can be unread, so a
+    served version `picked` above that one keeps its place. None for no such name."""
+    row = picked.row
+    for name, answer in answers.items():
+        if answer is picked or not answer.decision.cut:
+            continue
+        lowest = min((r.version for r in rows if r.namespace == name), default=0)
+        held = picked.found and row is not None and row.status in SERVED_STATUSES
+        if not (held and row is not None and row.version > lowest):
+            return answer
+    return None
+
+
+def _takes_over(row: MemoryRow, by: MemoryRow, label: LabelScope) -> bool:
+    """Whether a read by key would serve `by`, a version of another name, over `row`
+    (`takes_over`), the request's reading of it judged under `label`."""
+    return takes_over(
+        row.status,
+        by_status=by.status,
+        readable=label_scope.admits(by, label, table="loom.memory_versions"),
+        deleted=by.tombstoned_at is not None,
+    )
+
+
+def _ended(bounds: Mapping[str, KeyBounds], heads: Mapping[str, Head]) -> int | None:
+    """The newest delete that ended the key, over the names whose head the request may read
+    (`domain.past_time.key_delete`); a name whose head it may not read contributes nothing.
+    Under one name every delete ends the key; under two a delete stamped while the other
+    name held a version the request may read that is no delete ended its own name's
+    versions alone. None for none."""
+    names = [name for name in heads if name in bounds]
+    if len(names) <= 1:
+        return max((d for name in names if (d := bounds[name].last_delete)), default=None)
+    return key_delete({name: bounds[name].turns for name in names})
+
+
+def _dated(
+    answer: KeyAnswer,
+    rows: Sequence[MemoryRow],
+    bounds: Mapping[str, KeyBounds],
+    heads: Mapping[str, Head],
+    today: tuple[str, Head] | None,
+    serving: Collection[str],
+    label: LabelScope,
+    record_ns: int,
+) -> KeyAnswer:
+    """`answer` with its `since` and `superseded_at` dated across the key's names, as a
+    read by key serves the key. `since` is `deleted` when a delete that ended the key lies
+    above the version (`_ended`), so a delete under one name while the other held a
+    version the request may read is no delete of the key; otherwise it is dated against
+    `today`, the head a read by key serves today (`served_head`), and its name's bounds:
+    `current` when that name's newest version has the version's content and status, and
+    `changed` otherwise. The version is superseded at the first time after the read's
+    record bound that its key's version moves off it: under its own name when any version
+    above it counts (`judge`), and under each other name whose head the check serves
+    (`serving`) when the first version above it that a read by key takes over it
+    (`_takes_over`) counts, such as the version a rewrite moved the key there with, or
+    one a rollback left live there. A version there the request may not read, a delete,
+    or one of an unserved status above a served one does not end it, nor does any
+    version of a name the check does not serve, which a read by key leaves out, nor one
+    that counted by the bound, which a read at the bound has already passed over. Each
+    version is placed at the time it counts from (`counts_from`), and a judged retirement
+    that a newer version of its name overtook before it counted (`overtaken`) is never its
+    name's version, so it ends nothing: the versions read hold every version of the name
+    between it and the bound, and `KeyBounds.next_above` the first place of one above the
+    bound. An answer with a version and a `since` has a head today, so `today` is set."""
+    row = answer.row
+    if row is None or answer.since is None:
+        return answer
+    ended = _ended(bounds, heads)
+    held = None if today is None else bounds.get(today[0])
+    since: Since = answer.since
+    if ended is not None and ended > row.version:
+        since = "deleted"
+    elif held is not None:
+        same = held.newest_sha256 == str(row.content_sha256) and held.newest_status == row.status
+        since = "current" if same else "changed"
+    served = row.status in SERVED_STATUSES
+    ends = [] if answer.superseded_at is None else [answer.superseded_at]
+    for name in sorted(set(serving) - {row.namespace}):
+        of_name = bounds.get(name)
+        # Its versions read, and the first place of one stamped above the bound.
+        others = [(r.version, counts_from(r)) for r in rows if r.namespace == name]
+        if of_name is not None and of_name.next_above is not None:
+            others.append((record_ns + 1, of_name.next_above))
+        above = [
+            at
+            for r in rows
+            if r.namespace == name
+            and r.version > row.version
+            and (at := counts_from(r)) > record_ns
+            and not overtaken(r.version, at, others)
+            and _takes_over(row, r, label)
+        ]
+        later = None
+        if of_name is not None:
+            later = of_name.next_served_above if served else of_name.next_found_above
+        if later is not None:
+            above.append(later)
+        if above:
+            ends.append(version_time(min(above)))
+    return replace(answer, since=since, superseded_at=min(ends, default=None))
+
+
+def _key_wide(bounds: Mapping[str, KeyBounds], heads: Mapping[str, Head]) -> ByName[KeyBounds]:
+    """One key's bounds under each name, each with the facts of the key's whole history
+    across the names whose head the request may read (the names of `heads`): `high` when
+    a version under any of them is `high`, and the newest version an expiry anonymized
+    under any of them, with its time, which redacts every version at or below it under
+    either name. A name whose head the request may not read adds nothing."""
+    readable = [b for name, b in bounds.items() if name in heads]
+    high = any(b.high for b in readable)
+    marked = max(
+        (b for b in readable if b.anonymized_through is not None),
+        key=lambda b: b.anonymized_through or 0,
+        default=None,
+    )
+    through = None if marked is None else marked.anonymized_through
+    at = None if marked is None else marked.anonymized_at
+    return {
+        name: replace(b, high=high, anonymized_through=through, anonymized_at=at)
+        for name, b in bounds.items()
+    }
+
+
+def key_wide(
+    bounds: Mapping[KeyId, ByName[KeyBounds]], heads: Mapping[KeyId, ByName[Head]]
+) -> dict[KeyId, ByName[KeyBounds]]:
+    """`_key_wide` of each key of `bounds`, under its heads of `heads`."""
+    return {key: _key_wide(of_key, heads.get(key, {})) for key, of_key in bounds.items()}
+
+
+async def bounds_and_heads(
+    org: str, namespace: str, ids: Sequence[KeyId], record_ns: int, *, scope: ReadFilters
+) -> tuple[dict[KeyId, ByName[KeyBounds]], dict[KeyId, ByName[Head]], Registration | None]:
+    """`store.bounds_and_heads`, each key's bounds under each name carrying the facts of
+    the key across its readable names (`key_wide`): what every guard of a read at another
+    time judges a key by."""
+    bounds, heads, registration = await store.bounds_and_heads(
+        org, namespace, ids, record_ns, scope=scope
+    )
+    return key_wide(bounds, heads), heads, registration
+
+
+def held_by_name(
+    heads: Mapping[str, Head],
+    bounds: Mapping[str, KeyBounds],
+    window: Window | None,
+    now: datetime,
+) -> bool:
+    """Whether the head check keeps the key, as `judge_names` gates it: the head a read by
+    key serves today (`served_head`) is one whose name the check does not drop
+    (`head_verdict`). A key it drops answers as one that never existed whatever its
+    versions hold, so its versions need not be read."""
+    today = served_head(heads, now)
+    return today is not None and head_verdict(today[1], bounds.get(today[0]), window, now) != "drop"
+
+
+def serving_names(
+    heads: Mapping[str, Head],
+    bounds: Mapping[str, KeyBounds],
+    window: Window | None,
+    now: datetime,
+) -> frozenset[str]:
+    """The names a read by key serves a version of the key under: those whose head the
+    request may read (the names of `heads`) and the head check serves (`head_verdict`).
+    Only a version of one of them takes over a version of another name."""
+    return frozenset(
+        name
+        for name, head in heads.items()
+        if head_verdict(head, bounds.get(name), window, now) == "serve"
+    )
+
+
+def served_head(heads: Mapping[str, Head], now: datetime) -> tuple[str, Head] | None:
+    """Of a key's heads under each name, the one a read by key serves at `now`, with its
+    name, as the live read picks one (`memory.get`, which reads with
+    `include_expired=False`): of the heads neither deleted nor past their own expiry, a
+    head of a served status before another (`Head.served`), then the newest, then the
+    latest written (`WILDCARD_KEY_ORDER`). Where none is, the one it would pick with
+    deleted and expired heads read, in the same order. None for a key with no head."""
+    live = {
+        name: head
+        for name, head in heads.items()
+        if head.tombstoned_at is None and not _passed(head.expires_at, 0, now)
+    }
+    return max(
+        (live or heads).items(),
+        key=lambda held: (held[1].served, held[1].version, held[1].created_at),
+        default=None,
     )
 
 
@@ -548,11 +826,10 @@ _ProbeGroup = tuple[str, bool]
 
 def _probe_groups[K](answers: dict[K, KeyAnswer]) -> dict[_ProbeGroup, list[K]]:
     """The keys whose text would be served, by the refusal scope each is probed in. A
-    version at or below a delete under its own name is probed with the erasure-only scope,
-    as retained history of a deleted key is (`KeyAnswer.retained`): a point deletion
-    refuses its own value from being written again, which must not hide the history that
-    deletion kept, a person's delete of their kept version with the key served under the
-    other name too."""
+    version below a delete under its own name (`KeyAnswer.retained`) is probed with the
+    erasure-only scope, as retained history of a deleted key is: a point deletion refuses
+    its own value from being written again, which must not hide the history that deletion
+    kept, whether or not the key stood under another name then."""
     groups: dict[_ProbeGroup, list[K]] = {}
     for key, answer in answers.items():
         row = answer.row
@@ -866,29 +1143,64 @@ async def _history_start(
     namespace: str,
     record_ns: int,
     *,
-    held: bool,
+    versions: Iterable[Sequence[MemoryRow]] = (),
     fenced_users: Sequence[str] = (),
     dated: bool = False,
 ) -> HistoryStart:
-    """Whether the time asked is before retained history. `held` says the read found a
-    version at or below the time asked inside the caller's scope: the answer is then no,
-    with no statement. Otherwise one statement asks. With `past_time_retained_from` on,
-    or with `dated` (a read whose answer is where the history starts), the oldest
-    version too, from an aggregate over the namespace's whole version range.
-    `fenced_users` are the users an erasure's fence holds, lowercased: the history
-    starts where it would without what that fence drops (`store.fenced_and`)."""
-    scope = request_scope()
-    if dated or settings.past_time_retained_from:
-        oldest = await history_store.earliest_version_in_namespace(
-            org, namespace, scope=scope, fenced_users=fenced_users
-        )
-        return HistoryStart.of(oldest, record_ns)
-    if held:
+    """Whether the time asked is before the retained history the caller reads: its
+    versions that the request's label condition admits. `versions` are those the read
+    found of the keys it asked, at or below the time asked inside the caller's scope and
+    read by the namespace's names alone: when the label condition admits one of them the
+    answer is no, with no statement, and a read that found only versions it may not read
+    asks as a read that found none does. Otherwise one statement asks, or two when the
+    first finds none (`store.before_retained_history`). With `past_time_retained_from` on,
+    or with `dated` (a read whose answer is where the history starts), one aggregate over
+    the namespace's whole version range reads the oldest version in their place
+    (`store.oldest_version`). `fenced_users` are the users an erasure's fence holds,
+    lowercased: the history starts where it would without what that fence drops
+    (`store.fenced_and`).
+
+    Its statements pass over the versions the caller may not read, so inside a request
+    they run uncounted in it (`ch.uncounted_in_request`): they count in no
+    `Server-Timing`, whose bytes read would grow with those versions, and carry the op as
+    their `log_comment`. A statement that fails still fails the read. The label scope is
+    taken before them, so the request notes what it lets in as every read of the scope
+    does."""
+    dated = dated or settings.past_time_retained_from
+    label = await label_scope.scope(org, [namespace])
+    if not dated and any(
+        label_scope.admits(r, label, table="loom.memory_versions")
+        for rows in versions
+        for r in rows
+    ):
         return HistoryStart()
-    before = await store.before_retained_history(
-        org, namespace, record_ns, scope=scope, fenced_users=fenced_users
-    )
+    scope = request_scope()
+    with uncounted_in_request():
+        if dated:
+            oldest = await store.oldest_version(
+                org, namespace, label=label, scope=scope, fenced_users=fenced_users
+            )
+            return HistoryStart.of(oldest, record_ns)
+        before = await store.before_retained_history(
+            org, namespace, record_ns, label=label, scope=scope, fenced_users=fenced_users
+        )
     return HistoryStart(after_asked=before)
+
+
+def _holds(rows: Sequence[MemoryRow], label: LabelScope) -> bool:
+    """Whether an identity whose versions of a key at or below the record bound are
+    `rows` holds the key for the request: the newest of them under one of the namespace's
+    names is a version `label` admits. `store.holders_at` judges every other identity
+    so, and a read with no time field takes the caller's own head only where the label
+    scope admits it: an identity whose newest version under each name is one the request
+    may not read holds nothing, whatever older version it may read, and a read by key
+    widens past it. `rows` are at most `store.VERSIONS_PER_KEY` of the newest versions
+    across the names, so a name whose newest version is below them counts for nothing."""
+    newest: dict[str, MemoryRow] = {}
+    for r in rows:
+        if r.namespace not in newest or r.version > newest[r.namespace].version:
+            newest[r.namespace] = r
+    return any(label_scope.admits(r, label, table="loom.memory_versions") for r in newest.values())
 
 
 @dataclass(frozen=True, slots=True)
@@ -896,14 +1208,14 @@ class _Content[K]:
     # The identity each asked key is read under.
     ids: dict[K, KeyId]
     versions: dict[KeyId, list[MemoryRow]]
-    bounds: dict[KeyId, KeyBounds]
-    heads: dict[KeyId, Head]
+    bounds: dict[KeyId, ByName[KeyBounds]]
+    heads: dict[KeyId, ByName[Head]]
     # The namespace's directory row; None when it was never registered.
     registration: Registration | None
-    # For a read of named versions, each version asked with its key's versions and bounds
-    # read at it, as a read by key of that version reads them (`store.versions_naming`,
-    # `store.version_bounds_and_heads`); a version asked is judged by these alone.
-    at_each: dict[K, tuple[list[MemoryRow], KeyBounds | None]] = field(default_factory=dict)
+    # For a read of named versions, each version asked with its key's versions read at
+    # it, as a read by key of that version holds them (`store.versions_naming`), which it
+    # is judged over in place of `versions`.
+    asked_rows: Mapping[K, list[MemoryRow]] | None = None
 
 
 async def _content(
@@ -916,14 +1228,15 @@ async def _content(
     widen: bool,
 ) -> _Content[str]:
     """The identity each asked key is read under, with its versions, its bounds and its
-    head, and the namespace's directory row. The exact identity answers when it holds a
-    version of the key at or below the record bound; otherwise, with `widen`, the identity
-    of the same user whose version then a read serves, a live one before a retired one
+    head, and the namespace's directory row. The exact identity answers when, under one of
+    the namespace's names, its newest version of the key at or below the record bound is
+    one the request may read (`_holds`); otherwise, with `widen`, the identity of the same
+    user whose version then a read serves, a live one before a retired one
     (`store.holders_at`), as a read with no time field widens. The `*` agent takes that
-    holder in the caller's scope at once, of a named user and session.
-    The bounds and the heads are read once, for the identities settled on. The statements
-    run one after another: a read holds one ClickHouse connection at a time, as a read
-    with no time field does."""
+    holder in the caller's scope at once, of a named user and session. The bounds and the
+    heads are read once, for the identities settled on. The statements run one after
+    another: a read holds one ClickHouse connection at a time, as a read with no time
+    field does."""
     scope = request_scope()
     agent, user_id, session_id = identity
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
@@ -940,7 +1253,12 @@ async def _content(
         versions = await versions_of(ids.values())
     else:
         versions = await versions_of(ids.values())
-        missing = [k for k, key_id in ids.items() if key_id not in versions] if widen else []
+        missing: list[str] = []
+        if widen:
+            label = await label_scope.scope(org, [namespace])
+            missing = [
+                k for k, key_id in ids.items() if not _holds(versions.get(key_id, []), label)
+            ]
         wider = (
             await store.holders_at(org, namespace, missing, record_ns, user_id=user_id, scope=scope)
             if missing
@@ -949,13 +1267,8 @@ async def _content(
         if wider:
             ids |= wider
             versions |= await versions_of(wider.values())
-    bounds, heads, registration = await store.bounds_and_heads(
-        org,
-        namespace,
-        list(ids.values()),
-        record_ns,
-        scope=scope,
-        exact=instants.version is not None,
+    bounds, heads, registration = await bounds_and_heads(
+        org, namespace, list(ids.values()), record_ns, scope=scope
     )
     return _Content(ids, versions, bounds, heads, registration)
 
@@ -988,7 +1301,7 @@ async def read_keys(
     with sequential_reads():
         content = await _content(org, namespace, identity, memory_keys, instants, widen=widen)
         history = await _history_start(
-            org, namespace, instants.record_ns, held=bool(content.versions)
+            org, namespace, instants.record_ns, versions=content.versions.values()
         )
     answers, window, _ = await _guarded(
         org,
@@ -1043,11 +1356,12 @@ async def scope_coverage(
     org: str, namespace: str, instants: Instants, *, since: Instants | None = None
 ) -> ScopeCoverage:
     """What a read of `namespace` at `instants` would say it covers, with no key, value
-    or row read: where the retained history starts inside the caller's scope, the
-    retention window in force and whether the instant is settled, as the reads of
-    content gather them (`_history_start`, `_window`, `_coverage`). With `since`, the
-    same for the start of the period, and the counts `memory.changes` gives for the
-    period (`store.change_counts`).
+    or row read: where the retained history starts inside the caller's scope, at the
+    oldest version its label condition admits, the retention window in force and
+    whether the instant is settled, as the reads of content gather them
+    (`_history_start`, `_window`, `_coverage`). With `since`, the same for the start of
+    the period, and the counts `memory.changes` gives for the period
+    (`store.change_counts`).
 
     The oldest version is read whatever `past_time_retained_from` says: where the
     history starts is this read's answer. Under the Postgres authority the read first
@@ -1072,7 +1386,7 @@ async def scope_coverage(
         counts: dict[str, int] | None = None
         with sequential_reads(), caller_shaped(narrow=_NARROW_COVERAGE):
             history = await _history_start(
-                org, namespace, instants.record_ns, held=False, fenced_users=users, dated=True
+                org, namespace, instants.record_ns, fenced_users=users, dated=True
             )
             if since is not None:
                 counts = await store.change_counts(
@@ -1183,18 +1497,19 @@ async def _guarded[K](
         out: dict[K, KeyAnswer] = {}
         for key, key_id in content.ids.items():
             rows = content.versions.get(key_id, [])
-            bounds = content.bounds.get(key_id)
             asked = instants
             if not isinstance(asked, Instants):
-                # A key asked at its own version is judged over the versions and the
-                # bounds read at it, those a read by key at that version reads.
+                # A key asked at its own version is judged over its versions at or
+                # below it, the rows a read by key at that version holds.
                 asked = asked(key)
-                rows, bounds = content.at_each.get(key, ([], None))
-            out[key] = judge(
+                rows = [r for r in rows if r.version <= asked.record_ns]
+            if content.asked_rows is not None:
+                rows = content.asked_rows.get(key, [])
+            out[key] = judge_names(
                 key_id,
                 rows,
-                bounds,
-                content.heads.get(key_id),
+                content.bounds.get(key_id, {}),
+                content.heads.get(key_id, {}),
                 asked,
                 window=window,
                 fence=fence,
@@ -1215,7 +1530,7 @@ async def _guarded[K](
         if gone:
             answers = judged(Fence())
     fence, sized = await _fence_and_sizes(org, namespace, started_s, answers)
-    if fence.whole or fence.users:
+    if fence != Fence():
         answers = judged(fence)
     for key in await _refused(org, namespace, answers, sized):
         answers[key] = replace(answers[key], refused=True)
@@ -1229,27 +1544,41 @@ class VersionsRead:
     # By the version asked. One asked for the guards of its key alone holds no text:
     # its answer says whether the guards hide the key.
     answers: dict[VersionId, KeyAnswer]
-    # What the history holds of each key over its whole range, read at the highest
-    # version asked of it.
-    bounds: dict[KeyId, KeyBounds]
+    # The head of each key under each name that has one, as the head check read it, and
+    # what the history holds of each key under each name over its whole range.
+    heads: dict[KeyId, ByName[Head]]
+    bounds: dict[KeyId, ByName[KeyBounds]]
     window: Window | None
 
 
 async def rows_today(org: str, namespace: str, ids: Sequence[KeyId]) -> dict[KeyId, MemoryRow]:
-    """Today's live row of each of `ids` inside the caller's read scope, whole
-    (`store.rows_today`): one statement, a primary-key range a key."""
-    return await store.rows_today(org, namespace, ids, scope=request_scope())
+    """Today's row of each of `ids` inside the caller's read scope, whole: of its rows
+    under each name (`store.rows_today`, one statement, a primary-key range a key), the
+    one a read by key serves today (`served_head`)."""
+    now = utc_now()
+    out: dict[KeyId, MemoryRow] = {}
+    for key, by_name in (
+        await store.rows_today(org, namespace, ids, scope=request_scope())
+    ).items():
+        heads = {
+            name: Head(row.version, row.tombstoned_at, row.expires_at, row.created_at, row.status)
+            for name, row in by_name.items()
+        }
+        today = served_head(heads, now)
+        if today is not None:
+            out[key] = by_name[today[0]]
+    return out
 
 
 async def version_ladder(
     org: str, namespace: str, memory_keys: Sequence[str]
-) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
+) -> tuple[dict[str, list[LadderVersion]], dict[str, int]]:
     """The versions the history holds of each key inside the caller's scope, newest
-    first, as identity, version stamp and content hash, with no text
-    (`store.ladder`), and the lowest version listed of each key whose list is cut.
-    Under the Postgres authority the read first waits at the barrier a read by key
-    waits at, or answers 503 PROJECTION_BEHIND; `read_versions` in the same request
-    then passes `admitted=True`."""
+    first, each with its identity, version stamp, content hash, name, status, whether
+    the caller may read it and whether it is a delete, with no text (`store.ladder`),
+    and the lowest version listed of each key whose list is cut. Under the Postgres
+    authority the read first waits at the barrier a read by key waits at, or answers 503
+    PROJECTION_BEHIND; `read_versions` in the same request then passes `admitted=True`."""
     await _admit(org, namespace)
     with sequential_reads():
         return await store.ladder(org, namespace, memory_keys, scope=request_scope())
@@ -1270,14 +1599,13 @@ async def read_versions(
     one asked: a version a consolidation wrote below it hides the key under a user's
     erasure, as it does from a read by key. Each version asked is read at itself: its
     key's versions at or below it, as many as a read by key at it holds, the version
-    asked whole and every other with no text (`store.versions_naming`), and its bounds,
-    which date when it was superseded (`store.version_bounds_and_heads`). For each slice
-    of the versions asked that fits one form field, one statement reads their versions
-    and one their bounds, the heads and the directory row, so the statements a request
-    sends depend on the versions it asks alone, never on how many versions a key holds or
-    whether the request may read them.
-    A version the history no longer holds, and a key those guards hide, answer as a
-    version that never existed. A version of `guards` is read for the guards of its key
+    asked whole and every other with no text, in one statement for each slice of the
+    versions asked that fits one form field (`store.versions_naming`). The bounds, the
+    heads and the directory row are read once, at the highest version asked
+    (`bounds_and_heads`). So the statements a request sends depend on the versions it
+    asks alone, never on how many versions a key holds or whether the request may read
+    them. A version the history no longer holds, and a key those guards hide, answer as
+    a version that never existed. A version of `guards` is read for the guards of its key
     alone: it is judged as the others are, over the key's versions at or below it, and
     its text is not read. `started_s` is when the request began reading: an erasure
     unfinished then, or finished since, fences. Nothing is written. A store, a ledger or
@@ -1288,22 +1616,24 @@ async def read_versions(
     if not admitted:
         await _admit(org, namespace)
     scope = request_scope()
+    ids = list(dict.fromkeys(key for key, _ in asked))
+    highest = max((version for _, version in asked), default=0)
     with sequential_reads():
         versions = (
             await store.versions_naming(org, namespace, asked, whole=set(asked) - bare, scope=scope)
             if asked
             else {}
         )
-        bounds_at, heads, registration = await store.version_bounds_and_heads(
-            org, namespace, asked, scope=scope
+        bounds, heads, registration = await bounds_and_heads(
+            org, namespace, ids, highest, scope=scope
         )
-    content: _Content[VersionId] = _Content(
+    content = _Content(
         {target: target[0] for target in asked},
         {},
-        {},
+        bounds,
         heads,
         registration,
-        at_each={target: (versions.get(target, []), bounds_at.get(target)) for target in asked},
+        asked_rows={target: versions.get(target, []) for target in asked},
     )
     answers, window, _ = await _guarded(
         org,
@@ -1315,10 +1645,7 @@ async def read_versions(
         now=now,
         rule=KEY_RULE,
     )
-    # The columns a caller takes from a key's bounds (its newest content and status, its
-    # anonymization) are the same at every version asked of it.
-    bounds = {key: b for (key, _), b in sorted(bounds_at.items(), key=lambda kv: kv[0][1])}
-    return VersionsRead(answers, bounds, window)
+    return VersionsRead(answers, heads, bounds, window)
 
 
 # How a list that passes a ceiling of one request asks for less.
@@ -1333,8 +1660,8 @@ _NARROW_LIST = "a prefix, an agent, a user or a session"
 _FURTHER_READ_GROWTH = 4
 # The most keys a page names in one statement, judges at once and walks at once: above
 # the first read of the largest page memory.list takes.
-# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a key
-# under each name it lies under)
+# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a
+# key under each name, so twice that for a key the target and its shadow both hold)
 _READ_KEYS_MAX = 4096
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.
@@ -1367,9 +1694,13 @@ class PastPage:
     # list would list follows the last one listed, or a key the page did not judge
     # follows the last one it may judge without listing. None when the list ended.
     position: KeyId | None
-    # What the keys the page covers whose head the history holds no row of answer
-    # (`heads_behind`): the coverage counts them.
+    # What the keys the page covers answer whose history holds no row the request may
+    # read under the name of a head it may read (`heads_behind`), less the keys the page
+    # judged: the coverage counts them.
     behind: tuple[KeyAnswer, ...] = ()
+    # Every key the page judged, those the guards dropped too: each answers as a read of
+    # that key does, so `heads_behind` does not count it again.
+    judged: frozenset[KeyId] = frozenset()
 
     @property
     def more(self) -> bool:
@@ -1434,6 +1765,7 @@ async def _named_after(page: _PageRead, after: KeyId | None, reach: int) -> list
             limit=reach,
             since_s=page.started_s,
             margin_s=LEDGER_CLOCK_MARGIN_S,
+            world=page.instants.world,
         )
 
 
@@ -1460,14 +1792,14 @@ async def _judged(
 
     ids = [r.key for r in named]
     with sequential_reads(), caller_shaped(narrow=_NARROW_LIST):
-        bounds, heads, registration = await store.bounds_and_heads(
+        bounds, heads, registration = await bounds_and_heads(
             org, namespace, ids, record_ns, scope=scope
         )
         window = _window(registration, page.now)
         kept = [
             key
             for key in ids
-            if head_verdict(heads.get(key), bounds.get(key), window, page.now) != "drop"
+            if held_by_name(heads.get(key, {}), bounds.get(key, {}), window, page.now)
         ]
         if len(kept) > walk:
             kept = kept[:walk]
@@ -1476,7 +1808,7 @@ async def _judged(
         # version's whole value in this process.
         versions = await store.versions_at(org, namespace, kept, record_ns, scope=scope, text=False)
         start = (
-            await _history_start(org, namespace, record_ns, held=bool(versions))
+            await _history_start(org, namespace, record_ns, versions=versions.values())
             if history
             else None
         )
@@ -1498,11 +1830,11 @@ async def _judged(
         # Every key is dropped by its head: no ledger and no refusal is read.
         label = await label_scope.scope(org, [namespace])
         answers = {
-            key: judge(
+            key: judge_names(
                 key,
                 [],
-                bounds.get(key),
-                heads.get(key),
+                bounds.get(key, {}),
+                heads.get(key, {}),
                 page.instants,
                 window=window,
                 fence=Fence(),
@@ -1532,18 +1864,22 @@ async def heads_behind(
     after: KeyId | None = None,
     up_to: KeyId | None = None,
     keeps: Callable[[Mapping[str, Any]], bool] | None = None,
+    judged: Collection[KeyId] = (),
 ) -> tuple[KeyAnswer, ...]:
-    """What the keys of `query`'s scope whose head the history holds no row of answer,
-    each without a row: `pending`, as a read of that key answers (`head_verdict`), or
-    `not_retained` under a window that has passed. `after` and `up_to` bound the keys
-    to those one page covers, and `keeps` the heads to those whose label columns it
-    keeps (`store.heads_behind`).
+    """What the keys of `query`'s scope answer whose history holds no row the request may
+    read under the name of a head it may read, each without a row: `pending`, as a read
+    of that key answers (`head_verdict`), or `not_retained` under a window that has
+    passed. `after` and `up_to` bound the keys to those one page covers, and `keeps` the
+    heads to those whose label columns it keeps (`store.heads_behind`).
 
-    A list and a search name their keys from the history, so neither names such a key.
-    Each counts these answers in its coverage, which then says that it may miss a key.
-    The erasure fence is read after the heads, and a key it drops is left out, as a key
-    that never existed. `narrow` says how the caller asks for less when the statement
-    passes a ceiling of one request."""
+    A list and a search name their keys from the history, so neither names a key whose
+    history holds no such row under any name. Each counts these answers in its coverage,
+    which then says that it may miss a key. A key in `judged`, which the caller named
+    from its history under another name and judged as a read of that key does
+    (`judge_names`), is left out: its answer, by the head that read serves, already
+    stands for the key. The erasure fence is read after the heads, and a key it drops is
+    left out, as a key that never existed. `narrow` says how the caller asks for less
+    when the statement passes a ceiling of one request."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     with sequential_reads(), caller_shaped(narrow=narrow):
@@ -1557,6 +1893,7 @@ async def heads_behind(
             margin_s=LEDGER_CLOCK_MARGIN_S,
             keeps=keeps,
         )
+    heads = {key: head for key, head in heads.items() if key not in judged}
     if not heads:
         return ()
     fence = await _fence(query.org, query.namespace, started_s)
@@ -1620,10 +1957,12 @@ async def read_scope(
     is refused with a 503 the caller retries, since nothing else ends a request while
     erasures keep landing in the org.
 
-    The keys are named from the history, so a key whose head the history holds no row
-    of is on no page. One more statement reads those heads over the keys the page
-    covers (`heads_behind`), of those `keeps` keeps, and the page counts each as
-    `pending`.
+    The keys are named from the history rows the request may read, so a key whose
+    history holds none of those under any name is on no page. One more statement reads
+    the heads the request may read whose name's history holds none of those, over the
+    keys the page covers (`heads_behind`), of those `keeps` keeps, and the page counts
+    each as `pending`, less the keys it judged: a key named from its other name's
+    history answers by the head a read of it serves, once.
 
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements
@@ -1643,6 +1982,7 @@ async def read_scope(
                 after=after,
                 up_to=answer.position,
                 keeps=keeps,
+                judged=answer.judged,
             )
             return replace(answer, behind=behind)
     raise BackendUnavailableError(
@@ -1670,6 +2010,7 @@ async def _under_one_fence(
     position, reach, run, walk = after, limit + 1, limit + 1, limit + 1
     # The keys judged and not listed, and the last key judged that is not dropped.
     passed, last = 0, after
+    judged: set[KeyId] = set()
     while True:
         if not named and not ended:
             # The statement's cost is the scope's, whatever it returns: past the first
@@ -1687,6 +2028,7 @@ async def _under_one_fence(
         history = first.history or HistoryStart()
         named = named[len(read.answers) :]
         listed_before, held = len(listed), 0
+        judged.update(read.answers)
         for key, answer in read.answers.items():
             position = key
             if answer.dropped:
@@ -1694,7 +2036,14 @@ async def _under_one_fence(
             held += 1
             if passed >= _UNLISTED_KEYS_MAX:
                 # A key the scope holds follows the last one the page may leave out.
-                return PastPage(covered | beyond, tuple(listed), history, first.window, last)
+                return PastPage(
+                    covered | beyond,
+                    tuple(listed),
+                    history,
+                    first.window,
+                    last,
+                    judged=frozenset(judged),
+                )
             if not lists(answer):
                 passed, last = passed + 1, key
                 if answer.gaps or answer.decision.date_not_stated:
@@ -1703,7 +2052,14 @@ async def _under_one_fence(
                     beyond[key] = replace(answer, decision=replace(answer.decision, row=None))
                 continue
             if len(listed) == limit:
-                return PastPage(covered, tuple(listed), history, first.window, listed[-1])
+                return PastPage(
+                    covered,
+                    tuple(listed),
+                    history,
+                    first.window,
+                    listed[-1],
+                    judged=frozenset(judged),
+                )
             covered |= beyond
             beyond = {}
             covered[key] = answer
@@ -1724,7 +2080,9 @@ async def _under_one_fence(
             max(room, fenced * _FURTHER_READ_GROWTH),
             _READ_KEYS_MAX,
         )
-    return PastPage(covered | beyond, tuple(listed), history, first.window, None)
+    return PastPage(
+        covered | beyond, tuple(listed), history, first.window, None, judged=frozenset(judged)
+    )
 
 
 # How a search that passes a ceiling of one request asks for less.
@@ -1746,6 +2104,10 @@ class RankedRead:
     # The candidates the rule kept, served or not, less each one the guards then read
     # and dropped: a search's pool at the time asked.
     pool: int
+    # The candidates whose answer the read accounts for: every one it judged, less a kept
+    # one it neither served nor saw the guards drop (past `limit`, the block's per-key cap
+    # or the places a refill fills), which counts as a key the search did not reach.
+    judged: frozenset[KeyId] = frozenset()
 
     def coverage(
         self,
@@ -1837,19 +2199,19 @@ async def read_ranked(
             return await store.version_rows(org, namespace, served, scope=scope)
 
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
-        bounds, heads, registration = await store.bounds_and_heads(
+        bounds, heads, registration = await bounds_and_heads(
             org, namespace, list(matched), record_ns, scope=scope
         )
         window = _window(registration, now)
         walked = [
             key
             for key in matched
-            if head_verdict(heads.get(key), bounds.get(key), window, now) != "drop"
+            if held_by_name(heads.get(key, {}), bounds.get(key, {}), window, now)
         ]
         versions = await store.versions_at(
             org, namespace, walked, record_ns, scope=scope, text=False
         )
-        history = await _history_start(org, namespace, record_ns, held=bool(versions))
+        history = await _history_start(org, namespace, record_ns, versions=versions.values())
 
     def kept(key: KeyId, answer: KeyAnswer) -> bool:
         row = answer.row
@@ -1865,11 +2227,11 @@ async def read_ranked(
     counted: list[KeyId] = []
     label = await label_scope.scope(org, [namespace])
     for key in matched:
-        answer = judge(
+        answer = judge_names(
             key,
             versions.get(key, []),
-            bounds.get(key),
-            heads.get(key),
+            bounds.get(key, {}),
+            heads.get(key, {}),
             instants,
             window=window,
             fence=Fence(),
@@ -1904,6 +2266,7 @@ async def read_ranked(
     answers, fence = await guarded((*chosen, *counted))
     served = {key: answers[key] for key in chosen if kept(key, answers[key])}
     dropped = len(chosen) - len(served)
+    gone = {key for key in chosen if answers[key].dropped}
     # One further read, of at most `limit` candidates, bounds the statements of a
     # request whatever an erasure reaches; its ledger is read after its own text. It
     # names no candidate the fence of the first read hides: under a fence over the
@@ -1914,12 +2277,26 @@ async def read_ranked(
         passed = [key for key in further if kept(key, refill[key])]
         dropped += len(further) - len(passed)
         served |= {key: refill[key] for key in passed[: limit - len(served)]}
+        gone |= {key for key in further if refill[key].dropped}
     left_out = tuple(
         replace(answer, decision=replace(answer.decision, row=None))
         for key in counted
         if not (answer := answers[key]).dropped
     )
-    return RankedRead(served, left_out, history, window, len(candidates) - dropped)
+    unreached = {key for key, _ in candidates} - set(served) - gone
+    return RankedRead(
+        served,
+        left_out,
+        history,
+        window,
+        len(candidates) - dropped,
+        judged=frozenset(matched) - unreached,
+    )
+
+
+# A key under one name: the namespace a version is stored under (the target or a shadow)
+# and the key there, which `memory.history` judges apart (`ByName`).
+NamedKey = tuple[str, KeyId]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1929,22 +2306,25 @@ class HistoryGuard:
     and returns its text only where that read would."""
 
     memory_key: str
-    # Keys no version of which is listed: the erasure fence drops the key, or `head_verdict` answers
-    # anything but `serve` (`pending` too: the version the history lacks may withhold those below).
-    hidden: frozenset[KeyId]
-    # Per key, the newest version an expiry anonymized, with its redaction time.
-    anonymized: dict[KeyId, tuple[int, datetime | None]]
+    # Keys under a name no version of which is listed there: the erasure fence drops the
+    # key, or `head_verdict` answers anything but `serve` under that name, or under the
+    # name of the head a read by key serves (`pending` too: the version the history lacks
+    # may withhold those below).
+    hidden: frozenset[NamedKey]
+    # Per key under a name, the newest version an expiry anonymized under any name whose
+    # head the request may read, with its redaction time (`key_wide`).
+    anonymized: dict[NamedKey, tuple[int, datetime | None]]
     # The (memory_id, version) of each revision whose text matches a deletion.
     refused_rows: frozenset[tuple[str, int]]
     # The (memory_id, version) of each revision the retention window has removed
     # (`aged_out`): an earlier life of a key whose current life the window keeps.
     aged: frozenset[tuple[str, int]] = frozenset()
-    # Per key with a head, when its current life began: the head's `created_at`, which
-    # every version of that life carries.
-    life_began: Mapping[KeyId, datetime] = field(default_factory=dict)
+    # Per key under a name with a head there, when its current life began: the head's
+    # `created_at`, which every version of that life carries.
+    life_began: Mapping[NamedKey, datetime] = field(default_factory=dict)
 
-    def _key(self, r: HistoryVersion) -> KeyId:
-        return (r.agent, r.user_id, r.session_id, self.memory_key)
+    def _key(self, r: HistoryVersion) -> NamedKey:
+        return r.namespace, (r.agent, r.user_id, r.session_id, self.memory_key)
 
     def _marker(self, r: HistoryVersion) -> tuple[int, datetime | None] | None:
         mark = self.anonymized.get(self._key(r))
@@ -1978,10 +2358,13 @@ async def history_guard(
     org: str, namespace: str, memory_key: str, rows: Sequence[HistoryVersion], started_s: int
 ) -> HistoryGuard:
     """The guards of a read by exact version, for the versions `memory.history` lists:
-    the erasure fence and the head check per key (`head_verdict`, the test a read by
-    key applies), the retention window per version (`aged_out`, likewise), the newest
-    anonymized version, the refusal probe on each text that would be returned, and when
-    each key's current life began."""
+    the erasure fence and the head check per key under each name (`head_verdict`, the
+    test a read by key applies), the retention window per version (`aged_out`,
+    likewise), the newest anonymized version, the refusal probe on each text that would
+    be returned, and when each key's current life began under each name. A version is
+    judged by its own name's head and bounds (`ByName`), which carry the key's facts
+    across its readable names (`key_wide`), and every name of a key is hidden where the
+    name of the head a read by key serves is (`_history_heads`)."""
     if not rows:
         return HistoryGuard(memory_key, frozenset(), {}, frozenset())
     by_key: dict[KeyId, list[HistoryVersion]] = {}
@@ -1994,21 +2377,27 @@ async def history_guard(
     # The marker's time is read with the bounds: a page of a period, or one a cursor
     # continues, may start below the anonymized version.
     anonymized = {
-        key: (bound.anonymized_through, bound.anonymized_at)
-        for key, bound in read.bounds.items()
+        (name, key): (bound.anonymized_through, bound.anonymized_at)
+        for key, of_key in read.bounds.items()
+        for name, bound in of_key.items()
         if bound.anonymized_through is not None
     }
-    began = {key: as_aware_utc(head.created_at) for key, head in read.heads.items()}
+    began = {
+        (name, key): as_aware_utc(head.created_at)
+        for key, of_key in read.heads.items()
+        for name, head in of_key.items()
+    }
     guard = HistoryGuard(memory_key, read.hidden, anonymized, frozenset(), aged, began)
-    # A version at or below a delete under its own name is retained history of its line:
-    # only an erasure's refusal withholds it (`KeyBounds.retains`).
+    # A version at or below its key's newest delete is retained history of a deleted
+    # key: only an erasure's refusal withholds it.
     groups: dict[tuple[str, bool], list[HistoryVersion]] = {}
     for key, versions in by_key.items():
-        held = read.bounds.get(key)
         for r in versions:
             if guard.hides(r) or not r.value or r.redacted_at is not None or guard.withholds(r):
                 continue
-            retained = held is not None and held.retains(r.namespace, r.version)
+            held = read.bounds.get(key, {}).get(r.namespace)
+            last_delete = None if held is None else held.last_delete
+            retained = last_delete is not None and r.version <= last_delete
             groups.setdefault((r.user_id, retained), []).append(r)
     refused: set[tuple[str, int]] = set()
     for (user_id, erasure_only), members in groups.items():
@@ -2023,7 +2412,8 @@ class KeyLife:
     """What `memory.history` lists of a key: the versions written since its current life
     began (its head's `created_at`), with no text at or below the newest version an
     expiry anonymized (None for none); `high` when a version of the key is labelled
-    `high`, so the history audits each text it serves of the key."""
+    `high`, so the history audits each text it serves of the key. Both hold across the
+    key's names whose head the request may read (`key_wide`)."""
 
     began: datetime
     anonymized_through: int | None
@@ -2034,35 +2424,39 @@ async def served_lives(
     org: str, namespace: str, ids: Sequence[KeyId], started_s: int
 ) -> dict[KeyId, KeyLife]:
     """The current life of each key of `ids` that `memory.history` lists, under the guards
-    `history_guard` applies (`_history_heads`): a key the erasure fence drops or whose
-    head the head check does not serve is absent, and so is one with no head. No row is
-    read, so the fence judges a key by its identity alone, which tells no consolidated
-    version apart: for the extractor's keys, which hold none."""
+    `history_guard` applies (`_history_heads`): the head a read by key serves
+    (`served_head`), where the erasure fence keeps the key and the head check serves that
+    head's name, with the key's facts across its readable names (`key_wide`). A key with
+    no such head is absent. No row is read, so the fence judges a key by its identity
+    alone, which tells no consolidated version apart: for the extractor's keys, which
+    hold none."""
     if not ids:
         return {}
     read = await _history_heads(org, namespace, dict.fromkeys(ids, ()), 0, started_s)
-    # `serve` holds only for a key the history holds a version of, so its bounds are read.
-    return {
-        key: KeyLife(
-            as_aware_utc(head.created_at),
-            read.bounds[key].anonymized_through,
-            high=read.bounds[key].high,
-        )
-        for key, head in read.heads.items()
-        if key not in read.hidden
-    }
+    out: dict[KeyId, KeyLife] = {}
+    for key, of_key in read.heads.items():
+        picked = served_head(of_key, read.now)
+        if picked is None or (picked[0], key) in read.hidden:
+            continue
+        name, head = picked
+        # `serve` holds only for a name the history holds a version under, so its bounds
+        # are read.
+        bound = read.bounds[key][name]
+        out[key] = KeyLife(as_aware_utc(head.created_at), bound.anonymized_through, bound.high)
+    return out
 
 
 @dataclass(frozen=True, slots=True)
 class _HistoryHeads:
-    """The bounds and heads of a set of keys, the retention window at `now`, and the keys
-    no version of which `memory.history` lists (`hidden`)."""
+    """The bounds and heads of a set of keys under each name, the retention window at
+    `now`, and the keys under a name no version of which `memory.history` lists there
+    (`hidden`)."""
 
     now: datetime
-    bounds: Mapping[KeyId, KeyBounds]
-    heads: Mapping[KeyId, Head]
+    bounds: Mapping[KeyId, ByName[KeyBounds]]
+    heads: Mapping[KeyId, ByName[Head]]
     window: Window | None
-    hidden: frozenset[KeyId]
+    hidden: frozenset[NamedKey]
 
 
 async def _history_heads(
@@ -2074,25 +2468,36 @@ async def _history_heads(
 ) -> _HistoryHeads:
     """The bounds and heads of the keys of `rows` (each with the history rows read of it,
     none when no row is read) at the record bound `record_ns`, read in the request's scope
-    with sequential consistency, and the keys hidden from `memory.history`: the erasure
-    fence of the read started at `started_s` drops them, or the head check does not serve
-    them (`head_verdict`; `pending` too: the version the history lacks may withhold those
-    below), a key with no head included."""
+    with sequential consistency, each name's bounds with the key's facts across its
+    readable names (`key_wide`), and the keys under a name hidden from `memory.history`:
+    the erasure fence of the read started at `started_s` drops them, or the head check
+    does not serve them under that name (`head_verdict`; `pending` too: the version the
+    history lacks may withhold those below), a name with no head of the key included.
+    Where the head check does not serve the name of the head a read by key serves
+    (`served_head`), every name of the key is hidden, as a read by key at a bound answers
+    as that name does (`judge_names`)."""
     now = utc_now()
     scope = request_scope()
     with sequential_reads():
-        bounds, heads, registration = await store.bounds_and_heads(
+        bounds, heads, registration = await bounds_and_heads(
             org, namespace, list(rows), record_ns, scope=scope
         )
     window = _window(registration, now)
     fence = await _fence(org, namespace, started_s)
-    hidden = frozenset(
-        key
-        for key, of_key in rows.items()
-        if fence.drops(of_key, key)
-        or head_verdict(heads.get(key), bounds.get(key), window, now) != "serve"
-    )
-    return _HistoryHeads(now, bounds, heads, window, hidden)
+    hidden: set[NamedKey] = set()
+    for key, of_key in rows.items():
+        named_heads, named_bounds = heads.get(key, {}), bounds.get(key, {})
+        serves = {
+            name: head_verdict(named_heads.get(name), named_bounds.get(name), window, now)
+            == "serve"
+            for name in {*named_bounds, *named_heads, *(r.namespace for r in of_key)}
+        }
+        # The name of the head a read by key serves decides for every name: where its
+        # history is not served, no version of the key under another name is listed.
+        gate = served_head(named_heads, now)
+        whole = fence.drops(of_key, key) or (gate is not None and not serves[gate[0]])
+        hidden |= {(name, key) for name, served in serves.items() if whole or not served}
+    return _HistoryHeads(now, bounds, heads, window, frozenset(hidden))
 
 
 async def refused_texts(

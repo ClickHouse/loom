@@ -54,8 +54,10 @@ async def list_conflicted(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace that its label
-    scope admits, newest first, each with the class it stores (`source_class`).
-    `before_version` cursor for pagination.
+    scope admits, newest first and of one version the namespace's own first, each with
+    the class it stores (`source_class`) and the `namespace` it is stored in, a labelled
+    row's derived shadow, where a person's kept version shares the shared row's identity
+    and id. `before_version` cursor for pagination.
 
     Every located row is returned, so the caller's cursor is that of the located page.
     `value` is None for a high row, whose value is not fetched, and for a row whose
@@ -79,15 +81,15 @@ async def list_conflicted(
     # namespace to keep the few conflicted rows (31.4 MB for 8 rows of 1,490).
     # The key columns locate the page under FINAL; the values come by
     # (memory_id, version) pairs without FINAL, the bulk-fetch shape, reading
-    # only the page's rows' granules.
+    # only the page's rows' granules, and are matched by name too.
     located = await ch.query_all(
         f"""
-        SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, valid_at, conflict_with, sensitivity, source_class,
-               {CAPTURE_ORIGIN_SQL} AS capture_origin
+        SELECT namespace, memory_id, memory_key, memory_type, version, agent, user_id,
+               session_id, pinned, created_at, valid_at, conflict_with, sensitivity,
+               source_class, {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
-        ORDER BY version DESC
+        ORDER BY version DESC, namespace
         LIMIT {{limit:UInt32}}
         """,
         params=params,
@@ -109,29 +111,44 @@ async def list_conflicted(
         for r in located
     ]
     # A high row is listed for review, but its value is read by key only.
-    pairs = [
-        (str(r["memory_id"]), int(r["version"])) for r in located if r["sensitivity"] != "high"
+    versions = [
+        (str(r["namespace"]), str(r["memory_id"]), int(r["version"]))
+        for r in located
+        if r["sensitivity"] != "high"
     ]
     values: list[dict[str, Any]] = []
-    if pairs:
-        # The located versions passed the whole condition; the fetch names them.
-        fetch: dict[str, Any] = {"org": org, "pairs": pairs}
+    if versions:
+        # The located versions passed the whole condition; the fetch names each by its id
+        # and version, and each value is matched to its row by the name it is stored in
+        # too (`by_version`): a person's kept version shares the shared row's id, and a row
+        # under the other name, one the caller may not read among them, can hold the same
+        # id at the same version, so the fetch keeps one row per name and the match drops
+        # any not located. Two rows share a version only where each write took the version
+        # two above one row (`rows.version_over`), while that row's version was ahead of
+        # the writer's clock. A name in the IN set instead would cost the set test about
+        # three times the time over the same rows read.
+        fetch: dict[str, Any] = {
+            "org": org,
+            "pairs": list(dict.fromkeys((mid, version) for _ns, mid, version in versions)),
+        }
         values = await ch.query_all(
             f"""
-            SELECT memory_id, version, value
+            SELECT namespace, memory_id, version, value
             FROM loom.memory
             WHERE org = {{org:String}}
               AND {label_scope.key_sql(label, fetch, table="loom.memory")}
               AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
-            LIMIT 1 BY memory_id, version
+            LIMIT 1 BY namespace, memory_id, version
             """,
             params=fetch,
         )
-    by_pair = {(str(v["memory_id"]), int(v["version"])): v["value"] for v in values}
+    by_version = {
+        (str(v["namespace"]), str(v["memory_id"]), int(v["version"])): v["value"] for v in values
+    }
     out: list[dict[str, Any]] = []
     for r in located:
         row = dict(r)
-        row["value"] = by_pair.get((str(r["memory_id"]), int(r["version"])))
+        row["value"] = by_version.get((str(r["namespace"]), str(r["memory_id"]), int(r["version"])))
         out.append(row)
     return out
 
@@ -383,7 +400,9 @@ async def lookup_target(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> ConflictTarget | None:
-    """Read the newest visible copy. A restore under another agent keeps the id.
+    """Read the newest visible copy. A restore under another agent keeps the id. At one
+    version of the namespace's row and its derived shadow's, the namespace's own, whose
+    name sorts first, as the read by id answers that tie (`reads._row_by_id`).
 
     Used by `conflicts.propose_revision`. A resolve reads the authority's head
     instead (`conflicts_ops._sides`): its answer decides a retirement.
@@ -398,7 +417,7 @@ async def lookup_target(
         WHERE org = {{org:String}} AND {in_label} AND memory_id = {{mid:UUID}}
           AND tombstoned_at IS NULL AND sensitivity != 'high'
           {scope_and(scope, params)}
-        ORDER BY version DESC
+        ORDER BY version DESC, namespace
         LIMIT 1
         """,
         params=params,
@@ -433,10 +452,10 @@ async def revision_rows(
     in_scope = scope_and(scope, params)
     return await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS mid, memory_key, value,
+        SELECT toString(memory_id) AS mid, memory_key, value, source_class,
                pinned, created_at, status, requires_review, conflict_with
         FROM (
-            SELECT memory_id, memory_key, value, pinned, created_at, status,
+            SELECT memory_id, memory_key, value, source_class, pinned, created_at, status,
                    requires_review, conflict_with
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
@@ -445,8 +464,9 @@ async def revision_rows(
               AND tombstoned_at IS NULL
               AND sensitivity != 'high'
               {in_scope}
-            -- Restored copies share a creation time. The version orders them.
-            ORDER BY version DESC
+            -- Restored copies share a creation time. The version orders them, and at one
+            -- version the namespace's own row answers before its shadow's.
+            ORDER BY version DESC, namespace
             LIMIT 1 BY memory_id
         )
         ORDER BY memory_id = {{target:UUID}} DESC, created_at DESC, memory_id

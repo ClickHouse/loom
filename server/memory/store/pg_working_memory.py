@@ -139,7 +139,12 @@ def _read(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def write[T](
-    identity: Mapping[str, Any], block_key: str, decide: Decide[T], *, actor: str = ""
+    identity: Mapping[str, Any],
+    block_key: str,
+    decide: Decide[T],
+    *,
+    actor: str = "",
+    held: bool = True,
 ) -> Decided[T]:
     """Write the block in one transaction from its committed rows under both names:
     `decide(rows)`, then its row stored under its name and the block deleted under the
@@ -147,11 +152,21 @@ async def write[T](
     spares (`Decided.spared`). Returns the decision. A write whose commit's answer was
     lost raises `pg.PostgresUnavailableError` with `outcome_unknown`; every other failure
     wrote nothing. The content is checked for what Postgres cannot store before the
-    row."""
+    row. With `held` (all but a delete, which writes no text) an unfinished erasure that
+    may reach the block refuses it (`refusals.hold_stored`)."""
     key = _key(identity, block_key)
     names = _names(identity)
     async with pg.transaction() as conn:
         await refusals.lock_postgres(conn, [{**identity, "namespace": n} for n in names])
+        # After the refusal locks, which an erasure page takes alone, so a write this read
+        # lets through commits before the page deletes.
+        if held:
+            await refusals.hold_stored(
+                str(identity["org"]),
+                str(identity["namespace"]),
+                what="A working-memory write",
+                conn=conn,
+            )
         await conn.execute(_LOCK, *key)
         stored = await conn.fetch(_HEADS, *_identity_args(identity, names), block_key)
         rows = [_read(r) for r in stored if r["version"] != _PLACEHOLDER_VERSION]

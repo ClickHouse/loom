@@ -111,6 +111,13 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
     started = time.monotonic()
     try:
         await _leader.shutdown(lease, supervisor)
+        # A rollback's pass over the keys its caller does not read writes and audits while
+        # the publication lanes, the audit drain and the clients are open, and is stopped
+        # past its wait: the next rollback to the same instant writes what it left.
+        from server.memory.app import namespace_rollback
+
+        # not a setting: one shutdown step
+        await namespace_rollback.drain_passes(timeout_s=5.0)
         # The service-side writes still in flight land while what they use is
         # open: a write's after-write tasks use the shared HTTP pool and emit
         # through the event emitter.
@@ -613,6 +620,7 @@ from server.transport.retirement import RetirementMiddleware  # noqa: E402
 app.add_middleware(_otel.UnenvelopedRequests)
 app.add_middleware(RetirementMiddleware)
 
+from server.auth import account_lifecycle as _account_lifecycle  # noqa: E402
 from server.auth import login as _login  # noqa: E402
 from server.auth import oauth as _oauth  # noqa: E402
 from server.auth import org_claims as _org_claims  # noqa: E402
@@ -624,6 +632,7 @@ from server.identity.app import org_deletion_receipt as _org_deletion_receipt  #
 from server.identity.app import org_find as _org_find  # noqa: E402
 from server.identity.app import org_signup as _org_signup  # noqa: E402
 from server.identity.app import password_link as _password_link  # noqa: E402
+from server.identity.app import person_remove as _person_remove  # noqa: E402
 from server.identity.app import scim_groups as _scim_groups  # noqa: E402
 from server.knowledge.app import connection_routes as _connected_accounts  # noqa: E402
 
@@ -642,7 +651,9 @@ _org_deletion_receipt.attach(app)
 # SCIM Groups, pushed per org with an org admin's token; ahead of the Users
 # routes, whose catch-all would answer its paths.
 _scim_groups.attach(app)
-# SCIM provisioning (deactivating people from the IdP) only with LOOM_SCIM_TOKEN.
+# SCIM provisioning (deactivating people from the IdP) only with LOOM_SCIM_TOKEN. A delete
+# revokes the person's grants, which the identity plane keeps.
+_account_lifecycle.bind_grants(_person_remove.revoke_grants)
 _scim_routes.attach(app)
 
 from server.insights.app.admin_routes import admin_router as _admin_router  # noqa: E402

@@ -45,6 +45,18 @@ def _target(raw: str, owner: TextOwnerKind = "loom", **kw: Any) -> Any:
     return target(raw, owner=owner, **{"source_uri": "guide/intro.md", **kw})
 
 
+def test_a_document_without_link_delimiters_needs_no_paragraph_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.domain import md_links
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("scanned paragraphs without a link destination")
+
+    monkeypatch.setattr(md_links, "prose_lines", unexpected)
+    assert _text_links("# Step [2]\nSee the total.\n" * 100) == TextLinks([])
+
+
 def test_inline_and_reference_links_are_found_with_line_and_section() -> None:
     text = (
         "See [setup](setup.md) first.\n"

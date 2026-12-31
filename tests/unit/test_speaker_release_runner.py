@@ -1,6 +1,8 @@
 """The speaker release runner: once a legal hold is released, `erase_released` erases what
 the hold kept, by the entry's person and choices, and answers `ReleaseLeft` for what it
-could not finish, so those wait rows stay waiting.
+could not finish, so those wait rows stay waiting. A call whose removal the privacy
+removal funnel refuses fails with the kind of the refusal, and every row of the call
+stays waiting.
 
 A defect these fail on: a runner hold_waits does not find, a document still held or
 conflicted twice reported done, a narrowed label or a kept title erased, a decision
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -34,14 +37,16 @@ from server.knowledge.app import legal_holds, removal_requests, speaker_document
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import Rewritten
 from server.knowledge.domain.discussion import Participant
-from server.knowledge.domain.legal_holds import HoldsUnreadable
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store.document_purge import PurgeResult
+from server.memory.app import speaker_decisions
 from tests.unit import speaker_world as sw
-from tests.unit.speaker_world import BEN, DEMO, NS, ORG, SHIP, World
+from tests.unit.speaker_world import ANA, BEN, DEMO, NS, ORG, SHIP, World
 
 PLANNING = "zoom://acme/meetings/planning"
 STANDUP = "zoom://acme/meetings/standup"
+OTHER = "doc://made-up/one"
 ENTRY = speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
 # The hold read by address itself, kept before the world stands it in.
 _HELD_DOCUMENTS = legal_holds.held_documents
@@ -440,6 +445,297 @@ async def test_a_head_that_moved_once_is_rewritten_by_the_second_try_and_not_lef
     assert world.below[(NS, PLANNING)] == 0
 
 
+def _as_standup_is_written(monkeypatch: pytest.MonkeyPatch, then: Callable[[], None]) -> None:
+    """`then` runs as the release's rewrite of STANDUP is stored: after the read of the
+    holds of the page that loaded it."""
+    rewrite = speaker_documents.rewrite_document
+
+    async def placing(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        r = await rewrite(org, ns, d, *args, **kw)
+        if d.source_uri == STANDUP:
+            then()
+        return r
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", placing)
+
+
+def _purged(world: World, call: str = "purge_below") -> list[list[str]]:
+    """The addresses each `call` of the release named, a call that named none left out."""
+    named = [c.partition(":")[2] for c in world.calls if c.partition(":")[0] == call]
+    return [uris.split(",") for uris in named if uris]
+
+
+def _read_by_address(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hold read by address itself, over the head tags ClickHouse stores: the source
+    names of the head the world holds at each address, live or deleted."""
+
+    async def source_tags_of(org: str, ns: str, uris: Sequence[str], **_: Any) -> dict[str, Any]:
+        heads = {u: world.live.get((ns, u)) or world.gone.get((ns, u)) for u in uris}
+        return {u: (d.source_names, "") for u, d in heads.items() if d is not None}
+
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
+
+
+def _erased_with_no_head(world: World, *uris: str) -> None:
+    """Each of `uris` an `erased` document with no head left: one row stored where a head
+    would be, and the saga's `erased` record of the address."""
+    for uri in uris:
+        world.below_head(sw.timed(uri, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
+        erased = speaker_items.dumps({"rev": 0, "deleted": False})
+        world.item_store[(sw.ERASURE_ID, "erased", NS, uri)] = erased
+
+
+@pytest.mark.parametrize("rewritten", [True, False])
+async def test_a_hold_placed_after_a_pages_read_keeps_the_versions_below_its_head(
+    world: World, monkeypatch: pytest.MonkeyPatch, rewritten: bool
+) -> None:
+    """The purge below the heads a call finished follows a read of the holds by address:
+    a head a hold placed after its page's read covers, one the call rewrote or one with
+    nothing to change, keeps every row below it and waits, and the other is purged."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    turns = [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)] if rewritten else [("Ben Ode", DEMO)]
+    world.below_head(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], revision=1))
+    world.add(
+        sw.meeting(PLANNING, turns, (ANA, BEN) if rewritten else (BEN,)),
+        sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+    )
+    # The hold read by address itself: a held set handed to it holds only what that set read.
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    _as_standup_is_written(monkeypatch, lambda: world.holds.update({(NS, PLANNING): (7,)}))
+    assert await _release(world, PLANNING, STANDUP) == [PLANNING]
+    assert world.rewritten == ([PLANNING, STANDUP] if rewritten else [STANDUP])
+    assert world.below[(NS, PLANNING)] == (2 if rewritten else 1)
+    assert _purged(world) == [[STANDUP]]
+    assert world.below[(NS, STANDUP)] == 0
+
+
+def _holds_reads_recorded(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hold read by address itself over a read of the namespace's holds that records
+    itself as `holds` among the world's calls: a call handed a set makes no such read."""
+    held_set = legal_holds.held_set
+
+    async def read(org: str, ns: str) -> HeldSet:
+        world.calls.append("holds")
+        return await held_set(org, ns)
+
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(legal_holds, "held_set", read)
+
+
+async def test_the_release_purges_in_slices_each_after_a_hold_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each purge call takes at most `PURGE_BATCH` addresses and follows its own slice's
+    read of the heads and then of the holds: a hold placed on the second slice's address
+    as the first slice is purged keeps every row below that head, and the address waits."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    uris = [OTHER, PLANNING, STANDUP]
+    world.add(*(sw.meeting(u, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]) for u in uris))
+    version_heads = speaker_documents.version_heads
+    purge = speaker_documents.purge_older_versions
+
+    async def heads(org: str, ns: str, addresses: Sequence[str]) -> dict[str, int]:
+        world.calls.append("heads:" + ",".join(addresses))
+        return await version_heads(org, ns, addresses)
+
+    async def placing(org: str, ns: str, below: Any, **kw: Any) -> PurgeResult:
+        res = await purge(org, ns, below, **kw)
+        if OTHER in below:
+            world.holds[(NS, PLANNING)] = (7,)
+        return res
+
+    _holds_reads_recorded(world, monkeypatch)
+    held_documents = legal_holds.held_documents
+
+    async def asked(
+        org: str, ns: str, addresses: Sequence[str], **kw: Any
+    ) -> dict[str, tuple[int, ...]]:
+        world.calls.append("asked:" + ",".join(addresses))
+        return await held_documents(org, ns, addresses, **kw)
+
+    monkeypatch.setattr(legal_holds, "held_documents", asked)
+    monkeypatch.setattr(speaker_documents, "version_heads", heads)
+    monkeypatch.setattr(speaker_documents, "purge_older_versions", placing)
+    monkeypatch.setattr(speaker_decisions, "PURGE_BATCH", 1)
+    assert await _release(world, *uris) == [PLANNING]
+    assert world.below[(NS, PLANNING)] == 1 and (NS, PLANNING) in world.versions
+    assert _purged(world) == [[OTHER], [STANDUP]]
+    calls = world.calls
+    # One read of the holds for the page, before its first rewrite, and one for each slice.
+    assert calls.index("holds") < calls.index(f"rewrite:{OTHER}")
+    assert calls.count("holds") == 1 + len(uris)
+    # A slice's purge call follows that slice's read of the heads, then its read of the
+    # holds, which asks for exactly the slice's addresses.
+    purges = [i for i, c in enumerate(calls) if c.startswith("purge_below:")]
+    assert [calls[i - 3 : i] for i in purges] == [
+        [f"heads:{u}", f"asked:{u}", "holds"] for u in uris
+    ]
+
+
+@pytest.mark.parametrize("by", ["address", "source"])
+async def test_a_headless_erased_document_a_hold_covers_since_keeps_its_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """The purge of the `erased` documents with no head left follows a read of the
+    namespace's holds: one a hold placed after its page's read covers, by its address or
+    by the source its wait row names, keeps every row and waits."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    _erased_with_no_head(world, PLANNING)
+    world.add(sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    if by == "source":
+        world.rows([PLANNING, STANDUP], ENTRY)[0]["source_name"] = "plans"
+    _read_by_address(world, monkeypatch)
+    held_set = legal_holds.held_set
+    placed: list[HeldSet] = []
+
+    async def with_the_source(org: str, ns: str) -> HeldSet:
+        return placed[0] if placed else await held_set(org, ns)
+
+    def place() -> None:
+        if by == "address":
+            world.holds[(NS, PLANNING)] = (7,)
+        else:
+            placed.append(HeldSet({"plans": (7,)}, {}))
+
+    monkeypatch.setattr(legal_holds, "held_set", with_the_source)
+    _as_standup_is_written(monkeypatch, place)
+    assert await _release(world, PLANNING, STANDUP) == [PLANNING]
+    assert world.rewritten == [STANDUP]
+    assert world.below[(NS, PLANNING)] == 1 and (NS, PLANNING) in world.versions
+    assert _purged(world, "purge_headless") == []
+    assert _purged(world) == [[STANDUP]]
+
+
+async def test_a_headless_erased_document_a_hold_covers_by_a_head_written_since_keeps_its_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read beside the purge of the `erased` documents with no head left takes the
+    head tags of its addresses with the holds: an address whose wait row names no source,
+    and at which a head carrying the tag of a source a hold names is written after its
+    page's read, keeps every row and waits."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    _erased_with_no_head(world, OTHER, PLANNING)
+    world.add(sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    written = sw.meeting(PLANNING, [("Ben Ode", DEMO)], (BEN,), revision=3, source="plans")
+    untagged = sw.meeting(OTHER, [("Ben Ode", DEMO)], (BEN,), revision=3)
+
+    async def on_plans(org: str, ns: str) -> HeldSet:
+        return HeldSet({"plans": (7,)}, {})
+
+    monkeypatch.setattr(legal_holds, "held_set", on_plans)
+    _read_by_address(world, monkeypatch)
+    _as_standup_is_written(monkeypatch, lambda: world.add(written, untagged))
+    assert await _release(world, OTHER, PLANNING, STANDUP) == [PLANNING]
+    assert world.rewritten == [STANDUP] and world.head(PLANNING) == written
+    assert world.below[(NS, PLANNING)] == 1 and (NS, PLANNING) in world.versions
+    assert world.below[(NS, OTHER)] == 0 and world.head(OTHER) == untagged
+    assert _purged(world, "purge_headless") == [[OTHER]]
+    assert _purged(world) == [[STANDUP]]
+
+
+def _as_other_is_purged(monkeypatch: pytest.MonkeyPatch, then: Callable[[], None]) -> None:
+    """`then` runs as the release's `purge_headless` call that names OTHER returns: after
+    that call's read of the holds."""
+    purge = speaker_documents.purge_headless
+
+    async def placing(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
+        res = await purge(org, ns, uris, **kw)
+        if OTHER in uris:
+            then()
+        return res
+
+    monkeypatch.setattr(speaker_documents, "purge_headless", placing)
+
+
+@pytest.mark.parametrize(
+    ("batch", "purges", "placed"), [(2, 1, _as_standup_is_written), (1, 2, _as_other_is_purged)]
+)
+async def test_the_headless_purge_runs_in_slices_each_after_its_own_read_of_the_holds(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    batch: int,
+    purges: int,
+    placed: Callable[[pytest.MonkeyPatch, Callable[[], None]], None],
+) -> None:
+    """The purge of the `erased` documents with no head left takes at most `PURGE_BATCH`
+    addresses a call, each call right after its own read of the holds: of two such
+    addresses, the second, which a hold placed after its page's read covers, keeps every
+    row and waits alone, and the purge names the other, whose rows go. Where each address
+    is a call of its own, the hold is placed as the first call's rows go."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    _erased_with_no_head(world, OTHER, PLANNING)
+    world.add(sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    _holds_reads_recorded(world, monkeypatch)
+    monkeypatch.setattr(speaker_decisions, "PURGE_BATCH", batch)
+    placed(monkeypatch, lambda: world.holds.update({(NS, PLANNING): (7,)}))
+    assert await _release(world, OTHER, PLANNING, STANDUP) == [PLANNING]
+    assert world.below[(NS, PLANNING)] == 1 and (NS, PLANNING) in world.versions
+    assert world.below[(NS, OTHER)] == 0 and (NS, OTHER) not in world.versions
+    assert _purged(world, "purge_headless") == [[OTHER]]
+    calls = world.calls
+    # One read of the holds for the page, one beside the purge below the live head, one a slice.
+    assert calls.count("holds") == 2 + purges
+    sent = [i for i, c in enumerate(calls) if c.startswith("purge_headless:")]
+    assert [calls[i - 1] for i in sent] == ["holds"] * purges
+
+
+@pytest.mark.parametrize("headless", [False, True])
+async def test_holds_that_cannot_be_read_beside_a_purge_leave_the_call_unfinished(
+    world: World, monkeypatch: pytest.MonkeyPatch, headless: bool
+) -> None:
+    """The read of the holds beside the purge, below a live head or of an `erased`
+    document with no head left, fails after the page's own read answered: the call raises
+    with no purge call made and every row of the address kept."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    if headless:
+        _erased_with_no_head(world, PLANNING)
+    else:
+        world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    held_set = legal_holds.held_set
+    reads: list[str] = []
+
+    async def unreadable_after_the_page(org: str, ns: str) -> HeldSet:
+        reads.append(ns)
+        if len(reads) > 1:
+            raise HoldsUnreadable("ConnectionError")
+        return await held_set(org, ns)
+
+    # The hold read by address itself, which reads the namespace's holds when handed none.
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(legal_holds, "held_set", unreadable_after_the_page)
+    with pytest.raises(HoldsUnreadable):
+        await _release(world, PLANNING)
+    assert reads == [NS, NS]
+    assert world.rewritten == ([] if headless else [PLANNING])
+    assert world.below[(NS, PLANNING)] == 1 and (NS, PLANNING) in world.versions
+    assert not [c for c in world.calls if c.startswith(("purge_below:", "purge_headless:"))]
+
+
+async def test_head_tags_that_cannot_be_read_beside_the_headless_purge_leave_the_call_unfinished(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold names a source and the head tags of an `erased` document with no head left
+    cannot be read beside its purge: the call raises with no purge call made and every
+    row of the address kept."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    _erased_with_no_head(world, PLANNING)
+
+    async def on_plans(org: str, ns: str) -> HeldSet:
+        return HeldSet({"plans": (7,)}, {})
+
+    async def unreadable(org: str, ns: str, uris: Sequence[str], **_: Any) -> dict[str, Any]:
+        raise ConnectionError
+
+    monkeypatch.setattr(legal_holds, "held_set", on_plans)
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(legal_holds.store, "source_tags_of", unreadable)
+    with pytest.raises(HoldsUnreadable):
+        await _release(world, PLANNING)
+    assert world.below[(NS, PLANNING)] == 1 and (NS, PLANNING) in world.versions
+    assert not [c for c in world.calls if c.startswith("purge_headless:")]
+
+
 async def test_a_silent_attendee_is_taken_off_and_the_row_is_done(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -628,3 +924,65 @@ async def test_a_released_document_whose_head_clickhouse_does_not_hold_waits(
     assert run.left and dict(run.finished) == {"speaker": [rows[1]]}
     assert world.rewritten == [STANDUP]
     assert asked == [(NS, [PLANNING, STANDUP])]
+
+
+def _refused_once(monkeypatch: pytest.MonkeyPatch, call: str, refusal: Exception) -> None:
+    """The first call of `speaker_documents.<call>` raises `refusal`, as that call raises a
+    refusal of the privacy removal funnel (`speaker_documents._funnel`); each call after it
+    runs as the world's."""
+    run = getattr(speaker_documents, call)
+    pending = [refusal]
+
+    async def refusing(*args: Any, **kw: Any) -> Any:
+        if pending:
+            raise pending.pop()
+        return await run(*args, **kw)
+
+    monkeypatch.setattr(speaker_documents, call, refusing)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        speaker_documents.SpeakerHeadsUnpublished(NS, 1),
+        speaker_documents.SpeakerDocumentsWrittenSince(NS),
+    ],
+    ids=["a head ClickHouse does not hold", "a document written since"],
+)
+@pytest.mark.parametrize("call", ["remove_deleted", "purge_deleted"])
+async def test_a_release_whose_removal_is_refused_fails_its_call_and_every_row_of_it_waits(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    call: str,
+    refusal: Exception,
+) -> None:
+    """The runner of a person erasure's own rows, run as the release leg runs it, with each
+    of its two calls into the privacy removal funnel (`remove_deleted`, `purge_deleted`)
+    refused with each kind a refusal of the funnel is raised as (`SpeakerHeadsUnpublished`,
+    `SpeakerDocumentsWrittenSince`): the call fails, the leg's one warning names the kind
+    and no address, no row of the call is finished, the row of a live head the call rewrote
+    among them, and the deleted document keeps its head. The next pass, whose removal is
+    not refused, finishes both rows and removes the deleted document for good."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    said = sw.meeting(OTHER, [("Ana Ruiz", SHIP)])
+    world.add(said, deleted=True)
+    _refused_once(monkeypatch, call, refusal)
+    rows = world.rows([OTHER, PLANNING], ENTRY)
+    groups = {("speaker", sw.ERASURE_ID): rows}
+    with caplog.at_level(logging.WARNING, logger=hold_waits.__name__):
+        run = await hold_waits._run_groups(ORG, NS, groups, None)
+    assert run.left and dict(run.finished) == {} and run.stopped is None
+    assert world.rewritten == [PLANNING]  # the call rewrote the live head; its row waits too
+    (warning,) = [r for r in caplog.records if r.name == hold_waits.__name__]
+    assert isinstance(warning.args, tuple) and warning.args[-1] == type(refusal).__name__
+    assert OTHER not in warning.getMessage() and PLANNING not in warning.getMessage()
+    assert world.gone[(NS, OTHER)] == said
+    assert not [c for c in world.calls if c.startswith("purge_deleted:")]
+    # `remove_deleted` writes the removal record: none exists where it is refused.
+    assert ((NS, OTHER) in world.privacy) == (call == "purge_deleted")
+    run = await hold_waits._run_groups(ORG, NS, groups, None)
+    assert not run.left and dict(run.finished) == {"speaker": rows}
+    assert (NS, OTHER) not in world.gone and world.privacy[(NS, OTHER)] == said.row.doc_id
+    assert world.rewritten == [PLANNING] and world.below[(NS, PLANNING)] == 0

@@ -1612,6 +1612,7 @@ export interface CrossRepoBlock {
   epistemic?: "lower_bound";
   causes: string[];
   keys?: number;
+  unread_members?: string[];
   note?: string;
 }
 
@@ -3336,7 +3337,7 @@ export interface CodeReadInput {
   end_line?: number | null;
   /** Read one bundle ('' = repository). */
   prefix?: string | null;
-  /** Bundle default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
+  /** Only with prefix, default 16000, over MCP at most 20000 and the reply budget, filled to 85%. */
   token_budget?: number | null;
   /** Bundle fit and tokens per child directory. */
   count_only?: boolean;
@@ -4893,7 +4894,7 @@ export interface CollectionDeleteInput {
 export interface CollectionDeleteOutput {
   namespace: string;
   deleted: boolean;
-  /** The erasure of what the collection held; `erasure.status` follows it. */
+  /** The erasure of what the collection held; `erasure.status` follows it. An error met after it was recorded names it in `detail.erasure_id`. */
   erasure_id?: string;
   /** That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work or when the call… */
   erasure_status?: string;
@@ -4971,6 +4972,7 @@ export interface CollectionEntry {
   archived_down_rank_factor?: number | null;
   decision_categories?: string[] | null;
   mine_uploads?: boolean | null;
+  embedding_route_host?: string | null;
   assistant_default_namespaces?: string[];
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. */
   attribution_opt_out?: OptOutEntryOut[] | null;
@@ -5038,6 +5040,8 @@ export interface CollectionSettingsSetInput {
   decision_categories?: string[] | null;
   /** Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored… */
   mine_uploads?: boolean | null;
+  /** The host of the org's embedding route that may embed this namespace's text, given by an admin of the namespace without an org admin's reach, for a collection… */
+  embedding_route_host?: string | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of… */
@@ -5124,6 +5128,8 @@ export interface CollectionSettingsSetOutput {
   decision_categories?: string[];
   /** Whether decisions are mined from its uploads, as stored. */
   mine_uploads?: boolean;
+  /** The host of the org's embedding route it consented to, as stored; '' for none. */
+  embedding_route_host?: string;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call… */
   attribution_preview?: AttributionPreview | null;
   /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name… */
@@ -5341,6 +5347,7 @@ export interface ConflictCandidateMemory {
   value: Record<string, unknown> | unknown[] | string | number | boolean | null;
   pinned: boolean;
   created_at: string; // date-time
+  source_class?: string;
 }
 
 export interface ConflictRevisionSuggestion {
@@ -5622,6 +5629,8 @@ export interface ContextPackInput {
   procedure_explore_rate?: number | null;
   token_budget?: number;
   top_k?: number;
+  /** Try short cited lines for memory and knowledge hits past the section budget (off by default). */
+  overflow_pointers?: boolean;
   /** Limit each recalled memory to this many characters around query terms. Omit to keep the prefix. */
   snippet_chars?: number | null;
   exclude_keys?: string[];
@@ -6577,7 +6586,7 @@ export interface CredentialsListInput {
   /** org: the org's credentials; deployment: the deployment's own credentials alone, sent by /v1/admin/credentials.list alone, for a platform admin. */
   scope?: "org" | "deployment";
   /** Only these kinds; default every one. */
-  kinds?: Array<"source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key">;
+  kinds?: Array<"source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key" | "embedding_route">;
   /** Only the rows created with, or used by, one of these holders. */
   holders?: CredentialHolder[];
   /** Only the credentials past their age. */
@@ -6592,7 +6601,7 @@ export interface CredentialEntry {
   /** The row's stable id; never derived from the value. */
   credential_id: string;
   /** What the credential is. */
-  kind: "source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key";
+  kind: "source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key" | "embedding_route";
   /** Its org; empty for a deployment-wide value. */
   org: string;
   /** The scope it was created in. */
@@ -6795,6 +6804,9 @@ export interface CuratorFlagged {
 export interface CuratorFinding {
   memory_id: string;
   memory_key: string;
+  agent?: string | null;
+  user_id?: string | null;
+  session_id?: string | null;
   code: string;
   title: string;
   count?: number;
@@ -7244,6 +7256,8 @@ export interface DecisionReviewInput {
   memory_id: string;
   action: "confirm" | "correct" | "reject" | "withdraw" | "accept" | "decline";
   if_match_sha256?: string;
+  if_version?: number | string | null;
+  if_record_version?: string | null;
   fields?: CorrectFields | null;
   reason?: string;
   note?: string;
@@ -8040,6 +8054,7 @@ export interface ErasureListRow {
   reversals_count?: number;
   residue_count?: number;
   verified_at?: string | null;
+  counts_withheld?: boolean;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -8130,6 +8145,7 @@ export interface ErasureRequestOutput {
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
+  counts_withheld?: boolean;
   ignored_args?: string[];
   memories_written_left?: MemoriesWrittenLeft[] | null;
   memories_written_left_truncated?: boolean;
@@ -8453,6 +8469,7 @@ export interface ErasureStatusOutput {
   verified_at?: string | null;
   census?: Record<string, number> | null;
   copies_reached?: CopyReachedOut[] | null;
+  counts_withheld?: boolean;
   storage_clear_at?: string | null;
   keys_retired?: boolean | null;
   purge?: boolean;
@@ -12905,10 +12922,11 @@ export interface Hold {
   released_by?: string;
   released_at?: string | null;
   coverage: TargetCoverage[];
-  documents: number;
+  documents: number | null;
   deferred_deletions?: Record<string, number> | null;
   waiting_erasures?: WaitingErasure[] | null;
   conflicts?: HoldConflicts | null;
+  counts_withheld?: boolean;
 }
 
 export interface HoldTargetOut {
@@ -12920,7 +12938,7 @@ export interface HoldTargetOut {
 
 export interface TargetCoverage {
   target: string;
-  documents: number;
+  documents: number | null;
   mirrored?: boolean;
 }
 
@@ -13005,15 +13023,16 @@ export interface KnowledgeLegalHoldReleaseInput {
 }
 
 export interface WouldRun {
-  deferred_deletions?: Record<string, number>;
-  decisions_deleted?: number;
-  decisions_retired?: number;
-  decisions_kept?: number;
-  erasures?: WouldRunErasure[];
-  still_held?: StillHeld[];
+  deferred_deletions?: Record<string, number> | null;
+  decisions_deleted?: number | null;
+  decisions_retired?: number | null;
+  decisions_kept?: number | null;
+  erasures?: WouldRunErasure[] | null;
+  still_held?: StillHeld[] | null;
   truncated?: boolean;
-  documents_let_go?: number;
-  let_go_kept?: StillHeld[];
+  documents_let_go?: number | null;
+  let_go_kept?: StillHeld[] | null;
+  counts_withheld?: boolean;
   preview_sha256?: string;
 }
 
@@ -15674,7 +15693,7 @@ export interface ProbeOut {
 export interface FailedCountsOut {
   /** Items given up for their own failure. */
   item?: number;
-  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer. */
+  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer, or while an unfinished erasure held back their write. */
   dependency?: number;
   /** Items waiting for another try, those a retry or a recovery re-queued included. */
   queued?: number;
@@ -16257,6 +16276,7 @@ export interface KnowledgeSourceInspectOutput {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  hold_counts_withheld?: boolean | null;
   retirements?: SourceRetirements | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
   retention_days?: number;
@@ -16435,6 +16455,7 @@ export interface KnowledgeSourceEntry {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  hold_counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
   retention_days?: number;
   /** What retention reaches: discussions or all; '' for a source that takes no retention. */
@@ -16535,9 +16556,6 @@ export interface SourceExtractor {
   dropped?: Record<string, number>;
   read_in_part?: number;
   serving?: "strong" | "lead" | null;
-  labels?: number | null;
-  lower_bound?: number | null;
-  labels_to_promote?: number | null;
 }
 
 export interface KnowledgeSourceUnresolved {
@@ -17628,7 +17646,7 @@ export interface KnowledgeSourceUpdateOutput {
   optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other… */
   recording_links?: boolean;
-  /** The source's card as stored after the call, with this call's lint advice; null when the call set no card field. A call that sets the card answers the items… */
+  /** The source's card as stored after the call, with this call's lint advice to a namespace admin; null when the call set no card field. A call that sets the card… */
   card?: SourceCardSummary | null;
   /** The source's contract after the call; null when the call set no contract field. */
   contract?: ContractView | null;
@@ -17640,7 +17658,7 @@ export interface KnowledgeSourceUpdateOutput {
   reads_as_preview?: ReadsAsLabel[] | null;
   /** A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. It covers the source and the mapping, never the counts. */
   preview_sha256?: string;
-  /** Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. */
+  /** Of a mail source whose mail fields the call set, to a namespace admin: each mailbox with its verdict; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
   /** What the call stored that it did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names a… */
   applied?: Applied[];
@@ -22033,6 +22051,7 @@ export interface DedupCluster {
   canonical_agent?: string;
   canonical_created_at?: string | null;
   bulk_revision?: string;
+  ambiguous_ids?: string[];
   dup_count: number;
   duplicates?: DedupDuplicate[];
 }
@@ -22042,6 +22061,7 @@ export interface DedupDuplicate {
   memory_key: string;
   agent: string;
   created_at?: string | null;
+  pair_revision?: string;
 }
 
 export interface MemoryDedupListOutput {
@@ -22055,6 +22075,7 @@ export interface MemoryDedupResolveInput {
   duplicate_id: string;
   decision: "keep_canonical" | "keep_duplicate" | "keep_both";
   confirm_canonical_key: string;
+  if_match_pair?: string;
   canonical_key?: string;
   duplicate_key?: string;
 }
@@ -22809,6 +22830,7 @@ export interface MemoryGetByIdOutput {
   coverage?: Coverage | null;
   status?: string | null;
   review_text?: DecisionReviewText | null;
+  review_record_version?: string | null;
   memory_id?: string;
   namespace?: string;
   access?: string;
@@ -23768,7 +23790,7 @@ export interface MemoryMoveInput {
   valid_at?: string | null;
   /** Default: the source's. */
   source_resource_id?: string;
-  /** true: the old key stays readable (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row). false: the old… */
+  /** true: the old key redirects to the new row for the new row's readers (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true`… */
   keep_redirect?: boolean;
   /** Precondition on the SOURCE row's content hash (409 PRECONDITION_FAILED on mismatch), the memory.set semantics. */
   if_match_sha256?: string;
@@ -24362,7 +24384,7 @@ export interface MemoryPublishRequestInput {
   memory_id: string;
   /** The namespace to publish it to; only a dry run may leave it out, to read the row's last request. */
   target?: string | null;
-  /** Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. */
+  /** Set true to read the request and eligible publishers without writing, even if an existing request has no eligible publisher left (default false). */
   dry_run?: boolean;
 }
 
@@ -26358,6 +26380,7 @@ export interface NamespaceGetOutput {
   archived_down_rank_factor?: number | null;
   decision_categories?: string[] | null;
   mine_uploads?: boolean | null;
+  embedding_route_host?: string | null;
   assistant_default_namespaces?: string[] | null;
   assistant_max_namespaces?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. */
@@ -27038,6 +27061,8 @@ export interface NamespaceRegisterInput {
   decision_categories?: string[] | null;
   /** Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored… */
   mine_uploads?: boolean | null;
+  /** The host of the org's embedding route that may embed this namespace's text, given by an admin of the namespace without an org admin's reach, for a collection… */
+  embedding_route_host?: string | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of… */
@@ -28412,6 +28437,8 @@ export interface OrgDeleteInput {
   reason?: string;
   /** Replace the receipt of the org's deletion (scheduled, under way or ended) with a new one, which the answer carries, and change nothing else: the earlier… */
   reissue_receipt?: boolean;
+  /** The version org.get or org.list answered: a call that would change a row at another version answers 409 `PRECONDITION_FAILED`, reason `version`; one that… */
+  version?: number | null;
 }
 
 export interface OrgLegalHold {
@@ -28531,6 +28558,41 @@ export interface OrgDomainVerifyOutput {
   domain: string;
   /** When the org's claim of the domain was recorded. */
   verified_at: string;
+}
+
+export interface OrgEmbeddingEndpointInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  role?: "served" | "content";
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface VerifiedSpace {
+  model: string;
+  dims: number;
+  verified_at?: string | null;
+}
+
+export interface OrgEmbeddingEndpointOutput {
+  audience?: string | null;
+  org: string;
+  role?: "served" | "content";
+  base_url?: string;
+  has_key?: boolean;
+  fallback_to_deployment?: boolean;
+  concurrency?: number;
+  model?: string;
+  dims?: number;
+  spaces?: VerifiedSpace[];
+  state?: "none" | "verified" | "not_verified" | "failing" | "held" | "gateway_required";
+  last_error?: string;
+  admitted_host?: string;
+  admitted_private?: boolean;
+  note?: string;
+  generation?: number;
+  updated_by?: string;
+  updated_at?: string | null;
 }
 
 export interface OrgExportOntologyInput {
@@ -29076,6 +29138,19 @@ export interface OrgScimRevokeOutput {
   revoked: number;
 }
 
+export interface OrgSetEmbeddingEndpointInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  role?: "served" | "content";
+  base_url?: string;
+  api_key?: string | null;
+  fallback_to_deployment?: boolean;
+  concurrency?: number;
+  expected_generation?: number | null;
+  include_per_item?: boolean | "own" | null;
+}
+
 export interface OrgSetIdentitySourceInput {
   /** The org: the caller's own. */
   org: string;
@@ -29285,6 +29360,46 @@ export interface PersonAliasRemoveInput {
 export interface PersonAliasRemoveOutput {
   /** False when the person held no such alias. */
   removed: boolean;
+}
+
+export interface PersonRemoveInput {
+  /** The org the person leaves: the caller's own. */
+  org: string;
+  /** The person: their subject as admin.users lists it, or an email verified for their account (single sign-on, or a linked address). */
+  subject: string;
+  /** Also erase the rows filed under their user id across the org, under the spellings their account alone holds. */
+  erase_rows?: boolean;
+  /** Answer what the removal would revoke and erase, changing nothing: the counts are 0 and no erasure starts. */
+  dry_run?: boolean;
+}
+
+export interface PersonRemoveOutput {
+  /** The org. */
+  org: string;
+  /** The person, as the org stores their subject. */
+  subject: string;
+  /** Whether this call revoked an org admin row of the person, or with dry_run would; false when they held none. */
+  org_admin_revoked: boolean;
+  /** The spellings of the person whose tokens, sign-in sessions and grants in the org are revoked: the subject and each one a verified email or alias ties to it. */
+  subjects: string[];
+  /** The sign-in sessions the revocation ends. */
+  sessions: number;
+  /** The tokens the person made, directly or through their tokens, that the revocation ends, each now listed revoked. */
+  tokens: number;
+  /** The grants the person held that this call revoked. */
+  grants_revoked: number;
+  /** The person's own namespaces released: owner, contact email and password cleared and the row deactivated, so the name stays taken. */
+  released: string[];
+  /** The person's own namespaces erased: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`), the one single sign-on gave… */
+  erased_namespaces: string[];
+  /** The shared namespaces the person owns, which stay the org's under their name as owner until an org admin gives each another (namespace.register owner_email). */
+  shared_owned: string[];
+  /** One erasure per saga, each completed, with its own receipt (erasure.status): the person's own namespaces when they held any, then, with erase_rows, the rows… */
+  erasure_ids: string[];
+  /** The namespaces, outside the erased ones and those the caller may not read, that hold memories the person wrote under their own account and filed under another… */
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  /** True when more namespaces hold such memories than are listed. */
+  memories_written_left_truncated?: boolean;
 }
 
 export interface PolicyCheckInput {
@@ -31594,6 +31709,7 @@ export interface SkillDecideOutput {
   published_revision?: number;
   operations?: SkillOperation[];
   self_published?: boolean;
+  restored?: boolean;
   dry_run?: boolean;
 }
 
@@ -31711,6 +31827,7 @@ export interface SkillEvidenceEntry {
   namespace: string;
   id: string;
   available: boolean;
+  state?: string;
 }
 
 export interface SkillHistoryEntry {
@@ -31720,6 +31837,8 @@ export interface SkillHistoryEntry {
   actor?: string;
   at: string; // date-time
   note?: string;
+  restored?: boolean;
+  replaced_revision?: number;
 }
 
 export interface SkillApproval {
@@ -31822,12 +31941,14 @@ export interface SkillReviewInput {
   revision: number;
   approved_sha256: string;
   action: "approve" | "publish";
+  note?: string;
 }
 
 export interface SkillReviewOutput {
   revision: number;
   admin_approved: boolean;
   published: boolean;
+  restored?: boolean;
 }
 
 export interface SkillEvidence {
@@ -31888,6 +32009,8 @@ export interface SkillUsage {
   published_at?: string | null;
   fetches?: SkillFetches[];
   stale?: string[];
+  published_evidence_changed_count?: number;
+  published_evidence_changed_positions?: number[];
   statement?: string;
   subjects?: SkillFetchSubject[];
 }
@@ -34046,6 +34169,7 @@ export type OpName =
   | "org.domain.list"
   | "org.domain.remove"
   | "org.domain.verify"
+  | "org.embedding_endpoint"
   | "org.export_ontology"
   | "org.get"
   | "org.identity_source"
@@ -34064,6 +34188,7 @@ export type OpName =
   | "org.retention"
   | "org.scim.issue"
   | "org.scim.revoke"
+  | "org.set_embedding_endpoint"
   | "org.set_identity_source"
   | "org.set_inherited_ontology"
   | "org.set_model_calls"
@@ -34076,6 +34201,7 @@ export type OpName =
   | "person.alias_add"
   | "person.alias_confirm"
   | "person.alias_remove"
+  | "person.remove"
   | "policy.check"
   | "policy.decisions"
   | "policy.delete"
@@ -34697,6 +34823,7 @@ export interface OpMap {
   "org.domain.list": { input: OrgDomainListInput; output: OrgDomainListOutput };
   "org.domain.remove": { input: OrgDomainRemoveInput; output: OrgDomainRemoveOutput };
   "org.domain.verify": { input: OrgDomainVerifyInput; output: OrgDomainVerifyOutput };
+  "org.embedding_endpoint": { input: OrgEmbeddingEndpointInput; output: OrgEmbeddingEndpointOutput };
   "org.export_ontology": { input: OrgExportOntologyInput; output: NamespaceExportOntologyOutput };
   "org.get": { input: OrgGetInput; output: OrgGetOutput };
   "org.identity_source": { input: OrgIdentitySourceInput; output: OrgIdentitySourceOutput };
@@ -34715,6 +34842,7 @@ export interface OpMap {
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
   "org.scim.revoke": { input: OrgScimRevokeInput; output: OrgScimRevokeOutput };
+  "org.set_embedding_endpoint": { input: OrgSetEmbeddingEndpointInput; output: OrgEmbeddingEndpointOutput };
   "org.set_identity_source": { input: OrgSetIdentitySourceInput; output: OrgIdentitySourceOutput };
   "org.set_inherited_ontology": { input: OrgSetInheritedOntologyInput; output: OrgSetInheritedOntologyOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
@@ -34727,6 +34855,7 @@ export interface OpMap {
   "person.alias_add": { input: PersonAliasAddInput; output: PersonAliasAddOutput };
   "person.alias_confirm": { input: PersonAliasConfirmInput; output: PersonAliasConfirmOutput };
   "person.alias_remove": { input: PersonAliasRemoveInput; output: PersonAliasRemoveOutput };
+  "person.remove": { input: PersonRemoveInput; output: PersonRemoveOutput };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
   "policy.delete": { input: PolicyDeleteInput; output: PolicyDeleteOutput };
@@ -34937,7 +35066,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "mine_uploads": "", "recall_per_item": "recall_per_item", "working_for": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "embedding_route_host": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "mine_uploads": "", "recall_per_item": "recall_per_item", "working_for": ""} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -34983,7 +35112,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "namespaces": "", "page": "", "audience": "audience"} },
   { name: "decision.purge_orphaned", group: "decision", method: "purgeOrphaned", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "due": "people", "evidence": "", "owner": "people", "supersedes": "", "audience": "audience"} },
-  { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "audience": "audience"} },
+  { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "if_version": "", "if_record_version": "", "audience": "audience"} },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "delegation.admin_consent.revoke", group: "delegation", method: "adminConsentRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
@@ -35188,7 +35317,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.backlinks", group: "memory", method: "backlinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.brief", group: "memory", method: "brief", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", contract: 2, budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "labels_applied", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].labels": "labels_applied", "per_item_outcome": "", "entries[].entity_types": "types_resolved", "audience": "audience", "contextualize": "", "detect_updates": "", "entries": "", "include_per_item": ""}, storesContent: true },
+  { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", contract: 2, budgetP99Ms: 300, audit: false, readOnly: false, clientTimeoutMs: 300000, appliedFields: {"entries[].derived_from": "labels_applied", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].labels": "labels_applied", "per_item_outcome": "", "entries[].entity_types": "types_resolved", "audience": "audience", "contextualize": "", "detect_updates": "", "entries": "", "include_per_item": ""}, storesContent: true },
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.change_request_decide", group: "memory", method: "changeRequestDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, replays: false },
   { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -35315,7 +35444,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.plan_ontology", group: "namespace", method: "planOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "mine_uploads": "", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "embedding_route_host": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "mine_uploads": "", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_inherited_sha256": "", "if_match_sha256": "", "parent_type": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.remove_category", group: "namespace", method: "removeCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
@@ -35348,6 +35477,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.domain.list", group: "org", method: "domainList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
+  { name: "org.embedding_endpoint", group: "org", method: "embeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.export_ontology", group: "org", method: "exportOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.identity_source", group: "org", method: "identitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -35366,6 +35496,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "org.set_embedding_endpoint", group: "org", method: "setEmbeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"expected_generation": "generation", "audience": "audience"} },
   { name: "org.set_identity_source", group: "org", method: "setIdentitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.set_inherited_ontology", group: "org", method: "setInheritedOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -35378,6 +35509,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "person.alias_add", group: "person", method: "aliasAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "person.alias_confirm", group: "person", method: "aliasConfirm", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "person.alias_remove", group: "person", method: "aliasRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "person.remove", group: "person", method: "remove", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },
   { name: "policy.check", group: "policy", method: "check", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "policy.decisions", group: "policy", method: "decisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "policy.delete", group: "policy", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
@@ -35564,6 +35696,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_collection_move": "collection.move",
   "loom_collection_settings_set": "collection.settings_set",
   "loom_conflicts_list": "conflicts.list",
+  "loom_conflicts_propose_revision": "conflicts.propose_revision",
   "loom_conflicts_resolve": "conflicts.resolve",
   "loom_connection_disconnect": "connection.disconnect",
   "loom_connection_list": "connection.list",

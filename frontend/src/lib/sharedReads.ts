@@ -27,15 +27,15 @@ import { readReviewWork, type ReviewWork } from "../api/reviewWork";
 import { readUpstreamProbe, type UpstreamProbe } from "../api/upstreamProbe";
 import { isRecord } from "./guards";
 
-const cache = new Map<string, { at: number; p: Promise<unknown> }>();
+const cache = new Map<string, { at: number; p: Promise<unknown>; current?: () => boolean; memberships?: MineRows }>();
 
-export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>): Promise<T> {
+export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>, current?: () => boolean): Promise<T> {
   const hit = cache.get(key);
   const now = Date.now();
   // Cast: one cache holds every caller's type; the key identifies the fetcher that stored it.
-  if (hit && now - hit.at < ttlMs) return hit.p as Promise<T>;
+  if (hit && now - hit.at < ttlMs && (!hit.current || hit.current())) return hit.p as Promise<T>;
   const p = fetcher();
-  cache.set(key, { at: now, p });
+  cache.set(key, { at: now, p, current });
   p.catch(() => {
     if (cache.get(key)?.p === p) cache.delete(key);
   });
@@ -44,7 +44,7 @@ export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>)
 
 /** Forget cached reads whose key starts with `prefix` (all when omitted). */
 export function invalidateShared(prefix = ""): void {
-  for (const k of Array.from(cache.keys())) if (k.startsWith(prefix)) cache.delete(k);
+  for (const k of cache.keys()) if (k.startsWith(prefix)) cache.delete(k);
 }
 
 /** Forgets the one answer held under `key`. */
@@ -52,10 +52,82 @@ export function forgetShared(key: string): void {
   cache.delete(key);
 }
 
-/** The caller's memberships: the store's copy when present, else one
- *  list_mine per org per 30 s shared by every asker. */
+/** Keep callers waiting for this list and reads of other organizations. */
+export function invalidateOtherMemberships(org: string | undefined, rows: MineRows | null): void {
+  const key = `mine:${org}`;
+  if (cache.get(key)?.memberships !== rows) cache.delete(key);
+}
+
+/** A retry replaces an incomplete answer, but still joins a pending refresh. */
+export function forgetUnreadRoles(org: string): void {
+  const key = `mine:${org}`;
+  const rows = cache.get(key)?.memberships;
+  if (rows && !rows.token_roles_read) forgetShared(key);
+}
+
+let checkingIdentity: (() => boolean) | undefined;
+// A session can be replaced even while the first page has no identity.
+export let membershipSession = 0;
+
+/** A new sign-in may keep the page, but its membership list needs its own claims. */
+export function pauseMemberships(whileChecking: () => boolean): void {
+  membershipSession++;
+  invalidateShared();
+  checkingIdentity = whileChecking;
+}
+
+export const storageBlocked = new Error("Storage blocked.");
+// Another panel can lose access and evict a pending request before its reply.
+export let membershipStorageFailures = 0;
+
+// A proxy session has no stored token. A blocked session read cannot confirm
+// whose permissions are cached, even if storage works again before the reply.
+export function membershipToken(): string | null | undefined {
+  try {
+    return storedToken();
+  } catch {
+    membershipStorageFailures++;
+    invalidateShared("mine:");
+  }
+}
+
+/** One list_mine per org per 30 s shared by every asker. */
 export function sharedMine(org: string): Promise<MineRows> {
-  return shared(`mine:${org}`, 30_000, () => listMine(org));
+  if (checkingIdentity?.()) return Promise.reject(new Error("Signing in."));
+  checkingIdentity = undefined;
+  // A second token for the same person may carry narrower roles. Check both an
+  // answer already held and one that all the page's panels are still waiting for.
+  const sent = membershipToken();
+  if (sent === undefined) return Promise.reject(storageBlocked);
+  const failures = membershipStorageFailures;
+  const current = () => membershipToken() === sent && ownsToken(sent);
+  const request: Promise<MineRows> = shared(
+    `mine:${org}`,
+    30_000,
+    async () => {
+      try {
+        const rows = await listMine(org);
+        const hit = membershipEntry(org, request);
+        if (!hit) throw new Error("Stale list.");
+        hit.memberships = rows;
+        return rows;
+      } catch (error) {
+        throw failures === membershipStorageFailures && membershipToken() !== undefined ? error : storageBlocked;
+      }
+    },
+    current,
+  );
+  return request;
+}
+
+/** An invalidated request must not refill the page's memberships. */
+export function currentMine(org: string, request: Promise<MineRows>): boolean {
+  return !!membershipEntry(org, request);
+}
+
+function membershipEntry(org: string, request: Promise<MineRows>) {
+  const hit = cache.get(`mine:${org}`);
+  return hit?.p === request && hit.current?.() ? hit : undefined;
 }
 
 /** The org's repositories (name, branch, classification, standing). */

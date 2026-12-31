@@ -27,7 +27,7 @@ from server.core import ch_params, governance_journal, label_scope
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
-from server.core.key_range import after_named_sql
+from server.core.key_range import after_key_params, after_key_sql, after_named_sql
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
@@ -1456,7 +1456,26 @@ async def entity_alias_targets(
 
 # --- The mentions of entity addresses ----------------------------------------------------
 
-_MENTION_COLUMNS: Final = "namespace, owner_uri, end_key"
+
+class MentionRow(NamedTuple):
+    """A live `mentions` link into an entity address key: the mentioning item, where it is
+    stored, the key, and the rest of the row's place in the key's order, which a read
+    past the row starts after."""
+
+    namespace: str
+    owner_uri: str
+    end_key: int
+    other_key: int
+    asserter: str
+
+    @property
+    def place(self) -> tuple[int, int, str, str, str]:
+        """The row's sort key after `org`, less the relation and direction every mention
+        read fixes."""
+        return (self.end_key, self.other_key, self.namespace, self.owner_uri, self.asserter)
+
+
+_MENTION_COLUMNS: Final = "namespace, owner_uri, end_key, other_key, asserter"
 # The live `mentions` links the request's label condition admits (`/*label*/`, filled by
 # `label_scope.filled`), in `item_link_ends`' key order: ClickHouse reads in that order,
 # and a row of a namespace the reader cannot read, or of a label set it lacks or under a
@@ -1467,15 +1486,36 @@ _MENTIONS_WHERE: Final = "relation = 'mentions' AND direction = 'in' AND removed
 # `item_link_ends` (index_granularity 1024) and without buffering: by default each part's
 # first block runs to max_block_size rows, about 65,000.
 _ENDS_IN_ORDER: Final = " SETTINGS max_block_size = 1024, read_in_order_use_buffering = 0"
-MENTION_ENDS: Final = (
-    f"SELECT {_MENTION_COLUMNS} FROM {ENDS_TABLE} FINAL WHERE org = {{org:String}} "
-    f"AND end_key IN {{keys:Array(UInt64)}} AND {_MENTIONS_WHERE} "
-    f"ORDER BY {_ARM_ORDER} LIMIT {{limit:UInt32}}{_ENDS_IN_ORDER}"
+# The rows past a mention row's place (`MentionRow.place`), column by column, so the
+# primary index starts the read there.
+_PAST_MENTION: Final = after_key_sql(
+    ("end_key", "other_key", "namespace", "owner_uri", "asserter"),
+    ("UInt64", "UInt64", "String", "String", "String"),
 )
+# The mention rows into `{keys}` in key order, at most `{limit}`: from the keys' start,
+# and past a row (`_PAST_MENTION`).
+_MENTION_ENDS_FROM: Final = (
+    f"SELECT {_MENTION_COLUMNS} FROM {ENDS_TABLE} FINAL WHERE org = {{org:String}} "
+    "AND end_key IN {keys:Array(UInt64)}"
+)
+_MENTION_ENDS_ORDER: Final = (
+    f" AND {_MENTIONS_WHERE} ORDER BY {_ARM_ORDER} LIMIT {{limit:UInt32}}{_ENDS_IN_ORDER}"
+)
+MENTION_ENDS: Final = _MENTION_ENDS_FROM + _MENTION_ENDS_ORDER
+MENTION_ENDS_PAST: Final = f"{_MENTION_ENDS_FROM} AND {_PAST_MENTION}{_MENTION_ENDS_ORDER}"
 
 
-def _mentions(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int]]:
-    return [(str(r["namespace"]), str(r["owner_uri"]), int(r["end_key"])) for r in rows]
+def _mentions(rows: Sequence[Mapping[str, Any]]) -> list[MentionRow]:
+    return [
+        MentionRow(
+            str(r["namespace"]),
+            str(r["owner_uri"]),
+            int(r["end_key"]),
+            int(r["other_key"]),
+            str(r["asserter"]),
+        )
+        for r in rows
+    ]
 
 
 async def mention_ends(
@@ -1484,17 +1524,30 @@ async def mention_ends(
     targets: Sequence[str],
     *,
     limit: int,
+    after: MentionRow | None = None,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, int]]:
-    """`(namespace, owner_uri, end_key)` of the live `mentions` links into `keys` that the
-    request's label condition over `targets` admits (their readable shadows' rows of the
-    sets it reads among them), in key order, at most `limit`: one read, none for no key or
-    no namespace."""
+) -> list[MentionRow]:
+    """The live `mentions` links into `keys` that the request's label condition over
+    `targets` admits (their readable shadows' rows of the sets it reads among them), in
+    key order past `after` (from the first with None), at most `limit`: one read, none
+    for no key or no namespace."""
     if not keys or not targets:
         return []
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys)), "limit": limit}
-    sql = await label_scope.filled(MENTION_ENDS, params, org=org, targets=targets)
+    sql = MENTION_ENDS
+    if after is not None:
+        sql = MENTION_ENDS_PAST
+        params |= after_key_params(after.place)
+    sql = await label_scope.filled(sql, params, org=org, targets=targets)
     return _mentions(await (ch or _default_client()).query_all(sql, params=params))
+
+
+def _row_position(row: MentionRow) -> RowPosition:
+    """`row`'s place in its key's order, as an `_arm` reads on past it."""
+    in_code = _DIRECTIONS.index("in")
+    return RowPosition(
+        "mentions", in_code, row.other_key, row.namespace, row.owner_uri, row.asserter
+    )
 
 
 async def mention_examples(
@@ -1503,10 +1556,12 @@ async def mention_examples(
     targets: Sequence[str],
     *,
     per_key: int,
+    after: Mapping[int, MentionRow] | None = None,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, int]]:
-    """The same rows, at most `per_key` of each of `keys`: one `_arm` a key, so a key many
-    items mention is read only to its own LIMIT; none for no key or no namespace."""
+) -> list[MentionRow]:
+    """The same rows, at most `per_key` of each of `keys`, past its row in `after` (a key
+    absent from it from its start): one `_arm` a key, so a key many items mention is read
+    only to its own LIMIT; none for no key or no namespace."""
     if not keys or not targets:
         return []
     params: dict[str, Any] = {"org": org, "per_end": per_key}
@@ -1514,7 +1569,7 @@ async def mention_examples(
     rows = await _arm_rows(
         ch or _default_client(),
         sorted(set(keys)),
-        {},
+        {k: _row_position(r) for k, r in (after or {}).items()},
         _MENTION_COLUMNS,
         filters,
         params,

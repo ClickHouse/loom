@@ -16,8 +16,9 @@ import pytest
 
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads_active
-from server.core.errors import ValidationError
+from server.core.errors import ErasureUnfinished, ValidationError
 from server.core.store import governance_outbox
+from server.erasure.domain import stored_hold
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
@@ -33,7 +34,9 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import erasure_hold
 from server.knowledge.store.pg_documents import HeadMoved
+from server.settings import settings
 from tests.unit.test_knowledge_delete_looks_again import URI, _upsert
 from tests.unit.test_knowledge_write_claims import _Claimed
 
@@ -339,7 +342,7 @@ def test_bulk_commit_failing_after_a_head_moved_drops_each_entry_once(
     before = len(store.own_retirements)
     with pytest.raises(RuntimeError):
         _bulk([_entry(URI, "new", 1), _entry("b", "b text")])
-    assert [uri for uri, _ in store.own_retirements[before:]] == [URI, "b"]
+    assert [uri for _, uri, _ in store.own_retirements[before:]] == [URI, "b"]
     assert "new" not in store.live_text(URI) and store.live_text("b") == set()
 
 
@@ -428,7 +431,7 @@ def test_bulk_delete_postgres_head_moved(
     if leftovers:
         _guarded("b text", 0, uri="b")
         _delete("b")
-        store.retired = {pair for pair in store.retired if pair[0] != "b"}
+        store.retired = {key for key in store.retired if key[1] != "b"}
     _postgres_at_the_row(store, monkeypatch)
     recorded = _recorded(monkeypatch)
     body = KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=[URI, "b"])
@@ -436,6 +439,132 @@ def test_bulk_delete_postgres_head_moved(
         asyncio.run(kh.handle_knowledge_bulk_delete(body))
     assert store.documents[URI].superseded_at is None
     assert recorded == (["knowledge.bulk_delete"] if leftovers else [])
+
+
+def _erasure_holds_the_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The document store refuses every row before it sends one, as it does while an
+    unfinished erasure may reach the namespace (`erasure_hold.hold`)."""
+
+    async def held(rows: list[Any], **_: Any) -> int:
+        raise ErasureUnfinished(
+            "A document write waits for an unfinished erasure that may reach it",
+            whole_namespace=True,
+        )
+
+    monkeypatch.setattr(documents_repo, "insert_many", held)
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_a_delete_an_unfinished_erasure_holds_writes_no_governance_record(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, bulk: bool
+) -> None:
+    """Fails when a delete whose tombstone an unfinished erasure of the namespace held back
+    writes a governance record under the Postgres authority (`removed_nothing` skipped):
+    the removal removed nothing, and replaying the record would delete a document the call
+    kept."""
+    store.postgres = True
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    recorded = _recorded(monkeypatch)
+    _erasure_holds_the_row(monkeypatch)
+    with pytest.raises(ErasureUnfinished):
+        if bulk:
+            body = KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=[URI])
+            asyncio.run(kh.handle_knowledge_bulk_delete(body))
+        else:
+            _delete()
+    held = store.documents[URI]
+    assert (held.superseded_at, held.revision, held.content) == (None, 1, "first text")
+    assert recorded == []
+
+
+class _OpenErasure:
+    """The ClickHouse ledger: an unfinished erasure of the namespace `n`, once `open`."""
+
+    def __init__(self) -> None:
+        self.open = False
+        self.reads: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        assert sql == stored_hold.CH_OPEN
+        if not self.open:
+            return []
+        self.reads.append(params)
+        return [{"scope_type": "namespace", "scope_value": "n"}]
+
+
+@pytest.mark.erasure_hold
+@pytest.mark.parametrize(("bulk", "leftovers"), [(False, False), (True, False), (True, True)])
+def test_under_a_clickhouse_outbox_a_delete_an_unfinished_erasure_holds_records_nothing(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, bulk: bool, leftovers: bool
+) -> None:
+    """Fails when, under the ClickHouse authority with a journal store, a delete that an
+    unfinished erasure of the namespace holds back writes a removal record: the removal
+    removed nothing, and replaying the record would delete a document the call kept. The
+    ledger is read before the block, since a bulk delete that retires a deleted source's
+    leftover chunks records before them, ahead of the store's own read."""
+    ledger = _OpenErasure()
+    monkeypatch.setattr(erasure_hold, "_default_client", lambda: ledger)
+    if leftovers:
+        _guarded("b text", 0, uri="b")
+        _delete("b")
+        store.retired = {key for key in store.retired if key[1] != "b"}
+    monkeypatch.setattr(settings, "document_object_store", "s3")  # a journal store
+    recorded: list[str] = []
+
+    async def insert_ch(rows: list[dict[str, Any]], **_: Any) -> None:
+        recorded.extend(r["kind"] for r in rows)
+
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
+    ledger.open = True
+    _erasure_holds_the_row(monkeypatch)
+    with pytest.raises(ErasureUnfinished, match="waits for an unfinished erasure"):
+        if bulk:
+            uris = [URI, "b"] if leftovers else [URI]
+            body = KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=uris)
+            asyncio.run(kh.handle_knowledge_bulk_delete(body))
+        else:
+            _delete()
+    held = store.documents[URI]
+    assert (held.superseded_at, held.revision, held.content) == (None, 1, "first text")
+    assert recorded == [] and not any(u == "b" for _, u, _ in store.retired)
+    assert [(r["org"], r["target"], r["sessions"]) for r in ledger.reads] == [("o", "n", False)]
+
+
+def test_a_write_an_unfinished_erasure_holds_deletes_the_chunks_it_put_in(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed
+) -> None:
+    """Fails when an upsert whose document row an unfinished erasure of the namespace held
+    back leaves the chunks it inserted before the row: retired rows that keep the text and
+    author past the erasure. They are deleted, the index is asked to drop their vectors,
+    and the document stays as it was."""
+    deleted: list[tuple[str, str, list[tuple[str, int]]]] = []
+    removed: list[str] = []
+    resets: list[tuple[str, str]] = []
+
+    async def delete_versions(org: str, ns: str, versions: Any, **_: Any) -> None:
+        pairs = [(u, int(v)) for u, v in versions]
+        deleted.append((org, ns, pairs))
+        removed.extend(
+            c["content"] for c in store.chunks if (c["source_uri"], c["doc_version"]) in pairs
+        )
+        store.chunks[:] = [
+            c for c in store.chunks if (c["source_uri"], c["doc_version"]) not in pairs
+        ]
+
+    async def reset(org: str, ns: str) -> None:
+        resets.append((org, ns))
+
+    first = store.documents[URI]
+    _erasure_holds_the_row(monkeypatch)
+    monkeypatch.setattr(knowledge_repo, "delete_versions", delete_versions)
+    monkeypatch.setattr(kh.chunk_writes, "reset_after_erasure", reset)
+    with pytest.raises(ErasureUnfinished):
+        _guarded("second text", 1)
+    [(org, ns, [(uri, version)])] = deleted
+    assert (org, ns, uri) == ("o", "n", URI) and version > first.version
+    assert removed == ["second text"] and resets == [("o", "n")]
+    assert store.live_text(URI) == {"first text"}
+    assert store.documents[URI] == first
 
 
 # A removal entry of the namespace that a head carries and the caller does not hold.
@@ -566,7 +695,7 @@ def test_a_redelete_written_again_meanwhile_names_no_head_the_caller_does_not_re
     answers the head read now. Fails when that head carries a removal the caller does not
     hold and the answer names its revision, where a head the caller reads is named."""
     _delete()
-    store.retired = {pair for pair in store.retired if pair[0] != URI}  # its chunks stayed
+    store.retired = {key for key in store.retired if key[1] != URI}  # its chunks stayed
     _caller_lacks_the_removal(monkeypatch)
 
     async def written_again(org: str, namespace: str, uri: str, **_: Any) -> None:

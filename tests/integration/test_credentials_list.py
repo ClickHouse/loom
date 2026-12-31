@@ -50,6 +50,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
     from server.auth import account_lifecycle, revocation
     from server.auth.context import set_current_auth
+    from server.identity.app.admin_account_routes import org_router
     from server.identity.app.admin_account_routes import router as admin_routes
     from server.knowledge.app.connected_accounts import stop_subjects
     from server.settings import settings
@@ -73,6 +74,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         app = HTTPApplication()
         http_transport.attach(app)
         app.include_router(admin_routes)
+        app.include_router(org_router)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             yield client

@@ -22,13 +22,7 @@ from typing import Any
 
 from server.core.naming import SHADOW_SUFFIX, target_sql
 from server.core.pg_registry import folded
-from server.core.principals import (
-    HUMAN_PREFIX,
-    PROCESS_PREFIX,
-    SERVICE_ACCOUNT,
-    UNMAPPED,
-    USER,
-)
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, SERVICE_ACCOUNT, UNMAPPED, USER
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.erasure.domain.scopes import (
     ERASED,
@@ -115,11 +109,31 @@ USER_KEYS_SUBQ = (
 )
 USER_PARENT_KEYS = f"(namespace, memory_key) IN {USER_KEYS_SUBQ}"
 PARENT_KEYS_IN = "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}"
+# The same pairs under their names' targets: a labelled row is stored in its target's
+# derived shadow, so a key is the user's under the target whichever of the two names holds
+# the user's row. `TARGET_KEYS_PARAM` binds what this reads (`scope_reads.under_targets`).
+USER_TARGET_KEYS_SUBQ = (
+    f"(SELECT {target_sql()}, memory_key FROM loom.memory "
+    "WHERE org = {org:String} AND user_id = {uid:String})"
+)
+TARGET_KEYS_PARAM = "{target_keys:Array(Tuple(String, String))}"
+
+
+def _under_target(key_column: str, keys: str) -> str:
+    """A row whose `(namespace, key_column)` pair, its name taken to its target, is in
+    `keys`, pairs under their targets (`USER_TARGET_KEYS_SUBQ`, `TARGET_KEYS_PARAM`): a
+    chunk or link of a derived shadow can name a key whose row its target holds, and one of
+    the target a key whose row is stored in the shadow."""
+    return f"({target_sql()}, {key_column}) IN {keys}"
 
 
 # A user-bound restore can carry links to keys the target has never held.
-def chunk_source_user(parent_keys: str) -> str:
-    return f"(import_user_id = {{uid:String}} OR (import_user_id = '' AND {parent_keys}))"
+def chunk_source_user(keys: str) -> str:
+    """The chunk links of a user: those a restore bound to the user, and an unbound one of
+    a key in `keys`, the user's `(namespace, memory_key)` pairs under their targets
+    (`_under_target`)."""
+    parents = _under_target("memory_key", keys)
+    return f"(import_user_id = {{uid:String}} OR (import_user_id = '' AND {parents}))"
 
 
 # loom.memory_chunks names its parent `parent_memory_key`; same pair, same
@@ -128,14 +142,17 @@ def chunk_source_user(parent_keys: str) -> str:
 # share extractor keys, so the pair reaches only the chunks stamped with no user
 # ('-'): a legacy chunk of the user's memory can carry '-', and the write path
 # retires those as the writer's own too (`set_chunks._key_chunks`). Another
-# user's chunks of the key stay.
+# user's chunks of the key stay. The pair is matched under its target
+# (`_under_target`): a no-user chunk stored in a derived shadow (an import's or a
+# capture's under a label) names a key whose row its target can hold, and one of
+# the target a key whose row a label stored in the shadow.
 USER_CHUNKS = (
     "(user_id = {uid:String} OR (user_id = '-' AND "
-    f"(namespace, parent_memory_key) IN {USER_KEYS_SUBQ}))"
+    f"{_under_target('parent_memory_key', USER_TARGET_KEYS_SUBQ)}))"
 )
 CHUNK_KEYS_IN = (
     "(user_id = {uid:String} OR (user_id = '-' AND "
-    "(namespace, parent_memory_key) IN {keys:Array(Tuple(String, String))}))"
+    f"{_under_target('parent_memory_key', TARGET_KEYS_PARAM)}))"
 )
 USER_RECORDS_SUBQ = (
     "(SELECT record_id FROM loom.memory_records "
@@ -233,6 +250,14 @@ USER_WINDOW_KEYS = f"hasAny(window_keys, {USER_LISTED_KEY_LIST})"
 USER_PRECEDENT_KEYS = f"hasAny(arrayConcat(window_keys, cited_keys), {USER_LISTED_KEY_LIST})"
 WINDOW_KEYS_IN = "hasAny(window_keys, {keys:Array(String)})"
 PRECEDENT_KEYS_IN = "hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})"
+# A cached response that lists no key names no user: the step deletes every one of
+# the org, after those it deletes by key.
+NO_WINDOW_KEYS = "empty(window_keys)"
+# What a census counts of them: the ones stored up to the second the erasure was
+# recorded in, as for `CODE_CALLER_UP_TO`. The step deletes every one it finds; other
+# callers store more behind it, and those must not fail the census.
+NO_WINDOW_KEYS_UP_TO = f"({NO_WINDOW_KEYS} AND created_at <= {{recorded_at:DateTime}})"
+USER_CACHE_ROWS = f"({USER_WINDOW_KEYS} OR {NO_WINDOW_KEYS_UP_TO})"
 # A cached code.ask answer names the memory it quoted (`memory_namespace`, `memory_keys`);
 # MEMORY_NS_EQ contains NS_EQ, so a namespace list rewrites it to `IN` the same way.
 MEMORY_NS_EQ = "memory_namespace = {ns:String}"
@@ -823,8 +848,9 @@ READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
 # items, and every label row copies `namespaces_read`.
 FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
 FEEDBACK_NS_IN = f"({NS_IN} OR {READ_NS_HAS_ANY})"
-# A precedent belongs to an erased namespace when it was asked there or its window names a
-# memory row of it (`window_namespaces`; a row of another plane is listed under `#<plane>`).
+# A precedent belongs to an erased namespace when it was asked there or lists a row of it
+# in `window_namespaces`: a memory row of its window (a window row of another plane is
+# listed under `#<plane>`) or a ranked row its window leaves out.
 # A namespace list rewrites `has` of one to `hasAny` of the list (`ns_list_predicate`).
 WINDOW_NS_HAS = "has(window_namespaces, {ns:String})"
 WINDOW_NS_HAS_ANY = "hasAny(window_namespaces, {ns:Array(String)})"

@@ -1130,6 +1130,47 @@ and every `loom` command) refuses these settings without an https
 issuer its own verifier trusts, and its own verifier never accepts a token with
 the gateway's audience.
 
+### An org's own embedding endpoint
+
+An org admin can run the org's embedding calls on the org's own compute: a GPU host
+serving the deployment's embedding model behind an OpenAI-compatible `/embeddings`, or the
+deployment's hosted model on the org's own key. The endpoint must serve the model the
+deployment embeds with, under the same model name: Loom checks each save against the
+deployment's own vectors and refuses an endpoint whose vectors differ.
+
+> Embedding calls of these namespaces go to your endpoint. The deployment's language model
+> still reads their content and your queries.
+
+A platform admin first admits the endpoint's host for the org
+(`/v1/admin/embedding_endpoint.set` with `action: admit`; a private host with the address
+ranges it may resolve to). The org admin then sets the route on their own token, in
+Settings › Models & keys › **Embedding endpoint**, which shows the model and width to
+serve, or over HTTP or an SDK; MCP refuses an operation that takes a key:
+
+```bash
+curl -s "$LOOM_URL/v1/org.set_embedding_endpoint" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "<org>", "base_url": "https://embed.example.com/v1", "api_key": "<key>"}'
+```
+
+`fallback_to_deployment` is off by default: a call the endpoint does not serve is refused
+with `EMBEDDING_ROUTE_HELD` and retried later, and the org's text never goes to the
+deployment's provider. `concurrency` is how many calls at once each Loom process sends the
+endpoint. `org.embedding_endpoint` reads the route's state, never its key. A search's query
+embeds on the endpoint when every namespace it reads is routed, and on the deployment's
+model otherwise or when the endpoint is slow; it is never refused. Under the Postgres
+authority, `"role": "content"` sets a second route for the content embedding model, which
+the same Settings tab shows as **Content embedding endpoint** where the deployment's
+content namespaces embed at an endpoint of their own.
+
+Collections, restricted namespaces, repositories and namespaces with a default label stay
+on the deployment's model until their own admin opts them in for the endpoint's host, with
+`embedding_route_host` on `namespace.register`, or on `collection.settings_set` for a
+collection. [Embedding routes](../architecture/embedding-routes.md) explains the scope,
+the verification and the failure policy, and [Run embedding on a GPU
+host](../operations/embedding-on-a-gpu-host.md) sets up the host, for one org or the whole
+deployment.
+
 ## Apply changes and check the result
 
 **Dashboard changes:** wait for Models & keys to report the active configuration. If a

@@ -510,6 +510,38 @@ def _ask(part: str) -> bool:
     )
 
 
+_OUTPUT_NOUN = re.compile(
+    r"^which output (?!(?:names|locations|results|lines|numbers|formats|identifiers)\b)"
+    r"(?=[a-z]+s [a-z])",
+    re.I,
+)
+
+
+def inspection_intent(query: str) -> str:
+    """A contrast between two observed states can describe a single symptom."""
+    if len(query) > 256:
+        return query
+    context, stop, rest = query.partition(". ")
+    if not stop or not re.search(r"\b(?:i|my|our|we)\b", context, re.I):
+        return query
+    condition = re.search(
+        r"\bbut not (?P<when>when (?:the )?[a-z]+ (?:is|was|are|were) [a-z]+ed)$",
+        context,
+        re.I,
+    )
+    if (
+        not condition
+        or _DIFFERENT_REQUEST.search(condition[0])
+        or re.search(
+            r"\b(?:modules?|search|searched|ignored|excluded|omitted|skipped|avoided)\b",
+            condition[0],
+            re.I,
+        )
+    ):
+        return query
+    return context[: condition.start()] + context[condition.start("when") :] + stop + rest
+
+
 def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str] | None:
     """Split a report and two questions while preserving the subject of each action."""
     if not 1 <= len(query) <= 256 or not query.isprintable():
@@ -517,9 +549,10 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
     if not preview_only:
         # Extra spaces cannot change which parts of a request restrict the search.
         query = re.sub(" +", " ", query)
-    # The source command joins two location questions before checking the catalog.
-    if query.count("?") == 1 and re.search(r"\. where .+ and where ", query, re.I):
-        query = re.sub(r" and (?=where )", "? ", query, count=1, flags=re.I)
+        # The source command can join two locations for a catalog lookup.
+        # Preview evidence needs both question marks in the original request.
+        if query.count("?") == 1 and re.search(r"\. where .+ and where ", query, re.I):
+            query = re.sub(r" and (?=where )", "? ", query, count=1, flags=re.I)
     if (
         query.count("?") != 2
         or not query.endswith("?")
@@ -561,7 +594,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
                     _location_request(part, context) or _named_actor(part) or _ordered_anchors(part)
                 )
             )
-            or _OUTPUT_REQUEST.search(part)
+            or _OUTPUT_REQUEST.search(_OUTPUT_NOUN.sub(" ", part))
             or _DIRECTIVE.search(part)
             or _SCOPE.search(_scope_words(part))
             or _DIFFERENT_REQUEST.search(part)

@@ -227,9 +227,11 @@ async def test_include_usage_fills_the_counters_and_leaves_the_default_payload_a
         ],
         folded=[
             {
+                "namespace": "n",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "k1",
+                "mid": "a",
                 "reinforcement_count": 17,
                 "last_reinforced_at": datetime(2026, 9, 15, tzinfo=UTC).replace(tzinfo=None),
             }
@@ -298,7 +300,8 @@ async def test_an_unfolded_rows_evidence_is_its_write_credit_plus_the_ledger(mon
 @pytest.mark.asyncio
 async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> None:
     """The counters of an own_user read come from that user's rows of the key, and the
-    folded reinforcement from that user's credit, not the busiest user's."""
+    folded reinforcement from the row folded for that user's copy, not the busiest
+    user's."""
     from server.memory.app.search import payload as mod
 
     row = {
@@ -311,16 +314,20 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
     }
     folded = [
         {
+            "namespace": "n",
             "agent": "bot",
             "user_id": "u2",
             "memory_key": "k1",
+            "mid": "z",
             "reinforcement_count": 50,
             "last_reinforced_at": datetime(2026, 9, 1),
         },
         {
+            "namespace": "n",
             "agent": "bot",
             "user_id": "u1",
             "memory_key": "k1",
+            "mid": "a",
             "reinforcement_count": 4,
             "last_reinforced_at": datetime(2026, 9, 1),
         },
@@ -341,8 +348,54 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
         ["n"],
     )
     rows_sql, rows_params = ch.calls[0]
-    assert "user_id = {uid:String}" in rows_sql and rows_params["uid"] == "u1"
+    assert "user_id = {user_id:String}" in rows_sql and rows_params["user_id"] == "u1"
     assert fact.reinforcement_count == 4
+
+
+@pytest.mark.asyncio
+async def test_a_hit_takes_no_fold_of_a_row_its_labels_leave_out(monkeypatch) -> None:
+    """Fails when a hit of the derived shadow takes a folded count: the fold of another
+    writer's row of its key there, one of a label set the request does not read, or its own
+    memory's, which a fold of a hidden copy at its identity would replace. The hit serves
+    its write-time count."""
+    from server.memory.app.search import payload as mod
+
+    row = {
+        "namespace": "n~derived",
+        "memory_key": "k1",
+        "mids": ["a"],
+        "pinned": 0,
+        "evidence_count": 1,
+        "reinforcement_base": 1,
+    }
+    folded = [
+        {
+            "namespace": "n~derived",
+            "agent": "bot",
+            "user_id": "u1",
+            "memory_key": "k1",
+            "reinforcement_count": 4,
+            "last_reinforced_at": datetime(2026, 9, 1),
+            "mid": "a",
+        },
+        {
+            "namespace": "n~derived",
+            "agent": "bot",
+            "user_id": "u2",
+            "memory_key": "k1",
+            "reinforcement_count": 50,
+            "last_reinforced_at": datetime(2026, 9, 1),
+            "mid": "b",
+        },
+    ]
+    monkeypatch.setattr(mod, "get_client", lambda: _CH(rows=[row], counts=[], folded=folded))
+    fact = _hit("k1", ns="n~derived")
+    await mod._fill_hit_usage(
+        [fact],
+        MemorySearchInput(org="o", namespace="n", query="q", include_usage=True),
+        ["n"],
+    )
+    assert fact.reinforcement_count == 1
 
 
 @pytest.mark.asyncio

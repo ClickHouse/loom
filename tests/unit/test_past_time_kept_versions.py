@@ -10,27 +10,29 @@ in a search (`memory.search`), in the guards of a history (`memory.history`), in
 and their counts (`memory.changes`, `namespace.history_coverage`), in where retained history
 starts, in the ladder a run's items are read as served by, in the holder a read with the `*`
 agent takes, and under the fence of an unfinished user erasure, which drops a key for a
-version a consolidation wrote. The holder of the kept version is still served it, except a
-holder that reads its set on its own rows alone, which a past-time read cannot tell, as
-`loom.memory_versions` names no writer: it is served the shared version, and under the
-Postgres authority, whose heads let its version in, the key answers `pending`. A hidden
-version that is not kept still decides as it did: the key is `high` when such a version is
+version a consolidation wrote. The holder of the kept version is still served it, under
+either authority, a holder that reads its set on its own rows alone included, since
+`loom.memory_versions` names each version's writer. A hidden version that is not kept still
+decides as it did: the key is `high` when such a version is
 (docs/architecture/labels.md, a read at a past record time). The kept sets are bound in
 parameters that each fit one form field. A reader of a set of the shadow sends the term
 whatever the shadow holds, so its statements are the same with and without another person's
 kept set, and a reader of no set of the shadow, which reads none of its rows, sends none. A
-kept set past a capped shadow's read is left out where the label sets are stored in
-ClickHouse, and is judged as a hidden version where they are stored in Postgres: it hides
-the key where no version the reader may read stands beside it.
+kept set past a capped shadow's read is left out by each statement where the label sets are
+stored in ClickHouse, as is one that is removed and, for a holder whose check has not
+admitted its items, one whose label carries items; where the sets are stored in Postgres it
+stays among the key's versions under the shadow.
 
 A defect these fail on: a version, bounds, reduction, change, history, ladder, holder or
 fence statement that reads a key's versions across the namespace and its shadow with another
 person's kept version among them, so that version hides the key, deletes it, labels it
 `high`, names the version a search ranks or a change compares, starts the history, takes a
 rung, hides the holder's group or drops the key under a fence; one that leaves out a kept
-version its holder reads, or a hidden version that is not kept; one that binds every kept
-set in one parameter; one that sends the term only for a shadow that holds such a set; or
-one that binds the loaded kept sets alone for a capped shadow whose sets ClickHouse stores.
+version its holder reads, on its own rows alone too, or a hidden version that is not kept;
+one that binds every kept set in one parameter; one that sends the term only for a shadow
+that holds such a set; or one that binds the loaded kept sets alone for a capped shadow
+whose sets ClickHouse stores, leaves out there only the sets that are not removed and whose
+entries the reader lacks, or leaves out a set its holder reads on its own rows alone.
 """
 
 from __future__ import annotations
@@ -53,12 +55,11 @@ from server.core.per_item_scope import Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import past_time
 from server.memory.app.past_time import ReadRule
-from server.memory.store import history as history_store
+from server.memory.domain.past_time import LadderVersion
 from server.memory.store import past_time as store
 from server.memory.store import past_time_search
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import HeadFilters, ScopeQuery
-from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.tasks.app import run_as_served
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -84,7 +85,7 @@ SERVED = ("active", "conflicted")
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, updated_at, last_reinforced_at, tombstoned_at,"
-    " label_set_id, sensitivity, expires_at, tags, input_namespaces"
+    " label_set_id, sensitivity, expires_at, tags, input_namespaces, actor"
 )
 # When every version was first written, and the times a row would otherwise take from the
 # clock.
@@ -108,10 +109,11 @@ def _row(
     user: str = "-",
     tags: tuple[str, ...] = (),
     entries: tuple[str, ...] = (),
+    actor: str = "",
 ) -> str:
     """A version of `key` under `IDENTITY`, or under `agent` and `user` with no session,
     in `namespace` under the label set `label` of `entries`, expiring at the version stamp
-    `expires`."""
+    `expires`, written by `actor`."""
     deleted_at = f"toDateTime({version // 1_000_000_000}, 'UTC')" if deleted else "NULL"
     expires_at = "NULL" if expires is None else f"toDateTime({expires // 1_000_000_000}, 'UTC')"
     tagged = ", ".join(f"'{t}'" for t in tags)
@@ -119,7 +121,8 @@ def _row(
     return (
         f"('{ORG}', '{namespace}', '{agent}', '{user}', '-', '{key}', '{MEMORY_ID}', 'semantic',"
         f" '{value}', '{value.lower() * 64}', {version}, {_WRITTEN}, {_WRITTEN}, {_WRITTEN},"
-        f" {deleted_at}, {label}, '{'high' if high else ''}', {expires_at}, [{tagged}], [{named}])"
+        f" {deleted_at}, {label}, '{'high' if high else ''}', {expires_at}, [{tagged}], [{named}],"
+        f" '{actor}')"
     )
 
 
@@ -195,6 +198,19 @@ def _at(version: int) -> Instants:
     return Instants(clock="record", record_ns=version + 1)
 
 
+async def _history_start(record_ns: int, fenced_users: tuple[str, ...] = ()) -> tuple[int, bool]:
+    """Where the history starts for the installed label scope, under the fence of
+    `fenced_users`: its oldest version, and whether `record_ns` is before it."""
+    label = await label_scope.scope(ORG, [NS])
+    oldest = await store.oldest_version(
+        ORG, NS, label=label, scope=WHOLE_NAMESPACE, fenced_users=fenced_users
+    )
+    before = await store.before_retained_history(
+        ORG, NS, record_ns, label=label, scope=WHOLE_NAMESPACE, fenced_users=fenced_users
+    )
+    return oldest, before
+
+
 # The shared version, and the kept version above it: live, and deleted since.
 SHARED = _row(NS, V1, "A")
 KEPT_LIVE = (_row(SHADOW, V2, "B", label=KEPT),)
@@ -263,98 +279,78 @@ async def test_a_holder_reading_no_per_item_rows_is_served_the_shared_version(
     assert admitted.serves_value and admitted.row is not None and admitted.row.version == V2
 
 
-async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_the_shared_version(
+# The holder's writer, and a kept set it reads on its own rows alone: the set carries items
+# its check admits, read under `include_per_item: "own"`.
+WRITER = "p"
+OWN_HOLDER = replace(HOLDER, per_item={SHADOW: frozenset({KEPT})}, own_actor=WRITER)
+
+
+def _with_own_kept(actor: str) -> _Local:
+    """The shared version and the kept version above it, written by `actor`."""
+    return _with_kept((_row(SHADOW, V2, "B", label=KEPT, actor=actor),))
+
+
+async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_the_version_it_wrote(
     served_by: Any,
 ) -> None:
-    """The kept set carries items, and the holder reads per-item rows on the rows it wrote
-    alone (`include_per_item: "own"`). `loom.memory_versions` names no writer, so a read at
-    a past time renders `own` there as `none`: the holder reads no kept version and is
-    served the shared one, as a namespace without the kept version answers. Fails when the
-    statements treat the set as one the holder reads: its version then stays among the
-    key's versions, where it is hidden, and hides the key."""
-    holder = replace(HOLDER, per_item={SHADOW: frozenset({KEPT})})
+    """The holder reads the kept set on the rows it wrote alone. `loom.memory_versions`
+    names each version's writer, so at a past time it is served the kept version it wrote,
+    as a read with no time field serves it, and the shared version where another writer
+    wrote the kept one, as a namespace without the kept version answers. Fails when the
+    kept-set term renders for a table that names no writer, so it leaves out the set the
+    holder reads on its own rows and serves it the shared version."""
 
     async def read(ch: _Local) -> Any:
-        served_by(ch, holder)
+        served_by(ch, OWN_HOLDER)
         return (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))).answers[KEY]
 
     with label_scope.per_item_ceiling(Rows.OWN):
-        own = await read(_with_kept(KEPT_LIVE))
-        assert own.serves_value and own.row is not None and own.row.version == V1
-        assert own == await read(_without_kept())
+        own = await read(_with_own_kept(WRITER))
+        assert own.serves_value and own.row is not None and own.row.version == V2
+        other = await read(_with_own_kept("q"))
+        assert other.serves_value and other.row is not None and other.row.version == V1
+        assert other == await read(_without_kept())
 
 
-async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_pending_under_postgres(
+async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_it_under_postgres(
     served_by: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under the Postgres authority the heads are read under the live heads' condition
-    (`pg_memory.served_key_heads`, for `loom.memory`, which names its writer), which lets
-    in the kept version of a holder that reads the set on its own rows alone; the stub
-    answers that head. The history's statements leave the version out, so the head is above
-    the history's newest version and the head check answers `pending`, where ClickHouse's
-    heads leg takes the shared head and serves it. That fails closed. Fails when the bounds
-    read the kept version, or when ClickHouse's heads leg lets it in."""
-    holder = replace(HOLDER, per_item={SHADOW: frozenset({KEPT})})
-    ch = served_by(_with_kept(KEPT_LIVE), holder)
-    kept_head = await LocalCH.query_one(
-        ch, f"SELECT * FROM loom.memory FINAL WHERE namespace = '{SHADOW}'"
-    )
+    """Under the Postgres authority the heads are the authority's (`pg_memory.
+    key_heads_by_name`; the stub answers the head under each name) and the bounds are still
+    read from ClickHouse's history: both read the kept version the holder wrote, so each
+    name's head check serves its head, as under ClickHouse. Fails when the bounds leave out
+    the version the holder reads on its own rows, so the kept head is above the history's
+    newest version and its name answers `pending`."""
+    ch = served_by(_with_own_kept(WRITER), OWN_HOLDER)
+    heads_of = {
+        (name, KEY_ID): await LocalCH.query_one(
+            ch, f"SELECT * FROM loom.memory FINAL WHERE namespace = '{name}'"
+        )
+        for name in (NS, SHADOW)
+    }
     now = START + timedelta(hours=4)
 
     async def heads(*_: Any, **__: Any) -> dict[Any, Any]:
-        return {KEY_ID: kept_head}
+        return heads_of
 
-    async def verdict() -> tuple[int, int, str]:
-        found, heads_of, _ = await store.bounds_and_heads(
-            ORG, NS, [KEY_ID], V4, scope=WHOLE_NAMESPACE
-        )
-        bounds, head = found[KEY_ID], heads_of[KEY_ID]
-        return bounds.newest, head.version, past_time.head_verdict(head, bounds, None, now)
+    async def verdicts() -> dict[str, tuple[int, int, str]]:
+        found, heads, _ = await store.bounds_and_heads(ORG, NS, [KEY_ID], V4, scope=WHOLE_NAMESPACE)
+        bounds, head = found[KEY_ID], heads[KEY_ID]
+        return {
+            name: (
+                bounds[name].newest,
+                h.version,
+                past_time.head_verdict(h, bounds[name], None, now),
+            )
+            for name, h in head.items()
+        }
 
+    served = {NS: (V1, V1, "serve"), SHADOW: (V2, V2, "serve")}
     with label_scope.per_item_ceiling(Rows.OWN):
-        assert await verdict() == (V1, V1, "serve")
+        assert await verdicts() == served
         monkeypatch.setattr("server.core.pg.enabled", lambda: True)
-        monkeypatch.setattr("server.memory.store.pg_memory.served_key_heads", heads)
-        assert await verdict() == (V1, V2, "pending")
-
-
-async def test_todays_row_under_postgres_is_picked_as_on_clickhouse(
-    served_by: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A version of the shadow the reader does not read, above the shared one, which an
-    open publication request names: the live heads' condition lets it in, and the
-    history's, which names no table, leaves it out. Today's row (`rows_today`) is the
-    shared head on ClickHouse. The stubs pick the authority's heads as Postgres does, the
-    label condition applied before the first head in `WILDCARD_KEY_ORDER`: for the live
-    heads (`served_key_heads`) or for the history (`history_key_heads`). Today's row is
-    the shared head under the Postgres authority too. Fails when the authority's heads
-    are picked under the live heads' condition: the requested version is then today's
-    row."""
-    requested = _row(SHADOW, V2, "C", label=OTHER)
-    asked = label_scope.RequestedRow(MEMORY_ID, OTHER, "c" * 64, NS)
-    reader = replace(READER, requested={SHADOW: (asked,)})
-    ch = served_by(_store((SHARED, requested), (SHARED, requested)), reader)
-    on_clickhouse = await store.rows_today(ORG, NS, [KEY_ID], scope=WHOLE_NAMESPACE, ch=ch)
-    assert {key: row.version for key, row in on_clickhouse.items()} == {KEY_ID: V1}
-    heads = await ch.query_all(
-        f"SELECT * FROM loom.memory FINAL WHERE tombstoned_at IS NULL ORDER BY {WILDCARD_KEY_ORDER}"
-    )
-    # The live heads' condition lets the requested version in, first in the order.
-    assert label_scope.admits(heads[0], reader, table="loom.memory")
-    assert heads[0]["version"] == V2
-
-    def authority(table: str) -> Any:
-        async def first(org: str, ids: Any, *, label: LabelScope, **_: Any) -> dict[Any, Any]:
-            assert (org, list(ids)) == (ORG, [KEY_ID])
-            return {KEY_ID: next(h for h in heads if label_scope.admits(h, label, table=table))}
-
-        return first
-
-    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
-    monkeypatch.setattr("server.memory.store.pg_memory.served_key_heads", authority("loom.memory"))
-    monkeypatch.setattr("server.memory.store.pg_memory.history_key_heads", authority(""))
-    on_postgres = await store.rows_today(ORG, NS, [KEY_ID], scope=WHOLE_NAMESPACE, ch=ch)
-    assert {key: row.version for key, row in on_postgres.items()} == {KEY_ID: V1}
+        monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", heads)
+        assert await verdicts() == served
 
 
 @KEPT_HISTORIES
@@ -467,6 +463,7 @@ def _listed(version: int, *, deleted: bool = False) -> HistoryVersion:
     return HistoryVersion.from_row(
         {
             "memory_id": MEMORY_ID,
+            "namespace": NS,
             "version": version,
             "value": "" if deleted else "A",
             "agent": "a",
@@ -503,16 +500,17 @@ async def test_a_history_lists_a_key_its_kept_version_deleted_since(served_by: A
 async def test_a_hidden_version_that_is_not_kept_still_labels_the_key_high(
     served_by: Any,
 ) -> None:
-    """A key whose version of a set the reader does not read is `high` answers `high` at a
-    bound below that version, as a version of the key; another person's kept version that
-    is `high` labels nothing for the reader, and labels the key for its holder. Fails when
-    the bounds count the kept version's label for the reader, or no longer count a hidden
-    version's."""
+    """Under the shadow, below a version the reader reads there: a key whose version of a
+    set the reader does not read is `high` answers `high` at a bound below that version,
+    as a version of the key; another person's kept version that is `high` labels nothing
+    for the reader, and labels the key for its holder. Fails when the bounds count the kept
+    version's label for the reader, or no longer count a hidden version's."""
     hidden = (
         _row(NS, V1, "C", key="risk"),
         _row(SHADOW, V2, "D", label=OTHER, high=True, key="risk"),
+        _row(SHADOW, V3, "E", label=LABELLED, key="risk"),
     )
-    kept = (_row(SHADOW, V2, "B", label=KEPT, high=True),)
+    kept = (_row(SHADOW, V2, "B", label=KEPT, high=True), _row(SHADOW, V3, "E", label=LABELLED))
     history = (SHARED, *kept, *hidden)
     heads = (SHARED, *kept, *hidden)
     keys = [KEY_ID, (*IDENTITY, "risk")]
@@ -520,7 +518,7 @@ async def test_a_hidden_version_that_is_not_kept_still_labels_the_key_high(
     async def high(label: LabelScope) -> dict[str, bool]:
         ch = served_by(_store(history, heads), label)
         bounds, _, _ = await store.bounds_and_heads(ORG, NS, keys, V4, scope=WHOLE_NAMESPACE, ch=ch)
-        return {key[3]: bounds[key].high for key in keys}
+        return {key[3]: any(b.high for b in bounds[key].values()) for key in keys}
 
     assert await high(READER) == {KEY: False, "risk": True}
     assert await high(HOLDER) == {KEY: True, "risk": True}
@@ -544,6 +542,21 @@ async def _changes(ch: _Local, query: store.ChangeQuery) -> tuple[Any, dict[str,
     return page, counts, ch.sent
 
 
+# The key under the shadow alone, where the reader reads every version but a person's kept
+# one: a labelled version, the kept version above it, and the labelled head above that, so
+# per-name heads leave the kept version among the versions the change aggregate compares.
+BELOW_READABLE = (
+    _row(SHADOW, V1, "A", label=LABELLED),
+    _row(SHADOW, V2, "B", label=KEPT),
+    _row(SHADOW, V3, "C", label=LABELLED),
+)
+# The same, with the kept version `high` and the head past its expiry before the judging
+# time, which drops a `high` key.
+BELOW_READABLE_HIGH = (
+    _row(SHADOW, V1, "A", label=LABELLED),
+    _row(SHADOW, V2, "B", label=KEPT, high=True),
+    _row(SHADOW, V3, "C", label=LABELLED, expires=V4),
+)
 # Histories of the key with a kept version, its heads, the change window and the kind a
 # reader who does not read the kept set is told.
 CHANGE_CASES = {
@@ -581,7 +594,31 @@ CHANGE_CASES = {
         (V1 - 3_600_000_000_000, V1),
         "added",
     ),
+    # Below a readable head under the same name, the kept version is the one at the
+    # earlier bound.
+    "kept_below_readable_at_since": (BELOW_READABLE, BELOW_READABLE[-1:], (V2, V4), "revised"),
+    # Below a readable head under the same name, the kept version is the one at the later
+    # bound.
+    "kept_below_readable_at_until": (
+        BELOW_READABLE,
+        BELOW_READABLE[-1:],
+        (V1 - 3_600_000_000_000, V2),
+        "added",
+    ),
+    # Below a readable head under the same name, only the kept version is `high`.
+    "kept_high_below_readable": (
+        BELOW_READABLE_HIGH,
+        BELOW_READABLE_HIGH[-1:],
+        (V1 - 3_600_000_000_000, V1),
+        "added",
+    ),
 }
+
+
+def _kept_row(row: str) -> bool:
+    """Whether `row` is a version under the kept set (`_row`'s label, before its
+    sensitivity)."""
+    return f", {KEPT}, '" in row
 
 
 @pytest.mark.parametrize("case", list(CHANGE_CASES))
@@ -593,11 +630,13 @@ async def test_a_change_read_lists_the_key_as_if_the_kept_version_were_absent(
     kept version lists it, with the same statements. Fails when the change statement
     reads the kept version: as the version at a bound (the key is on no page, or reads as
     added), as the history's newest delete (the head's delete reads as an erasure's stamp)
-    or as a `high` version (the head's expiry drops the key)."""
+    or as a `high` version (the head's expiry drops the key), whether the kept version
+    is its name's head or lies below a head the reader reads under the same name, where
+    the change aggregate compares the versions under that name."""
     history, heads, (since, until), kind = CHANGE_CASES[case]
     query = _changes_query(since, until)
-    shared = tuple(r for r in history if f"'{SHADOW}'" not in r)
-    shared_heads = tuple(r for r in heads if f"'{SHADOW}'" not in r)
+    shared = tuple(r for r in history if not _kept_row(r))
+    shared_heads = tuple(r for r in heads if not _kept_row(r))
     page, counts, sent = await _changes(served_by(_store(history, heads), READER), query)
     absent = await _changes(served_by(_store(shared, shared_heads), READER), query)
     assert [(k.key, k.kind) for k in page.keys] == [(KEY_ID, kind)]
@@ -631,7 +670,6 @@ async def test_a_reader_of_no_set_of_the_shadow_sends_no_kept_term(served_by: An
     carry no term for the shadow's kept sets: they are those of a scope that holds none.
     Fails when the term is sent for a shadow the read does not name."""
     unread = LabelScope(targets=(NS,), kept={SHADOW: frozenset({KEPT})})
-    assert label_scope.kept_unread(unread, NS) == frozenset()
 
     async def read(label: LabelScope) -> tuple[Any, list[Any]]:
         ch = served_by(_with_kept(KEPT_LIVE), label)
@@ -658,19 +696,20 @@ async def test_the_statements_do_not_depend_on_another_persons_kept_set(
     the statements nor the columns they read tell the reader one exists. With no kept set
     each statement that carries the term still filters its rows by `has` over the empty
     list in its plan (`EXPLAIN actions = 1`), so it reads `label_set_id` as it does with
-    one. Fails when the term is sent only for a shadow that holds such a set;
-    when its list is bound inline, since ClickHouse folds `IN` over an empty list parameter
-    to false and the statement then reads no `label_set_id`, which the bytes it reads would
-    tell; and when the list is read through a subquery, which keeps the query condition
-    cache from holding the statement's filter."""
+    one, and a statement that does not carry the term, such as the history's start with no
+    fence, binds none of its parameters. Fails when the term is sent only for a shadow that
+    holds such a set; when its list is bound inline, since ClickHouse folds `IN` over an
+    empty list parameter to false and the statement then reads no `label_set_id`, which
+    the bytes it reads would tell; when the list is read through a subquery, which keeps
+    the query condition cache from holding the statement's filter; and when a statement
+    binds the term's sets without reading them."""
     query = _changes_query(V1 - 3_600_000_000_000, V4)
 
     async def sent(ch: _Local, label: LabelScope) -> list[tuple[str, dict[str, Any]]]:
         served_by(ch, label)
         await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))
         await _changes(ch, query)
-        await history_store.earliest_version_in_namespace(ORG, NS, scope=WHOLE_NAMESPACE)
-        await store.before_retained_history(ORG, NS, V1 - 1, scope=WHOLE_NAMESPACE)
+        await _history_start(V1 - 1)
         return ch.sent
 
     kept = await sent(_with_kept(KEPT_LIVE), READER)
@@ -692,6 +731,12 @@ async def test_the_statements_do_not_depend_on_another_persons_kept_set(
     assert [params for _, params in kept] == [
         params | ({"uk_sets": [KEPT]} if "uk_sets" in params else {}) for _, params in none
     ]
+    unused = [
+        (sql, names)
+        for sql, params in kept
+        if "uk_shadow" not in sql and (names := [n for n in params if n.startswith("uk_")])
+    ]
+    assert unused == []
 
 
 # A shadow whose sets the loader read short, its sets stored in ClickHouse: the labelled set
@@ -699,11 +744,20 @@ async def test_the_statements_do_not_depend_on_another_persons_kept_set(
 SHARED_ENTRIES, KEPT_ENTRIES = (f"{NS}#1",), (f"{NS}#1", "user:p#kept")
 CAPPED_LABELLED = label_scope.label_identity(SHARED_ENTRIES, 0)
 CAPPED_KEPT = label_scope.label_identity(KEPT_ENTRIES, 0)
-_LABEL_SETS = (
-    "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces, version)"
-    f" VALUES ('{ORG}', '{SHADOW}', {CAPPED_LABELLED}, ['{NS}#1'], 1),"
-    f" ('{ORG}', '{SHADOW}', {CAPPED_KEPT}, ['{NS}#1', 'user:p#kept'], 1)"
-)
+# The person's kept set where its label carries items.
+ITEMS = 7
+CAPPED_KEPT_ITEMS = label_scope.label_identity(KEPT_ENTRIES, ITEMS)
+
+
+def _label_sets(kept: int = CAPPED_KEPT, *, removed: int = 0, item_set: int = 0) -> str:
+    """The shadow's sets in `loom.label_sets`: the labelled set, and the person's kept set
+    `kept`, removed, or carrying the item set `item_set`."""
+    return (
+        "INSERT INTO loom.label_sets"
+        " (org, namespace, label_set_id, input_namespaces, removed, item_set_id, version)"
+        f" VALUES ('{ORG}', '{SHADOW}', {CAPPED_LABELLED}, ['{NS}#1'], 0, 0, 1),"
+        f" ('{ORG}', '{SHADOW}', {kept}, ['{NS}#1', 'user:p#kept'], {removed}, {item_set}, 1)"
+    )
 
 
 def _capped(reader: str, *, stored_in_clickhouse: bool) -> LabelScope:
@@ -719,6 +773,27 @@ def _capped(reader: str, *, stored_in_clickhouse: bool) -> LabelScope:
     )
 
 
+# A reader of the capped shadow who does not hold the kept set, and the person who does.
+CAPPED_READER = _capped("r", stored_in_clickhouse=True)
+CAPPED_HOLDER = _capped("p", stored_in_clickhouse=True)
+CAPPED_KEPT_ROW = _row(SHADOW, V2, "B", label=CAPPED_KEPT, entries=KEPT_ENTRIES)
+
+
+def _capped_store(
+    history: tuple[str, ...], heads: tuple[str, ...] | None = None, *, sets: str = ""
+) -> _Local:
+    """`_store` of `history` and `heads` (`history` when None), with the shadow's sets
+    (`_label_sets` when '')."""
+    ch = _store(history, history if heads is None else heads)
+    ch.setup += [ddl("label_sets"), sets or _label_sets()]
+    return ch
+
+
+async def _read_by_key(ch: _Local, label: LabelScope, served_by: Any) -> Any:
+    served_by(ch, label)
+    return (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))).answers[KEY]
+
+
 async def test_a_kept_set_past_a_capped_shadows_read_is_left_out(served_by: Any) -> None:
     """A person's kept set the loader did not reach in a capped shadow is left out for a
     reader who does not hold it, where the sets are stored in ClickHouse: the term reads
@@ -726,44 +801,222 @@ async def test_a_kept_set_past_a_capped_shadows_read_is_left_out(served_by: Any)
     is served the shared version, as where the kept version was never written, and the
     person is served their kept version. Fails when the term binds the loaded kept sets
     alone, so the kept version past the cap hides the key."""
-
-    async def read(history: tuple[str, ...], label: LabelScope) -> Any:
-        ch = _store(history, history)
-        ch.setup += [ddl("label_sets"), _LABEL_SETS]
-        served_by(ch, label)
-        return (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))).answers[KEY]
-
-    kept = _row(SHADOW, V2, "B", label=CAPPED_KEPT, entries=KEPT_ENTRIES)
-    reader = _capped("r", stored_in_clickhouse=True)
-    answer = await read((SHARED, kept), reader)
+    answer = await _read_by_key(_capped_store((SHARED, CAPPED_KEPT_ROW)), CAPPED_READER, served_by)
     assert answer.serves_value and answer.row is not None and answer.row.version == V1
-    assert answer == await read((SHARED,), reader)
-    held = await read((SHARED, kept), _capped("p", stored_in_clickhouse=True))
+    assert answer == await _read_by_key(_capped_store((SHARED,)), CAPPED_READER, served_by)
+    held = await _read_by_key(_capped_store((SHARED, CAPPED_KEPT_ROW)), CAPPED_HOLDER, served_by)
     assert held.serves_value and held.row is not None and held.row.version == V2
 
 
-async def test_a_kept_set_past_the_cap_where_postgres_stores_the_sets_is_judged_as_hidden(
+async def test_a_kept_set_past_a_capped_shadows_read_is_no_change_and_no_ranked_version(
+    served_by: Any,
+) -> None:
+    """The changes and their counts (`store._changes`, over `_change_range`) and the set a
+    search ranks (`as_of_set`) leave out, for a reader of the capped shadow who does not
+    hold the person's kept set past its cut, the kept version, as where it was never
+    written, with the same statements; the person's changes and ranked set hold it.
+    Fails when their term binds the loaded kept sets alone: the kept version is then the
+    key's newest, which the reader may not read, so the key is no change and nothing to
+    rank."""
+    query = _changes_query(V1 - 3_600_000_000_000, V4)
+
+    async def read(history: tuple[str, ...], label: LabelScope) -> tuple[Any, ...]:
+        ch = served_by(_capped_store(history), label)
+        page, counts, _ = await _changes(ch, query)
+        ranked = await _as_of(ch, label)
+        return page, counts, ranked, ch.sent
+
+    page, counts, ranked, sent = await read((SHARED, CAPPED_KEPT_ROW), CAPPED_READER)
+    assert [(k.key, k.kind) for k in page.keys] == [(KEY_ID, "added")]
+    assert (counts, ranked) == ({"added": 1}, [(*KEY_ID, V1, "a" * 64)])
+    assert (page, counts, ranked, sent) == await read((SHARED,), CAPPED_READER)
+    held, _, ranked, _ = await read((SHARED, CAPPED_KEPT_ROW), CAPPED_HOLDER)
+    assert [(k.key, k.version_after) for k in held.keys] == [(KEY_ID, V2)]
+    assert ranked == [(*KEY_ID, V2, "b" * 64)]
+
+
+async def test_a_wildcard_read_takes_the_holder_past_a_capped_shadows_kept_set(
+    served_by: Any,
+) -> None:
+    """`store.holders_at`, whose term tests `memory_versions.label_set_id` as its select
+    list names the newest version's set `label_set_id`, takes for a reader of the capped
+    shadow who does not hold a person's kept set past its cut the holder it takes where
+    that kept version was never written, as in the case of a shadow loaded whole above,
+    with the same statements; the person is served their kept version. Fails when the
+    term binds the loaded kept sets alone, so the kept version hides the person's group
+    and the other identity answers, or when it tests the column by its name alone, which
+    is then the aggregate the alias names, refused in a `WHERE`."""
+    v5 = V4 + 3_600_000_000_000
+
+    def labelled(version: int, value: str, *, deleted: bool = False) -> str:
+        """The person's version under the labelled set the reader reads."""
+        return _row(
+            SHADOW,
+            version,
+            value,
+            label=CAPPED_LABELLED,
+            user="p",
+            entries=SHARED_ENTRIES,
+            deleted=deleted,
+        )
+
+    person = (labelled(V1, "A"), labelled(V3, "A", deleted=True), labelled(v5, "M"))
+    kept = _row(SHADOW, V4, "L", label=CAPPED_KEPT, user="p", entries=KEPT_ENTRIES)
+    other = (_row(NS, V1, "C", agent="b"), _row(NS, V2, "C", agent="b", deleted=True))
+    heads = (person[-1], other[-1])
+
+    async def holders(history: tuple[str, ...], label: LabelScope) -> tuple[Any, Any, list[Any]]:
+        ch = served_by(_capped_store(history, heads), label)
+        found = await store.holders_at(ORG, NS, [KEY], V4 + 1, user_id=None, scope=WHOLE_NAMESPACE)
+        read = await past_time.read_keys(ORG, NS, ("*", "-", "-"), [KEY], _at(V4))
+        return found, read.answers[KEY], ch.sent
+
+    found, answer, sent = await holders((*person, kept, *other), CAPPED_READER)
+    assert found == {KEY: ("a", "p", "-", KEY)}
+    assert not answer.serves_value and answer.newest is not None
+    assert answer.newest.version == V3
+    assert (found, answer, sent) == await holders((*person, *other), CAPPED_READER)
+    held = (await holders((*person, kept, *other), CAPPED_HOLDER))[1]
+    assert held.serves_value and held.row is not None and held.row.value == "L"
+
+
+async def test_an_erasure_fence_drops_no_key_for_a_capped_shadows_kept_set_past_its_cut(
+    served_by: Any,
+) -> None:
+    """Under the fence of an unfinished user erasure (`fenced_and`, whose subquery carries
+    the term), a person's consolidated kept version past a capped shadow's cut drops no key
+    for a reader who does not hold its set: the read by key serves the shared version, and
+    the changes, their counts and where the history starts are those of a namespace that
+    never held the kept version, with the same statements. The person has the key dropped
+    by each. Fails when the fence's term binds the loaded kept sets alone, so the kept
+    version drops the key from the changes and the history's start, or the read by key
+    answers it hidden."""
+    kept = _row(SHADOW, V2, "B", label=CAPPED_KEPT, entries=KEPT_ENTRIES, tags=("consolidated",))
+    users = (FENCED,)
+    query = replace(_changes_query(V1 - 3_600_000_000_000, V4), fenced_users=users)
+
+    async def fenced(history: tuple[str, ...], label: LabelScope) -> tuple[Any, ...]:
+        ch = _capped_store(history)
+        ch.setup.append(_ERASURE)
+        answer = await _read_by_key(ch, label, served_by)
+        page, counts, _ = await _changes(ch, query)
+        oldest, before = await _history_start(V1 - 1, users)
+        return answer, page, counts, oldest, before, ch.sent
+
+    answer, page, counts, oldest, before, sent = await fenced((SHARED, kept), CAPPED_READER)
+    assert answer.serves_value and answer.row is not None and answer.row.version == V1
+    assert [(k.key, k.kind) for k in page.keys] == [(KEY_ID, "added")]
+    assert (counts, oldest, before) == ({"added": 1}, V1, True)
+    assert (answer, page, counts, oldest, before, sent) == await fenced((SHARED,), CAPPED_READER)
+    held, page, counts, oldest, before, _ = await fenced((SHARED, kept), CAPPED_HOLDER)
+    assert held.dropped and not held.serves_value
+    assert (page.keys, counts, oldest, before) == ([], {}, 0, False)
+
+
+async def test_a_removed_kept_set_past_a_capped_shadows_cut_is_left_out_for_everyone(
+    served_by: Any,
+) -> None:
+    """A removed kept set past a capped shadow's cut, whose sets are stored in ClickHouse,
+    is read by no request (`_shadow_term` reads sets with `removed = 0`) and left out for
+    every one: its version decides nothing, and the reader and the person it named are
+    both served the shared version, as where it was never written. Fails when the term
+    leaves out only the sets that are not removed, so the removed set's version, which no
+    one reads, hides the key from both."""
+    sets = _label_sets(removed=1)
+    absent = await _read_by_key(_capped_store((SHARED,), sets=sets), CAPPED_READER, served_by)
+    for label in (CAPPED_READER, CAPPED_HOLDER):
+        answer = await _read_by_key(
+            _capped_store((SHARED, CAPPED_KEPT_ROW), sets=sets), label, served_by
+        )
+        assert answer.serves_value and answer.row is not None and answer.row.version == V1
+        assert answer == absent
+
+
+async def test_a_kept_set_carrying_items_past_a_capped_shadows_cut_is_left_out_for_its_holder(
+    served_by: Any,
+) -> None:
+    """A kept set past a capped shadow's cut whose label carries items is read only by a
+    request whose check of its items admits it (`_shadow_term` binds the checked per-item
+    sets), so the person whose entries it holds, unchecked, is served the shared version,
+    as where it was never written; once their check admits it they are served their kept
+    version. Fails when the term leaves out only the sets whose entries the request does
+    not hold, so the set's version, which the person does not read, hides the key from
+    them; or when it leaves out a checked set too."""
+    sets = _label_sets(CAPPED_KEPT_ITEMS, item_set=ITEMS)
+    kept = _row(SHADOW, V2, "B", label=CAPPED_KEPT_ITEMS, entries=KEPT_ENTRIES)
+    absent = await _read_by_key(_capped_store((SHARED,), sets=sets), CAPPED_HOLDER, served_by)
+    unchecked = await _read_by_key(
+        _capped_store((SHARED, kept), sets=sets), CAPPED_HOLDER, served_by
+    )
+    assert unchecked.serves_value and unchecked.row is not None and unchecked.row.version == V1
+    assert unchecked == absent
+    checked = replace(
+        CAPPED_HOLDER,
+        shadows={SHADOW: (CAPPED_LABELLED, CAPPED_KEPT_ITEMS)},
+        per_item={SHADOW: frozenset({CAPPED_KEPT_ITEMS})},
+    )
+    held = await _read_by_key(_capped_store((SHARED, kept), sets=sets), checked, served_by)
+    assert held.serves_value and held.row is not None and held.row.version == V2
+
+
+async def test_a_capped_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_the_version_it_wrote(
+    served_by: Any,
+) -> None:
+    """On a capped shadow whose sets ClickHouse stores, the holder's kept set carries items
+    its check admits, and the holder reads per-item rows on the rows it wrote alone
+    (`include_per_item: "own"`). The term's subquery leaves out no set the holder reads on
+    its own rows, so it is served the kept version it wrote, and the shared version where
+    another writer wrote the kept one, as a namespace without the kept version answers.
+    Fails when the subquery spares only the checked sets the shadow's term binds, which
+    under `own` holds none of the holder's own-row sets: the kept version is then left out
+    for the holder that wrote it."""
+    sets = _label_sets(CAPPED_KEPT_ITEMS, item_set=ITEMS)
+    holder = replace(
+        CAPPED_HOLDER,
+        shadows={SHADOW: (CAPPED_LABELLED, CAPPED_KEPT_ITEMS)},
+        per_item={SHADOW: frozenset({CAPPED_KEPT_ITEMS})},
+        own_actor=WRITER,
+    )
+
+    async def read(*kept_by: str) -> Any:
+        kept = tuple(
+            _row(SHADOW, V2, "B", label=CAPPED_KEPT_ITEMS, entries=KEPT_ENTRIES, actor=a)
+            for a in kept_by
+        )
+        return await _read_by_key(_capped_store((SHARED, *kept), sets=sets), holder, served_by)
+
+    with label_scope.per_item_ceiling(Rows.OWN):
+        own = await read(WRITER)
+        assert own.serves_value and own.row is not None and own.row.version == V2
+        other = await read("q")
+        assert other.serves_value and other.row is not None and other.row.version == V1
+        assert other == await read()
+
+
+async def test_a_kept_set_past_the_cap_stays_under_its_name_where_postgres_stores_the_sets(
     served_by: Any,
 ) -> None:
     """Where the sets are stored in Postgres a capped shadow's term binds the sets the
-    loader read, so a kept set past the cap is judged as any hidden version is. Beside a
-    shared version the reader may read, it does not stand (`standing_lines`): the reader
-    is served the shared version, as once the set is loaded and as a read with no time
-    field serves it. Alone it hides the key, which fails closed. Fails when the residual
-    changes: the term reads sets it was not given, a loaded kept set is not left out, or
-    a version the reader may not read stands over one it may."""
-    kept = _row(SHADOW, V2, "B", label=CAPPED_KEPT, entries=KEPT_ENTRIES)
+    loader read, so a kept set past the cap is judged as any hidden version is: it stays
+    among the key's versions under the shadow, where it is the hidden head, so the shadow
+    adds nothing and a reader who does not hold it is served the shared version. Once
+    loaded it is left out, and the shadow holds no version of the key. Fails when the
+    residual changes: the term reads sets it was not given, or a loaded kept set is not
+    left out."""
 
-    async def read(history: tuple[str, ...], label: LabelScope) -> Any:
-        served_by(_store(history, history), label)
-        return (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))).answers[KEY]
+    async def read(label: LabelScope) -> tuple[Any, list[str]]:
+        rows = (SHARED, CAPPED_KEPT_ROW)
+        answer = await _read_by_key(_store(rows, rows), label, served_by)
+        found, _, _ = await store.bounds_and_heads(ORG, NS, [KEY_ID], V4, scope=WHOLE_NAMESPACE)
+        return answer, sorted(found[KEY_ID])
 
     past_cap = _capped("r", stored_in_clickhouse=False)
-    loaded = await read((SHARED, kept), replace(past_cap, kept={SHADOW: frozenset({CAPPED_KEPT})}))
+    hidden, names = await read(past_cap)
+    assert hidden.serves_value and hidden.row is not None and hidden.row.version == V1
+    assert names == sorted((NS, SHADOW))
+    loaded, names = await read(replace(past_cap, kept={SHADOW: frozenset({CAPPED_KEPT})}))
     assert loaded.serves_value and loaded.row is not None and loaded.row.version == V1
-    assert await read((SHARED, kept), past_cap) == loaded
-    alone = await read((kept,), past_cap)
-    assert not alone.serves_value and alone.row is None
+    assert names == [NS]
 
 
 def _query() -> ScopeQuery:
@@ -805,8 +1058,7 @@ async def test_retained_history_starts_at_the_readers_oldest_version(served_by: 
 
     async def start(ch: _Local, label: LabelScope) -> tuple[int, bool, list[Any]]:
         served_by(ch, label)
-        oldest = await history_store.earliest_version_in_namespace(ORG, NS, scope=WHOLE_NAMESPACE)
-        before = await store.before_retained_history(ORG, NS, V1 + 1, scope=WHOLE_NAMESPACE)
+        oldest, before = await _history_start(V1 + 1)
         return oldest, before, ch.sent
 
     oldest, before, sent = await start(_store(history, ()), READER)
@@ -873,7 +1125,7 @@ async def test_the_bounds_under_the_postgres_authority_leave_out_the_kept_versio
     async def no_heads(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
-    monkeypatch.setattr("server.memory.store.pg_memory.served_key_heads", no_heads)
+    monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", no_heads)
 
     async def bounds(ch: _Local) -> tuple[Any, list[Any]]:
         served_by(ch, READER)
@@ -882,7 +1134,8 @@ async def test_the_bounds_under_the_postgres_authority_leave_out_the_kept_versio
         return found, ch.sent
 
     found, sent = await bounds(_with_kept(kept))
-    shared = found[KEY_ID]
+    assert list(found[KEY_ID]) == [NS]
+    shared = found[KEY_ID][NS]
     assert (shared.newest, shared.last_delete, shared.high) == (V1, None, False)
     assert (found, sent) == await bounds(_without_kept())
 
@@ -894,9 +1147,10 @@ async def test_a_ladder_lists_the_key_as_if_the_kept_version_were_absent(
     """The ladder a run's items are read as served by (`store.ladder`, through
     `version_ladder`) lists, for a reader who does not read the kept set, the key's other
     versions alone, as a namespace that never held the kept version lists them, with the
-    same statements, and the version the run was served is superseded by none
+    same statements, so the version the run was served is superseded by none
     (`run_as_served._served_version`). The holder's ladder lists the kept versions. Fails
-    when the ladder lists the kept version, which then takes a place in a cut list."""
+    when the ladder lists the kept version: it is then above the served version, whose
+    `superseded_at` gives its time, and takes a place in a cut list."""
     started_s = int(START.timestamp())
 
     async def rungs(ch: _Local, label: LabelScope) -> tuple[Any, list[Any]]:
@@ -904,17 +1158,21 @@ async def test_a_ladder_lists_the_key_as_if_the_kept_version_were_absent(
         return await store.ladder(ORG, NS, [KEY], scope=WHOLE_NAMESPACE), list(ch.sent)
 
     ladder, sent = await rungs(_with_kept(kept), READER)
-    assert ladder == ({KEY: [(KEY_ID, V1, "a" * 64)]}, {})
+    assert ladder == (
+        {KEY: [LadderVersion(KEY_ID, V1, "a" * 64, NS, True, False, "active", V1)]},
+        {},
+    )
     read = await past_time.read_versions(
         ORG, NS, [(KEY_ID, V1)], started_s=started_s, admitted=True
     )
+    above = [r.version for r in ladder[0][KEY] if r.key_id == KEY_ID and r.version > V1]
     served = run_as_served._served_version(
-        read.answers[(KEY_ID, V1)], since="current", anonymized_at=None
+        read.answers[(KEY_ID, V1)], since="current", anonymized_at=None, above=above
     )
     assert served.superseded_at is None
     assert (ladder, sent) == await rungs(_without_kept(), READER)
     held, _ = await rungs(_with_kept(kept), HOLDER)
-    assert len(held[0][KEY]) == len(kept) + 1 and held[0][KEY][-1][1] == V1
+    assert len(held[0][KEY]) == len(kept) + 1 and held[0][KEY][-1].version == V1
 
 
 async def test_a_wildcard_read_takes_the_holder_as_if_another_kept_version_were_absent(
@@ -985,12 +1243,7 @@ async def test_an_erasure_fence_drops_the_key_where_the_read_by_key_does(
         served_by(ch, label)
         answer = (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))).answers[KEY]
         page, counts, _ = await _changes(ch, query)
-        oldest = await history_store.earliest_version_in_namespace(
-            ORG, NS, scope=WHOLE_NAMESPACE, fenced_users=users
-        )
-        before = await store.before_retained_history(
-            ORG, NS, V1 - 1, scope=WHOLE_NAMESPACE, fenced_users=users
-        )
+        oldest, before = await _history_start(V1 - 1, users)
         return answer, page, counts, oldest, before, ch.sent
 
     answer, page, counts, oldest, before, sent = await fenced((SHARED, kept), READER)

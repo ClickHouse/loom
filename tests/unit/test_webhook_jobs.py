@@ -19,6 +19,7 @@ The statements run against Postgres in tests/integration/test_webhook_jobs_pg.py
 
 from __future__ import annotations
 
+import base64
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -42,7 +43,7 @@ pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
 NOW = datetime(2026, 9, 20, 12, 0)
 REF = "LOOM_WEBHOOK_SECRET_ACME__CHAT"
-SECRET = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+SECRET = "whsec_" + base64.b64encode(b"0123456789abcdef0123456789abcdef").decode()
 EVENT = "5f" * 16
 
 
