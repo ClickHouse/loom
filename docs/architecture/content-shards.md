@@ -2385,8 +2385,10 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    chunk as done in the new space rather than queue it again ([a change of
    model](#a-change-of-model));
 4. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
-   chunk's vectors under both models of a switch land in one insert; the writer drops a
-   vector whose version is no longer `live` or whose model a switch retired ([content
+   chunk's vectors under both models of a switch land in one insert, except where an org's
+   embedding route carries one of the two calls, whose vectors land on their own ([route
+   lanes](embedding-routes.md#route-lanes)); the writer drops a vector whose version is no
+   longer `live` or whose model a switch retired ([content
    writers](content-writers.md#embedding)). It then deletes that namespace's settled queue
    rows, landed or dropped, and takes back the count of each dropped vector, before the next
    namespace's call. The delete goes first, so a count is never taken back for a row a

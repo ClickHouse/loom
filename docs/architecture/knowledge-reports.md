@@ -99,6 +99,26 @@ person cannot be folded still reads as a maintainer, unmatched as the reporter. 
 off no token names a caller, so every caller is the reporter, as every caller is a
 maintainer.
 
+Nor do the request's figures say it. A read addressed by a report's id decides whether the
+caller administers the namespace before the report is read, whatever the read finds, and
+for a caller who is no maintainer the read is private work (`ch.uncounted_in_request`):
+only the stored row says whether the report is the caller's, and its rows and bytes would
+tell another person's report from no report. That read counts in no `ch` or `pg` part of
+`Server-Timing` and in no statement figure of the ledger row, so another person's report
+and a missing id give the same answer, the same statements and the same figures. This
+holds for `get` (and `run.revision_runs`, which reads a report by its rule), the related
+reports a `get` lists, the related reports a submit or an update names,
+`knowledge.reports.evidence`, a `report:` reference of a correction
+([corrections](corrections.md)) and a report a suite case's origin names
+([regression suites](regression-suites.md)). A maintainer reads every report, so their
+reads stay counted. A reporter who is no maintainer loses the figures of the reads of
+reports alone: their own report's and those of the reports it relates. The role check
+does not depend on any report and stays counted, as does the rest of the request. A read
+of one report takes the label scope before the read, counted. Under ClickHouse
+`latest_many` and `reporters` take the scope inside the read, so where the request has
+not taken it before, its build is private work too; a check of it that cannot be
+verified still marks the answer the server's (`fail_closed.noting_unverified_private`).
+
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
 under the body's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
 which serves nothing of the row), a document as `knowledge.get` reads it. A target the
@@ -552,7 +572,8 @@ stale read (409).
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
 other caller is answered not found, also while another change holds the report's claim,
 since the reporter is checked before the claim (under the Postgres authority no claim is
-waited for, and the reporter is checked on each read of the report). A report waiting for
+waited for, and the reporter is checked on each read of the report). Each read of the
+report is private work, which no figure of the request counts. A report waiting for
 evidence goes back to `taken` when a maintainer holds it, else to `open`.
 
 ## Removal requests

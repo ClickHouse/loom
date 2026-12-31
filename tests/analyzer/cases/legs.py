@@ -1038,7 +1038,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, [NS], ["00000000-0000-0000-0000-000000000001"], scope=dup_scope, ch=ch
     )
     await M.superseded_successors(ORG, rows[:1], scope=dup_scope, ch=ch)
-    await M.live_ids_in_scope(
+    await M.read_ids_in_scope(
         ORG, [NS], ["00000000-0000-0000-0000-000000000001"], scope=dup_scope, ch=ch
     )
     await M.find_duplicate_pairs(ORG, NS, key_prefix="user_" if c["vector"] else "", ch=ch)
