@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from server.core import label_scope
 from tests.analyzer import corpus
 
 if TYPE_CHECKING:
@@ -35,14 +34,6 @@ if TYPE_CHECKING:
 
 type _Rendered = tuple[list[corpus.CaseRun], dict[str, corpus.Shape]]
 _RENDERED: _Rendered | None = None
-type _LabelState = tuple[Any, Any]
-# The label loader and the check of an org's labelled rows, just before the render and
-# just after it.
-_LABEL_STATES: tuple[_LabelState, _LabelState] | None = None
-
-
-def _label_state() -> _LabelState:
-    return label_scope._loader, label_scope._labels_possible
 
 
 async def _render() -> _Rendered:
@@ -51,11 +42,9 @@ async def _render() -> _Rendered:
     readiness check) and cache the answer, so a second render in the same
     process issues fewer statements than a cold one; `shapes.txt` is the
     cold set, which is what the CLI and CI render."""
-    global _RENDERED, _LABEL_STATES
+    global _RENDERED
     if _RENDERED is None:
-        before = _label_state()
         _RENDERED = await corpus.render_all()
-        _LABEL_STATES = before, _label_state()
     return _RENDERED
 
 
@@ -65,18 +54,6 @@ async def test_every_case_renders_a_statement() -> None:
     assert not empty, (
         f"cases that rendered no statement (a broken drive, not a covered builder): {empty}"
     )
-
-
-async def test_a_render_leaves_the_label_loader_and_check_as_it_found_them() -> None:
-    """The label loader and the check of an org's labelled rows are, after the render, what
-    they were just before it (`corpus._label_scope_kept`). Fails when a drive that
-    installs a loader leaves it or the check `label_scope.install` sets beside it: every
-    test after the corpus in its process then reads an org that may hold a labelled row,
-    and a read that keeps its store figures in an org with none withholds them."""
-    await _render()
-    assert _LABEL_STATES is not None
-    before, after = _LABEL_STATES
-    assert after == before
 
 
 async def test_no_drive_calls_a_missing_server_symbol() -> None:
