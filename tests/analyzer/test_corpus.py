@@ -23,16 +23,20 @@ diff — a new line is a new statement shape.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from tests.analyzer import corpus
 
-_RENDERED: tuple | None = None
+if TYPE_CHECKING:
+    from clickhouse_connect.driver.client import Client
+
+type _Rendered = tuple[list[corpus.CaseRun], dict[str, corpus.Shape]]
+_RENDERED: _Rendered | None = None
 
 
-async def _render():
+async def _render() -> _Rendered:
     """Render once per process. Several builders probe the server once per
     process (a column-existence read, the key-axis probe, a side-table
     readiness check) and cache the answer, so a second render in the same
@@ -196,7 +200,7 @@ async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and
         assert not same, f"{rest}: the same statements over one org and over the list: {same}"
 
 
-def _require_migrated(ch_client) -> None:
+def _require_migrated(ch_client: Client) -> None:
     """The analyzer resolves names against the target's tables, so a target
     whose `loom._migrations` ledger lacks repo files rejects every shape that
     reads what those files add (code 60 / 47) — the target is behind, not the
@@ -217,12 +221,12 @@ def _require_migrated(ch_client) -> None:
 
 
 @pytest.fixture
-def migrated_ch(request: pytest.FixtureRequest):
+def migrated_ch(request: pytest.FixtureRequest) -> Client:
     """`ch_client` on a reachable, migrated target. No target is a skip with
     the fix in the reason, and a failure under `CI`, where the job starts
     one."""
     try:
-        client = request.getfixturevalue("ch_client")
+        client: Client = request.getfixturevalue("ch_client")
     except Exception as exc:  # noqa: BLE001 — an unreachable target is the reason itself
         msg = (
             f"no ClickHouse at {corpus.target_label()} ({type(exc).__name__}); start a "
@@ -235,7 +239,7 @@ def migrated_ch(request: pytest.FixtureRequest):
     return client
 
 
-async def test_every_shape_passes_the_analyzer(migrated_ch) -> None:
+async def test_every_shape_passes_the_analyzer(migrated_ch: Client) -> None:
     _, shapes = await _render()
     verdicts = corpus.check(shapes, migrated_ch)
     bad = [v for v in verdicts if not v.ok]
@@ -252,11 +256,21 @@ async def test_every_shape_passes_the_analyzer(migrated_ch) -> None:
         pytest.fail("\n".join(lines))
 
 
+async def test_the_recorder_keeps_form_parameters_and_reports_no_rows_written() -> None:
+    ch = corpus.RecordingCH()
+    sql = "SELECT {label:String}"
+    params = {"label": "x" * 4097}
+    assert await ch.execute(sql, params, form_params=True) == 0
+    assert ch.calls == [("execute", sql, params, None)]
+
+
 @pytest.mark.parametrize("operation", ["query_all", "execute"])
-async def test_each_statement_keeps_its_external_table_for_explain(migrated_ch, operation) -> None:
+async def test_each_statement_keeps_its_external_table_for_explain(
+    migrated_ch: Client, operation: str
+) -> None:
     from clickhouse_connect.driver.external import ExternalData
 
-    async def drive(ch, combo):
+    async def drive(ch: corpus.RecordingCH, combo: dict[str, Any]) -> None:
         # Only the first statement has an attachment. A table shared across calls
         # would make the second read pass as well.
         external = ExternalData(
@@ -281,7 +295,7 @@ async def test_each_statement_keeps_its_external_table_for_explain(migrated_ch, 
     assert ok == {corpus.shape_of(first.sql): True, corpus.shape_of(second.sql): False}
 
 
-def test_the_analyzer_check_accepts_and_rejects(migrated_ch) -> None:
+def test_the_analyzer_check_accepts_and_rejects(migrated_ch: Client) -> None:
     """Positive and negative controls for `check`: a sound read passes, and
     the fail-open defects the corpus exists for (a CTE read without its
     `WITH`, a column the table lacks, an outer alias inside a subquery, an
@@ -316,6 +330,11 @@ def test_the_analyzer_check_accepts_and_rejects(migrated_ch) -> None:
         "outer_alias_in_subquery": False,
         "alias_shadows_filter": False,
     }
+
+
+def test_the_analyzer_checks_a_union_of_parenthesized_reads_as_written() -> None:
+    sql = "/* mentions */ (SELECT 1 SETTINGS max_block_size = 1024) UNION ALL (SELECT 2)"
+    assert corpus.analyzable(sql) == ("select", sql)
 
 
 def test_analyzable_rewrites_mutations_and_inserts() -> None:

@@ -4,13 +4,14 @@ The only place that decides "may this caller know of this target": `resolve` che
 write's sources and replaced documents before anything is embedded,
 `frontmatter_targets` checks what a document's frontmatter replaces at each parse,
 `judged` adds those to what the review judges a write by, `newly_replaced` lists what a
-draft's publish marks replaced, and `readable` decides what a read names and which
-sources a confirm may name. A list longer than its setting (`knowledge_derived_from_max`,
-`knowledge_replaces_max`) is refused before any read. A source that is missing,
-unreadable, named at a revision above its live one, the page itself or named twice is
-refused with one text, and so is a replaced document that is missing, a live source's
-schema card, in a namespace the writer cannot write, deleted where `usable_target` says
-no, malformed, the document itself or named twice: the answer never says which.
+draft's publish marks replaced, `readable` decides what a read names and which sources a
+confirm may name, and `readable_rows` which rows a read found it keeps. A list longer
+than its setting (`knowledge_derived_from_max`, `knowledge_replaces_max`) is refused
+before any read. A source that is missing, unreadable, named at a revision above its
+live one, the page itself or named twice is refused with one text, and so is a replaced
+document that is missing, a live source's schema card, in a namespace the writer cannot
+write, deleted where `usable_target` says no, malformed, the document itself or named
+twice: the answer never says which.
 """
 
 from __future__ import annotations
@@ -20,12 +21,14 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from server.auth.authz import Role, row_reach
+from server.auth.authz import Role, note_admitted, row_reach
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
+from server.auth.reach import note_withheld, withheld_held
 from server.code.domain.index.repo_documents import repo_document_of
-from server.core import ch_params
+from server.core import ch_params, request_work
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.read_envelope import WithheldReason
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import copy_freshness, frontmatter_reads
 from server.knowledge.domain import document_links as rules
@@ -168,16 +171,78 @@ async def _not_withheld(org: str, targets: Iterable[Address]) -> set[Address]:
 
 
 async def readable(org: str, targets: Iterable[Address], *, verified: bool = False) -> set[Address]:
-    """The targets the current caller may know of: it reads their namespace and the
-    address is not a document withheld from reads. A refusal that could not be verified counts
-    as unreadable, or with `verified` raises a retryable 503 (a confirm, whose 403 would
-    be a final answer). A derived shadow's address is refused, as the gate refuses every
-    caller a shadow: the document link reads serve what this keeps with no label check,
-    so a read that judges a labelled row by its label scope asks for its target's address
-    instead (`item_links_read.visible`)."""
+    """The targets the current caller may know of, addresses a caller or a stored link
+    names: it reads their namespace and the address is not a document withheld from
+    reads. A refusal that could not be verified counts as unreadable, or with `verified`
+    raises a retryable 503 (a confirm, whose 403 would be a final answer). A derived
+    shadow's address is refused, as the gate refuses every caller a shadow: the document
+    link reads serve what this keeps with no label check, so a read that judges a
+    labelled row by its label scope asks for its target's address instead
+    (`item_links_read.visible`, through `readable_rows`). Each check notes what it
+    admits, as the check of a namespace a caller names does, so an address that holds
+    nothing and one that holds a withheld document leave the same notes. The addresses of
+    rows a read found take `readable_rows`."""
     wanted = set(targets)
     reach = await _reach(org, (ns for ns, _ in wanted), verified=verified)
     return await _not_withheld(org, (t for t in wanted if reach[t[0]]))
+
+
+@dataclass(frozen=True)
+class _HeldCheck:
+    """A viewer check of one namespace and what it noted, held back from the request."""
+
+    verdict: bool | None
+    admissions: set[tuple[str, str]]
+    cuts: dict[str, WithheldReason]
+
+
+async def _held_check(org: str, namespace: str) -> _HeldCheck:
+    """`row_reach` of the caller on `namespace` at viewer, with what the check notes held
+    back: no check a repeat of the call asks again is kept (`handler_checks_unnoted`), and
+    the (org, namespace) pairs a platform grant admitted the caller on and the namespaces
+    the request's audience cut are answered instead of kept for the call
+    (`request_work.platform_access_held`, `reach.withheld_held`)."""
+    with (
+        request_work.handler_checks_unnoted(),
+        request_work.platform_access_held() as admissions,
+        withheld_held() as cuts,
+    ):
+        verdict = await row_reach(org, namespace, Role.VIEWER)
+    return _HeldCheck(verdict, admissions, cuts)
+
+
+async def readable_rows(org: str, targets: Iterable[Address]) -> set[Address]:
+    """`readable` of `targets`, the addresses of rows a read found, with what a check
+    notes kept only where such a row stands behind it. Each namespace's check holds its
+    notes while it runs (`_held_check`), and the withheld copies are read in each
+    namespace the check admitted and in each the request's audience cut, which the caller
+    reads. A namespace with a target that read keeps gets the notes back: the check a
+    repeat asks again (`authz.note_admitted`) where its check admitted, the platform
+    grants' admissions for the `namespace.platform_access` audit row, and the audience's
+    cuts (`reach.note_withheld`), which mark the reply's coverage. A namespace whose every
+    target is withheld leaves none of them. A check that could not be verified reads no
+    withheld copy and gets nothing back, unless it noted an audience cut, which is noted
+    again only for a kept row; where the gate marks the answer the server's for it
+    (`fail_closed.note_answered_unverified`), the mark stays, as a check that cannot
+    decide fails closed."""
+    wanted = set(targets)
+    names = sorted({ns for ns, _ in wanted})
+    checks = dict(
+        zip(names, await asyncio.gather(*(_held_check(org, ns) for ns in names)), strict=True)
+    )
+    served = await _not_withheld(
+        org, (t for t in wanted if checks[t[0]].verdict or t[0] in checks[t[0]].cuts)
+    )
+    auth = current_auth()
+    for ns in sorted({ns for ns, _ in served}):
+        check = checks[ns]
+        if check.verdict:
+            note_admitted(auth, org, ns, Role.VIEWER)
+        for pair in sorted(check.admissions):
+            request_work.note_platform_access(*pair)
+        for name, reason in sorted(check.cuts.items()):
+            note_withheld(name, reason)
+    return {t for t in served if checks[t[0]].verdict}
 
 
 def address(org: str, page_namespace: str, namespace: str | None, source_uri: str) -> Address:

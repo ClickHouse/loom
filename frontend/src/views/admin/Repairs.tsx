@@ -422,7 +422,7 @@ function restoredText(counts: RestoreCounts): string {
     parts.push(
       `${fmtInt(apart)} ${kinds} not written: a label would store ${one ? "it" : "each"} apart from the namespace, ` +
         `away from its typed record. ${one ? "It is" : "They are"} among the file's rows of those types or tagged ` +
-        "decision; save the text under another type to keep it.",
+        "decision; save the text under a type of no kind and without the decision tag to keep it.",
     );
   }
   return parts.join(" ");

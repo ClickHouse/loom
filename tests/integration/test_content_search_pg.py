@@ -114,7 +114,7 @@ async def _docs(
 def _embeds(monkeypatch: pytest.MonkeyPatch, entry: content_directory.Entry) -> None:
     """The query's vector: near the zebra document's cluster."""
 
-    async def documents_vector(text: str, model: str) -> list[float]:
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
         assert model == entry.models[0]
         return [float(x) for x in _query(entry, ZEBRA % CLUSTERS, 1)]
 

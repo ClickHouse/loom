@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import secrets
 from collections.abc import Iterable
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 NAMESPACE_MAX_LEN = 128
 
@@ -225,6 +225,51 @@ def not_reserved_sql(column: str = "namespace") -> str:
     of a read over `column`."""
     return f"NOT {reserved_name_sql(column)}"
 
+
+# The settings of a statement whose scope leaves the reserved names out by
+# `not_reserved_sql` in a `FINAL` read of a table that carries the skip index
+# `reserved_namespace_minmax` on `reserved_name_sql`. They apply to every `FINAL` read in
+# the statement, so each table it reads under `FINAL` has skip indexes only on sort-key
+# columns, or the statement also ignores the others (`MEMORY_FINAL_SKIPS_RESERVED`). Sent,
+# not left to a profile's default: `FINAL` reads no skip index without the first. Exact
+# mode is off, since under it ClickHouse also reads every granule of every part whose key
+# range meets a kept granule's, and a small part whose granule spans a shown namespace and
+# the next takes in every reserved granule between them, so the rows read grow with the
+# reserved namespaces' rows. Without it an index of sort-key columns is safe: every version
+# of a key shares their values, so a skipped granule holds no version of a kept key.
+FINAL_SKIPS_RESERVED: Final = {
+    "use_skip_indexes_if_final": 1,
+    "use_skip_indexes_if_final_exact_mode": 0,
+}
+# The skip indexes of `loom.memory` on columns outside its sort key. Without exact mode one
+# of them could skip the granule of a key's newest version and keep an older one, so a
+# read under `FINAL_SKIPS_RESERVED` leaves them out. A new one goes on the list one release
+# before the migration that adds it, on `main` before the previous release line is cut:
+# ClickHouse ignores a name the table lacks, and the build before the migration serves on
+# the new schema during a rolling upgrade. The same order holds for a first unkeyed index
+# on `memory_records`, `agent_turn_usage` or another table these statements read under
+# `FINAL`, whose reads then need such a list (docs/architecture/rolling-upgrades.md). A
+# unit test checks that the list holds every unkeyed index of the table and no keyed one.
+MEMORY_UNKEYED_INDEXES: Final = (
+    "type_skip",
+    "pinned_skip",
+    "entities_skip",
+    "memory_id_skip",
+    "status_skip",
+    "tags_skip",
+    "idx_memory_content_sha",
+    "files_skip",
+    "concepts_skip",
+    "idx_invalid_at_minmax",
+    "label_set_bloom",
+    "actor_subject_bloom",
+    "updated_at_minmax",
+)
+# `FINAL_SKIPS_RESERVED` for a read of `loom.memory`.
+MEMORY_FINAL_SKIPS_RESERVED: Final = {
+    **FINAL_SKIPS_RESERVED,
+    "ignore_data_skipping_indices": ",".join(MEMORY_UNKEYED_INDEXES),
+}
 
 # `not_reserved_sql` over `namespace`, in Postgres's regex operator.
 NOT_RESERVED_PG = f"namespace !~ '{RESERVED_NAME_PATTERN}'"

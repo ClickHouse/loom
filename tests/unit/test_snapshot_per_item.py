@@ -244,13 +244,13 @@ async def test_a_read_with_no_scope_bound_reads_no_per_item_row(team: _CH) -> No
 
 
 @pytest.mark.parametrize("reads_shadow", [True, False])
-async def test_under_postgres_the_kept_rows_are_counted_in_the_pass_that_reads_them(
+async def test_under_postgres_the_kept_rows_are_counted_in_one_statement_beside_the_pages(
     team: _CH, monkeypatch: pytest.MonkeyPatch, reads_shadow: bool
 ) -> None:
-    """Fails when a snapshot under the Postgres authority pages the shadow's heads twice
-    to count its kept rows, or counts only those the caller reads. A scope that reads no
-    set of the shadow pages none of its heads: one count answers, and none of its rows is
-    served."""
+    """Fails when a snapshot under the Postgres authority counts the shadow's kept rows from
+    the heads its pages serve, which leave out every kept row its caller cannot read, or
+    pages the shadow twice to count them. One count answers whether or not the scope reads
+    a set of the shadow; a scope that reads none pages none of its heads."""
     heads = {
         "team": [dict(FOUND[0])],
         SHADOW: [
@@ -260,9 +260,15 @@ async def test_under_postgres_the_kept_rows_are_counted_in_the_pass_that_reads_t
     }
     asked: list[tuple[str, Any]] = []
 
-    async def page(org: str, namespace: str, *, after: Any = None) -> list[dict]:
+    async def page(
+        org: str, namespace: str, label: LabelScope, *, after: Any = None
+    ) -> tuple[list[dict], Any]:
+        """One page of the name's heads, those the condition admits (`label_scope.admits`),
+        and the key it ends at; the page after it is empty."""
         asked.append((namespace, after))
-        return [] if after is not None else [dict(h) for h in heads.get(namespace, [])]
+        found = [] if after is not None else heads.get(namespace, [])
+        served = [dict(h) for h in found if label_scope.admits(h, label, table="loom.memory")]
+        return served, (found[-1]["memory_key"] if found else None)
 
     async def scope(org: str, targets: Any) -> LabelScope:
         shadows = {SHADOW: (KEPT_SET,)} if reads_shadow else {}
@@ -271,17 +277,13 @@ async def test_under_postgres_the_kept_rows_are_counted_in_the_pass_that_reads_t
     counted = AsyncMock(return_value=len(heads[SHADOW]))
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr(snapshot_rows.pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(snapshot_rows.pg_memory, "served_heads_page", page)
     monkeypatch.setattr(snapshot_rows.pg_memory, "kept_head_count", counted)
-    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["memory_key"])
     with per_item_scope.bound(_scope(Items.NONE, Rows.OWN)):
         read = await snapshot_rows.read_namespace(team, org="o", namespace="team")
     paged = ["team", "team", *([SHADOW, SHADOW] if reads_shadow else [])]
     assert [name for name, _ in asked] == paged
-    if reads_shadow:
-        counted.assert_not_awaited()
-    else:
-        counted.assert_awaited_once_with("o", SHADOW)
+    counted.assert_awaited_once_with("o", SHADOW)
     assert [r["memory_key"] for r in read.rows] == ["plain"]
     # The caller's own kept row is served, and the other person's is counted.
     assert [r["memory_key"] for r, _ in read.labelled] == (["kept"] if reads_shadow else [])

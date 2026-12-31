@@ -227,7 +227,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     from server.memory.app import retrieval
 
-    monkeypatch.setattr(reads, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(reads, "own_heads_by_ids", heads_by_ids)
     monkeypatch.setattr(reads, "get_many_by_keys", get_many_by_keys)
     monkeypatch.setattr(key_supersession, "live_rows", live_rows)
     monkeypatch.setattr(decision_supersede, "get_client", lambda: None)

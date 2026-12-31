@@ -30,6 +30,11 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import mirrors, source_controls
 from server.knowledge.app import sources as source_ops
+
+# The function itself: the `world` fixture replaces the module's.
+from server.knowledge.app.source_controls import (
+    cancel_pending_retention as real_cancel_pending_retention,
+)
 from server.knowledge.app.source_narrowing import SPLIT_OWED
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
@@ -42,6 +47,7 @@ from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.memory.app import decision_moves, decision_narrowing
 from server.observability import degradations
@@ -397,6 +403,43 @@ def test_a_widening_reads_the_controls_of_its_switch_once_before_it_queues_the_r
     assert (out.changed, out.switch) == (True, "widen")
     assert held.source_id in registry.queue and len(world.full) == 1
     assert [json.loads(c.mining_json)["mine_decisions"] for c in written] == [True]
+
+
+def test_a_narrowing_reads_the_controls_of_its_switch_before_it_queues_the_retirement(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a narrowing that also sends `mine_decisions` reads its source's controls
+    row for the switch after the retirement of the namespace copies is queued, or again
+    for the write. The one read after the retirement is the cancel of a pending retention
+    change, which the source takes no more; the switch stored is merged over the first."""
+    _assign()
+    held = registry.rows["notes"]
+    queued: list[bool] = []  # at each read of the controls row: whether a retirement is queued
+    inserted: list[dict[str, Any]] = []
+
+    async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        queued.append(bool(registry.queue))
+        return {}
+
+    async def read_changes(org: str, namespace: str, names: Any, **_: Any) -> list[Any]:
+        return []
+
+    async def next_version(org: str, namespace: str, name: str = "", **_: Any) -> int:
+        return 1
+
+    async def insert_controls(rows: Any, **_: Any) -> None:
+        inserted.extend(rows)
+
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+    monkeypatch.setattr(controls_store, "read_changes", read_changes)
+    monkeypatch.setattr(controls_store, "controls_next_version", next_version)
+    monkeypatch.setattr(controls_store, "insert_controls", insert_controls)
+    monkeypatch.setattr(source_controls, "cancel_pending_retention", real_cancel_pending_retention)
+    out = _assign(access="mirrored", mine_decisions=True)
+    assert queued == [False, True]
+    assert (out.changed, out.switch) == (True, "narrow")
+    assert held.source_id in registry.queue and len(world.full) == 1
+    assert [json.loads(row["mining_json"])["mine_decisions"] for row in inserted] == [True]
 
 
 @pytest.mark.parametrize("way", ["widen", "narrow"])
@@ -808,8 +851,9 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A decision a rerun cannot split stays readable to the whole namespace once the
-    copies retire. Fails when the switch's note leaves one out or its reason, or names one
-    a rerun of the split takes again."""
+    copies retire. Fails when the switch's note leaves out one the collection's own rows
+    leave for a person, or its reason, or names one a rerun of the split takes again, or
+    one left `refused` or `unrecorded`, which rows of the mirror decide."""
     _assign()
     left = {
         "decision:b": "refused",
@@ -817,6 +861,7 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
         "decision:c": "busy",
         "decision:d": "edited",
         "decision:e": "unread",
+        "decision:f": decision_narrowing.UNRECORDED,
     }
 
     async def split(
@@ -829,7 +874,7 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
         asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
     assert [str(n) for n in noted] == [
         "knowledge.source.worker_assign: decisions_left "
-        "(edited: decision:a, decision:d; refused: decision:b; unread: decision:e)"
+        "(edited: decision:a, decision:d; unread: decision:e)"
     ]
 
 
