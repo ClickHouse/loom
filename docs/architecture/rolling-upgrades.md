@@ -30896,7 +30896,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the same rows. A rollback needs no step. `tests/unit/test_snapshot_hidden_heads.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1174. **A decision count of a removal or a restore leaves out a decision its caller is
+1177. **A decision count of a removal or a restore leaves out a decision its caller is
       not served** (no migration, no setting, no stored form, no wire field;
       `decision_lineage.removal_effects`, `decision_lineage.restorable_counts`,
       `decision_lineage.restore_for_document`, `decision_lineage._admitted_heads`,
