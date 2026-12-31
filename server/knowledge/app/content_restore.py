@@ -279,8 +279,12 @@ async def _pointed(onto: int, backup_started: datetime) -> list[str]:
     """The namespaces of the claimed moves onto `onto` (`content_moves.claimed_onto`) that a
     whole restore whose backup started at `backup_started` points at the shard it restores
     into: those that flipped by then. Each claimed move onto the lost shard did, or the
-    backup was refused (`content_moves.check_backup`), and none flips onto the shard it
-    restores into before the transaction that sets the lost one `replaced` commits."""
+    backup was refused (`content_moves.check_backup`), unless an erasure renumbered its
+    namespace since the claim, which `check_backup` does not read: such a move is left out
+    when it flipped after the backup started, and its next run ends it `dropped`
+    (`content_move.move`), as the erasure drops both copies of the old id. None flips onto
+    the shard it restores into before the transaction that sets the lost one `replaced`
+    commits."""
     return sorted(
         f"{m.org}/{m.namespace}"
         for m in await content_moves.claimed_onto(onto)
