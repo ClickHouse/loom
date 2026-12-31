@@ -156,7 +156,7 @@ async def blockers(cells: move.Cells, org: str) -> list[str]:
     found += await _unbacked(cells, org, held, their_warehouses)
     if (org_id := await _org_id(c1, org)) is not None:
         found += [
-            f"content org id {org_id} of {org!r} is {r['org']!r}'s here"
+            f"content org id {org_id} of {org!r} belongs to org {r['org']!r} here"
             for r in await c2.fetch(_OTHER_ORG, org_id, org)
         ]
     return found

@@ -379,7 +379,7 @@ async def test_an_org_id_c2_holds_for_another_org_stops_the_move(
     _backed_up(backups, POOLED, DEDICATED)
     c2 = _c2(orgs=[{"org": "globex", "org_id": ORG_ID}, {"org": ORG, "org_id": ORG_ID}])
     found = await cell_move_content.blockers(_Cells(_c1(), c2), ORG)
-    assert found == [f"content org id {ORG_ID} of {ORG!r} is 'globex''s here"]
+    assert found == [f"content org id {ORG_ID} of {ORG!r} belongs to org 'globex' here"]
 
 
 # -- writers --------------------------------------------------------------------------------
