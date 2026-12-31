@@ -101,7 +101,14 @@ async def _correction(head_text: str, text: str, **cols: Any) -> dict[str, Any]:
         org="o", namespace="n", memory_key="k", value=text, valid_from=_START, valid_to=end
     )
     return await amend._correction_row(
-        sent, head, json.dumps(text), sha256_value(text), version=5, start=_START, end=end
+        sent,
+        head,
+        json.dumps(text),
+        sha256_value(text),
+        version=5,
+        start=_START,
+        end=end,
+        label=None,
     )
 
 

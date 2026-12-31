@@ -634,7 +634,9 @@ async def _audit_answer(
     # over a hit that prints text no memory key names, or that quotes a memory whose key
     # no hit of the window has: a precedent lists each hit under its own key alone, and a
     # delete by the key of a memory the hit quotes or restates would not find the row. It
-    # lists the ranked rows outside its window as a cache row does (`_listed_outside`).
+    # lists the ranked rows outside its window as a cache row does (`_listed_outside`),
+    # and none is stored when the scopes its key was hashed from leave out a row of the
+    # window or one of those rows (`precedents.outside_scopes`).
     _precedent_eligible = bool(
         precedent_key
         and marked_cited
@@ -651,6 +653,7 @@ async def _audit_answer(
     def _store_precedent() -> None:
         from server.memory.app import precedents as _prec
 
+        left_out = _omitted_rows(run)
         _prec.schedule_store(
             precedent_key,
             org=getattr(search_input, "org", "") or "",
@@ -660,9 +663,8 @@ async def _audit_answer(
             answer=_prec_answer,
             cited_keys=_prec_cited,
             window=list(run.memories),
-            outside=_listed_outside(
-                _omitted_rows(run), getattr(search_input, "namespace", "") or ""
-            ),
+            left_out=left_out,
+            outside=_listed_outside(left_out, getattr(search_input, "namespace", "") or ""),
             synth_model=_prec_synth_model,
             retrieved_at=run.retrieved_at,
             scopes=run.precedent_scopes,

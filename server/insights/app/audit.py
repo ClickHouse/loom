@@ -47,7 +47,7 @@ from server.knowledge.domain.sources import (
     mirror_uri_suffix,
     normalize_name,
 )
-from server.memory.app.copy_rule_audit import audit_names, readable_names
+from server.memory.app.copy_rule_audit import audit_names, counted_sources, readable_names
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -359,18 +359,19 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
     """`page` as `audit.list` answers the caller: a row that names a labelled row only
-    when the caller's label scope admits its label (`audit_label.served`), a copy's source
-    name, and a copy rule run's source counts, only to a caller who reads that source, the
-    namespaces of a changed default label, the namespace at the other end of a document
-    move, the namespaces a declassification dropped, the namespace a restored snapshot
-    was taken from and the namespace of a forked procedure's original only to one who
-    reads them, the namespaces an account's, a token's or a consent's row lists as held
-    only as the caller's read of the whole org shows them, beside the namespace the row
-    is filed under, a repository group edit's members, or a trunk access change's
-    branches, only to one `code.repos` lists them to, and what a retirement page's or a
-    released hold's `knowledge.delete` row, a removal's row, or a purge's receipt counts
-    and names of its namespace's documents only to one whose label scope of that namespace
-    leaves no row out (`removal_audit.counts_served`).
+    when the caller's label scope admits its label (`audit_label.served`), a copy's
+    source name only to a caller who reads that source, a copy rule run's source name
+    and counts only to one who also holds every removal entry of it, the namespaces of a
+    changed default label, the namespace at the other end of a document move, the
+    namespaces a declassification dropped, the namespace a restored snapshot was taken
+    from and the namespace of a forked procedure's original only to one who reads them,
+    the namespaces an account's, a token's or a consent's row lists as held only as the
+    caller's read of the whole org shows them, beside the namespace the row is filed
+    under, a repository group edit's members, or a trunk access change's branches, only
+    to one `code.repos` lists them to, and what a retirement page's or a released hold's
+    `knowledge.delete` row, a removal's row, or a purge's receipt counts and names of its
+    namespace's documents only to one whose label scope of that namespace leaves no row
+    out (`removal_audit.counts_served`).
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
     share one depends on the rows left out: the label filter runs as a page's does
@@ -413,6 +414,7 @@ async def _answered(
         org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
     )
     served = await counts_served(org, [(r.event_type, r.namespace) for r in page])
+    counted = await counted_sources(org, events, readable, op="audit.list")
     rows = [
         AuditListRow(
             **{
@@ -425,11 +427,12 @@ async def _answered(
                     readable_names=readable | {r.namespace},
                     listed_namespaces=listed,
                     names_admins=r.namespace in admin_of,
-                    counts_served=counted,
+                    counted_sources=counted,
+                    counts_served=served_counts,
                 ),
             }
         )
-        for r, counted in zip(page, served, strict=True)
+        for r, served_counts in zip(page, served, strict=True)
     ]
     # `row_hash` covers the stored subject, so a row whose subject leaves a name, a count
     # or an error's text out answers none. The labels alone (`audit_label.without_labels`)

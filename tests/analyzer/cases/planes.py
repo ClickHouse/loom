@@ -1932,10 +1932,18 @@ async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Catalog reads on physical tables. The event views require a provisioned analyst."""
+    """Catalog reads on physical tables, a table whose rows carry labels under the plain
+    filter, a lapsed removal the caller does not hold and unread removals. The event views
+    require a provisioned analyst."""
+    from server.core.label_scope import LabelScope
     from server.insights.domain import analysis, report
     from server.insights.store.report import statement
 
+    scopes = (
+        LabelScope(targets=(NS,)),
+        LabelScope(targets=(NS,), unheld={NS: ("other#1:everyone",)}),
+        LabelScope(targets=(NS,), summary_unread=True, allowed=frozenset({"other#1"})),
+    )
     for text in (
         "SELECT actor, count() AS n FROM memory WHERE confidence > 0.25 "
         "GROUP BY actor ORDER BY n DESC LIMIT 10",
@@ -1944,8 +1952,9 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
         "SELECT DISTINCT memory_key FROM memory_record_conflicts WHERE resolved_at IS NULL",
         "SELECT sum(used_count) FROM memory_usage_totals",
     ):
-        sql, params = statement(report.parse(text), "loom", ORG, NS)
-        await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
+        for label in scopes:
+            sql, params = statement(report.parse(text), "loom", ORG, NS, label)
+            await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
 
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4037,8 +4046,9 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
         valid_at=_DT,
     )
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
-    await store.delete_below(*key, ids, names, version=6, ch=ch)
-    await store.delete_below(*key, ids, names, version=6, conflict_keys=["pk-1"], ch=ch)
+    written = {_UUID: {"record_id": _UUID, "record_json": change.record_json, "version": 6}}
+    await store.delete_below(*key, written, names, version=6, ch=ch)
+    await store.delete_below(*key, written, names, version=6, conflict_keys=["pk-1"], ch=ch)
 
 
 async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4134,7 +4144,9 @@ async def _decision_people(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the review record store (`server.memory.store.decision_reviews`):
-    a decision's records, the corrections `reviewed_only` serves (S-R5), the upgrade
+    a decision's records, and of one stored in the derived shadow those its caller reads
+    (under a scope that reads one label set of the shadow) and those every reader of its
+    head reads (`head_set`), the corrections `reviewed_only` serves (S-R5), the upgrade
     backfill's candidates and namespaces, the keyset
     pages of the reconcile leg and of its reject sweep and its stored state, the deletes
     of a purge and of an upgrade record an erasure reached; then the versions a
@@ -4144,6 +4156,19 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.rows import Identity
 
     await store.records_of(ORG, [(NS, _UUID)], ch=ch)
+    shadow = shadow_of(NS)
+    apart = [store.Apart(shadow, AGENT, "-", "-", "k1", _UUID, 200, 7, ("hr#3:declassified",))]
+
+    async def reads_the_shadow(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    loader = label_scope._loader
+    label_scope._loader = reads_the_shadow
+    try:
+        await store.records_of(ORG, [(shadow, _UUID)], apart=apart, ch=ch)
+    finally:
+        label_scope._loader = loader
+    await store.records_of(ORG, [(shadow, _UUID)], apart=apart, head_set=True, ch=ch)
     await store.corrected_in_review(
         ORG, [store.Correction(NS, "k1", _UUID, "human:ana", "a" * 64)], ch=ch
     )
@@ -4479,9 +4504,12 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Disclosures list's page of a target's disclosure audit rows, first and past its
     cursor, the first boot's read of the item sets every disclosure names under the
-    Postgres memory authority, and the rollback doctor's read of the registered sources
-    that turned disclosure off: counted against ClickHouse's registry, and under the
-    Postgres memory authority the controls rows alone, since the registry is there."""
+    Postgres memory authority, the labelled lists' reads of the live rows behind their
+    entries (a page's cited items by key under the caller's label scope, a declared
+    list's writes by the id their audit rows name, a memory and a document each), and the
+    rollback doctor's read of the registered sources that turned disclosure off: counted
+    against ClickHouse's registry, and under the Postgres memory authority the controls
+    rows alone, since the registry is there."""
     from unittest.mock import patch
 
     from server.cli import doctor_rollback
@@ -4492,6 +4520,11 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await declassify.disclosures(ORG, NS, since=_DT, cap=50)
     await declassify.disclosures(ORG, NS, since=_DT, cap=50, before=(_DT, "h1"))
     await declassify.disclosed_sets(ch)
+    bound: dict[str, Any] = {}
+    condition = await label_scope.where(bound, org=ORG, targets=[NS])
+    cited = [("knowledge", NS, "kb://a"), ("memory", NS, "k")]
+    await declassify.heads(ORG, cited, condition, bound)
+    await declassify.write_heads(ORG, NS, memory_ids={_UUID}, uris={"kb://a"})
 
     def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         ch.calls.append(("query_all", sql, dict(params), None))
@@ -4658,9 +4691,10 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     cap reads and the list; the schedule worker's read of the rules that are due; then an
     evaluation's three reads, the source memories a rule selects (one condition, then all
     eight, then under a narrowed scope, then with `served_to`, then with `served_to`
-    and a key prefix), the readers of the candidates' keys and content hashes that a
-    `served_to` rule reads from the receipts, the destination's rows at their keys and
-    the copies the rule's runs proposed."""
+    and a key prefix, then in a label scope that leaves out a lapsed removal, as a run
+    with nobody present reads for an owner who does not hold it), the readers of the
+    candidates' keys and content hashes that a `served_to` rule reads from the receipts,
+    the destination's rows at their keys and the copies the rule's runs proposed."""
     from server.memory.domain.copy_rules import CopyRuleConditions
     from server.memory.store import copy_rules as store
     from server.memory.store import receipt_reads
@@ -4682,12 +4716,15 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     }
     own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     served = {"readers": 3, "within_days": 30}
-    for conditions, scope in (
-        ({"pinned": True}, WHOLE_NAMESPACE),
-        (every, WHOLE_NAMESPACE),
-        (every, own_user),
-        ({"pinned": True, "served_to": served}, WHOLE_NAMESPACE),
-        ({"key_prefix": "runbook/", "served_to": served}, WHOLE_NAMESPACE),
+    plain = LabelScope(targets=(NS,))
+    lapsed = LabelScope(targets=(NS,), unheld={NS: ("r9#0:default_label",)})
+    for conditions, scope, label in (
+        ({"pinned": True}, WHOLE_NAMESPACE, plain),
+        (every, WHOLE_NAMESPACE, plain),
+        (every, own_user, plain),
+        ({"pinned": True, "served_to": served}, WHOLE_NAMESPACE, plain),
+        ({"key_prefix": "runbook/", "served_to": served}, WHOLE_NAMESPACE, plain),
+        ({"pinned": True}, WHOLE_NAMESPACE, lapsed),
     ):
         await store.candidates(
             ORG,
@@ -4697,6 +4734,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
             rule_id="runbooks",
             now=_DT,
             scope=scope,
+            label=label,
             limit=1001,
             ch=ch,
         )

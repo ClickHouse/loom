@@ -25,7 +25,7 @@ from server.memory.domain.temporal_sql import record_holds_sql
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
 from server.memory.store.rows import as_uuid, identity_key
-from server.memory.store.sql import _SEQUENTIAL
+from server.memory.store.sql import _SEQUENTIAL, FINAL_INDEX_MAX_KEYS
 
 
 def _live_record(alias: str = "") -> str:
@@ -460,21 +460,15 @@ _HIDDEN_BY_WRITER = f"""
           AND NOT (1/*removals*/)))"""
 
 
-# The most elements of a set the history start's statement hands the primary index, as
-# `sql.INDEX_SET_CAP` caps a key set, but lower. The setting caps each set of the statement
-# alike: the writer keys of the judged records, one a record (50 agents with 20 keys each
-# make 1,000), the writers' rows among them that carry a removal, and the ids of the
-# records those rows wrote. Under FINAL each writer key's rows in `loom.memory`
-# (granularity 128) are a range of their own, and over 10,000,000 rows of a namespace,
-# 1,000 keys pruned read faster than all the rows, 2,000 took more CPU and 5,000 five
-# times the CPU. A set past the cap still filters, over the rows unpruned.
-# not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
-_WRITER_INDEX_MAX_KEYS = 1_000
 # The settings of a history start that judges the writers' rows: a decision statement's
 # consistency, as `label_heads_by_identity_keys` reads those rows, and each set the
-# statement hands the primary index kept from it past `_WRITER_INDEX_MAX_KEYS`.
+# statement hands the primary index kept from it past `sql.FINAL_INDEX_MAX_KEYS`, since
+# each writer key's rows are read under FINAL. The setting caps each set of the statement
+# alike: the writer keys of the judged records, one a record (50 agents with 20 keys each
+# make 1,000), the writers' rows among them that carry a removal, and the ids of the records
+# those rows wrote.
 _WRITER_SETTINGS = (
-    f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {_WRITER_INDEX_MAX_KEYS}"
+    f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {FINAL_INDEX_MAX_KEYS}"
 )
 
 

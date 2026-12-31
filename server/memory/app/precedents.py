@@ -207,6 +207,7 @@ def schedule_store(
     answer: str,
     cited_keys: list[str],
     window: list[Any],
+    left_out: Sequence[Any],
     outside: Sequence[tuple[str, str]],
     synth_model: str = "",
     retrieved_at: datetime | None = None,
@@ -216,16 +217,19 @@ def schedule_store(
     hashed NOW, after the answer; a memory edited between retrieval and this
     read leaves a hash the next lookup will not match, which is the safe
     direction. Nothing is stored when any window row is unhashed, or when the
-    window holds a row the scopes the key was hashed from (`scopes`, by target;
-    None keys `namespace` alone) leave out: a row of another target, or a labelled
-    row whose shadow or label set they do not read (`outside_scopes`). The row lists
-    `outside`, the ranked rows the window leaves out, beside the window, and no read
-    hashes them (`Evidence.named`)."""
+    window or `left_out`, the ranked rows the window leaves out, holds a row the
+    scopes the key was hashed from (`scopes`, by target; None keys `namespace`
+    alone) leave out: a row of another target, or a labelled row whose shadow or
+    label set they do not read (`outside_scopes`). The prompt prints a row of the
+    window and stands for the rows it leaves out with one line: their count, a
+    date span and up to eight of their keys. The row lists `outside`, the pairs of
+    the rows of `left_out`, beside the window, and no read hashes them
+    (`Evidence.named`)."""
     from server.memory.store import ask_precedents as repo
 
     if not (answer or "").strip():
         return
-    if why := outside_scopes(window, scopes, namespace):
+    if why := outside_scopes([*window, *left_out], scopes, namespace):
         log.debug("memory.ask precedent not stored: its key's scopes leave out %s", why)
         return
     idents = window_identity(window, namespace)

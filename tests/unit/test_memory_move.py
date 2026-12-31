@@ -193,7 +193,8 @@ def _ch_with_mirror_and_chunks() -> _CH:
 
 class _Harness:
     """The move's collaborators: the source read, memory.set and memory.delete
-    stubbed and recorded, a fake ClickHouse under the redirect write."""
+    stubbed and recorded, a fake ClickHouse under the redirect write, and a new key that
+    holds no version, as a dry run reads it (`write.refuse_as_stored`)."""
 
     def __init__(
         self,
@@ -225,7 +226,9 @@ class _Harness:
             return by_key.get(key)
 
         async def _heads_of_key(identity: Any, key: str, **_: Any) -> list[MemoryRow]:
-            # The key's heads under the target and its shadow: the source alone.
+            # The key's heads under the target and its shadow: the source alone, and none
+            # at the new key.
+            self.key_reads.append(key)
             row = by_key.get(key)
             return [row] if row is not None else []
 
@@ -238,6 +241,7 @@ class _Harness:
             self.deleted_for = dest_id
             return object()
 
+        self.key_reads: list[str] = []
         self.by_key = by_key
         monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
         monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads_of_key)
@@ -699,6 +703,7 @@ def test_dry_run_writes_nothing_and_previews_the_destination(
     assert (out.memory_id, out.version, out.content_sha256) == ("", 0, "")
     assert out.memory_type == "episodic" and out.value_preview == "x" * 200
     assert h.set_inputs == [] and h.delete_inputs == [] and h.ch.inserts == []
+    assert h.key_reads == [_TO]
 
     out = _move(_inp(dry_run=True))
     assert out.value_preview == json.dumps(_OLD_VALUE)[:200]

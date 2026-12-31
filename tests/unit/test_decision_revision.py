@@ -89,7 +89,7 @@ class _Reads:
 
         async def ordinal_of(org: str, ns: str, keys: list[str], **kw: Any) -> Any:
             self.ordinal_scopes.append(sequential_reads_active())
-            return {KEY: RecordHistory(ordinal, "{}", T0, "-", "-", 1)}
+            return {KEY: RecordHistory(ordinal, "{}", T0, "-", "-", 1, False)}
 
         async def restamp(org: str, ns: str, schema: str, key: str, changes: Any, **kw: Any) -> int:
             self.restamps.append(dict(changes))
@@ -492,6 +492,43 @@ async def test_a_current_version_over_a_stored_category_its_field_refuses_tags_n
     assert kw["payload"]["outcome"] == "Spill at half the limit"
     assert [t for t in kw["tags"] if t.startswith("decision:category")] == []
     assert kw["tags"][0] == "decision"
+
+
+async def test_a_current_version_leaves_out_a_refused_category_it_keeps_stripped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a current version takes the category it keeps from the decision's
+    current record for one its source stated because it strips it: a stored category its
+    field refuses with a blank either side is then judged as sent, and the write refuses
+    for a field its source did not state. The value is the record's, left out, and every
+    value the version writes is one its field takes."""
+    from server.memory.app import write as write_mod
+
+    seen: list[dict[str, Any]] = []
+
+    async def write_decision(**kw: Any) -> Any:
+        seen.append(kw)
+        return decision.WrittenDecision("rid-v2", {}, kw["payload"])
+
+    monkeypatch.setattr(decision, "_write_decision", write_decision)
+    monkeypatch.setattr(write_mod, "served_sha256", lambda row: "sha-read")
+    row = SimpleNamespace(
+        org="o",
+        namespace="ns",
+        memory_key=KEY,
+        memory_id=MID,
+        tags=[],
+        entities=[],
+        source_class="derived",
+    )
+    stored = json.loads(reads_record("v1")) | {"category": " design\ud800 "}
+    writer = WriterRecord(*ME, json.dumps(stored), _at(1), "derived", "rec-1", 1)
+    await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=False)
+    (kw,) = seen
+    assert kw["payload"]["category"] is None
+    assert kw["payload"]["outcome"] == "Spill at half the limit"
+    assert [t for t in kw["tags"] if t.startswith("decision:category")] == []
+    decision.svc.check_values(kw["payload"])
 
 
 async def _version_class(

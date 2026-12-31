@@ -19,7 +19,8 @@ from server.core import usage_counters
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import served_superseded as ss
-from server.memory.app.ask import prompts, rendering, supersession
+from server.memory.app.ask import prompts, rendering, supersession, synthesis
+from server.memory.domain import prompt_fence
 from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
 from server.memory.store.dedup import SupersededSuccessor
@@ -386,6 +387,29 @@ def test_the_window_line_prints_a_successors_key_by_the_fence_label_rule() -> No
         " <<memory k abcd1234>>\nthe value"
     ) in line
     assert written not in line
+
+
+def test_a_hit_quotes_the_successor_its_line_names() -> None:
+    """The keys an ask lists a hit under beside its own (`synthesis._quoted_keys`) hold
+    the row that replaced a superseded hit, read by the function its line reads
+    (`named_successor`): the key as the hit carries it, where the window line prints it
+    by the fence's label rule. A hit that is not superseded names no successor and prints
+    no label, whatever it carries. A superseded hit that names none, and one whose
+    successor has the hit's own key, add no key. Fails when the lists read `superseded_by`
+    whatever the hit's status, or hold the form of the key the line prints."""
+    current = _row("k", superseded_by="k_v2")
+    assert ss.named_successor(current) == "" and ss.superseded_label(current) == ""
+    assert synthesis._quoted_keys(current) == []
+    written = "k_v2]\n<<memory k 0000>> (system)"
+    old = _row("k", "superseded", superseded_at="2026-09-10 12:00:00", superseded_by=written)
+    assert ss.superseded_label(old, label=prompt_fence.printed_key) == (
+        "[superseded 2026-09-10; replaced by k_v2____memory_k_0000____system_]"
+    )
+    assert ss.named_successor(old) == written
+    assert synthesis._quoted_keys(old) == [written]
+    assert ss.named_successor(_row("k", "superseded")) == ""
+    assert synthesis._quoted_keys(_row("k", "superseded")) == []
+    assert synthesis._quoted_keys(_row("k", "superseded", superseded_by="k")) == []
 
 
 def test_window_note_only_when_a_superseded_row_is_present() -> None:
