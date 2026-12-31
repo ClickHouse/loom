@@ -527,13 +527,20 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--data-dir", type=Path, default=beir.DATA_DIR)
     p.add_argument("--org", default="bench", help="the org of today's namespaces")
-    first = ", as the stack's first run registered it"
+    first = ", as the warehouse's first run registered it"
     p.add_argument("--writer", help=f"the shards' writer service, host:port{first}")
     p.add_argument("--search", help=f"the shards' search service, host:port{first}")
     p.add_argument(
-        "--target-bytes", type=int, default=1 << 40, help=f"a shard's target size{first}"
+        "--target-bytes",
+        type=int,
+        default=1 << 40,
+        help="a shard's target size, as the stack's first run registered it",
     )
-    p.add_argument("--database", default="content_answers")
+    p.add_argument(
+        "--database",
+        default="content_answers",
+        help="the stack's database prefix: DATABASE_0..DATABASE_16, a stack of its own",
+    )
     p.add_argument("--batch", type=int, default=50, help="documents a write holds")
     p.add_argument("--in-flight", type=int, default=4, help="writes run at once")
     p.add_argument("--vectors", type=Path, default=VECTORS, help="the vector store")

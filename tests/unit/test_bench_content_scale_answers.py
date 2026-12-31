@@ -583,6 +583,8 @@ async def test_a_stack_is_registered_once_per_database_and_refused_under_other_s
         await answers.stack(load.Stack("w:1", "s:1", "db", 1 << 30))
     with pytest.raises(SystemExit, match=f"not {1 << 40}"):
         await answers.stack(load.Stack("w:1", "s:1", "db2", 1 << 40))
+    with pytest.raises(SystemExit, match="not w:2 and s:1"):
+        await answers.stack(load.Stack("w:2", "s:1", "db3", 1 << 40))
     assert len(shards) == 34
 
 
