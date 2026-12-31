@@ -33503,33 +33503,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1265. **The audit rows of a source's stored copies, of the decision cascade and of a decision's
-      placement carry the label of the row they name** (no migration, no setting, no stored
-      form, no wire field; `audit_label.with_labels`, `source_worker_turns.write_copy`,
-      `ingest_lane._audited`, `decision_cascade_acts.Batch.labelled`,
-      `decision_current.audit_version`, `decision_purge.settle_versions`,
+1265. **The audit rows of a source's stored copies, of the decision cascade, of the extractor's
+      placements, said times, settles, moves and re-derivation receipts, and of the
+      `decision.record` and `memory.delete_version` rows of `loom decisions extract` carry the
+      label of the row they name** (no migration, no setting, no stored form, no wire field;
+      `audit_label.with_labels`, `source_worker_turns.write_copy`, `ingest_lane._audited`,
+      `decision_cascade_acts.Batch.labelled`, `decision_current.audit_version`,
+      `decision_purge.settle_versions`, `decision_rederive.after_purge`,
+      `decision_rederive.purged_whole`, `decision_moves._audit_moved`,
       `decision_extract._audit`). N's `knowledge.source.worker.put` row of a copy that carries a
       removal entry, and its `knowledge.source.worker.put_batch` row of a call that stored one,
       carry that copy's label in `row_labels`. N's `decision.cascade` rows carry the label of
       the decision's head as the pass read it; a row about a key whose head the pass did not
       read names no document and carries no label, where N-1 names the document in it. N's
       `decision.version` rows of a version or a proposal a placement wrote, of a said time it
-      stored, of a settle the extractor wrote and of a settle of the cascade, a narrowing or a
-      re-derivation's expiry, and the `decision.record` and `memory.delete_version` rows of
-      `loom decisions extract`, carry the label of the decision's row. N-1 writes these rows
-      with no label where no note of the request reaches the row they name: the rows of a copy,
-      the rows of a keep, of a retire over a tombstone already in and of the second phase of a
-      privacy delete, a cascade's or a narrowing's settle that leaves the row as it is, and
-      every placement, said time, settle, record and delete row of `loom decisions extract`.
-      Every reader of the namespace is served those. Both builds judge `row_labels` the same
-      way, so a row is served alike by either build, and only the rows each build writes differ.
-      Rows already written, by N-1 or before the upgrade, are not rewritten and stay served to
-      every reader of their namespace. A rollback needs no step, since N-1 judges the rows N
-      wrote by their labels, and no operator step is needed. N's side is checked by
-      `tests/unit/test_source_worker_ops.py`, `tests/unit/test_source_worker_put_batch.py`,
-      `tests/unit/test_decision_cascade_legs.py`, `tests/unit/test_decision_lineage_write.py`,
-      `tests/unit/test_decision_cascade_versions.py`, `tests/unit/test_decision_revision.py` and
-      `tests/unit/test_decision_extract.py`; the mixed-version gate does not check this rule.
+      stored, of a settle the extractor wrote, of a settle of the cascade, a narrowing or a
+      re-derivation's expiry, of the re-derivation receipts of the versions the cascade or a
+      narrowing purges, and of a decision a narrowing or a widening moved carry the label of the
+      decision's row. So do the `decision.record` and `memory.delete_version` rows of
+      `loom decisions extract`, a record row taking the label of the row the write stored. N-1
+      writes these rows with no label where no note of the request reaches the row they name:
+      the rows of a copy, the rows of a keep, of a retire over a tombstone already in and of the
+      second phase of a privacy delete, a cascade's or a narrowing's settle that leaves the row
+      as it is, the re-derivation receipts of a cascade's or a narrowing's purge, a move's row
+      once its retry finds the source's rows gone, and every placement, said time, settle,
+      record and delete row of `loom decisions extract`. Every reader of the namespace is served
+      those. Both builds judge `row_labels` the same way, so a row is served alike by either
+      build, and only the rows each build writes differ. Rows already written, by N-1 or before
+      the upgrade, are not rewritten and stay served to every reader of their namespace. A
+      rollback needs no step, since N-1 judges the rows N wrote by their labels, and no operator
+      step is needed. N's side is checked by `tests/unit/test_source_worker_ops.py`,
+      `tests/unit/test_source_worker_put_batch.py`, `tests/unit/test_decision_cascade_legs.py`,
+      `tests/unit/test_decision_lineage_write.py`,
+      `tests/unit/test_decision_cascade_versions.py`, `tests/unit/test_decision_revision.py`,
+      `tests/unit/test_decision_rederive.py`, `tests/unit/test_decision_narrowing.py`,
+      `tests/unit/test_decision_moves.py`, `tests/unit/test_decision_extract.py` and
+      `tests/unit/test_decision_ops.py`; the mixed-version gate does not check this rule.
 
 ## What checks them
 

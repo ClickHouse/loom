@@ -3537,7 +3537,6 @@ async def _reconcile_stored(
             t.scope,
             source.source_uri,
             sets_window=sets_window,
-            row=row,
         )
     return rec
 
@@ -3926,16 +3925,15 @@ async def _record_decision(
     source_uri: str,
     *,
     sets_window: bool = False,
-    row: MemoryRow | None = None,
 ) -> str:
     """decision.record of `inp` under `key` with the `entities` its quotes name, the
     `people` the run checked and the label derived from its source, then its audit row,
-    which carries that label and, for a decision recorded again, the label of its `row`,
-    since a revision keeps what the row carries; a per-item decision with its `scope`'s list
-    origin and the item at `source_uri` it was mined from, which a decision recorded again
-    keeps as stored. Answers the key it was recorded under: a new decision whose key the
-    collection's other store holds takes a disambiguated one, where a decision of its scope
-    recorded so is revised (`decision_scope_keys.recorded_key`). A decision whose
+    which carries the label of the memory row the write stored (`on_row`): the derived label
+    joined with what a row it wrote over carries; a per-item decision with its `scope`'s
+    list origin and the item at `source_uri` it was mined from, which a decision recorded
+    again keeps as stored. Answers the key it was recorded under: a new decision whose key
+    the collection's other store holds takes a disambiguated one, where a decision of its
+    scope recorded so is revised (`decision_scope_keys.recorded_key`). A decision whose
     publication is pending under Postgres is committed with its record, edges and
     supersedes, so it is audited as written. Its reserved window tag is written as
     `inp.tags` holds it when `sets_window`, else kept as stored."""
@@ -3945,6 +3943,7 @@ async def _record_decision(
     # read and this write is replaced by the new record, outcome and all. The extractor's
     # decision answers no question, whichever transport runs the pass, and names only the
     # people its quotes state: never the extractor as its maker.
+    stored: list[Mapping[str, Any]] = []
     try:
         with _window_writer(sets_window):
             out = await handle_decision_record(
@@ -3956,15 +3955,13 @@ async def _record_decision(
                 key=key,
                 scope=scope,
                 origin_item=source_uri if scope.per_item else "",
+                on_row=stored.append,
             )
         key = out.memory_key
     except PublicationPending as e:
         key = str(e.extra.get("memory_key") or key)
         log.warning("decisions extract: %s is written; its publication is pending", key)
-    columns = None if label is None else labels.label_columns(label)
-    derived = None if columns is None else audit_label.label_of(columns, inp.namespace)
-    stored = None if row is None else audit_label.label_of(row)
-    await _audit("decision.record", inp, [derived, stored])
+    await _audit("decision.record", inp, [audit_label.label_of(r) for r in stored])
     return key
 
 
@@ -4404,13 +4401,13 @@ async def _set_tags(
     return "" if out.updated else "deleted"
 
 
-async def _audit(op_name: str, inp: Any, labels: Sequence[Mapping[str, Any] | None]) -> None:
+async def _audit(op_name: str, inp: Any, entries: Sequence[Mapping[str, Any] | None]) -> None:
     """The audit row the transport writes after a successful call of an op declaring
     `audit` with no `audit_subject` (decision.record, memory.delete_version), written here
     since an in-process call has no transport: the op's name, the writer actor
     (`process:cli:decisions`) and the input as `audit.input_subject` shapes it, its text
     as lengths; the row keeps no document citation, as the transport's
-    (`audit_label.stored_subject`). Best effort, as there. It carries `labels`, the label
+    (`audit_label.stored_subject`). Best effort, as there. It carries `entries`, the label
     entries of the decision it names (`audit_label.with_labels`), beside the ones the
     write noted: a run outside any request or worker pass notes nothing, and a mined
     decision carries the removal entries of its documents."""
@@ -4423,7 +4420,7 @@ async def _audit(op_name: str, inp: Any, labels: Sequence[Mapping[str, Any] | No
         org=inp.org,
         namespace=inp.namespace,
         actor=writer_actor("-"),
-        subject=audit_label.with_labels(inp.org, inp.namespace, subject, labels),
+        subject=audit_label.with_labels(inp.org, inp.namespace, subject, entries),
     )
 
 

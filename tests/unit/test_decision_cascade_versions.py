@@ -40,6 +40,7 @@ from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Verdict
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.review_state import ReviewRecord
+from server.memory.store.decision_rederivations import Receipt
 from server.memory.store.decision_reviews import RecordsRead
 from server.memory.store.decision_sources import CandidateEdge
 from server.memory.store.pg_memory import AdmissionContendedError
@@ -317,18 +318,22 @@ def _held(rid: str, hours: int, status: str) -> KindRecord:
     return KindRecord(KEY, (EXTRACTOR_AGENT, "-", "-"), rid, body, at, status, at, None, hours)
 
 
-async def test_the_settle_of_a_version_leg_is_served_only_to_a_reader_of_the_decision(
+async def test_the_settle_and_receipt_of_a_version_leg_are_served_only_to_its_readers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A removal that leaves a version of a decision whose head carries its document's
-    removal entry, the settle run as stored (`decision_purge.settle_versions`). Fails when
-    the settle's `decision.version` row carries no label of the head the pass read: the
-    pass reads heads without noting them, and a row that does not move takes no note, so
-    every reader of the namespace would be served the decision's key and that versions of
-    it were purged, a reader the removal hides included. A reader that holds the entry
-    is served it."""
+    removal entry and purges the other for want of a notice on its remaining source, the
+    settle (`decision_purge.settle_versions`) and the removal's receipt
+    (`decision_rederive.after_purge`) run as stored. Fails when the settle's or the
+    receipt's `decision.version` row carries no label of the head the pass read: the pass
+    reads heads without noting them, and a row that does not move takes no note, so every
+    reader of the namespace would be served the decision's key and that a removal purged
+    versions of it, a reader the removal hides included. A reader that holds the entry is
+    served each."""
     head = _head(reach_removed=[REMOVAL])
     _World(monkeypatch, head, VERSIONS)
+    q = decision_rederive.Queueing("rm-1", T0 + timedelta(hours=24), {}, {"v2": rd.NOTICE})
+    _rederiving(monkeypatch, q)
     emitted: list[dict[str, Any]] = []
 
     async def emit(event_type: str, *, subject: Any = None, **kw: Any) -> str:
@@ -350,6 +355,11 @@ async def test_the_settle_of_a_version_leg_is_served_only_to_a_reader_of_the_dec
     async def no_history(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
+    async def receipt(*_a: Any) -> Receipt:
+        return Receipt(0, 1, 0, 0.0)
+
+    monkeypatch.setattr(acts.decision_rederive.store, "write", nothing)
+    monkeypatch.setattr(acts.decision_rederive.store, "receipt", receipt)
     current = acts.decision_current
     monkeypatch.setattr(acts.decision_purge, "settle_versions", SETTLE)
     monkeypatch.setattr(acts.decision_purge, "_restamp_kept", nothing)
@@ -363,12 +373,15 @@ async def test_the_settle_of_a_version_leg_is_served_only_to_a_reader_of_the_dec
     whole = Verdict("delete", "retention")
     removed = dc._privately_removed(batch, KEY, whole)
     assert await acts.act_versions(batch, KEY, whole, "", T0, removed=removed) == Verdict("none")
-    (subject,) = [s for s in emitted if s["action"] == "settled"]
-    assert subject["purged_record_ids"] == ["v2"]
-    served = await served_with_and_without(
-        monkeypatch, current.VERSION_AUDIT, "acme", NS, subject, REMOVAL
-    )
-    assert served == [True, False]
+    (settled,) = [s for s in emitted if s["action"] == "settled"]
+    assert settled["purged_record_ids"] == ["v2"]
+    (purged,) = [s for s in emitted if s["action"] == "rederive_purged"]
+    assert (purged["record_id"], purged["reason"]) == ("v2", rd.NOTICE)
+    for subject in (settled, purged):
+        served = await served_with_and_without(
+            monkeypatch, current.VERSION_AUDIT, "acme", NS, subject, REMOVAL
+        )
+        assert served == [True, False], subject["action"]
 
 
 async def test_a_privacy_plan_whose_erase_is_not_sent_writes_nothing(
@@ -456,7 +469,7 @@ def _rederiving(monkeypatch: pytest.MonkeyPatch, q: decision_rederive.Queueing) 
     async def queue(org: str, key: Any, plan: Any, got: Any, cause: str) -> None:
         noted.append(("queue", [s.record_id for s in plan.rederived]))
 
-    async def whole(org: str, key: Any, got: Any, cause: str) -> None:
+    async def whole(org: str, key: Any, got: Any, cause: str, *, head: Any) -> None:
         noted.append(("whole", key, dict(got.sources), dict(got.purged), cause))
 
     monkeypatch.setattr(acts.decision_rederive, "rederivable", rederivable)

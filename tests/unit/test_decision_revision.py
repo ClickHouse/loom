@@ -996,7 +996,7 @@ async def test_a_version_purge_reads_its_floor_inside_the_scope_before_the_purge
     reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=4)
     steps = _purge_steps(monkeypatch, reads)
     key = ("ns", *ME, KEY)
-    await decision_purge.settle_versions("o", key, _purge_plan())
+    await decision_purge.settle_versions("o", key, _purge_plan(), row=None)
     assert reads.ordinal_scopes == [True]
     (changes,) = reads.restamps
     assert (changes["v1"].status, changes["v1"].record_json["revision"]) == ("active", 5)
@@ -1033,7 +1033,7 @@ async def test_a_version_to_purge_between_two_is_held_with_an_empty_interval(
         current="v3",
         active="v3",
     )
-    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan, row=None)
     (changes,) = reads.restamps
     assert sorted(changes) == ["v1", "v2"]
     assert changes["v2"].valid_to == _at(2).replace(tzinfo=None)
@@ -1042,7 +1042,7 @@ async def test_a_version_to_purge_between_two_is_held_with_an_empty_interval(
 
     settled = [_held("v1", 1, to=3), _held("v2", 2, to=2), held[2]]
     reads = _Reads(monkeypatch, settled, ordinal=4)
-    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan, row=None)
     assert reads.restamps == []
 
 
@@ -1126,7 +1126,7 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
         stale_tags=("decision:owner:pk-dana",),
         proposals=(),
     )
-    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan, row=None)
     (scrubbed, scrub_kw), (marked, mark_kw) = restamps
     assert list(scrubbed) == ["v1"] and scrub_kw == {"scrub": True, "conflict_keys": ["pk-dana"]}
     v1 = scrubbed["v1"]
@@ -1160,7 +1160,7 @@ async def test_a_kept_version_with_a_live_source_loses_its_source_gone_mark(
         scrub=(),
         proposals=(),
     )
-    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan, row=None)
     ((changes, kw),) = restamps
     assert kw == {"scrub": False, "conflict_keys": None}
     unmarked = {k: v for k, v in json.loads(held[0].record_json).items() if k != "source_gone"}
@@ -1188,7 +1188,7 @@ async def test_an_emptied_due_date_takes_every_conflict_row_naming_its_record(
         scrub=(),
         proposals=(),
     )
-    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan, row=None)
     ((changes, kw),) = restamps
     assert kw == {"scrub": True, "conflict_keys": None}
     assert all(changes["v1"].record_json[k] is None for k in ("due", "due_basis", "due_text"))
@@ -1217,7 +1217,7 @@ async def test_an_emptied_owner_named_without_keys_takes_every_conflict_row_nami
         scrub=(),
         proposals=(),
     )
-    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan, row=None)
     ((changes, kw),) = restamps
     assert kw == {"scrub": True, "conflict_keys": None}
     assert all(changes["v1"].record_json[k] is None for k in ("owner", "owner_ref", "owner_basis"))

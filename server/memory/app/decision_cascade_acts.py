@@ -797,7 +797,9 @@ async def _apply(
                 return False
         await decision_purge.purge_versions(batch.org, key, plan)
         if q is not None:
-            await decision_rederive.after_purge(batch.org, key, q, plan.cause, now)
+            await decision_rederive.after_purge(
+                batch.org, key, q, plan.cause, now, head=batch.heads[memory_key]
+            )
     head = await _head_now(batch, memory_key)
     if head is None:
         return False
@@ -904,7 +906,13 @@ async def note_gone_whole(batch: Batch, deleted: Sequence[tuple[str, Verdict]]) 
         if q is None:
             continue
         try:
-            await decision_rederive.purged_whole(batch.org, batch.key(memory_key), q, verdict.cause)
+            await decision_rederive.purged_whole(
+                batch.org,
+                batch.key(memory_key),
+                q,
+                verdict.cause,
+                head=batch.heads.get(memory_key),
+            )
         except Exception as e:  # noqa: BLE001 — one key's rows must not stop the batch's purge
             log.warning("decision_cascade: re-derivation rows of %s not ended: %s", memory_key, e)
             pass_context.note_failure(e, "rederive_gone")

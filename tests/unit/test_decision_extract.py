@@ -623,7 +623,16 @@ class _World:
             return 0.85, 0.15
 
         async def decision_record(
-            inp, *, provenance, entities, people, label=None, key=None, scope=None, origin_item=""
+            inp,
+            *,
+            provenance,
+            entities,
+            people,
+            label=None,
+            key=None,
+            scope=None,
+            origin_item="",
+            on_row=None,
         ):
             # The extractor's decision answers no question, whatever transport runs it, and
             # takes the key its scope derives, or the disambiguated form it holds.
@@ -640,6 +649,15 @@ class _World:
             world.labels_sent.append(label)
             world.entities[key] = entities
             world.people.append(people)
+            if on_row is not None:
+                # As the write stores it: the label sent joined with what the extractor's
+                # row it writes over carries.
+                over = [
+                    r for r in world.rows if (r.namespace, r.memory_key) == (inp.namespace, key)
+                ]
+                sent = label.reach_removed if label is not None else ()
+                removed = sorted({*sent, *(e for r in over for e in r.reach_removed)})
+                on_row({"namespace": inp.namespace, "label_set_id": 0, "reach_removed": removed})
             # A new decision whose key the collection's other store holds takes another.
             key = world.moved.get(key, key)
             if world.keep_written:
@@ -3997,6 +4015,26 @@ async def test_a_decision_recorded_again_keeps_its_rows_label_on_its_audit_row(m
     world.record(_key(c), _same_fields(c), files=[HEADER], reach_removed=[kept])
     report = await _run()
     assert report.records[0].action == "revised"
+    (subject,) = [s for e, _, s in world.audits if e == "decision.record"]
+    served = await served_with_and_without(monkeypatch, "decision.record", "o", "ns", subject, kept)
+    assert served == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_first_record_over_a_row_with_no_record_carries_that_rows_label(
+    monkeypatch,
+) -> None:
+    """A decision recorded for the first time over the extractor's row at its key that
+    holds no record (a write stopped between the row and its record), which carries a
+    removal its document no longer passes on. Fails when the `decision.record` row carries
+    only the label derived from the document: the write keeps the removal the row carries,
+    so a reader that removal hides would be served the row."""
+    kept = "n#0:everyone"
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    world.add(_key(c), reach_removed=[kept])
+    await _run()
     (subject,) = [s for e, _, s in world.audits if e == "decision.record"]
     served = await served_with_and_without(monkeypatch, "decision.record", "o", "ns", subject, kept)
     assert served == [True, False]

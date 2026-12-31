@@ -728,7 +728,8 @@ async def test_a_whole_purge_asks_before_the_rows_of_the_change_end(
         asked.append((namespace, key, list(edges)))
         return frozenset()
 
-    async def purged_whole(*_a: Any) -> None:
+    async def purged_whole(*_a: Any, head: Any) -> None:
+        assert head is read.head  # the receipt takes its label from the head read
         raise OverloadedError("a mutation is short of memory", retry_after_s=1)
 
     monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
@@ -800,6 +801,10 @@ async def test_a_settle_asks_the_documents_of_another_source_whose_edges_it_drop
     async def wrote(name: str, *_a: Any, **_k: Any) -> None:
         steps.append(name)
 
+    async def settle(_org: str, _key: Any, _plan: Any, *, row: Any) -> None:
+        assert row is head  # the settle's audit row takes its label from the head read
+        steps.append("settle")
+
     async def drop_edges(_org: str, edges: list[Any], **_k: Any) -> None:
         steps.append(("drop", edges))
 
@@ -808,7 +813,7 @@ async def test_a_settle_asks_the_documents_of_another_source_whose_edges_it_drop
         return frozenset(e.address for e in edges)
 
     monkeypatch.setattr(dn, "narrowing_plan", narrowing_plan)
-    monkeypatch.setattr(dn.decision_purge, "settle_versions", functools.partial(wrote, "settle"))
+    monkeypatch.setattr(dn.decision_purge, "settle_versions", settle)
     monkeypatch.setattr(dn.decision_purge, "purge_versions", functools.partial(wrote, "purge"))
     monkeypatch.setattr(dn.decision_sources, "drop_edges", drop_edges)
     monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)

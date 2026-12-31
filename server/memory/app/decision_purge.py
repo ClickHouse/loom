@@ -312,9 +312,7 @@ async def purge_keys(
     return confirmed
 
 
-async def settle_versions(
-    org: str, key: MemoryKey, plan: VersionPlan, *, row: object | None = None
-) -> None:
+async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan, *, row: object) -> None:
     """The steps of `plan` for the extractor's decision `key` that delete nothing from the
     mutation tables (`mutations_behind`), so they run while those tables are behind, while
     a version stays (`plan.current` set); the caller holds the decision's review lease,

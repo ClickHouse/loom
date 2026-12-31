@@ -2298,7 +2298,9 @@ what an earlier one left.
   take no review lease, written since the copy leaves the key `busy`. The purge is called
   again while its mutations run, for up to 30 seconds or the rest of the widening's
   budget (else `purging`). A confirmed move leaves one hash-only `decision.version` audit
-  row in the namespace (action `moved`). A key left is named `decisions_left` in the
+  row in the namespace (action `moved`), which carries the label of the decision as the
+  move read it: the move copies the label columns, and a decision a narrowing carried into
+  the mirror keeps its removal entries. A key left is named `decisions_left` in the
   assignment's `degraded`.
 - **Copies left behind.** A move that stops after its copy began and before the mirror's
   deletes ran removes, under the same leases, what it copied: the decision purge of the
@@ -3295,7 +3297,11 @@ counts as its rows hold them then: `decision_versions_rederived`,
 (`decision_rederivations.receipt`), and counts one `loom.decision.rederive` with its
 outcome, `done`, `moved` (a narrowing's version not stated again, whose copy the mirror
 holds) or `purged`. The rows hold references only: keys, record ids, the
-removal's id and the sources' addresses, never a source's words. A decision purge
+removal's id and the sources' addresses, never a source's words. Each carries the label of
+the decision's head: the worker's own rows take the note its read of the head leaves, and
+the `rederive_purged` rows of the versions the cascade's version leg or a narrowing purges,
+whose read of the head notes nothing, carry the label of that head themselves ([audit rows
+of labelled rows](labels.md#audit-rows-of-labelled-rows)). A decision purge
 deletes the decision's pending rows, which would mark a later decision under the key as
 being stated again; the rows that ended stay, so the removal's counts keep every version
 it ended, a decision it purged whole included, and a namespace erasure deletes them all.
