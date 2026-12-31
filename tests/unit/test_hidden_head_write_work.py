@@ -1,6 +1,6 @@
-"""A labelled document write over a head its writer is not served that stores its row
-sends, outside private work, the statements a write at the same address holding nothing
-sends, and answers and stores the same: what depends on the hidden document (its removal,
+"""A single labelled document write over a head its writer is not served that stores its
+row sends, outside private work, the statements a write at the same address holding
+nothing sends, and answers and stores the same: what depends on the hidden document (its removal,
 under the write's name or the other one, the whole-row read of a head that names a person,
 its open drafts, the retirement of its held rows, the reads its parse record would add to
 the anchoring of the write, of a retry of it or of the reconcile of a row still to

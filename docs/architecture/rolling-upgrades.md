@@ -29867,10 +29867,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1116. **A write over a document its writer is not served that stores its row sends, but
-      for the Postgres confirm reads, the statements a write at an empty address sends,
-      and `knowledge.bulk_add` answers no store part in an org that may hold a labelled
-      row** (no migration, no setting, no wire field;
+1116. **A single write over a document its writer is not served that stores its row
+      sends, but for the Postgres confirm reads, the statements a write at an empty
+      address sends, and `knowledge.bulk_add` answers no store part in an org that may
+      hold a labelled row** (no migration, no setting, no wire field;
       `writes._head_after_removing_unserved`, `writes._prior_counts`,
       `writes._hidden_lineage_ended`, `source_claims.heads_under_claim`, `document_effects.end_left_behind`,
       `document_parses.left_behind`, `screening.held_rows`, `screening.retire_unserved`,
