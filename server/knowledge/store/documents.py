@@ -2624,13 +2624,16 @@ async def list_deleted(
     An address is one document across the namespace and its derived shadow, judged as
     `label_split` judges it (`label_scope.judged_rows`): of the newest row under each name,
     whatever label it carries, a live one, else the newest deleted one by version (the
-    shadow's at one version). The address is listed once, by that row, only when it is
-    deleted and the request's label scope admits it; otherwise it answers as an address
-    that holds nothing, so a hidden row there takes no place on the page and moves no
-    cursor. Only the addresses the shadow holds a row at are judged across the names. The
-    statement reads those rows, and the namespace's, whatever the scope hides, so the
-    request holds its store figures back by the scope and the org
-    (`request_work.withhold_store_parts_under`), decided before the read."""
+    shadow's at one version). Unlike `label_split`, another person's own kept version, of
+    a set the request does not read, takes no part (`label_scope.unkept_and`), so every
+    other reader judges the address by the shared document. The address is listed once, by
+    the judged row, only when it is deleted and the request's label scope admits it;
+    otherwise it answers as an address that holds nothing, so a hidden row there takes no
+    place on the page and moves no cursor. Only the addresses the shadow holds a row at are
+    judged across the names (`_judged_sql`). The statement reads those rows, and the
+    namespace's, whatever the scope hides, so the request holds its store figures back by
+    the scope and the org (`request_work.withhold_store_parts_under`), decided before the
+    read."""
     params: dict[str, Any] = {"org": org, "window_start": window_start, "lim": int(limit)}
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
@@ -2641,7 +2644,7 @@ async def list_deleted(
         params["c_at"], params["c_uri"] = before
         where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
     where += excluded_sql(params, exclude)
-    where += _judged_sql(params, namespace, prefixes)
+    where += _judged_sql(params, namespace, prefixes, label)
     return await (ch or _default_client()).query_all(
         f"""SELECT namespace, source_uri, title, toString(source_class) AS source_class,
                description, tags, ingested_at,
@@ -2663,18 +2666,30 @@ async def list_deleted(
     )
 
 
-def _judged_sql(params: dict[str, Any], namespace: str, prefixes: str) -> str:
+def _judged_sql(
+    params: dict[str, Any], namespace: str, prefixes: str, label: label_scope.LabelScope
+) -> str:
     """' AND …' keeping a row of `namespace`'s target or its derived shadow only when it is
-    the deleted row its address is judged by (`label_scope.judged_rows`): no live row under
-    either name, and the newest by version, the shadow's at one version. Only the addresses
-    the shadow holds a row at are judged; a row of the target at any other one is its
-    address's only row. The rows are read whatever label they carry: the read it is added
-    to applies the request's label condition to the judged row. `prefixes` is the read's
-    address filter (`prefixes_sql`), its values already in `params`. Each name's newest row
-    is resolved by aggregation, as `FINAL` resolves it, at about a third of a `FINAL`
-    read's time."""
+    the deleted row its address is judged by (`label_scope.judged_rows`): of each name's
+    newest row, as `FINAL` resolves it, no live one, and the newest by version, the
+    shadow's at one version. A newest row of the shadow that is another person's own kept
+    version, of a set the request does not read (`label`), takes no part, so every other
+    reader judges the address by the shared document. Only the addresses the shadow holds
+    a row at are judged; a row of the target at any other one is its address's only row.
+    The rows are read whatever label they carry: the read it is added to applies the
+    request's label condition to the judged row. `prefixes` is the read's address filter
+    (`prefixes_sql`), its values already in `params`."""
+    target = key_names(namespace)[0]
     params["jd_names"] = key_names(namespace)
     params["jd_shadow"] = params["jd_names"][1]
+    unkept = label_scope.unkept_and(label, target, params)
+    if not unkept:
+        # The request reads no set of the shadow, so every kept set the loader found there
+        # is another person's.
+        kept = sorted(label.kept.get(params["jd_shadow"], frozenset()))
+        sets, bound = ch_params.one_of("label_set_id", kept, "jd_kept", of="UInt64")
+        params |= bound
+        unkept = f" AND NOT (namespace = {{jd_shadow:String}} AND {sets})"
     in_shadow = (
         "SELECT source_uri FROM loom.documents"
         f" WHERE org = {{org:String}} AND namespace = {{jd_shadow:String}}{prefixes}"
@@ -2682,16 +2697,17 @@ def _judged_sql(params: dict[str, Any], namespace: str, prefixes: str) -> str:
     return f"""
           AND (source_uri NOT IN ({in_shadow})
                OR (source_uri, (version, namespace)) IN (
-                   SELECT source_uri, max((head, namespace))
+                   SELECT source_uri, max((version, namespace))
                    FROM (
-                       SELECT source_uri, namespace, max(version) AS head,
-                              argMax(superseded_at IS NULL, version) AS live
+                       SELECT source_uri, namespace, version, superseded_at, label_set_id
                        FROM loom.documents
                        WHERE org = {{org:String}} AND namespace IN {{jd_names:Array(String)}}
                          AND source_uri IN ({in_shadow})
-                       GROUP BY source_uri, namespace)
+                       ORDER BY namespace, source_uri, version DESC
+                       LIMIT 1 BY namespace, source_uri)
+                   WHERE 1{unkept}
                    GROUP BY source_uri
-                   HAVING NOT max(live)))"""
+                   HAVING countIf(superseded_at IS NULL) = 0))"""
 
 
 class DirectoryEntry(NamedTuple):

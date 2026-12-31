@@ -29978,8 +29978,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N's statement for `knowledge.list` `deleted_only` judges each address the derived
       shadow holds a row at across the target and the shadow, as `documents.label_split`
       does, and lists the address once, by its newest deleted row, only when neither name
-      holds a live document there and the caller's label scope admits that row. N-1 judges
-      each name's row alone. While both builds serve, a page N-1 answers can list an
+      holds a live document there and the caller's label scope admits that row. Another
+      person's own kept version, of a set the caller does not read, takes no part, so the
+      shared document's deletion is listed to every other reader. N-1 judges each name's
+      row alone. While both builds serve, a page N-1 answers can list an
       address under both names, the tombstone a labelled write left under the target
       beside its document in the shadow, a deleted row beside a live document under the
       other name, or an older deleted row the caller reads under a newer deletion it
