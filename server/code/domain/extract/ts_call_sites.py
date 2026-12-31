@@ -187,11 +187,16 @@ class ScriptCalls:
         if nodes is None:
             return False
         for n in nodes:
-            if n.type == "string_fragment" and n.parent.parent.type == "subscript_expression":
-                # A global can also be replaced through globalThis['name'].
-                if n.parent.parent.parent.type in {
-                    "assignment_expression", "augmented_assignment_expression",
-                }:
+            if key == b"Symbol" and n.type == "string_fragment":
+                # Assignment through globalThis['Symbol'] can replace the constructor.
+                access = n.parent.parent
+                if (
+                    access.type == "subscript_expression"
+                    and access.parent.type in {
+                        "assignment_expression", "augmented_assignment_expression",
+                    }
+                    and access.parent.child_by_field_name("left") == access
+                ):
                     return False
             if n.type == "property_identifier" and n.parent.type == "member_expression":
                 # A write through an alias such as globalThis.Object also shadows Object.

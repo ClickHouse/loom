@@ -48,6 +48,18 @@ def test_unrelated_static_method_never_seeds_a_guess_or_repair(suffix: str) -> N
 
 
 @pytest.mark.parametrize(
+    ("statement", "call", "name"),
+    [
+        ("let x; x = map['Object']", "Object.create(x)", "create"),
+        ("map['Object'] = 1", "Object.create(null)", "create"),
+        ("let x; x = map['Number']", "Number.isInteger(x)", "isInteger"),
+    ],
+)
+def test_string_keys_do_not_rebind_unrelated_builtins(statement: str, call: str, name: str) -> None:
+    assert _calls(f"export function run(map) {{ {statement}; return {call} }}", name) == ([], [])
+
+
+@pytest.mark.parametrize(
     "code",
     [
         "function run(Object) { return Object.create(0) }",
@@ -207,6 +219,12 @@ def test_a_bound_reference_is_separate_from_an_arrow_call_on_the_same_instance()
         (
             "js",
             "// with a local key\nconst key = Symbol(); class Queue { [key](){} run(){ this[key]() } }",
+            True,
+        ),
+        (
+            "js",
+            "let x; x = meta['Symbol']; const key = Symbol(); "
+            "class Queue { [key](){} run(){ this[key]() } }",
             True,
         ),
         (
