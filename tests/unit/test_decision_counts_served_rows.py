@@ -204,9 +204,10 @@ async def test_the_restore_cap_counts_only_decisions_the_caller_is_served_in_key
 async def test_a_scope_that_cannot_be_built_counts_and_restores_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each count raises, and a restore raises before any decision is restored:
-    `knowledge.restore` answers no decision restored and notes `decisions_deferred`, its
-    document restored, and the cascade restores them (R3)."""
+    """Each count (`restorable_counts`, `removal_effects`) raises, and a restore raises
+    before any decision is restored: `knowledge.restore` answers no decision restored and
+    notes `decisions_deferred`, its document restored, and the cascade restores them
+    (R3)."""
     from server.knowledge.app import restore as knowledge_restore
 
     async def unread(org: str, targets: Any) -> LabelScope:
@@ -227,19 +228,31 @@ async def test_a_scope_that_cannot_be_built_counts_and_restores_nothing(
     assert await knowledge_restore._restore_decisions(doc) == (0, 0, 0)  # type: ignore[arg-type]
     assert noted == ["decisions_deferred"]
     assert (fake.restored, fake.written, fake.audited) == ([], [], [])
+    _Removal(monkeypatch)
+    with pytest.raises(RuntimeError):
+        await decision_lineage.removal_effects("o", "docs", ["a.md"])
 
 
 @pytest.mark.usefixtures("lapsed")
-@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside a hidden decision"])
-async def test_a_hidden_head_counts_as_no_head_in_a_replaced_restore(
-    monkeypatch: pytest.MonkeyPatch, beside: bool
+@pytest.mark.parametrize(
+    "beside",
+    ["", "hidden", "gone"],
+    ids=["alone", "beside a hidden head's earlier edge", "beside an edge whose row is gone"],
+)
+async def test_an_edge_of_a_hidden_head_or_of_no_row_counts_in_no_outcome(
+    monkeypatch: pytest.MonkeyPatch, beside: str
 ) -> None:
     """An earlier incarnation's edge whose key's head the caller is not served counts in
-    no outcome, as an edge of no decision does."""
+    no outcome, and so does an edge in a namespace the caller reads whose row is gone: a
+    gone row is served to nobody, as `restorable_counts` and `removal_effects` count it."""
     served = _served()
     later = _hidden(memory_id=M4)
-    rows = [served, later] if beside else [served]
-    edges = [_retired(served), *([replace(_retired(later), memory_id=M3)] if beside else [])]
+    rows = [served, later] if beside == "hidden" else [served]
+    edges = [_retired(served)]
+    if beside == "hidden":
+        edges.append(replace(_retired(later), memory_id=M3))
+    elif beside == "gone":
+        edges.append(_retired(_row("decision:gone", memory_id=M4, **_gone())))
     fake = _Restore(monkeypatch, edges, rows)
     assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 0, 0)
     assert fake.restored == ["decision:seen"]
@@ -288,24 +301,28 @@ async def test_the_store_figures_do_not_tell_a_hidden_decision_from_none(
     namespace, read whatever the caller is served, so the request's `Server-Timing` is
     the same with and without the hidden decision's edge and head."""
     timings, heads_of = [], decision_lineage._heads
+
+    async def run() -> None:
+        if call == "restorable_counts":
+            await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
+        elif call == "restore_for_document":
+            await decision_lineage.restore_for_document("o", "docs", "a.md")
+        else:
+            await decision_lineage.removal_effects("o", "docs", ["a.md"])
+
     for beside in (False, True):
         served, hidden = _served(), _hidden()
         rows = [served, hidden] if beside else [served]
         _Restore(monkeypatch, [_retired(r) for r in rows], rows)
         _counting_reads(monkeypatch, heads_of)
         with _request():
-            if call == "restorable_counts":
-                await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
-            elif call == "restore_for_document":
-                await decision_lineage.restore_for_document("o", "docs", "a.md")
-            else:
-                await decision_lineage.removal_effects("o", "docs", ["a.md"])
+            await run()
             timings.append(server_timing_header(1, narrowed=False))
     assert timings[0] == timings[1], timings
     assert timings[0] == "app;dur=1"
     # With no caller no row is hidden, and the request keeps its figures.
     with _request(caller=False):
-        await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
+        await run()
         assert "ch;" in server_timing_header(1, narrowed=False)
 
 

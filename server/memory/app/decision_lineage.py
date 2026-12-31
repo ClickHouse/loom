@@ -344,8 +344,9 @@ async def _served_heads(
     removal, from its document's label or joined from the decisions its placement showed
     the model, so once the removal's rule lapses its row is hidden from a reader who lacks
     the removed namespace, whatever role the reader holds on the decision's namespace. A
-    head left out counts as no head. The scope is built in the request, never as private
-    work, and a failure to build it raises. A request with no caller (a worker, auth off)
+    decision whose head is left out counts in nothing, as one whose row is gone. The scope
+    is built in the request, never as private work, and only when there is a head to
+    filter; a failure to build it raises. A request with no caller (a worker, auth off)
     reads the plain filter, which leaves no row out."""
     if not heads:
         return {}
@@ -765,17 +766,20 @@ async def restore_for_document(
     RESTORE_DECISIONS_MAX of them in key order: those it restores and counts. A retired
     decision the caller is not served, in a namespace it may not read or left out by its
     label scope, is neither restored nor counted, and no audit row names it: memory.restore
-    restores no row its caller is not served, and the cascade revives it once its document
-    is live (R3). Reads only `retired` edges (never a refused one) and skips those with
-    their own privacy cause, which the cascade purges. An earlier incarnation's edge
+    restores no row its caller is not served, and the cascade's next pass revives it only
+    while an own edge's retirement is within MEMORY_RESTORE_WINDOW (R3). Reads only
+    `retired` edges (never a refused one) and skips those with their own privacy cause,
+    which the cascade purges. An earlier incarnation's edge
     counts `replaced`: memory.restore restores the key's head, a later row mined from
-    another document; so does an edge in a namespace the caller reads whose row is gone. A
-    restore that failed counts in none: its edge stays `retired` and the cascade revives
-    the row (R3). With a caller, the request's store figures are held back before the
-    first read (`_hold_figures`). A label scope that cannot be built raises before any
-    decision is restored: `knowledge.restore` then answers no decision restored, notes
+    another document. An edge whose row is gone counts in none, as in `restorable_counts`,
+    and so does a restore that failed: its edge stays `retired` and the cascade revives the
+    row (R3). With a caller, the request's store figures are held back before the first
+    read (`_hold_figures`). A label scope that cannot be built raises before any decision
+    is restored: `knowledge.restore` then answers no decision restored, notes
     `decisions_deferred` and leaves them to the cascade
-    (`knowledge.app.restore._restore_decisions`)."""
+    (`knowledge.app.restore._restore_decisions`). The scope is built only when a retired
+    edge's key has a head in a namespace the caller reads, so whether that failure shows
+    depends on such a head, hidden or not; the caller cannot cause the failure."""
     _hold_figures()
     edges = [
         e
@@ -791,17 +795,14 @@ async def restore_for_document(
     shown = await _served_heads(org, heads, readable)
     # The cap is taken after the decisions the caller is not served are left out, so none
     # of them takes the place of one it is served.
-    counted = sorted(
-        (e for e in edges if e.key[0] in readable and (e.key in shown or e.key not in heads)),
-        key=lambda e: (e.key, e.memory_id),
-    )[:RESTORE_DECISIONS_MAX]
+    served = sorted((e for e in edges if e.key in shown), key=lambda e: (e.key, e.memory_id))
+    counted = served[:RESTORE_DECISIONS_MAX]
     sem = asyncio.Semaphore(RESTORE_CONCURRENCY)
     versions: dict[MemoryKey, int] = {}
 
     async def one(e: LineageEdge) -> RestoreOutcome:
-        head = shown.get(e.key)
-        if head is None or str(head.memory_id) != e.memory_id:
-            return "replaced"  # an earlier edge, or the row is gone
+        if str(shown[e.key].memory_id) != e.memory_id:
+            return "replaced"  # an earlier incarnation's edge
         async with sem:
             try:
                 return await _restore_one(org, e, versions)

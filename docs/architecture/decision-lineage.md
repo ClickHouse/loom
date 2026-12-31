@@ -771,10 +771,16 @@ its `CONFIRM_REQUIRED` and `preview_stale` refusals); of `knowledge.source.set_r
 (`would_delete`, the same and in a write's answer); and of `knowledge.legal_hold.update`
 and `knowledge.legal_hold.release` (`would_run`, the same). A restore does not restore
 such a decision either, as `memory.restore` restores no row its caller is not served: it
-stays retired, no `decision.cascade` row names it, and the cascade revives it once its
-document is live (R3). A label scope that cannot be built fails a count; in a restore it
-fails before any decision is restored, and `knowledge.restore` answers no decision
-restored with the degradation `decisions_deferred`, the document restored. The edges at
+stays retired and no `decision.cascade` row names it. The cascade's next pass revives it
+(R3) only if an own edge was retired within the last 14 days when the pass runs, so a
+restore in the window's last pass interval, or one made while `decision_cascade_enabled`
+is off, can leave it retired; it is not deleted, and a writer of its namespace can
+restore it with `memory.restore` within 14 days of its retirement. A label scope that
+cannot be built fails a count; in a restore it fails before any decision is restored,
+and `knowledge.restore` answers no decision restored with the degradation
+`decisions_deferred`, the document restored. The scope is built only when an edge's key
+has a head in a namespace the caller reads, so whether that failure shows depends on
+such a head, hidden or not; the caller cannot cause the failure. The edges at
 a document's address are of decisions in any namespace and of any label, and the heads
 read and the rows restored follow them, so with a caller each of these holds the
 request's store figures back before its first read: `Server-Timing` carries no `ch` or

@@ -2727,7 +2727,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # With `moved`: the namespace the move took it to, where it is restored or moved back
     # from, when the caller may read it; "" otherwise.
     moved_to: str = ""
-    # Decisions the cascade retired for it (any age), in namespaces the caller may read.
+    # Decisions the cascade retired for it (any age) whose row the caller is served: in a
+    # namespace it may read, and not left out by its label scope. None for a document
+    # deleted in its namespace's derived shadow, from which no decision is mined.
     decisions_retired: int = 0
     # Of those, the ones a restore now brings back (retired less than 14 days ago, or not
     # retired yet); `decisions_restorable_until` is when the first of them stops being so.
@@ -2962,7 +2964,8 @@ class KnowledgeRestoreOutput(BaseModel):
     original: Literal["kept", "gone", "none"] = "none"
     # Decisions mined from this document that the cascade had retired and this call
     # restored (at most 200; the lineage worker restores the rest within 15 minutes).
-    # Counts only decisions in namespaces the caller may read.
+    # Counts and restores only the decisions whose row the caller is served: in a
+    # namespace it may read, and not left out by its label scope.
     decisions_restored: int = 0
     # Retired decisions not restored: `replaced` (a newer row or another writer's took the
     # key, or a person deleted it since) and `expired` (retired more than 14 days ago).

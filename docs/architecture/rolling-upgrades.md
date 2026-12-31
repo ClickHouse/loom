@@ -30294,12 +30294,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the ledger row's store figures before it reads the edges at the document's address.
       N answers no decision for a document deleted in the derived shadow on that list.
       N-1 counts every decision in a namespace the caller may read, one that carries a
-      removal the caller does not hold included (a restore answers it `replaced`), counts
+      removal the caller does not hold included (a restore answers it `replaced`, as it
+      does an edge whose row is gone, which N counts in no outcome), counts
       the target's decisions at a shadow document's address, restores the decisions of a
       namespace the caller may not read, takes its 200 before it leaves any out, and keeps
-      the figures. While both serve, a request's counts and figures follow the build that
-      served it, and a decision of a namespace its caller may not read comes back with the
-      document on N-1 and with the cascade's next pass on N. A rollback needs no step.
+      the figures in an org that holds no label. While both serve, a request's counts and
+      figures follow the build that served it, and a decision of a namespace its caller may
+      not read comes back with the document on N-1. On N the cascade's next pass revives it
+      only if an own edge was retired within the last 14 days when the pass runs, so a
+      restore in the window's last pass interval, or one made while
+      `decision_cascade_enabled` is off, can leave it retired; it is not deleted, and a
+      writer of its namespace can restore it with `memory.restore` within 14 days of its
+      retirement. A rollback needs no step.
       `tests/unit/test_decision_counts_served_rows.py` checks N's side; the mixed-version
       gate does not check this rule.
 

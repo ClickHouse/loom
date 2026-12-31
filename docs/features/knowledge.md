@@ -12861,9 +12861,13 @@ at a record time between `deleted_at` and the restore answers the document as de
 A restore also brings back the decisions mined from the document that the decision
 cascade retired when it was deleted, within 14 days of their retirement, after the
 document is live again. It restores those whose row the caller is served (in a
-namespace it may read, and not left out by its label), and the `decision_cascade` worker
-restores the others within the 14 days: `decisions_restored` counts those it restored,
-and `decisions_not_restored` counts those that stay retired: `replaced` (a
+namespace it may read, and not left out by its label). The `decision_cascade` worker's
+next pass restores the others only if it runs within 14 days of their retirement, so a
+restore in the window's last pass interval, or one made while `decision_cascade_enabled`
+is off, can leave such a decision retired; it is not deleted, and a writer of its
+namespace can restore it with `memory.restore` within 14 days of its retirement.
+`decisions_restored` counts those the restore brought back, and
+`decisions_not_restored` counts those that stay retired: `replaced` (a
 newer row or another writer's took the key, or a person deleted, blacklisted or
 redacted its text since) and `expired` (retired more than 14 days ago). A decision whose
 restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
