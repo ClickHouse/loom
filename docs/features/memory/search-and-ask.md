@@ -949,7 +949,9 @@ records only when its composer knows that none of them is a rolling source's cop
 ([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
 sees only its own rows, and an empty answer names its reason in `empty_reason`
 (`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
-own searches are listed).
+own searches are listed). A row lists only the keys whose rows, chunks, digests or summaries
+the reader's labels read now, and its `result_count` counts those alone
+([labels](../../architecture/labels.md)).
 `run.get` uses this log to report which keys a run was served.
 
 ## `memory.ask`

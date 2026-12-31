@@ -336,6 +336,8 @@ from server.memory.store import (
     label_rows_by_keys,
     label_sets,
     publication_requests,
+    read_chunks,
+    read_entity_summaries,
     record_query,
     refusals,
     review_gate,
@@ -5032,6 +5034,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "team",
         [WriterKey("a", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The chunks a search trace row's ids name decide which of those ids it lists.
+    "chunks a trace row lists": lambda c: read_chunks(
+        "acme",
+        "team",
+        [("s1", 0)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The live summaries of the entities a search hit names decide which of those hits'
+    # keys a read of the searches served lists.
+    "entity summaries a trace row lists": lambda c: read_entity_summaries(
+        "acme",
+        "team",
+        ["alice"],
         ch=c,  # type: ignore[arg-type]
     ),
     "session digests named by served links": lambda c: _through(

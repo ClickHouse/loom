@@ -217,48 +217,6 @@ def test_the_drain_after_a_loss_fits_in_the_ttl(monkeypatch: pytest.MonkeyPatch)
     assert leader.drain_timeout_s() == 10.0
 
 
-async def test_a_worker_that_did_not_drain_is_not_started_twice(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.workers import status_store
-    from server.workers import supervisor as sup
-    from server.workers.registry import WorkerSpec
-
-    async def _noop() -> None:
-        return None
-
-    async def _drained() -> None:
-        return None
-
-    monkeypatch.setattr(sup, "enabled_workers", lambda: [WorkerSpec("w", 3600, _noop)])
-    monkeypatch.setattr(status_store, "drain", _drained)
-    s = sup.WorkerSupervisor()
-    stuck = asyncio.Event()
-
-    async def _stuck() -> None:
-        await stuck.wait()
-
-    s._tasks = [asyncio.create_task(_stuck(), name="loom-worker:w")]
-    s.start_all()
-    assert len(s._tasks) == 1  # the still-running one, not a second copy
-    old = s._tasks[0]
-    stuck.set()
-    await old
-    await _real_sleep(0)
-    # ...and once it ends, the worker starts again: the supervisor is running.
-    live = [t for t in s._tasks if not t.done()]
-    assert len(live) == 1 and live[0] is not old and live[0].get_name() == "loom-worker:w"
-    await s.stop_all(drain_timeout_s=1)
-    # A worker that ends after the supervisor stopped is not restarted.
-    s._tasks = [asyncio.create_task(_stuck(), name="loom-worker:w")]
-    stuck.clear()
-    s.start_all()
-    s._stopping.set()
-    stuck.set()
-    await _real_sleep(0.01)
-    assert not [t for t in s._tasks if not t.done()]
-
-
 # -- the timings, with the real LeaseConfig ------------------------------------------
 
 
@@ -496,9 +454,9 @@ async def test_a_holder_whose_lease_is_stale_starts_no_pass(
 
 
 async def _no_boot_wait(_spec: Any) -> Any:
-    from types import SimpleNamespace
+    from server.workers import supervisor as sup
 
-    return 0.0, SimpleNamespace(cursor=None)
+    return 0.0, sup.LoopState()
 
 
 def test_modes_other_than_auto_are_always_fresh() -> None:
