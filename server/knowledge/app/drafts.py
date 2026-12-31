@@ -907,15 +907,13 @@ async def get_reads(
     registry: on its trunk a reader reads it, and a registry not read yet withholds it
     (closed), the server's too. Under a native withhold the withhold's tags read takes
     every row at the address whatever label columns it carries, and a withheld address
-    skips `label_hidden`, so the request holds its store figures back by the target's
-    scope and the org first (`documents.judged_scope`)."""
+    skips `label_hidden`: its one caller, `knowledge.get`, holds the request's store figures
+    back by the target's scope and the org before it starts this
+    (`document_reads._current_answer`)."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
-    scope = await documents_repo.judged_scope(org, namespace)
     withheld = await copy_freshness.hidden(org, namespace, source_uri)
-    if withheld or await documents_repo.label_hidden(
-        org, namespace, [source_uri], own_write=True, scope=scope
-    ):
+    if withheld or await documents_repo.label_hidden(org, namespace, [source_uri], own_write=True):
         writer = await authz.row_reach(org, namespace, authz.Role.WRITER)
         return GetReads(actor, bool(writer), [], None, [], now)
     with own_write_reads():  # a get right after a write held as a draft must see it

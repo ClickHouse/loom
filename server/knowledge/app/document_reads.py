@@ -1313,9 +1313,16 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 async def _current_answer(
     input: KnowledgeGetInput, keep: frozenset[str] | None
 ) -> KnowledgeGetOutput:
-    """Read the current document and the marks, rules and drafts that apply to it."""
+    """Read the current document and the marks, rules and drafts that apply to it. The
+    marks, drafts and own reads start side by side and each reads the address, a row the
+    label condition hides included: the marks read its parse record and open marks, and
+    the drafts and own reads the withhold's tags. So the request holds its store figures
+    back by the target's scope and the org before any of them starts
+    (`documents.judged_scope`)."""
     from server.knowledge.app import source_access
+    from server.knowledge.store import documents as documents_repo
 
+    await documents_repo.judged_scope(input.org, input.namespace)
     key = (input.namespace, input.source_uri)
     persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.

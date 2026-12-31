@@ -29880,7 +29880,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `documents.label_split`, `label_hidden`, `admitted_heads`, `known_uris`,
       `revision_heads`, `document_reads.document_heads`, `document_heads_split`,
       `document_state.stored_at`, `knowledge.dataset_get`, and `knowledge.get` before its
-      withhold check), and, in an org that may hold a
+      reads of the address), and, in an org that may hold a
       labelled row, a write's read of the documents it cites
       (`document_reads.readable_heads`), a dictionary facet's read of live versions
       (`facet_dictionaries.served_catalogs`) and a links read's head read

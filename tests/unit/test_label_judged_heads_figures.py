@@ -30,6 +30,7 @@ org that holds no labelled row."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -64,7 +65,13 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, source_tag
-from server.knowledge.store import document_drafts, document_removals, pg_documents
+from server.knowledge.store import (
+    document_drafts,
+    document_marks,
+    document_parses,
+    document_removals,
+    pg_documents,
+)
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as sources_store
 from server.observability.event_args import request_work_columns
@@ -228,8 +235,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def no_drafts(*_a: Any, **_k: Any) -> list[Any]:
         return []
 
+    def address_read(name: str) -> Callable[..., Awaitable[dict[Any, Any]]]:
+        """A counted read at the documents' addresses that takes no label condition, as the
+        marks read's first round does (the parse records and the open marks): none found."""
+
+        async def read(org: str, docs: Any, **_: Any) -> dict[Any, Any]:
+            _check_held(state, name)
+            return {}
+
+        return read
+
     async def scope_of(org: str, names: Any) -> LabelScope:
         assert list(names) == [NS]
+        # A loader reads the label state over a few turns of the loop, so a read started
+        # beside it can run first.
+        for _ in range(3):
+            await asyncio.sleep(0)
         scope: LabelScope = state["scope"]
         return scope
 
@@ -242,6 +263,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def possible(org: str) -> bool:
         state["asked"].append(org)
+        for _ in range(3):  # as the loader: the check reads the org's label state
+            await asyncio.sleep(0)
         return bool(state["possible"])
 
     monkeypatch.setattr(documents_repo, "_default_client", lambda: _CH(state))
@@ -252,6 +275,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(copy_freshness, "withheld_for", withheld_for)
     monkeypatch.setattr(sources_store, "source_documents", source_documents)
     monkeypatch.setattr(document_drafts, "of_documents", no_drafts)
+    monkeypatch.setattr(
+        document_parses, "section_index", address_read("document_parses.section_index")
+    )
+    monkeypatch.setattr(document_marks, "open_reads", address_read("document_marks.open_reads"))
     monkeypatch.setattr(label_scope, "scope", scope_of)
     monkeypatch.setattr(namespace_labels, "citing", citing)
     monkeypatch.setattr(source_access, "prepare", prepare)

@@ -1289,10 +1289,12 @@ index page, and through `document_reads.document_heads` the documents a schema c
 suite pin read), `documents.admitted_heads` (`knowledge.source.held`, citation credits, and
 `document_state.stored_at`, which holds before its scan of the namespace's addresses),
 `documents.known_uris`, `documents.revision_heads` and `knowledge.dataset_get`, which reads
-the whole document. `knowledge.get` holds before its withhold check too: a withheld address
+the whole document. `knowledge.get` holds before it starts its reads of the address
+(`document_reads._current_answer`): its marks read takes the parse record and open marks
+there, and its own read and its drafts' read check the withhold first. A withheld address
 answers before the document read and the drafts' label check that would hold, so without
-it a hidden document there that carries a withheld source's tag would leave the request's
-figures in where an address that holds nothing holds them back. Each holds for a list of no
+the hold a hidden document there that carries a withheld source's tag would leave the
+request's figures in where an address that holds nothing holds them back. Each holds for a list of no
 address too, and `label_hidden` whether or not the condition leaves a row of the namespace
 out: its caller reads the target's rows at those addresses, counted, and may pass what that
 read found. A write's read of the documents it cites
