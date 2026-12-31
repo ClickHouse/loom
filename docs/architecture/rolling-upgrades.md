@@ -30323,12 +30323,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       labelled row, or whose label state cannot be read
       (`label_scope.may_hold_labelled_rows`), N answers a caller with a principal no
       `held_skipped` and no `waiting_on_holds`, with `hold_counts_withheld: true`, and
-      reads no wait row for them. There N-1 answers a person erasure's counts, and a
-      namespace, namespace-list or user erasure's holds named with `documents` 0
-      (`counts_withheld`), each over every namespace the erasure reached, shadow
-      documents the caller cannot read included. Requests with no caller (auth off), and
-      every request in an org that may hold no labelled row, read the same on both. Both
-      builds keep and record the same held documents. N-1's dashboard, given N's
+      reads no wait row for them. There N-1 answers both with their counts for every
+      scope, over every namespace the erasure reached, shadow documents the caller
+      cannot read included, since it withholds no receipt count either
+      (`counts_withheld`). For a request with no caller (auth off), and for every request
+      in an org that may hold no labelled row, this rule changes nothing: both builds
+      answer `held_skipped` and `waiting_on_holds` without `hold_counts_withheld`, N with
+      the counts its receipt rule (`counts_withheld`) leaves. Both builds keep and record
+      the same held documents. N-1's dashboard, given N's
       withheld answer, shows a completed erasure's "Left behind" as "Nothing" and no hold
       badge; N's says "any held documents not counted". An older `loom erasure status`
       prints no "Left behind" line for it; N's prints that any held documents are not

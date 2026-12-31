@@ -20068,16 +20068,18 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     assert (row.get("held_skipped"), row["waiting_on_holds"]) == (None, [waits_a]), row
 
 
-def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
+def test_a_held_shadow_document_is_counted_for_no_signed_in_caller(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """A document of namespace C stored in C's derived shadow, labelled with namespace L,
     is kept by C's hold from an erasure of L, and the erasure's waiting rows keep it under
-    C. The org now holds a label set, so `erasure.status` answers no caller with a token
-    the hold counts or the holds that keep them (`hold_counts_withheld`): an org admin, an
-    admin of C and L and an admin of L alone each read `holds_partial` and the flag, and
-    no `held_skipped` or `waiting_on_holds` that would confirm C's hold. C's hold names the
-    erasure among those waiting on it (the positive control)."""
+    C (the positive control). The org holds a label set, so `erasure.status` answers no
+    caller with a token the hold counts or the holds that keep them
+    (`hold_counts_withheld`): an org admin, an admin of C and L and an admin of L alone
+    each read `holds_partial` and the flag, and no `held_skipped` or `waiting_on_holds`
+    that would confirm C's hold. The erasure moved L to a new incarnation, so no reader
+    holds the document's label and C's hold names no waiting erasure to either admin
+    (`counts_withheld`)."""
     from tests.integration.test_erasure_legal_holds import _shadow_document, _shadow_set
     from tests.integration.test_label_lapse_reads import _skip_under_postgres
 
@@ -20136,6 +20138,8 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     # The shadow's document waits under C, as the erasure's waiting rows keep it. No
     # answer counts it or names the hold that keeps it (`hold_counts_withheld`): in an
     # org that may hold a labelled row, they take documents its reader may not be served.
+    # The hold's own counts take C's shadow, whose label no reader holds once L's
+    # incarnation moved: withheld from both admins.
     assert erasure_counts.held_documents(ch_client, org, erasure) == (1, {(c, "H-1"): 1})
     for token in (boss, person("ada", [c, label], ["admin", "writer"])):
         status = ok(token, "erasure.status", erasure_id=erasure)
@@ -20144,9 +20148,8 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
         assert status["holds_partial"] is False, status
         assert not {"held_skipped", "waiting_on_holds"} & set(status), status
         hold = ok(token, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"]
-        assert [(w["erasure_id"], w["documents"]) for w in hold["waiting_erasures"]] == [
-            (erasure, 1)
-        ], hold
+        assert hold["counts_withheld"] is True, hold
+        assert hold.get("waiting_erasures") is None, hold
 
     lee = person("lee", [label], ["admin", "writer"])
     with httpx.Client(base_url=control_plane_url, timeout=60.0) as client:

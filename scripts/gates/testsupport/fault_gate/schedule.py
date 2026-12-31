@@ -42,7 +42,7 @@ LEAKAGE_KILL_MIN = {
 # Postgres, and a skip fails the phase, so the profiles on Postgres leave them out; the
 # `clickhouse` profile runs the file whole.
 LEAKAGE_CLICKHOUSE_ALONE = (
-    "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+    "test_a_held_shadow_document_is_counted_for_no_signed_in_caller",
     "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
     "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source",
     "test_finding_link_lapsed_removal_answers_as_missing",
