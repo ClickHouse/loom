@@ -48,7 +48,8 @@ GENERATION = 2**60 + 1
 @pytest.fixture(autouse=True)
 def _no_admin_grant_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     # The other reads that ask the admin grant are tested in their own files, so the
-    # grants these tests count are the worker entry's.
+    # grants these tests count are the list's own admin read, which comes first, and the
+    # worker entry's.
     monkeypatch.setattr(
         source_ops.catalog_admin,
         "cards_of",
@@ -166,7 +167,8 @@ class _Seen:
 
 def _no_rates(monkeypatch: pytest.MonkeyPatch) -> None:
     """The budget reads, which ask the admin grant and are tested in
-    test_source_rate_views.py: none here, so `grants` counts the worker entry's alone."""
+    test_source_rate_views.py: none here, so `grants` counts the list's own admin read
+    and the worker entry's."""
     monkeypatch.setattr(source_ops, "_list_rates", AsyncMock(return_value={}))
     monkeypatch.setattr(source_ops, "_fill_rate", AsyncMock())
 

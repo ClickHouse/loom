@@ -2416,6 +2416,7 @@ async def handle_knowledge_source_list(
     entries = []
     caller = _Caller()
     viewer = _WorkerViewer(caller)
+    # Read and cached first, so its mark depends only on the token and the namespace named.
     await viewer.list_admin(input.org, input.namespace)
     now = utc_now()
     titles: dict[str, str | None] = {}
