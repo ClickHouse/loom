@@ -1303,14 +1303,13 @@ async def head_labels(
 async def heads_by_ids(
     org: str, namespace: str, record_ids: Sequence[str]
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
-    """The heads of `record_ids` a record read serves the request (not `_unread`), newest
-    update first, as memory.record.query hydrates them, and their field states by record
-    id. An id no head holds, one whose writer's row the request's label scope leaves out
-    or is `high`, or one past its end (`record_kinds.current_record_sql`), is not
-    answered: the scan judged the record by the label its published version carries, which
-    a version published before its writer's row took a removal lacks and which says
-    nothing of that row's sensitivity, and tested its end before this read, on
-    ClickHouse's clock."""
+    """The heads of `record_ids` a record read serves the request (not `_unread`), in no
+    order, as memory.record.query hydrates them, and their field states by record id. An
+    id no head holds, one whose writer's row the request's label scope leaves out or is
+    `high`, or one past its end (`record_kinds.current_record_sql`), is not answered: the
+    scan judged the record by the label its published version carries, which a version
+    published before its writer's row took a removal lacks and which says nothing of that
+    row's sensitivity, and tested its end before this read, on ClickHouse's clock."""
     ids = _uuids(record_ids)
     if not ids or not _storable(org, namespace):
         return [], {}
@@ -1318,10 +1317,10 @@ async def heads_by_ids(
     unread = await _unread(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.record_id::text AS rid, r.schema_name, r.memory_key, "
-        "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, r.updated_at, "
+        "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, "
         "r.version::text AS version, r.source_class FROM loom.records r "
         "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) "
-        f"AND {current_record_sql('r')} AND NOT {unread} ORDER BY r.updated_at DESC",
+        f"AND {current_record_sql('r')} AND NOT {unread}",
         *args,
     )
     states: dict[str, dict[str, str]] = {}

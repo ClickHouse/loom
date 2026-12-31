@@ -2045,7 +2045,8 @@ async def _records_by_ids(
         order = "ORDER BY updated_at DESC, version DESC"
         visible = f"AND {record_query.SERVED_VERSIONS}"
     else:
-        source, order = "loom.memory_records FINAL", "ORDER BY updated_at DESC"
+        # In no order: memory.record.query serves them in its page's (`_served_page`).
+        source, order = "loom.memory_records FINAL", ""
         visible = "AND tombstoned_at IS NULL"
     if shared:
         # A read for an audience serves the rows written for no one user alone.
@@ -2122,8 +2123,7 @@ async def _served_versions(
 # inner read selects while the condition reads them (`/*label_columns*/`):
 # `label_scope.fill` renders all three.
 _ANONYMOUS_RECORDS = """
-SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, updated_at, version,
-       source_class
+SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, version, source_class
 FROM (
     SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
            status, valid_at, valid_to, updated_at, toString(version) AS version,
@@ -2135,8 +2135,7 @@ FROM (
     ORDER BY updated_at DESC
     LIMIT 1 BY record_id
 )
-WHERE /*label*/
-ORDER BY updated_at DESC"""
+WHERE /*label*/"""
 _ANONYMOUS_FIELD_STATES = """
 SELECT toString(record_id) AS rid, field_name, value_state
 FROM loom.memory_record_fields
@@ -2169,8 +2168,7 @@ async def _heads_by_ids(
             for f in await get_client().query_all(states_sql, params=params):
                 states.setdefault(str(f["rid"]), {})[str(f["field_name"])] = str(f["value_state"])
             # The read names no schema column: each record is of the schema it was read by.
-            named = [{**r, "schema_name": schema_name} for r in anonymous]
-            rows = sorted([*rows, *named], key=lambda r: r["updated_at"], reverse=True)
+            rows += [{**r, "schema_name": schema_name} for r in anonymous]
     return [_record_out(r, states) for r in rows]
 
 
@@ -2269,14 +2267,19 @@ async def _matching(
 async def _served_page(
     input: MemoryRecordQueryInput, rows: Sequence[Mapping[str, Any]]
 ) -> list[MemoryRecordRow]:
-    """The records of the first `input.limit` of `rows` the request reads, whole."""
+    """The records of the first `input.limit` of `rows` the request reads, whole, in the
+    order of `rows`, which bounded the page (`_build_record_query`): records updated in one
+    second come back from their read by id in any order, and a cut reply's replay serves
+    from a position in this one."""
     page = rows[: input.limit]
-    return await _records_by_ids(
+    at = {str(r["record_id"]): n for n, r in enumerate(page)}
+    served = await _records_by_ids(
         input.org,
         input.namespace,
-        [str(r["record_id"]) for r in page],
+        list(at),
         schema_name=input.schema_name,
     )
+    return sorted(served, key=lambda r: at[r.record_id])
 
 
 async def handle_memory_record_history(
