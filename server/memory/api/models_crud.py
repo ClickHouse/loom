@@ -917,6 +917,14 @@ class MemorySetInput(
     # (memory.move's source's), whose outcome over a version that carries items is kept
     # as it was, or the write refused (`labels.with_revised_items`).
     _label_carried: bool = PrivateAttr(default=False)
+    # Not on the wire: the write stores a decision's or another kind's row, whose typed
+    # record is stored in the namespace, so a label stored apart refuses it
+    # (`write._set_fetch_existing`). Set by the record ops, by a caller's write of a kind
+    # type (memory.set, memory.pin, a labelled memory.bulk_set entry, a section of
+    # memory.import_curated), by an accepted user correction's write (`labels.is_kind_row`)
+    # and again by the type a classify hook gives; an in-process copy of a stored row,
+    # memory.move and the copies set none.
+    _kind_row: bool = PrivateAttr(default=False)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)
@@ -2495,7 +2503,8 @@ class MemoryRedactInput(BaseModel):
 
 class MemoryRedactOutput(BaseModel):
     # False when memory_id or that version is not found, or the caller is not admin of
-    # its namespace.
+    # its namespace; also for a version whose label the caller does not read, which is
+    # scrubbed all the same and answered as one that is not found.
     redacted: bool
     refused_head: bool = False  # True when the target was the live head
     # UTC time of the scrub; None when nothing was redacted.
@@ -2510,8 +2519,9 @@ class MemoryRedactOutput(BaseModel):
     # it. One of another namespace that listed the key is deleted too and not counted.
     precedent_rows_deleted: int = 0
     # The typed records of a decision, requirement, hypothesis or experiment deleted with the
-    # redacted versions they were written with: records, not rows. 0 for any other memory
-    # and on a repeat.
+    # redacted versions they were written with, counting those the caller's labels admit:
+    # records, not rows. A later call, a repeat included, also deletes and counts those an
+    # earlier call kept for the key's live head at that time. 0 for any other memory.
     records_deleted: int = 0
 
 

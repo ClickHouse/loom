@@ -450,6 +450,27 @@ an older version of that key, so a condition on ids is tested again after `FINAL
 keeps one `FINAL` read (`final_sql`) for its own few rows: two steps measured slower for
 them in a small namespace, the chain read included.
 
+An org-wide scope leaves mirrors, code stores, derived shadows and the org layer out by the
+form of their names (`naming.not_reserved_sql`). The sort key cannot narrow to that term: a
+reserved name sorts among the names a scope admits, such as `acl-team` beside a mirror's
+`acl-<24 hex>`. So the ledger tables (`agent_events`, `agent_events_private`,
+`agent_cost_rollup_daily`, `agent_turn_usage`) carry the minmax skip index
+`reserved_namespace_minmax` on the term's expression (migration 537), and an org admin's
+ledger read skips the granules that hold only reserved namespaces' rows, so the rows it
+counts do not grow with theirs. ClickHouse matches an index to a condition on its own
+expression, or to a column of it compared with a constant, on which it evaluates the
+expression: the roll-up's sentinel branch (`namespace = ''`) keeps the skip that way.
+`tests/unit/test_reserved_namespace_index.py` checks that each table's index is the one
+`naming.reserved_name_sql` renders, and measures the reads. The turn ledger's read runs
+under `FINAL` and sends `use_skip_indexes_if_final = 1`, without which `FINAL` reads no skip
+index. Range terms over the `acl-` and `crs-` prefixes would also leave out names such as
+`acl-team`, and no range holds the `~derived` shadows. A part written before migration 537
+has no index until a merge rewrites it, and a past month's parts, already merged, may never
+be merged again, so a window over those months reads their reserved rows.
+`ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on each of the four
+tables builds the index into every part; it is a mutation, which no migration runs, so an
+operator runs it at a quiet time.
+
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
 empty table for its twin and refuses a table with rows, naming
@@ -4726,12 +4747,16 @@ one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
-tag alone under `ch.op_named` (`<op>` for an audit page's reads and for a derived shadow's
-document heads read by address, `ch.uncounted_in_request`; for a links read's pages and the
-reads that find its starting items, `knowledge.links.read`, `knowledge.links.expand`,
-`knowledge.links.filter`, `knowledge.links.derived` or `code.bisect.causes`, and the op
-itself for a tracker's edges, the decision chain and the code plane's closing read), it
-sends no `query_id` of Loom's (ClickHouse assigns one), and it records no span.
+tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
+and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
+address, and the lookup of the namespaces that hold an id an op is addressed by, with each
+holder's reach check: `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`,
+and `past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for
+a links read's pages and the reads that find its starting items, `knowledge.links.read`,
+`knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
+`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
+code plane's closing read), it sends no `query_id` of Loom's (ClickHouse assigns one), and
+it records no span.
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.

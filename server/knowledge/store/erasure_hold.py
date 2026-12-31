@@ -8,8 +8,19 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
+from server.core.errors import ErasureUnfinished
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain import stored_hold
+
+# What a document's row or head is refused as: a write's own row, or the tombstone of a
+# document a write removes in passing (`write_refused`).
+DOCUMENT_WRITE = "A document write"
+
+
+def write_refused(*, whole_namespace: bool) -> ErasureUnfinished:
+    """The refusal of a document write that an unfinished erasure holds back, worded as
+    `hold` words it for `DOCUMENT_WRITE`."""
+    return stored_hold.unfinished(DOCUMENT_WRITE, whole_namespace=whole_namespace)
 
 
 async def hold(

@@ -69,15 +69,14 @@ def study() -> tuple[Row, Design, list[Row], list[Card]]:
                             elapsed_seconds=price * 10,
                         )
                     )
-                    if arm != "D":
-                        cards.append(
-                            Card(
-                                attempt=attempt,
-                                blinded=True,
-                                claims={"owner": True, "line": arm == "F"},
-                                unsupported=0,
-                            )
+                    cards.append(
+                        Card(
+                            attempt=attempt,
+                            blinded=True,
+                            claims={"owner": True, "line": arm == "F"},
+                            unsupported=0,
                         )
+                    )
     plan = dict(protocol=protocol, cells=cells)
     return plan, Design(plan_digest=digest(plan), min_repositories=3, rubric=rubric), rows, cards
 
@@ -86,6 +85,9 @@ def test_failures_and_unused_tool_sessions_are_in_both_totals() -> None:
     p, d, rows, cards = study()
     result = verdict(p, d, rows, cards, draws=100)
     assert result["criteria_met"]
+    assert result["paired_quality"] == {
+        arm: {"pairs": 12, "missing_scorecards": [], "losses": [], "passed": True} for arm in "ADE"
+    }
     assert result == verdict(p, d, rows[::-1], cards[::-1], draws=100)
     check = result["estimates"]["A"]
     assert check["cost_per_solve"]["value"] == -0.5
@@ -142,12 +144,13 @@ def test_comparator_and_short_tasks_can_veto_a_pooled_win() -> None:
 
 def test_answer_claims_are_independent_and_required() -> None:
     p, d, rows, cards = study()
+    candidates = {row["attempt"] for row in rows if row["arm"] == "F"}
     for row in rows:
         row.update(correct=int(row["arm"] == "F"), unsupported=0)
     for changed in [
         [],
         cards[:-1],
-        [c.model_copy(update={"unsupported": 1}) if i % 3 == 2 else c for i, c in enumerate(cards)],
+        [c.model_copy(update={"unsupported": 1}) if c.attempt in candidates else c for c in cards],
     ]:
         result = verdict(p, d, rows, changed, draws=40)
         assert not result["estimates"]["A"]["better_answers"] and not result["criteria_met"]
@@ -156,6 +159,69 @@ def test_answer_claims_are_independent_and_required() -> None:
         verdict(p, d, rows, [cards[0].model_copy(update={"blinded": False})])
     with pytest.raises(ValueError, match="prescribed"):
         verdict(p, d, rows, [cards[0].model_copy(update={"claims": {"owner": True}})])
+
+
+def test_equal_claim_counts_can_hide_a_lost_answer() -> None:
+    plan, design, rows, cards = study()
+    control = next(r for r in rows if r["arm"] == "E" and r["repetition"] == 2)
+    candidate = digest([plan["protocol"], control["task"], 2, "F"])
+    next(c for c in cards if c.attempt == candidate).claims = {"line": True, "owner": False}
+
+    result = verdict(plan, design, rows, cards, draws=100)
+    assert result == verdict(plan, design, rows[::-1], cards[::-1], draws=100)
+    assert result["estimates"]["E"]["better_answers"]
+    check = result["paired_quality"]["E"]
+    assert check["losses"] == [
+        {
+            "control": control["attempt"],
+            "candidate": candidate,
+            "lost_solve": False,
+            "lost_claims": [1],
+            "extra_unsupported": 0,
+        }
+    ]
+    assert not check["passed"] and not result["criteria_met"]
+
+
+def test_a_loss_against_the_shipped_client_blocks_a_pooled_win() -> None:
+    plan, design, rows, cards = study()
+    control = next(r for r in rows if r["arm"] == "D" and not r["resolved"])
+    control["resolved"] = True
+    result = verdict(plan, design, rows, cards, draws=50)
+    assert result["estimates"]["D"]["no_cost_increase"]
+    assert all(result["paired_quality"][arm]["passed"] for arm in "AE")
+    check = result["paired_quality"]["D"]
+    assert check["losses"][0]["lost_solve"] and not result["criteria_met"]
+    incomplete = [c for c in cards if c.attempt != control["attempt"]]
+    missing = verdict(plan, design, rows, incomplete, draws=50)["paired_quality"]["D"]
+    assert missing["missing_scorecards"] == [control["attempt"]]
+    assert missing["losses"][0]["lost_solve"]
+    assert "lost_claims" not in missing["losses"][0]
+
+
+def test_fewer_unsupported_claims_elsewhere_do_not_cover_an_increase() -> None:
+    plan, design, rows, cards = study()
+    comparisons = {r["attempt"] for r in rows if r["arm"] in "ADE"}
+    for card in cards:
+        card.unsupported = int(card.attempt in comparisons)
+    first = next(c for c in cards if c.attempt not in comparisons)
+    first.unsupported = 2
+    result = verdict(plan, design, rows, cards, draws=50)
+    assert result["estimates"]["A"]["better_answers"]
+    assert result["paired_quality"]["A"]["losses"][0]["extra_unsupported"] == 1
+    assert not result["criteria_met"]
+
+
+@pytest.mark.parametrize("arm", list("ADEF"))
+def test_one_missing_card_blocks_the_decision_even_for_the_shipped_client(arm: str) -> None:
+    plan, design, rows, cards = study()
+    missing = next(r["attempt"] for r in rows if r["arm"] == arm)
+    result = verdict(plan, design, rows, [c for c in cards if c.attempt != missing], draws=50)
+    for ref, check in result["paired_quality"].items():
+        affected = arm in (ref, "F")
+        assert check["missing_scorecards"] == ([missing] if affected else [])
+        assert check["passed"] != affected
+    assert not result["criteria_met"]
 
 
 def test_no_solve_or_too_few_repositories_is_inconclusive() -> None:

@@ -107,9 +107,9 @@ async def kind_map(org: str, *, fail_closed: bool = False) -> dict[str, str]:
 
 async def deleted(org: str, *, fail_closed: bool = False) -> frozenset[str]:
     """The namespaces soft-deleted in `org`, from `kind_map`'s cached read; none when the
-    directory is unreadable, or, with `fail_closed` (a lookup that must not choose a
-    namespace on a guess, or a check that must not pass on one: `IdentityDirectory.is_deleted`,
-    the restricted gate's sign-in check), BackendUnavailableError."""
+    directory is unreadable, or, with `fail_closed` (a reader whose answer must not rest
+    on a guess of which namespaces are deleted: the readers the module docstring names),
+    BackendUnavailableError."""
     return (await _read(org, fail_closed=fail_closed)).deleted
 
 
