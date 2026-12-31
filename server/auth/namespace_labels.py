@@ -119,7 +119,7 @@ from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
 from server.core.principals import EVERYONE, PUBLIC, is_platform, subject_in
 from server.core.ttl_cache import TtlCache
-from server.observability import metrics
+from server.observability import degradations, metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -2004,17 +2004,20 @@ WHERE org = {org:String} AND namespace IN {shadows:Array(String)}
 async def _holding_own_rows(
     org: str, kept: Mapping[str, Sequence[ShadowSet]]
 ) -> Mapping[str, Sequence[ShadowSet]]:
-    """The sets of `kept` that hold a memory row the request's writer wrote, which is the
-    only table its own per-item rows are read from (`label_scope.OWN_ACTOR_COLUMNS`,
-    `OWN_ACTOR_KEYS`): no other set serves such a request a row, so the items of no other
-    are loaded and checked (`_per_item_sets`), and its scope reads no other. Read over
-    every version of the shadows' rows, so a set a row has since left counts too, with the
-    ids in parts that each fit a form field (`ch_params.chunks`). Nothing (an empty map)
-    with no writer bound, whose own rows no read finds. Under the Postgres authority, whose
-    newest rows ClickHouse may not hold yet, and when a statement fails, every set of
-    `kept`: the check still decides. A set the request already asked of for the writer is
-    answered from its memo (`ItemMemo.own_sets`), read and filled under the memo's lock, so
-    its scopes of other targets that share a shadow, built at once or not, ask once."""
+    """The sets of `kept` that hold a memory row the request's writer wrote: its own
+    per-item rows are its memory rows, their history and their search documents
+    (`label_scope.OWN_ACTOR_COLUMNS`, `OWN_ACTOR_KEYS`), so no other set serves such a
+    request a row, the items of no other are loaded and checked (`_per_item_sets`), and its
+    scope reads no other. Read from `loom.memory` without `FINAL`, so a set a row has since
+    left counts while the table still holds the older version; a set that only versions a
+    merge has since replaced held is not loaded, and the history's versions under it are
+    not served to their writer. The ids go in parts that each fit a form field
+    (`ch_params.chunks`). Nothing (an empty map) with no writer bound, whose own rows no
+    read finds. Under the Postgres authority, whose newest rows ClickHouse may not hold
+    yet, and when a statement fails, every set of `kept`: the check still decides. A set
+    the request already asked of for the writer is answered from its memo
+    (`ItemMemo.own_sets`), read and filled under the memo's lock, so its scopes of other
+    targets that share a shadow, built at once or not, ask once."""
     actor = per_item_scope.current().own_actor
     if not actor:
         return {}
@@ -2477,6 +2480,44 @@ def _apart_from_request() -> Iterator[None]:
         per_item_scope.limits_apart(),
     ):
         yield
+
+
+@contextmanager
+def judged_apart() -> Iterator[None]:
+    """Inside the block, the label scopes a read builds and takes keep nothing on the
+    request: they are built in memos of their own (`_scopes_in`) and apart from it
+    (`_apart_from_request`), and what a read under them notes stays in the block: the
+    platform grants that admitted their checks (`request_work.platform_access_held`), the
+    rows they leave out, the counts of them a bound or a failed read left incomplete, the
+    limits they name and the reads of limits their item checks make
+    (`per_item_scope.deciding`), the marks their audience cut leaves on an open count
+    (`reach.counting_uncounted`), the mark of a read of a mirror their item checks make
+    (`request_work.mirror_marks_unnoted`) and a `degraded` entry they note
+    (`degradations.scoped`). For a read of rows that only rows the caller may not read
+    bring into the request and of which nothing but what decides that is served, such as
+    the label check of a document's replacers (`links_read._replacers`): a later read of
+    the request that serves a row of such a namespace builds its scope again and notes
+    what it notes, and the answer's count covers none of the block's rows. A check that
+    could not verify still marks the answer the server's once the block ends
+    (`fail_closed.keeping_unverified`), as it fails closed."""
+    with fail_closed.keeping_unverified(
+        _apart_from_request(),
+        _scopes_in({}, GateChecks()),
+        request_work.platform_access_held(),
+        per_item_scope.deciding(serves_nothing=True),
+        reach.counting_uncounted(_unmarked, _unnoted),
+        request_work.mirror_marks_unnoted(),
+        degradations.scoped(),
+    ):
+        yield
+
+
+def _unmarked() -> None:
+    """An open count's mark, kept by no count (`judged_apart`)."""
+
+
+def _unnoted(shadows: frozenset[str]) -> None:
+    """An open count's withheld shadows, kept by no count (`judged_apart`)."""
 
 
 async def _unloaded_sets(org: str, shadow: str, ids: frozenset[int]) -> tuple[ShadowSet, ...]:

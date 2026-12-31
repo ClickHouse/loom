@@ -523,3 +523,29 @@ def test_a_failed_registration_read_embeds_everything(
     assert record.getMessage() == (
         "vector reuse lookup failed on upsert (ConnectionError); embedding the rest"
     )
+
+
+@pytest.mark.parametrize("routed", [False, True], ids=["deployment", "route"])
+def test_only_the_deployment_s_answer_ends_a_hold_of_the_shared_embedder(
+    monkeypatch: pytest.MonkeyPatch, routed: bool
+) -> None:
+    """The write's embedding call carries the namespace's text (`embedding_route.storing`).
+    The deployment's answer ends a hold of the shared embedder; an org's route answering
+    says nothing of it, so the hold every other org's passes read stays."""
+    from server.knowledge.app import dependency_holds
+    from server.llm import embedding_route
+    from tests.unit.test_embedding_route import _route
+
+    scopes: list[tuple[str, tuple[str, ...]] | None] = []
+
+    class _Embedder(TokenEmbedder):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            scopes.append(embedding_route._stored.get())
+            if routed:
+                embedding_route.answered(_route(org=ORG))
+            return await super().embed_many(texts)
+
+    dependency_holds.hold_shared("embedder")
+    _reusing(monkeypatch, _Lookups({}), _texts(2), embedder=_Embedder())
+    assert scopes == [(ORG, (NS,))]
+    assert (dependency_holds.held_shared() is not None) is routed

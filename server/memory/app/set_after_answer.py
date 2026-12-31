@@ -11,7 +11,9 @@ search document, with no vectors staged, and the lanes publish it to ClickHouse 
 answer; a read by key serves the committed head at once. A key's next value also stores,
 right after its row, a stub of its search document over the replaced value's
 (`_document_stub`), and its graph work runs beside the answer, in flight for every process
-from before it (`_revision_graph_beside`).
+from before it (`_revision_graph_beside`). A key whose head under the row's name the caller
+is not served is a new key to the request: the stub over that head's document is sent by
+the step beside its embed, as private work (`_cover_hidden_head`).
 
 After the answer (`after_write.schedule`, step `loom-set-verdict`) the write embeds the row,
 writes its search document, then reaches its verdict and lands it on the row while the row
@@ -65,6 +67,7 @@ import server.memory.store as memory_repo
 from server.core import audit_label, label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
+from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetOutput
@@ -81,6 +84,7 @@ from server.memory.app.drops import record_drop
 from server.memory.app.set_commit import (
     _answers_at_commit,
     _entity_projection_tail,
+    _insert_stub,
     _land_plain_clickhouse,
     _land_plain_row,
     _lift_before_insert,
@@ -137,16 +141,18 @@ _admitted = 0
 
 def answers_before_verdict(w: _SetWrite) -> bool:
     """Whether an embedded write answers once its row is in: stored in the namespace it
-    names (not a labelled write's shadow), no `relations`, under Postgres a new key (no live
-    row under it; a deleted head counts as none) that answers at its commit (not over a
-    profile section, `_answers_at_commit`), not pinned, not a proposal, no precondition, a
-    value its excerpt holds whole (no chunks), no ask for the verdict (`wait_for_verdict`, a
-    dry run), and fewer than `memory_set_verdict_steps_max` writes admitted on this process
-    (`_admitted`)."""
+    names (not a labelled write's shadow), no `relations`, under Postgres a new key as the
+    caller sees it (no version of it served, `_SetWrite.existing`) that answers at its
+    commit (not of a profile section, `_answers_at_commit`), not pinned, not a proposal,
+    no precondition, a value its excerpt holds whole (no chunks), no ask for the verdict
+    (`wait_for_verdict`, a dry run), and fewer than `memory_set_verdict_steps_max` writes
+    admitted on this process (`_admitted`). Under Postgres a live head the caller is not
+    served counts as none, as a deleted one does: the decision and the answer it gives
+    read the served version alone, so neither tells the caller such a head exists. The
+    step covers its document (`_cover_hidden_head`)."""
     input = w.input
-    live_head = w.head is not None and w.head.tombstoned_at is None
     return not (
-        (pg.enabled() and (live_head or not _answers_at_commit(w)))
+        (pg.enabled() and (w.existing is not None or not _answers_at_commit(w)))
         or w.stored_apart
         or input.relations
         or input.pinned
@@ -218,7 +224,9 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
 async def _land_row(w: _SetWrite, ch: Any, model: str) -> None:
     """The row and its receipt: under Postgres committed, its publication left to the lanes
     (`_land_plain_row`); on ClickHouse inserted above a delete that landed meanwhile, with
-    its document's stub (`_document_stub`; `model`, the embedder's)."""
+    its document's stub over the head the caller is served (`_document_stub`; `model`, the
+    embedder's). The stub over a head it is not served is the step's (`_cover_hidden_head`):
+    a write at a new key sends none in its request."""
     if pg.enabled():
         try:
             await _land_plain_row(w, ch, high=False, document_follows=True)
@@ -227,9 +235,8 @@ async def _land_row(w: _SetWrite, ch: Any, model: str) -> None:
                 await _receipt_for_set(w, ch, "pending")
     else:
         await _lift_before_insert(w, ch)
-        await _land_plain_clickhouse(
-            w, ch, high=False, verdict="pending", stub=_document_stub(w, model)
-        )
+        stub = _document_stub(w, model) if w.existing is w.head else None
+        await _land_plain_clickhouse(w, ch, high=False, verdict="pending", stub=stub)
 
 
 def _release(_step: asyncio.Task[Any] | None = None) -> None:
@@ -304,6 +311,54 @@ def _document_stub(w: _SetWrite, model: str) -> dict[str, Any] | None:
     return stub
 
 
+async def _embed_and_note(w: _SetWrite, embedder: Any) -> None:
+    """The row's vectors (`_set_embed`); under Postgres, as soon as they are in, this
+    process's note of them: until the row's document is in, a commit on this process
+    measures the row by this vector and clears it when it is far
+    (`pg_admission.remember`)."""
+    await _set_embed(w, embedder)
+    if pg.enabled():
+        pg_admission.remember(identity_key(w.memory_row), w.version, w.embedding)
+
+
+async def _published_then_covered(w: _SetWrite, ch: Any, model: str) -> None:
+    """Under Postgres the wait for the lanes to publish the row, which the row's document
+    and a stub over a hidden head's both follow: a search's gap leaves the row's delivery
+    out from then, since its writer inserts its document. Every step waits for it, stub or
+    none, so a step over a hidden head and one at a new key wait alike. The wait reads
+    whether the row is published from `POLL_S` after its delivery comes due, or at once
+    when that has passed, and its reads are at least `POLL_S` apart
+    (`pg_publish.own_write_published`): at most ceil((T - due) / `POLL_S`) reads, and at
+    least one, for a publication at T, so 1 to 5 at the defaults (a lane claims the
+    delivery at its first pass of `pg_publish_interval_ms` after it is due and sends it
+    within one `POLL_S`), all after the answer. Then the stub over a hidden head's document
+    (`_cover_hidden_head`)."""
+    if pg.enabled():
+        await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
+    await _cover_hidden_head(w, ch, model)
+
+
+async def _cover_hidden_head(w: _SetWrite, ch: Any, model: str) -> None:
+    """The stub of the row's search document over the document of the head it replaces
+    (`_document_stub`) when that is a head the caller is not served, whose document would
+    otherwise serve its readers the replaced value until the step's, as private work: it
+    adds no statement, metric, span or note to the request or the step, and its log lines
+    are logged once it ends. A write served a live version under Postgres waits for its
+    verdict (`answers_before_verdict`). The step sends it beside its embed and awaits it
+    before it writes the row's document, so the stub lands first; what that costs the
+    step's time is in `judge_after_answer`. The replaced value serves the head's readers
+    between the row and the stub, and, when the stub is not sent, until the step's
+    document, or under Postgres the lanes' stub once the commit is
+    `pg_memory.STAGE_MISS_AFTER_S` old."""
+    if w.existing is w.head:  # served, or none: the request covered it
+        return
+    stub = _document_stub(w, model)
+    if stub is None:
+        return
+    with degradations.scoped(), private_work(logs_after=True):
+        await _insert_stub(stub, ch)
+
+
 def _head_document_serves(w: _SetWrite) -> bool:
     """Whether the head's search document serves a write that only reinforces the head
     (`_only_reinforces`): every other column a document copies from its row is unchanged
@@ -328,7 +383,14 @@ async def judge_after_answer(
 ) -> None:
     """Embed the row `insert_then_judge` answered for, write its search document, then reach
     its verdict and land it (the module docstring). The write's outcome is counted here,
-    unless its request failed after the insert and counted it (`counted`)."""
+    unless its request failed after the insert and counted it (`counted`).
+
+    The embed (`_embed_and_note`) runs beside the wait for the row's publication under
+    Postgres and the stub over a hidden head's document after it
+    (`_published_then_covered`). With the provider call taking E, the stub's send S and
+    the publication P left at the step's start (0 on ClickHouse), a step over a hidden
+    head ends max(0, S - max(0, E - P)) later than one at a new key: no later while the
+    provider call outlasts the stub, under Postgres the publication and the stub."""
     input = w.input
     stored = "updated" if w.had_existing_row else "created"
     outcome = stored
@@ -336,11 +398,10 @@ async def judge_after_answer(
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
-        await _set_embed(w, embedder)
-        if pg.enabled():
-            # Until its document is in, a commit on this process measures the row by this
-            # vector and clears it when it is far.
-            pg_admission.remember(identity_key(w.memory_row), w.version, w.embedding)
+        # Beside the embed: under Postgres every step's wait for the row's publication.
+        await after_write.await_followups(
+            [_embed_and_note(w, embedder), _published_then_covered(w, ch, embedder.model_name)]
+        )
         cfg = await cfg_task
         head, marked, owed = await _write_search_document(w, ch, cfg)
         if owed:
@@ -582,13 +643,13 @@ async def _write_search_document(
     and the insert drops a document whose row changed its status or content
     (`refusals.publication`), so a newer version writes the document again
     (`_DOCUMENT_WRITES_MAX` times at most). A later op finds the document. One whose row
-    was deleted meanwhile is retired. Returns the row as last read (`_document_head`),
-    whether the document carries the mark, and whether the row is still owed one."""
+    was deleted meanwhile is retired. Under Postgres the step waited for the row's
+    publication first (`_published_then_covered`). Returns the row as last read
+    (`_document_head`), whether the document carries the mark, and whether the row is still
+    owed one."""
     head = await _document_head(w, ch)
     if head is None:
         return None, False, False
-    if pg.enabled():  # the lanes publish the row: its document goes in after it
-        await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
     mark = await conflicts.same_key_mark(
         None,
         org=w.input.org,

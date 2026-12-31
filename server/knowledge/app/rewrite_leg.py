@@ -25,6 +25,7 @@ from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app.search import REWRITE_DROPPED
+from server.llm.embedding_route import Reads
 from server.memory.app.search.embed import hypothetical_answer
 from server.observability import degradations
 from server.settings import settings
@@ -71,8 +72,9 @@ def clamp(input: KnowledgeSearchInput) -> Applied | None:
     return None
 
 
-async def resolve(input: KnowledgeSearchInput) -> Rewrite:
-    """The rewrite leg of `input`: its vector, and the `applied` entry of a request served
+async def resolve(input: KnowledgeSearchInput, *, reads: Reads) -> Rewrite:
+    """The rewrite leg of `input`, for a search reading `reads` with its vector: its
+    vector, and the `applied` entry of a request served
     without it, one `clamp` names, or one whose model gave no answer (`no_answer`) or
     whose answer could not be embedded (`embed_failed`). A failed model call or
     embedding is noted as `knowledge: rewrite_dropped`, as a failed statement of the leg
@@ -85,7 +87,8 @@ async def resolve(input: KnowledgeSearchInput) -> Rewrite:
     if not answer:
         return Rewrite((), _off("no_answer"))
     try:
-        return Rewrite(await bounded_embed(get_embedder(), f"{input.query}\n{answer}"), None)
+        text = f"{input.query}\n{answer}"
+        return Rewrite(await bounded_embed(get_embedder(), text, reads=reads), None)
     except Exception as e:  # noqa: BLE001 — an additive leg: the search runs without it
         degradations.partial("knowledge", REWRITE_DROPPED, e)
         log.warning("rewrite leg not embedded: %s", type(e).__name__)

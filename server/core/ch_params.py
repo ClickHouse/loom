@@ -8,8 +8,10 @@ does it); an `execute` keeps them in the URL, which holds 1 MiB at most
 statement that binds a list whole (keys to read, groups to order last) takes it in chunks
 that each fit, measured as the driver renders them. A list one statement must carry whole
 (the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
-needs, one term each (`none_of`, `one_of`, `has_one_of`, `any_one_of`), and so is a string
-longer than one field (`text`) and a tuple of such strings (`text_tuple`).
+needs, one term each (`none_of`, `one_of`, `has_one_of`, `any_one_of`), or one term over
+all of them (`one_of_unfolded`, `has` over `arrayConcat` of the parameters, which
+ClickHouse does not fold away when the list is empty), and so is a string longer than one
+field (`text`) and a tuple of such strings (`text_tuple`).
 
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
 measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
@@ -191,6 +193,24 @@ def one_of[T](
     empty parameter, which keeps no row."""
     terms, params = _terms(values, name, of, f"{column} IN ")
     return _joined(terms, "OR"), params
+
+
+def one_of_unfolded[T](
+    column: str, values: Sequence[T], name: str, *, of: str = "String"
+) -> tuple[str, dict[str, list[T]]]:
+    """`one_of` that stays in the statement's plan when the list is empty: `has({name:
+    Array(of)}, column)`, a longer list bound in the same parameters and joined with
+    `arrayConcat`. ClickHouse folds `IN` over an empty list parameter to false when it plans
+    the statement, and then reads no column the term names. It keeps `has` over an empty
+    list, so the statement reads `column` whether the list is empty or not, and plans one
+    over a list that holds values as the `IN` of a set: over 20,000,000 rows and 50,000
+    values, `NOT has` and `NOT IN` plan the same filter and each took 0.10 to 0.17 s on
+    clickhouse-local. A list read through a subquery (`IN (SELECT arrayJoin(...))`) is
+    kept too, but the query condition cache keeps no filter that holds a subquery, so each
+    run of such a statement reads every granule its other conditions leave."""
+    terms, params = _terms(values, name, of, "")
+    listed = terms[0] if len(terms) == 1 else f"arrayConcat({', '.join(terms)})"
+    return f"has({listed}, {column})", params
 
 
 def one_of_by_statement[T](

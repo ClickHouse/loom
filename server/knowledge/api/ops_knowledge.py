@@ -81,7 +81,7 @@ from server.knowledge.app.synthesize import handle_knowledge_synthesize
 from server.knowledge.app.writes import (
     handle_knowledge_add,
     handle_knowledge_bulk_add_op,
-    handle_knowledge_bulk_delete,
+    handle_knowledge_bulk_delete_op,
     handle_knowledge_delete,
     handle_knowledge_update_metadata,
     handle_knowledge_upsert_op,
@@ -204,7 +204,7 @@ knowledge_bulk_delete = Operation(
     maturity="experimental",
     input_model=KnowledgeBulkDeleteInput,
     output_model=KnowledgeBulkDeleteOutput,
-    handler=handle_knowledge_bulk_delete,
+    handler=handle_knowledge_bulk_delete_op,
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,

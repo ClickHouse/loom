@@ -121,7 +121,9 @@ def origin_sql(origin: str, label: LabelScope, params: dict[str, Any], *, alias:
     on the edges `edge_rows_sql` keeps of the names `label` reads (`label_scope.key_sql`,
     bound under `dfk_` names), among them for a mined origin, among none of them for
     `RECORDED`. An edge is stored under its decision row's own namespace. Reads the
-    statement's `org`.
+    statement's `org`. The names are those a read of the memory rows reads, the widest
+    any table of them renders, a shadow the reader reads its own rows of among them: an
+    edge decides only the row it is of, which the statement's own condition judges.
 
     `identity()` keeps the edges out of the primary key analysis: ClickHouse prepares a
     subquery's set for the index at a cost that grows faster than the set
@@ -131,7 +133,8 @@ def origin_sql(origin: str, label: LabelScope, params: dict[str, Any], *, alias:
     col = f"{alias}." if alias else ""
     key = f"({col}namespace, {col}agent, {col}user_id, {col}session_id, {col}memory_key)"
     op = "NOT IN" if origin == RECORDED else "IN"
-    edges = edge_rows_sql(origin, params, where=label_scope.key_sql(label, params, prefix="dfk"))
+    names = label_scope.key_sql(label, params, prefix="dfk", table="loom.memory")
+    edges = edge_rows_sql(origin, params, where=names)
     return (
         f"identity({key}) {op} (SELECT namespace, agent, user_id, session_id, memory_key"
         f" FROM loom.decision_sources FINAL WHERE {edges})"

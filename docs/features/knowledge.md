@@ -1839,26 +1839,30 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   cannot split, because a writer's own edit through `memory.update_by_id` would be lost,
   its copy's key holds another decision or the extractor holds no record of its
   versions, does not hold the copies: the answer's `decisions_left` note names it, by
-  reason (`edited: <key>; refused: <key>; unread: <key>`). It names no decision left
-  waiting on a record at its copy's key in the mirror, which a rerun splits once the
-  record lands, and neither does any later answer: which decisions wait turns on rows of
-  the mirror. Once nothing a rerun may split is left, or after a day, the copies go. A
-  split still owed then is run again by the worker that retires copies until it leaves
-  nothing, once an hour while all it leaves waits for a person, and a decision left for
-  a person stays readable to the whole collection until a run splits it: that worker's
-  status counts those its passes leave (`narrowed_for_a_person` in the `counts` of
-  `GET /v1/admin/workers.status`, which `loom workers status` and the dashboard's Health
-  page show), and counts apart those left waiting on a row of the mirror whose record
-  has not landed (`narrowed_unrecorded`). Most such waits end once a pending record send
-  or the mirror's next mining lands. Some never do: a mining whose record never lands, a
-  row of a copy that is not whole stating none of the decision's versions, and the first
-  copy, whose record write failed, of a decision a widening moved into the collection.
-  Such a decision stays readable to the whole collection until a mining of the mirror
-  records a decision at its key. Switching the source back to be read by the whole
-  collection ends the split and its count, but leaves the row standing in the mirror, so
-  a later narrowing of the source waits on it again. The Review queue lists a decision
-  whose kept version was stated again as `returned` until a person confirms it, naming
-  who had confirmed that version
+  reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it. It
+  names no decision whose copy's key in the mirror holds another decision, nor one left
+  waiting on a record at that key, which a rerun splits once the record lands, and
+  neither does any later answer: which decisions those are turns on rows of the mirror
+  the admin may not read, so the note reads for them as for a decision the store was
+  busy for. A bare `decisions_left` can therefore mean a decision that stays readable to
+  the whole collection until the mirror's row changes or the source is switched back,
+  which no answer names. Once nothing a rerun may split is left, or after a day, the
+  copies go. A split still owed then is run again by the worker that retires copies until
+  it leaves nothing, once an hour while all it leaves waits for a person, and a decision
+  left for a person stays readable to the whole collection until a run splits it: that
+  worker's status counts those its passes leave (`narrowed_for_a_person` in the `counts`
+  of `GET /v1/admin/workers.status`, which `loom workers status` and the dashboard's
+  Health page show), and counts apart those left waiting on a row of the mirror whose
+  record has not landed (`narrowed_unrecorded`). Most such waits end once a pending record
+  send or the mirror's next mining lands. Some never do: a mining whose record never
+  lands, a row of a copy that is not whole stating none of the decision's versions, and
+  the first copy, whose record write failed, of a decision a widening moved into the
+  collection. Such a decision stays readable to the whole collection until a mining of the
+  mirror records a decision at its key. Switching the source back to be read by the whole
+  collection ends the split and its count, but leaves the row standing in the mirror, so a
+  later narrowing of the source waits on it again. The Review queue lists a decision whose
+  kept version was stated again as `returned` until a person confirms it, naming who had
+  confirmed that version
   ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
   `loom knowledge source assign --access mirrored` previews first: when the switch would
   move or state again versions of kept decisions it lists them, changes nothing and exits
@@ -7905,8 +7909,9 @@ read the channel's members: `ok`, `unread` (the read failed) or `members_over_li
 nobody; an admin shown the channel by name does not get it. The counts are the
 catalogue's, as its last refresh counted them; a count that cannot be read admits nobody.
 The follow item's patterns and the follow block's channel names go to the admins alone,
-and the audit row of an add or an update names that item only by its type. A public source
-shows every channel to every reader, with `documents` counted over every copy.
+and the audit row of an add or an update names that item, and each channel item of a
+source with member access, only by its type. A public source shows every channel to every
+reader, with `documents` counted over every copy.
 
 ### Boards
 
@@ -8146,7 +8151,10 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   attestation or change who reads private teams, remove the source and add a new one.
   Edit items shows the choice without a control to change it. The source's details list
   each team with its status, a private team with a lock: in full, with how its members
-  were read, to its members, by its name and state to a namespace admin.
+  were read, to its members, by its name and state to a namespace admin. The audit row
+  of an add or an update names each team item of a source with members access only by
+  its type, as it does the team items an update removes from a source it leaves with
+  projects alone.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
@@ -8479,10 +8487,12 @@ benchmarks](../benchmarks/running.md#document-search)).
   alone (`search_mode: "semantic"`, or a hybrid query with no word to rank by, when no
   exact-key, literal or rewrite leg runs beside it). Such a ranking serves `recent` off
   and names it in `applied` (`reason: "unfused"`).
-- `current` adds a prior to a hit whose document no live document replaces and whose
-  source and namespace are not archived. When the replaces links or the replacing
-  documents cannot be read, `degraded` names `knowledge: links_unread` or
-  `knowledge: replacers_unread`, and no document counts as replaced.
+- `current` adds a prior to a hit whose document no live document replaces and
+  whose source and namespace are not archived. When the replaces links cannot be
+  read, `degraded` names `knowledge: links_unread`. When the replacing documents
+  cannot be read, the answer looks as usual and has no `degraded` entry, since
+  a replacer no read judged may be one a label hides; only the request's ledger
+  row counts it as a server failure. Either way no document counts as replaced.
 - `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
   three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
 
@@ -10878,6 +10888,61 @@ A decision outlives every purge of the document's older versions, a purge's own,
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
 the purge keeps, without the sealed value or the preview.
 
+A release, a purge, or a value held at the address, applies to a later write of the same
+value only when the writer reads the document version it was made on. Each held row
+carries that version's [label](../architecture/labels.md) set and removals, and a write
+reads only the rows the label scope it decides over the address with admits: the
+caller's, for `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry. A
+decision on another label's document at the address, in the namespace's derived shadow,
+or on a document that carries a removal the writer lacks, leaves the value to the policy,
+as if none was made: the answer, the stored text, and the statements the screen and the
+carry send are those of an address that holds no such row. A placeholder of such a row in
+the writer's text stays text: the row is not carried to the new version, so a later
+release never writes its value there. A write that decides over the document at the
+address as read reads every row: a sync, an upload's job, a source worker's put or batch,
+a draft's publish and an internal rewrite. A relabel in place or a move gives its new
+label to the held rows at the address that carry the document's label set and no removal
+it lacks, which every reader of the document reads. A row of another label set, or one
+that carries a removal the document lacks, describes another document at the address, and
+a row stored before held rows carried a label carries none to tell: none of them is
+moved. A move of a namespace's document still copies such a row when it is held at the
+document's live revision under a placeholder the document's text holds, since the write
+of that revision placed it. A move leaves every other such row at the source, where the
+source's purge deletes it with its value, and a placeholder of it in the copy stays text.
+That includes a release or a purge of a row stored before held rows carried a label,
+whichever build stored the decision, since a decision stores the row with the label it
+carries. A purge of older versions stores every decided row at the address again at its
+floor, the live revision, with its placeholder's reference, whatever document it was
+decided on, so only a row's state tells a held value the live revision placed from such a
+decision, and copying the decision could bring another document's. It fails closed: the
+copy's next write screens a value a person had released by the namespace's policy, so
+holds, masks or refuses it, and a value a purge had masked is held or refused instead. A
+release of the document's own value interrupted between its decision and its rewrite of
+the text leaves the placeholder in place; moved then, the value is lost to the source's
+purge, and the copy's placeholder of it is text. A release or a purge stores its decision
+over a relabel in place that lands between the op's read of the row and its decision: the
+row keeps the decision on its old label, so the document's new readers follow no decision
+on that value and their writes screen it by the policy.
+
+A row stored before held rows carried a label is a decision in no derived shadow, and in
+a namespace only for a writer whose label scope leaves out none of its rows, so for none
+while the org's removals cannot be read.
+
+An address holds one row per value, whatever the label of the version it describes. A
+write that holds the same value at the address, by a writer who cannot read the version
+a decision was made on, stores its own row over that decision, which then applies to no
+later write: a person decides again on the value the new row holds.
+
+A held row a writer cannot read stays at the revision it describes when that writer's
+text keeps its placeholder. The held list shows only rows at the document's live
+revision, so the value leaves the list, and a person cannot release it, until a write
+that reads every row at the address carries it to the live revision again. It happens to
+a row stored before held rows carried a label, for a writer whose scope lacks one of the
+namespace's removals, for any writer with a scope in the derived shadow, and for every
+writer while the org's removals cannot be read, and to the rows a relabel in place failed
+to move, for a writer of the new label who does not read the old one; that failure is
+logged, and the relabelled document stands.
+
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
@@ -12253,9 +12318,9 @@ default 20) bounds the listed documents and every finding's samples.
   change notes, the anchors, open marks and edges (`derived_from`, `derived_into`) stored
   under its name ([labels](../architecture/labels.md#reading-a-shadow)), and on a report
   of that one document a `stale_history`, which for a document stored in the shadow holds
-  its open marks alone. A document a write moved between the namespace and its
-  shadow keeps the retired versions and revisions it left under the other name, and a
-  document moved into the shadow the mark episodes it left in the namespace. A kept
+  only the closed episodes of the versions the caller reads, none of a document the caller
+  is not served. A document a write moved between the namespace and its shadow keeps the
+  retired versions, revisions and mark episodes it left under the other name. A kept
   document neither takes the history of a deleted shared one nor lends its own to the
   shared one. A caller whose labels do not admit the kept document is served the shared
   one, with the shared one's sections alone.
@@ -13369,6 +13434,9 @@ cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
   person, such as a service account's (403 `person_required`). Each thread is written as
   the uploader's document, class `imported`, labelled `user:<handle>` with their login
   handle so only they read it, whichever address they sign in with, and erased with them.
+  Where the directory's read of that handle ends at its bound with no handle that is the
+  uploader's name, the handle may be stored past the bound: no thread is written, and the
+  job is tried again, then fails `retries_exhausted`.
 
 The steps, the dashboard's mailbox picker and a person's live mail are in [mail
 sources](../guides/mail-sources.md#uploading-mail).
