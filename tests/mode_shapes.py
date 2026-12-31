@@ -569,16 +569,6 @@ P_KEPT: tuple[Kept, ...] = (
     # no key: they have no head and live in ClickHouse alone.
     *_kept(("memory.record.query",), ["final:memory_records"], _SCAN),
     *_kept(
-        _GET,
-        _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("memory.list",),
-        _seq("memory.app.query.handle_memory_list", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
-    *_kept(
         ("memory.list",),
         _seq("memory.app.query.handle_memory_list", "memory", "memory_usage_totals"),
         _BARRIER,
