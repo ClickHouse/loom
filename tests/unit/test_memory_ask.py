@@ -722,12 +722,12 @@ async def test_a_past_time_answer_hands_the_synthesizer_the_intent_of_its_questi
     the text it searched and the request's `observation_date`. A question the grammar
     reads as a count gets the count instructions and the recount, also when an answer
     format follows it on a second line, and the answer then names the text searched in
-    `retrieval_query`. A question it reads as a latest value is no count and is given its
-    hits newest first. A relative date is named to the model against `observation_date`
-    alone. Fails when the synthesizer is handed no intent, the intent of the whole query
-    with its answer format, a count read from the question's words alone, or a date
-    resolved with no `observation_date`, and when `retrieval_query` is left empty over a
-    split query."""
+    `retrieval_query`, as an answer made without a model call does. A question it reads
+    as a latest value is no count and is given its hits newest first. A relative date is
+    named to the model against `observation_date` alone. Fails when the synthesizer is
+    handed no intent, the intent of the whole query with its answer format, a count read
+    from the question's words alone, or a date resolved with no `observation_date`, and
+    when `retrieval_query` is left empty over a split query."""
     import server.memory.app.ask.handler as handler
     from server.core.past_time import Instants
     from server.memory.app.ask import past_time
@@ -761,6 +761,8 @@ async def test_a_past_time_answer_hands_the_synthesizer_the_intent_of_its_questi
     out, told = await ask(query=f"{stem}\nAnswer with a number only.")
     assert "This is a COUNT question" in told
     assert (out.answer.splitlines()[0], out.retrieval_query) == (recounted, stem)
+    unread, _ = await ask(query=f"{stem}\nAnswer with a number only.", allow_synthesis=False)
+    assert (unread.source, unread.retrieval_query) == ("retrieval_only", stem)
     out, told = await ask(query="how many antiques do I own")
     assert "This is a COUNT question" not in told and "NEWEST FIRST" in told
     assert (out.answer, out.count_recomputed) == (reply, False)
