@@ -32670,7 +32670,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_mark_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1158. **The memory heads read at their identities beside a code answer, a search hit's code
+1243. **The memory heads read at their identities beside a code answer, a search hit's code
       links and the out-of-date marks, and the link and ref reads that find their memories,
       hold the request's store figures back where a row they read may be one its caller is
       not served** (no migration, no setting, no stored form, no wire field;
