@@ -457,12 +457,18 @@ async def test_a_namespace_whose_writer_bucket_count_changed_since_it_was_ruled_
 ) -> None:
     """Fails when the record takes a namespace for ruled by its id and generation alone: a
     change of its writer-bucket count gives it other shard entries at the same generation,
-    and the hold's next pass rules it once more, as the page says."""
+    and the hold's next pass rules it once more, as the page says. Both rows are ones the
+    directory writes: two buckets on a shard, then the entries `bucket_change` gives them
+    for four."""
+    placed = Entry(**{**TEAM.__dict__, "shards": content_directory.one_entry(1, 2)})
+    content_directory.check_ranges(placed.shards, placed.writer_buckets)
     let_go.keys = [("acme", "team", 1)]
-    let_go.covered["acme"] = [TEAM, Entry(**{**MIRROR.__dict__, "state": "moving"})]
+    let_go.covered["acme"] = [placed, Entry(**{**MIRROR.__dict__, "state": "moving"})]
     await content_holds.release_holds(content_holds.Released(), FOREVER)
-    wider = {"writer_buckets": 2 * TEAM.writer_buckets, "shards": (ShardRange(0, 1, 1),)}
-    let_go.covered["acme"] = [Entry(**{**TEAM.__dict__, **wider}), MIRROR]
+    wider = content_directory.bucket_change(placed, 4)
+    assert wider == (ShardRange(0, 3, 1),)
+    changed = Entry(**{**placed.__dict__, "writer_buckets": 4, "shards": wider})
+    let_go.covered["acme"] = [changed, MIRROR]
     result = content_holds.Released()
     await content_holds.release_holds(result, FOREVER)
     assert let_go.leased == ["team", "team", MIRROR.namespace]
@@ -529,6 +535,59 @@ async def test_a_hold_whose_rule_fails_on_one_namespace_is_ruled_there_alone_by_
     await content_holds.release_holds(again, FOREVER)
     assert let_go.leased == ["team", MIRROR.namespace, MIRROR.namespace]
     assert (again.erased, again.holds, again.failed) == (1, 1, []) and let_go.keys == []
+
+
+async def test_a_namespace_ruled_before_one_whose_holds_cannot_be_read_is_not_ruled_again(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when holds that cannot be read forget the namespaces ruled before them, which
+    rules those again at each pass for as long as the holds stay unread: the hold is counted
+    `unreadable` and keeps its key, and the next pass takes the leases of the namespace
+    whose holds it could not read alone."""
+    unread = {MIRROR.namespace}
+
+    async def read(entry: Entry) -> content_holds.Holds:
+        if entry.namespace in unread:
+            raise content_holds.unreadable(entry.namespace)
+        return content_holds.Holds(entry.namespace)
+
+    monkeypatch.setattr(content_holds, "read", read)
+    let_go.keys = [("acme", "team", 1)]
+    let_go.covered["acme"] = [TEAM, MIRROR]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert result.counts() == {**_NONE, "erased": 1, "unreadable": 1}
+    assert let_go.leased == ["team", MIRROR.namespace] and let_go.keys == [("acme", "team", 1)]
+    unread.clear()
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert let_go.leased == ["team", MIRROR.namespace, MIRROR.namespace]
+    assert again.counts() == {**_NONE, "holds": 1, "erased": 1} and let_go.keys == []
+
+
+async def test_a_hold_is_named_escaped_in_its_log_lines_and_as_stored_in_the_pass_outcome(
+    let_go: _LetGo, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a log line prints a hold's org or namespace as stored: a name from before
+    the name rules may hold a line break, which would start a log line of its own. Both
+    lines print the hold's key escaped, and the pass outcome keeps it as stored."""
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": None)
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
+    failing, moving = "ac\nme", "ze\nta"
+    let_go.keys = [(failing, "team", 1), (moving, "docs", 2)]
+    let_go.fails = {failing}
+    waiting = {"org": moving, "namespace": "docs", "state": "moving"}
+    let_go.covered[moving] = [Entry(**{**TEAM.__dict__, **waiting})]
+    caplog.set_level(logging.INFO, logger=content_holds.log.name)
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert result.failed == ["ac\nme/team/H-1"] and result.not_active == 1
+    warned, left = [r.getMessage() for r in caplog.records if r.name == content_holds.log.name]
+    assert warned.startswith("content holds: release of ac\\nme/team/H-1 left for a later pass: ")
+    assert left == (
+        "content holds: release of ze\\nta/docs/H-2 left for a later pass: "
+        "a namespace it covers is moving"
+    )
 
 
 async def test_the_record_of_a_hold_goes_once_its_key_is_deleted_and_not_before(
