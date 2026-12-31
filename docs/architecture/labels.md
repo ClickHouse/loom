@@ -1323,8 +1323,9 @@ recall-echo check of an extraction (`pipeline._existing_keys_named`) looks up th
 fact names across the namespace's writers, and decides under the request's scope before it
 reads. It takes the scope's condition too, so a fact is dropped as an echo only for a key
 the caller is served a row at: a target row that carries a removal they do not hold, or a
-shadow row of a set they do not read, keeps the fact, as no row at the key does. Capture
-expiry's read of the writer's waiting captures (`proposals.capture_queue`), which a
+shadow row of a set they do not read, keeps the fact, as no row at the key does. It serves
+no row, so it notes no shadow its scope lets in on the run's record
+(`request_work.uncollected`). Capture expiry's read of the writer's waiting captures (`proposals.capture_queue`), which a
 `memory.set_from_messages` extracted in its request makes before the capture writes, takes
 the namespace's proposals by their writer whatever its caller reads, so it holds the
 figures back where the org may hold a labelled row (`request_work.withhold_store_parts_in`).

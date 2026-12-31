@@ -28,24 +28,30 @@ import dataclasses
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import server.core.ch as ch_mod
+from server.auth import namespace_labels
 from server.core import diagnostics, label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.ttl_cache import clear_all
 from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.identity.app import namespace_worklist
-from server.memory.app import capture_review, pipeline, worklist
+from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+from server.memory.app import capture_review, pipeline, run_reads, worklist
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.store import proposals
 from server.observability.event_args import request_work_columns
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport.http import server_timing_header
+from tests.unit._run_reads_gate import install_gate_key
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.test_run_reads_record import SETS, _bot, _recorded, recording_store
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
@@ -185,6 +191,7 @@ WORKLIST_READS = {
     "the runs the keys were served to": "FROM loom.read_receipts",
     "the kind states": "substringUTF8(value, 1, {chars:UInt32})",
     "the discussion decisions' queue": "has_flags",
+    "the page's trust fields": "LIMIT {per_decision_plus_one:UInt32} BY namespace, mid",
 }
 
 
@@ -204,7 +211,10 @@ def scope_of(monkeypatch: pytest.MonkeyPatch) -> Callable[[LabelScope], None]:
 
     def install(found: LabelScope) -> None:
         async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-            return dataclasses.replace(found, targets=targets)
+            scope = dataclasses.replace(found, targets=targets)
+            # What the request's loader notes for each read that takes the scope.
+            namespace_labels._note_admitted(scope)
+            return scope
 
         monkeypatch.setattr(label_scope, "_loader", load)
 
@@ -314,8 +324,9 @@ async def test_the_whole_worklist_call_reads_beside_its_ranking_after_the_hold(
 ) -> None:
     """Over two conflicted rows, a requirement and a decision, the call reads past its
     ranking statement: the citing rows, the conflict count, the listed rows' usage, the
-    served sum, the run read, the kind states and the discussion decisions' queue. Where
-    the org may hold a labelled row each goes out held; where it holds none each counts."""
+    served sum, the run read, the kind states, the page's trust fields and the discussion
+    decisions' queue. Where the org may hold a labelled row each goes out held; where it
+    holds none each counts."""
     scope_of(PLAIN)
     _labels(monkeypatch, possible)
     ran = await _run(SCOPED["namespace.worklist"], monkeypatch)
@@ -383,3 +394,53 @@ async def test_a_recall_echo_names_a_key_the_caller_is_served(
         state = await _echo_step()
     assert state.skipped_recall_echo == int(echo)
     assert state.extracted_facts == ([] if echo else [ECHO])
+
+
+class _KeyFound:
+    """The run record's store, but for the recall-echo lookup, which finds a live row at
+    every key it asks."""
+
+    def __init__(self, store: Any) -> None:
+        self.store = store
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if "SELECT DISTINCT memory_key" in sql:
+            return [{"memory_key": k} for k in params["keys"]]
+        rows: list[dict[str, Any]] = await self.store.query_all(sql, params, **kw)
+        return rows
+
+    async def insert(self, *args: Any, **kw: Any) -> None:
+        await self.store.insert(*args, **kw)
+
+
+@pytest.fixture
+def run_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """The run record's store with its gates open, as `test_run_reads_record` sets it up."""
+    install_gate_key(monkeypatch)
+    yield from recording_store(monkeypatch)
+
+
+async def test_a_bot_run_records_no_set_the_recall_echo_lookup_s_scope_lets_in(
+    run_store: Any, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bot's `memory.set_from_messages` whose every fact is dropped as a recall echo
+    serves no row, under a scope that reads set 1 of the shadow, whose entry names `hr`.
+    The transport records the call's reads for the bot's run around the handler, as
+    `gates` does. Fails when the lookup's scope load notes the shadow's readable sets for
+    that record: a reply that served no row then falls back on every set its label scopes
+    let in, the run records `hr`, and the run's next write is labelled for it. The lookup
+    still holds the request's store figures back."""
+    monkeypatch.setitem(SETS, SHADOW, ((1, ("hr#0",)),))
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _KeyFound(run_store))
+    scope_of(READS_A_SET)
+    _labels(monkeypatch, True)
+    op = OPERATIONS_BY_NAME["memory.set_from_messages"]
+    with _request() as work, request_work.collect_served() as served:
+        rec = await run_reads.recording(op, _bot(), ORG, SimpleNamespace(org=ORG), NS)
+        assert rec is not None
+        state = await _echo_step()
+        assert state.skipped_recall_echo == 1 and state.extracted_facts == []
+        await run_reads.record_reply(rec, op, NS, served, MemorySetFromMessagesOutput())
+    assert _recorded(run_store) == [(NS, 0)]
+    assert served.admitted == {}, served.admitted
+    assert work.store_parts_withheld

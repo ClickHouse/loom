@@ -861,7 +861,9 @@ async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[st
     fact an echo. A key without its writer is no prefix of the sort key past the
     namespace, so the lookup scans the namespace by its names, whose granule at the edge
     of its rows can hold its derived shadow's: it holds the request's store figures back
-    by the scope before it reads (`request_work.withhold_store_parts_under`)."""
+    by the scope before it reads (`request_work.withhold_store_parts_under`). The lookup
+    serves no row, so it notes nothing as served (`request_work.uncollected`): a run's
+    record takes none of the sets its scope lets in."""
     known = {str(m.get("memory_key") or "") for m in state.existing_memories or []}
     found = {t for t in tokens if t in known}
     rest = sorted(t for t in tokens if t not in found)
@@ -874,20 +876,23 @@ async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[st
         from server.identity.domain.read_scope import scope_and
 
         params: dict[str, Any] = {"org": state.org, "keys": rest[:64]}
-        label = label_scope.without_requested(await label_scope.scope(state.org, [state.namespace]))
-        await request_work.withhold_store_parts_under(state.org, label)
-        names = label_scope.namespaces_sql(label, params, table="loom.memory")
-        # Only keys the caller may read count: another user's key is no echo.
-        in_scope = scope_and(request_scope(), params)
-        rows = await get_client().query_all(
-            f"""
-            SELECT DISTINCT memory_key
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND {names}
-              AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
-            """,
-            params=params,
-        )
+        with request_work.uncollected():
+            label = label_scope.without_requested(
+                await label_scope.scope(state.org, [state.namespace])
+            )
+            await request_work.withhold_store_parts_under(state.org, label)
+            names = label_scope.namespaces_sql(label, params, table="loom.memory")
+            # Only keys the caller may read count: another user's key is no echo.
+            in_scope = scope_and(request_scope(), params)
+            rows = await get_client().query_all(
+                f"""
+                SELECT DISTINCT memory_key
+                FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND {names}
+                  AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
+                """,
+                params=params,
+            )
         found |= {str(r.get("memory_key") or "") for r in rows or []}
     except Exception as e:  # noqa: BLE001 — fail open: an unknown key is not an echo
         degradations.partial("memory.set_from_messages", "echo_check_skipped", e)
