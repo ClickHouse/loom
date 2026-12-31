@@ -561,6 +561,13 @@ def test_test_setup_can_set_a_named_argument_and_describe_several_steps() -> Non
         "Our test calls Queue.message() and Server.notify(). What value do I get?",
         "In our test I call Queue.message(). Which call sites handle the exception?",
         "I'm writing a test for Queue.message(). What does it return?",
+        "My test calls Queue.message(). Which functions call it?",
+        "My test calls Queue.message(). What other code calls this method?",
+        "My test calls Queue.message(). When is it invoked?",
+        "My test calls Queue.message(). List call sites. What does it return?",
+        "In test.py I call Queue.message(). What error does my assertion expect?",
+        "In test.py I call Queue.message(). What is the next value?",
+        "My test calls Queue.message(). What error does my assertion expect?",
     ],
 )
 def test_a_request_for_tests_or_another_method_keeps_ordinary_matches(query: str) -> None:

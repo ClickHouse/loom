@@ -7,7 +7,7 @@ from io import StringIO
 from typing import Any
 
 from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
-from server.code.app.search.priors import asks_for_implementation
+from server.code.app.search.priors import asks_for_implementation, query_names_file
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.definition_header import PYTHON_SUFFIXES, python_definition_header
 from server.code.domain.extract.lang_reference import is_reference_path
@@ -150,11 +150,20 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
         or not re.search(r"\b(?:my|our|I|we)\b", setup, re.I)
         or not _TEST_CONTEXT.search(setup)
         or _TEST_REQUEST.search(setup)
+        or query_names_file(setup)
+        or re.search(r"\b(?:assert(?:s|ed|ing)?|assertions?)\b", request, re.I)
         or not asks_for_implementation(rest)
         or _LOOKUP.search(re.sub(r"\b\w+\s*=(?!=)", "", rest))
         or not asks_for_implementation(request)
         or _LOOKUP.search(request)
     ):
+        return None
+    # The setup names the method. A later request for its callers may
+    # refer to it by a pronoun or simply ask to list call sites.
+    intent = re.sub(
+        r"\b(?:this|that|the)\s+(?:method|function|call)\b", "it", f"{rest} {request}", flags=re.I
+    )
+    if asks_for_named_callers(intent, "it"):
         return None
     return request, calls[0]
 
