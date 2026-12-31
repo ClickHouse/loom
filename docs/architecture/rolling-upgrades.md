@@ -32192,7 +32192,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1224. **The read of the corrections behind a listing of a caller's own corrections
+1225. **The read of the corrections behind a listing of a caller's own corrections
       counts in no figure, and under the Postgres authority their page by report walks
       the caller's corrections** (no migration, no setting, no stored form, no wire
       field; `corrections.list_corrections`, `corrections.waiting_corrections` and
