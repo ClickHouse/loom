@@ -11,11 +11,18 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import embedding_routes, pg, secrets_at_rest
-from server.core.errors import AuthInsufficientError, GatewayRequiredError, ValidationError
+from server.clients.embedding_route import RouteFailure
+from server.core import embedding_routes, secrets_at_rest
+from server.core.errors import (
+    AuthInsufficientError,
+    GatewayRequiredError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.identity.api.models_embedding_endpoint import (
     EmbeddingEndpointAdminInput,
@@ -26,6 +33,7 @@ from server.identity.api.models_embedding_endpoint import (
     RouteState,
     VerifiedSpace,
 )
+from server.identity.app.embedding_route_verify import content_endpoint
 from server.identity.app.org_admin import caller, one_org
 from server.llm import embedding_route
 from server.settings import settings
@@ -59,12 +67,27 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def _deployment_refusal() -> str:
-    """Why the deployment's embedder takes no route; '' when it does."""
+def _deployment_refusal(role: str) -> str:
+    """Why the embedder a route of `role` would stand in for takes none; '' when it
+    does."""
     from server.embedding.embedder import provider_for
 
     if settings.gateway_required():
         return ""  # refused as GatewayRequiredError
+    if role == "content":
+        if not content_endpoint():
+            return (
+                "the content namespaces embed with the deployment's embedder, which the "
+                "org's served route stands in for (a content route needs "
+                "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible under the Postgres authority)"
+            )
+        if not settings.content_embedding_max_input_tokens:
+            return (
+                "the content endpoint states no input limit "
+                "(LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS is 0), so no canary can cover what "
+                "it sends"
+            )
+        return ""
     provider = provider_for(settings.embedding_model)
     if provider in ("bedrock", "gemini"):
         return (
@@ -75,11 +98,6 @@ def _deployment_refusal() -> str:
         return (
             "the deployment's compatible embedder states no input limit "
             "(LOOM_EMBEDDING_MAX_INPUT_TOKENS is 0), so no canary can cover what it sends"
-        )
-    if pg.enabled() and settings.content_embedding_provider == "compatible":
-        return (
-            "the content namespaces embed at their own endpoint "
-            "(LOOM_CONTENT_EMBEDDING_PROVIDER is compatible), which a route does not serve"
         )
     return ""
 
@@ -126,20 +144,61 @@ def _spaces_out(raw: str) -> list[VerifiedSpace]:
     return out
 
 
-def _state(row: dict[str, Any]) -> RouteState:
+def current_space(role: str) -> str:
+    """The space a route of `role` must serve now: the deployment's for `served`, the
+    content endpoint's model for `content`; '' when no content endpoint is configured."""
     from server.embedding.embedder import served_space
 
+    if role != "content":
+        return served_space()
+    if not content_endpoint():
+        return ""
+    from server.embedding.content import content_space
+
+    return content_space(settings.content_model(), settings.content_embedding_base_url)
+
+
+def health_rows() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What Health reads of the routes this process last copied, with no read of its own:
+    each route that failed verification for the space it must serve, "<org> (<role>)",
+    and the orgs whose served route a queued model change's rebuild waits on (fallback
+    off, and held or not verified for the change's target)."""
+    target = embedding_route.target_space()
+    failing: list[str] = []
+    waiting: list[str] = []
+    for route in embedding_route.routes_in_hand():
+        try:
+            current = current_space(route.role)
+        except ValueError:  # content settings Health names as their own problem
+            current = ""
+        if route.error_stored and current not in route.spaces:
+            failing.append(f"{route.org} ({route.role})")
+        if (
+            target
+            and route.role == "served"
+            and not route.fallback
+            and (route.held or target not in route.spaces)
+        ):
+            waiting.append(route.org)
+    return tuple(sorted(failing)), tuple(sorted(waiting))
+
+
+def _state(row: dict[str, Any]) -> RouteState:
     if not row["base_url"]:
         return "none"
     if row["held"]:
         return "held"
     if settings.gateway_required():
         return "gateway_required"
-    current = served_space()
-    if not any(s.get("space") == current for s in embedding_route.spaces_of(str(row["spaces"]))):
-        return "not_verified"
-    # A save clears the last error: one stored since is a call the route failed.
-    return "failing" if row["last_error"] else "verified"
+    # A save clears the last error: one stored since is a call or a recheck the route
+    # failed.
+    if row["last_error"]:
+        return "failing"
+    current = current_space(str(row["role"]))
+    spaces = embedding_route.spaces_of(str(row["spaces"]))
+    if current and any(s.get("space") == current for s in spaces):
+        return "verified"
+    return "not_verified"
 
 
 def _output(row: dict[str, Any]) -> OrgEmbeddingEndpointOutput:
@@ -204,22 +263,6 @@ async def handle_org_embedding_endpoint(
     return _output(await _current(input.org, input.role))
 
 
-async def _spaces_to_verify() -> list[tuple[str, str, Any]]:
-    """(space, model label, embedder) for each embedding space a route may serve: the
-    deployment's current one first, then a queued model change's target."""
-    from server.embedding.embedder import get_embedder, served_model_label, served_space
-    from server.insights.app.provider_coordinator import queued_target
-
-    current = served_space()
-    found: list[tuple[str, str, Any]] = [
-        (current, served_model_label(settings.embedding_model), get_embedder())
-    ]
-    queued = await queued_target()
-    if queued is not None and queued[0] != current:
-        found.append(queued)
-    return found
-
-
 async def handle_org_set_embedding_endpoint(
     input: OrgSetEmbeddingEndpointInput,
 ) -> OrgEmbeddingEndpointOutput:
@@ -229,7 +272,7 @@ async def handle_org_set_embedding_endpoint(
     the route serves it only when that passes (an endpoint serving one model passes it
     once its server serves the target, saved again)."""
     from server.auth.grant_claims import embedding_route_change
-    from server.identity.app.embedding_route_verify import verify
+    from server.identity.app.embedding_route_verify import verify_spaces
 
     org = input.org
     one_org(org)
@@ -245,7 +288,7 @@ async def handle_org_set_embedding_endpoint(
             f"{settings.gateway_required_by()} sends model calls only to the inference gateway: "
             "an org's embedding route is not used"
         )
-    if why := _deployment_refusal():
+    if why := _deployment_refusal(input.role):
         raise ValidationError(
             f"no embedding route can be set: {why}", reason="embedding_route_refused"
         )
@@ -280,23 +323,20 @@ async def handle_org_set_embedding_endpoint(
         admitted_host=str(before["admitted_host"]),
         admitted_private=bool(before["admitted_private"]),
         admitted_ranges=tuple(before["admitted_ranges"]),
+        role=input.role,
     )
-    spaces = []
-    for i, (space, label, embedder) in enumerate(await _spaces_to_verify()):
-        if why := await verify(candidate, embedder, space):
-            if i:
-                continue  # the target is served once a save verifies it
-            raise ValidationError(
-                f"the endpoint failed verification for {label}: {why}",
-                reason="embedding_route_unverified",
-            )
-        spaces.append(
-            {
-                "space": space,
-                "model": label,
-                "dims": embedder.dim,
-                "verified_at": _now().isoformat(),
-            }
+    try:
+        spaces, why = await verify_spaces(candidate)
+    except RouteFailure as failure:
+        # Busy, a wait the endpoint asked for or no room in this process: no verdict.
+        raise OverloadedError(
+            f"the endpoint was not verified: the route {failure.why}; nothing was saved, try again",
+            reason="embedding_route_busy",
+            retry_after_s=max(1, math.ceil(failure.retry_after_s)),
+        ) from None
+    if why:
+        raise ValidationError(
+            f"the endpoint failed verification for {why}", reason="embedding_route_unverified"
         )
     async with embedding_route_change(org):
         return await _save(

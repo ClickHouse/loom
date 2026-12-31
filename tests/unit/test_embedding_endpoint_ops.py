@@ -13,8 +13,14 @@ from typing import Any
 import pytest
 
 from server.auth import grant_claims
+from server.clients.embedding_route import RouteFailure
 from server.core import embedding_routes, secrets_at_rest
-from server.core.errors import AuthInsufficientError, GatewayRequiredError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    GatewayRequiredError,
+    OverloadedError,
+    ValidationError,
+)
 from server.embedding.fake import FakeNGramEmbedder
 from server.identity.api.models_embedding_endpoint import (
     EmbeddingEndpointAdminInput,
@@ -48,9 +54,19 @@ class _Verify:
     def __init__(self) -> None:
         self.why: dict[str, str] = {}
         self.asked: list[tuple[str, str]] = []
+        # The spaces checked with a full batch of long canaries.
+        self.full: list[str] = []
+        # A busy call's failure, raised for every space while set.
+        self.busy: RouteFailure | None = None
 
-    async def __call__(self, route: Any, embedder: Any, space: str) -> str:
+    async def __call__(
+        self, route: Any, embedder: Any, space: str, *, documents: bool, full: bool = True
+    ) -> str:
         self.asked.append((route.base_url, space))
+        if self.busy is not None:
+            raise self.busy
+        if full:
+            self.full.append(space)
         return self.why.get(space, "")
 
 
@@ -76,11 +92,14 @@ def verify(monkeypatch: pytest.MonkeyPatch) -> _Verify:
     fake = _Verify()
     embedder = FakeNGramEmbedder(dim=8, space=SPACE)
 
-    async def spaces() -> list[tuple[str, str, Any]]:
-        return [(SPACE, "fake-8", embedder), ("space-b", "next-8", embedder)]
+    async def spaces(role: str) -> list[embedding_route_verify.Space]:
+        return [
+            embedding_route_verify.Space(SPACE, "fake-8", embedder, required=True),
+            embedding_route_verify.Space("space-b", "next-8", embedder, required=False),
+        ]
 
     monkeypatch.setattr(embedding_route_verify, "verify", fake)
-    monkeypatch.setattr(handler, "_spaces_to_verify", spaces)
+    monkeypatch.setattr(embedding_route_verify, "spaces_to_verify", spaces)
     return fake
 
 
@@ -134,6 +153,19 @@ def test_a_route_that_fails_verification_for_the_current_space_is_refused_unstor
         _set()
     assert refused.value.extra["reason"] == "embedding_route_unverified"
     assert "answered HTTP 401" in refused.value.message
+    assert table.rows == {}
+
+
+def test_a_save_whose_verification_is_busy_answers_503_and_stores_nothing(
+    table, verify, org_admin
+) -> None:
+    """Fails when a wait the endpoint asked for, or a call this process had no room to
+    send, refuses the save as an endpoint that failed verification (422)."""
+    verify.busy = RouteFailure("asked to wait (HTTP 429)", busy=True, retry_after_s=4.2)
+    with pytest.raises(OverloadedError) as refused:
+        _set()
+    assert refused.value.extra == {"reason": "embedding_route_busy", "retry_after_s": 5}
+    assert "asked to wait (HTTP 429)" in refused.value.message
     assert table.rows == {}
 
 
@@ -341,3 +373,133 @@ def test_plain_http_is_taken_only_for_a_host_admitted_within_loopback(
     _admin(action="admit", host="gpu.acme.internal", private=True, ranges=["10.1.0.0/16"])
     with pytest.raises(ValidationError, match="must be https"):
         _set(base_url="http://gpu.acme.internal/v1")
+
+
+def _routed(**kw: Any) -> embedding_route.Route:
+    values: dict[str, Any] = {
+        "org": "acme",
+        "base_url": URL,
+        "key": "k",
+        "key_lost": False,
+        "fallback": False,
+        "concurrency": 4,
+        "spaces": frozenset({SPACE}),
+        "generation": 1,
+        "held": False,
+        "admitted_host": "",
+        "admitted_private": False,
+        "admitted_ranges": (),
+    }
+    return embedding_route.Route(**{**values, **kw})
+
+
+@pytest.fixture
+def target() -> Any:
+    embedding_route.note_target("")
+    yield embedding_route.note_target
+    embedding_route.note_target("")
+
+
+def test_health_names_failing_routes_and_the_orgs_a_queued_rebuild_waits_on(
+    monkeypatch: pytest.MonkeyPatch, target: Any
+) -> None:
+    """Fails when Health misses a route that failed its check for the space it must serve,
+    or names an org the rebuild does not wait on: one whose route serves the target or
+    whose fallback sends its rows to the deployment."""
+    from server.embedding import embedder as embedder_mod
+    from tests.unit.switch_state import routes_read_now
+
+    monkeypatch.setattr(embedder_mod, "served_space", lambda: SPACE)
+    both = frozenset({SPACE, "space-t"})
+    routes_read_now(
+        {
+            "failing": _routed(org="acme", spaces=frozenset(), error_stored=True),
+            "ready": _routed(org="beta", spaces=both),
+            "falls back": _routed(org="gamma", fallback=True),
+            "held": _routed(org="delta", spaces=both, held=True),
+            "content": _routed(org="eps", role="content", spaces=frozenset(), error_stored=True),
+            "passed again": _routed(org="zeta", error_stored=True),
+        }
+    )
+    assert handler.health_rows() == (("acme (served)", "eps (content)"), ())
+    target("space-t")
+    assert handler.health_rows()[1] == ("acme", "delta", "zeta")
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_the_route_problems_name_orgs_only_where_health_may(named: bool) -> None:
+    from server.observability.problems import (
+        NOT_DEPLOYMENT_FAULTS,
+        HealthState,
+        _embedding_route_problems,
+    )
+
+    state = HealthState(
+        env={},
+        embedding_routes_failing=("acme (served)",),
+        embedding_route_rebuild_waits_on=("acme", "delta"),
+        embedding_route_names=named,
+    )
+    failing, waiting = _embedding_route_problems(state)
+    assert (failing.code, waiting.code) == (
+        "embedding_route_failing",
+        "embedding_route_rebuild_waiting",
+    )
+    assert ("acme (served)" in failing.message) is named
+    assert ("delta" in waiting.message) is named and "2 org(s)" in waiting.message
+    assert {failing.code, waiting.code} <= NOT_DEPLOYMENT_FAULTS
+
+
+def test_a_content_route_is_refused_where_content_embeds_with_the_deployments_embedder(
+    table, verify, org_admin, settings_override, monkeypatch
+) -> None:
+    """Fails when an org sets a content route that nothing would call: without the Postgres
+    authority, or with content on the deployment's embedder, the served route stands in."""
+    from server.core import pg
+
+    with pytest.raises(ValidationError, match="CONTENT_EMBEDDING_PROVIDER=compatible") as refused:
+        _set(role="content")
+    assert refused.value.extra["reason"] == "embedding_route_refused"
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    settings_override(content_embedding_provider="")
+    with pytest.raises(ValidationError, match="CONTENT_EMBEDDING_PROVIDER=compatible"):
+        _set(role="content")
+    settings_override(
+        content_embedding_provider="compatible",
+        content_embedding_model="content-m",
+        content_embedding_base_url="https://content.example/v1",
+        content_embedding_max_input_tokens=0,
+    )
+    with pytest.raises(ValidationError, match="CONTENT_EMBEDDING_MAX_INPUT_TOKENS"):
+        _set(role="content")
+    assert table.rows == {}
+
+
+def test_a_content_route_is_verified_for_the_content_model_and_the_previous_ones_queries(
+    monkeypatch: pytest.MonkeyPatch, settings_override
+) -> None:
+    """Fails when a content route is checked for the deployment's model instead of the
+    content endpoint's, or for the documents of a previous model whose endpoint embeds
+    queries alone, or must serve that previous model to be saved; or when one is checked
+    with no content endpoint configured, against the served model's prefix."""
+    from server.core import pg
+    from server.embedding import content
+
+    with pytest.raises(ValueError, match="no content embedding endpoint"):
+        asyncio.run(embedding_route_verify.spaces_to_verify("content"))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    settings_override(
+        content_embedding_provider="compatible",
+        content_embedding_model="content-m",
+        content_embedding_base_url="https://content.example/v1",
+        content_embedding_previous_model="content-old",
+        content_embedding_previous_base_url="https://old.example/v1",
+        content_embedding_max_input_tokens=512,
+    )
+    current, previous = asyncio.run(embedding_route_verify.spaces_to_verify("content"))
+    assert current.space == content.content_space("content-m", "https://content.example/v1")
+    assert (current.label, current.required, current.documents) == ("content-m", True, True)
+    assert previous.space == content.content_space("content-old", "https://old.example/v1")
+    assert (previous.label, previous.required, previous.documents) == ("content-old", False, False)
+    assert current.embedder.route_role == previous.embedder.route_role == "content"
+    assert current.space != previous.space

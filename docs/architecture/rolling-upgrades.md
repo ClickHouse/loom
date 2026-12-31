@@ -30143,7 +30143,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1153. **`knowledge.delete` served no document runs as for no document over a head its
+1153. **A namespace's consent to its org's embedding route is written only once every
+      live build keeps it** (`538_namespace_embedding_route_host.sql`,
+      `209_namespace_embedding_route_host.sql`;
+      `governance_fields.EMBEDDING_ROUTE_HOST_MIGRATION`; `namespace.register` and
+      `collection.settings_set` take `embedding_route_host`, which `namespace.get`,
+      `collection.list` and `collection.settings_set` answer; `org.set_embedding_endpoint`
+      and `org.embedding_endpoint` take `role` `content`). The migrations add
+      `embedding_route_host` to `loom.namespaces` in both stores, defaulting to `''`, which
+      consents to no route. N-1's `namespace.register` rewrites a registry row field by
+      field without the column, which resets it: a consent lost, never one given. So N
+      answers a `namespace.register` or `collection.settings_set` that sends the field with
+      503 `OVERLOADED`, reason `rollout_incomplete`, and a retry in 30 seconds until
+      `machines.fleet_at` says every live process runs migration 538; a call that sends no
+      field reads nothing. N-1 names the field in `ignored_args` of a `namespace.register`,
+      and of a `collection.settings_set` that sends another setting it writes, and refuses
+      a `collection.settings_set` that sends only the field with 422 (the refusal reads
+      `supply at least one collection setting`). N-1 reads no consent, so it sends no such
+      namespace's text to a route: while both serve, that text reaches the route from N
+      alone. N-1 refuses `role` `content`. A rollback keeps the column, which N-1 neither
+      reads nor writes until a later N does. No operator step is needed.
+      `tests/unit/test_embedding_route_opt_in.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1154. **`knowledge.delete` served no document runs as for no document over a head its
       caller is not served** (no migration, no setting, no stored form, no wire field;
       `writes._delete`, `writes.handle_knowledge_delete`, `writes._may_serve_head`,
       `datasets._ids`). On N, a head at the address, live or deleted, that the request is

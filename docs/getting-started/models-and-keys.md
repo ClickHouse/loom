@@ -1154,11 +1154,17 @@ curl -s "$LOOM_URL/v1/org.set_embedding_endpoint" \
 
 `fallback_to_deployment` is off by default: a call the endpoint does not serve is refused
 with `EMBEDDING_ROUTE_HELD` and retried later, and the org's text never goes to the
-deployment's provider. `org.embedding_endpoint` reads the route's state, never its key. A
-search's query always embeds on the deployment's model. Collections, restricted
-namespaces, repositories and namespaces with a default label stay on the deployment's
-model. [Embedding routes](../architecture/embedding-routes.md) explains the scope, the
-verification and the failure policy.
+deployment's provider. `concurrency` is how many calls at once each Loom process sends the
+endpoint. `org.embedding_endpoint` reads the route's state, never its key. A search's query
+embeds on the endpoint when every namespace it reads is routed, and on the deployment's
+model otherwise or when the endpoint is slow; it is never refused. Under the Postgres
+authority, `"role": "content"` sets a second route for the content embedding model.
+
+Collections, restricted namespaces, repositories and namespaces with a default label stay
+on the deployment's model until their own admin opts them in for the endpoint's host, with
+`embedding_route_host` on `namespace.register`, or on `collection.settings_set` for a
+collection. [Embedding routes](../architecture/embedding-routes.md) explains the scope,
+the verification and the failure policy.
 
 ## Apply changes and check the result
 

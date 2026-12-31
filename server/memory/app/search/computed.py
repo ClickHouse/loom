@@ -215,7 +215,10 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
             operands = list(ctx.temporal_diff_spec["operands"])
             to_observation = bool(ctx.temporal_diff_spec["to_observation"])
             operand_vecs = await asyncio.gather(
-                *[bounded_embed(ctx.embedder, o, ctx.actual_work) for o in operands]
+                *[
+                    bounded_embed(ctx.embedder, o, ctx.actual_work, reads=ctx.reads)
+                    for o in operands
+                ]
             )
             ctx.actual_work["embedding_calls"] = int(ctx.actual_work["embedding_calls"]) + len(
                 operands

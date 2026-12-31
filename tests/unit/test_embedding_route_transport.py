@@ -28,10 +28,12 @@ def _fresh() -> Iterator[None]:
     transport._vetted.clear()
     transport._clients.clear()
     transport._gates.clear()
+    transport._buffers.clear()
     yield
     transport._vetted.clear()
     transport._clients.clear()
     transport._gates.clear()
+    transport._buffers.clear()
 
 
 class _Endpoint:
@@ -91,6 +93,11 @@ def _call(**kw: Any) -> Call:
 
 def _post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
     return asyncio.run(transport.post(call, texts))
+
+
+def _pin_runs_out(address: str) -> None:
+    """The served route's pin of `address`, vetted with no admission, past its time."""
+    transport._vetted[("acme", "served", "embed.acme.example")] = (address, 0.0, Admission())
 
 
 def test_route_inputs_keep_a_reply_under_three_mebibytes_and_at_most_256() -> None:
@@ -280,6 +287,42 @@ def test_a_private_host_admitted_for_the_org_is_reached_inside_its_ranges(monkey
         _post(_call(org="beta"), ["a"])
 
 
+def test_a_route_is_not_sent_to_an_address_pinned_under_another_routes_admission(
+    monkeypatch,
+) -> None:
+    """Fails when an org's two routes share one pin: the content route, with no admission
+    of its own, would reach the private address while its served route keeps it pinned."""
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, ["10.1.2.3"])
+    admitted = Admission("embed.acme.example", True, ("10.1.0.0/16",))
+    _post(_call(admitted=admitted), ["a"])
+    with pytest.raises(RouteFailure, match="private or local"):
+        _post(_call(role="content"), ["a"])
+    assert len(endpoint.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [
+        (Admission(), "private or local"),
+        (Admission("embed.acme.example", True, ("10.1.5.0/24",)), "outside"),
+    ],
+    ids=["revoked", "narrowed"],
+)
+def test_a_changed_admission_is_vetted_again_before_the_pins_time_passes(
+    monkeypatch, changed: Admission, why: str
+) -> None:
+    """Fails when a pin outlives the admission it was vetted against: a platform admin's
+    revoked or narrowed admission would leave the route sending to the private address
+    until the pin's time ran out."""
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, ["10.1.2.3"])
+    _post(_call(admitted=Admission("embed.acme.example", True, ("10.1.0.0/16",))), ["a"])
+    with pytest.raises(RouteFailure, match=why):
+        _post(_call(admitted=changed), ["a"])
+    assert len(endpoint.requests) == 1
+
+
 def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     endpoint = _Endpoint()
     _install(monkeypatch, endpoint, ["93.184.216.34"])
@@ -291,7 +334,7 @@ def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     monkeypatch.setattr(transport.hosts, "_resolve_in_loop", moved)
     _post(_call(), ["a"])
     assert endpoint.requests[1].url.host == "93.184.216.34"
-    transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)
+    _pin_runs_out("93.184.216.34")
     _post(_call(), ["a"])
     assert endpoint.requests[2].url.host == "93.184.216.35"
 
@@ -305,10 +348,10 @@ def test_a_host_keeps_its_pinned_address_while_it_still_resolves_to_it(monkeypat
         return ["93.184.216.35", "93.184.216.34"]  # round-robin DNS: a new order
 
     monkeypatch.setattr(transport.hosts, "_resolve_in_loop", reordered)
-    transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)  # its time passed
+    _pin_runs_out("93.184.216.34")
     _post(_call(), ["a"])
     assert [r.url.host for r in endpoint.requests] == ["93.184.216.34", "93.184.216.34"]
-    assert [key[2] for key in transport._clients] == ["93.184.216.34"]  # the one client
+    assert [key[3] for key in transport._clients] == ["93.184.216.34"]  # the one client
 
 
 class _Gated(httpx.AsyncBaseTransport):
@@ -359,7 +402,7 @@ def test_a_replaced_client_is_closed_only_once_its_calls_end(monkeypatch) -> Non
 
     asyncio.run(calls())
     assert made[0].closed and not made[1].closed
-    assert [key[2] for key in transport._clients] == ["93.184.216.35"]
+    assert [key[3] for key in transport._clients] == ["93.184.216.35"]
 
 
 def test_calls_of_a_route_before_and_after_a_concurrency_change_share_one_client(
@@ -537,11 +580,96 @@ def test_a_verification_takes_no_gate_and_no_pooled_client(monkeypatch) -> None:
     assert not transport._clients and not transport._gates
 
     async def while_the_route_is_busy() -> None:
-        async with transport._gate("acme").slot(1):
+        async with transport._gate("acme", "served").slot(1):
             unpooled = _call(pooled=False, concurrency=1)
             await asyncio.wait_for(transport.post(unpooled, ["a"]), 1)
 
     asyncio.run(while_the_route_is_busy())
+
+
+def test_a_process_holds_as_many_reply_buffers_as_its_setting_fits(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "embedding_route_reply_buffer_mb", 256)
+    assert transport.calls_at_once() == 83
+    monkeypatch.setattr(settings, "embedding_route_reply_buffer_mb", 1)
+    assert transport.calls_at_once() == 1
+
+
+def _slow(monkeypatch: pytest.MonkeyPatch, pause_s: float) -> Callable[[], int]:
+    """Installs an endpoint that answers after `pause_s`; returns the most calls it saw at
+    once."""
+    now = 0
+    most = 0
+
+    class _Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal now, most
+            now += 1
+            most = max(most, now)
+            await asyncio.sleep(pause_s)
+            now -= 1
+            return _Endpoint().vectors(request)
+
+    async def resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", resolve)
+    monkeypatch.setattr(
+        transport.hosts,
+        "egress_client",
+        lambda **kw: httpx.AsyncClient(transport=_Slow(), follow_redirects=False),
+    )
+    return lambda: most
+
+
+def test_an_orgs_content_route_is_bound_apart_from_its_served_route(monkeypatch) -> None:
+    """Fails when the calls of an org's two routes share one bound or one client in a
+    process: its content route would wait on the served route's calls, or the two would
+    let in more calls than the client has connections."""
+    most = _slow(monkeypatch, 0.01)
+
+    async def both() -> None:
+        await asyncio.gather(
+            *(
+                transport.post(_call(concurrency=1, role=role), ["a"])
+                for role in ["served", "content"] * 3
+            )
+        )
+
+    asyncio.run(both())
+    assert most() == 2
+    assert sorted(key[1] for key in transport._clients) == ["content", "served"]
+
+
+def test_every_route_shares_the_process_reply_buffers(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "embedding_route_reply_buffer_mb", 7)
+    most = _slow(monkeypatch, 0.01)
+
+    async def many() -> None:
+        await asyncio.gather(
+            *(transport.post(_call(org=org, concurrency=4), ["a"]) for org in ["a", "b"] * 4)
+        )
+
+    asyncio.run(many())
+    assert transport.calls_at_once() == 2
+    assert most() == 2
+
+
+def test_a_call_that_finds_no_free_buffer_in_time_is_busy(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "embedding_route_reply_buffer_mb", 1)
+    _slow(monkeypatch, 0.2)
+
+    async def two() -> list[Any]:
+        return await asyncio.gather(
+            transport.post(_call(org="a", timeout_s=1.0), ["a"]),
+            transport.post(_call(org="b", timeout_s=0.05), ["a"]),
+            return_exceptions=True,
+        )
+
+    first, second = asyncio.run(two())
+    assert first[1] == 7
+    assert isinstance(second, RouteFailure)
+    assert second.busy
+    assert "no free call" in str(second)
 
 
 def test_no_answer_within_the_timeout_fails(monkeypatch) -> None:
@@ -557,5 +685,26 @@ def test_no_answer_within_the_timeout_fails(monkeypatch) -> None:
     monkeypatch.setattr(
         transport.hosts, "egress_client", lambda **kw: httpx.AsyncClient(transport=_Silent())
     )
-    with pytest.raises(RouteFailure, match="no answer within 0.05 s"):
+    with pytest.raises(RouteFailure, match="no answer within 0.05 s") as failed:
         _post(_call(timeout_s=0.05), ["a"])
+    assert failed.value.timed_out and not failed.value.busy
+
+
+def test_a_call_that_waited_most_of_its_timeout_to_start_is_busy_when_it_runs_out(
+    monkeypatch,
+) -> None:
+    """Fails when the time a call waited for a slot in this process is charged to the
+    route: a call that starts with little of its timeout left and runs out is the route's
+    failure, which counts toward its breaker."""
+    _slow(monkeypatch, 0.15)
+
+    async def two() -> list[Any]:
+        first = asyncio.ensure_future(transport.post(_call(concurrency=1, timeout_s=1.0), ["a"]))
+        await asyncio.sleep(0.01)  # the first holds the route's one slot
+        second = transport.post(_call(concurrency=1, timeout_s=0.2), ["a"])
+        return await asyncio.gather(first, second, return_exceptions=True)
+
+    first, second = asyncio.run(two())
+    assert first[1] == 7
+    assert isinstance(second, RouteFailure)
+    assert second.busy and not second.timed_out
