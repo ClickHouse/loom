@@ -494,9 +494,10 @@ def _label_scope_loader_put_back() -> Iterator[None]:
     labelled rows, and its bot resolver (`boot.start_token_state`) and leaves them set. A
     search leg a later test calls with a query no search loaded a scope for is refused
     while a loader is installed (`search_sql.label_of`), and read with the plain filter
-    without one; under a check left set, a later in-process call reads an org that may
-    hold a labelled row and withholds its store figures and step counts. Each test ends
-    with the loader, the check and the resolver it started with."""
+    without one; a check left set answers a later in-process call: the one installed with
+    a loader alone says yes for every org, so the call withholds its store figures and
+    step counts. Each test ends with the loader, the check and the resolver it started
+    with."""
     from server.auth import namespace_labels
     from server.core import label_scope
 
