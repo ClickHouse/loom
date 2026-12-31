@@ -2,27 +2,25 @@
 version and copy of the extractor's decisions, under every `memory_id` a key ever held,
 when the document they were mined from is removed for privacy or a speaker is erased.
 
-Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read first,
-and the names only the group's rows hold are pruned from the entity alias map (again once
-its rows are gone); then, inside the rule-256 fence a forget takes
-(`refusals.forget_fence`), the heads are read again and each one's label (under the key's
-other name where the namespace holds none) is joined into the label its key's edges record
-(not for an erasure, whose confirm deletes them), then come the Postgres authority's rows
-(the memory heads, then the record heads and the record jobs' copies, each step waiting
-out the sends it scrubbed), under Postgres the wait for the namespace's content sends in
-flight, and then every other ClickHouse table of `DECISION_PURGE_TABLES`; then a residue
-check, of the Postgres heads too, and only for the
-keys with nothing left, once each one's lineage links are deleted under the review lease of
-the row it held (`decision_lineage_links.erase_purged`, which also sends the set of each
-decision that links to it without that link, or with the link naming the namespace that
-holds it once its rows here are gone), are the lineage edges written `deleted`, each
-keeping the label it recorded. A key whose rows are still readable (a running mutation, a
-fence that was busy, a delivery that landed during the deletes) or whose links were not
-deleted keeps its edges and is answered unconfirmed, for the caller's next call, as is the
-group while a content send of its namespace may still land. No content refusal is recorded:
-a purged decision is not refused. Under Postgres the keys' content keys go with their rows
-and mark the org owed a retirement: they are unreadable after its next one, which no edge
-waits for.
+Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read first, and the
+names only the group's rows hold are pruned from the entity alias map (again once its rows are
+gone); then, inside the rule-256 fence a forget takes (`refusals.forget_fence`), the heads are read
+again and each one's label (under the key's other name where the namespace holds none) is joined
+into the label its key's edges record (not for an erasure, whose confirm deletes them, nor for a
+decision move, whose `deleted` edges no count takes), then come the Postgres authority's rows (the
+memory heads, then the record heads and the record jobs' copies, each step waiting out the sends it
+scrubbed), under Postgres the wait for the namespace's content sends in flight, and then every other
+ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too, and
+only for the keys with nothing left, once each one's lineage links are deleted under the review
+lease of the row it held (`decision_lineage_links.erase_purged`, which also sends the set of each
+decision that links to it without that link, or with the link naming the namespace that holds it
+once its rows here are gone), are the lineage edges written `deleted`, each keeping the label it
+recorded. A key whose rows are still readable (a running mutation, a fence that was busy, a delivery
+that landed during the deletes) or whose links were not deleted keeps its edges and is answered
+unconfirmed, for the caller's next call, as is the group while a content send of its namespace may
+still land. No content refusal is recorded: a purged decision is not refused. Under Postgres the
+keys' content keys go with their rows and mark the org owed a retirement: they are unreadable after
+its next one, which no edge waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
@@ -93,6 +91,7 @@ from server.memory.domain.lineage import (
     CASCADE_ACTOR,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
+    MOVED_CAUSE,
     MemoryKey,
     purged_label,
 )
@@ -296,8 +295,9 @@ async def purge_keys(
                     namespace,
                     identity,
                     group,
-                    # An erasure's confirm deletes every edge of its keys, labels too.
-                    labels=lineage and cause != ERASURE_CAUSE,
+                    # An erasure's confirm deletes every edge of its keys, labels too, and
+                    # no count takes the `deleted` edges a decision move writes.
+                    labels=lineage and cause not in (ERASURE_CAUSE, MOVED_CAUSE),
                     vectors=vectors,
                     due_by=due_by,
                     saga=saga,
@@ -692,7 +692,16 @@ async def _purge_group(
         if held_at is not None:
             await _unmoved(identities, held_at)
         if labels:
-            await _record_labels(org, identities)
+            # An `INSERT ... SELECT` cut on the client can still commit, so a raise keeps
+            # the stripes held to their TTL, as for the deletes; PreconditionFailedError
+            # follows a read, once every write it sent returned.
+            uncertain(True)
+            try:
+                await _record_labels(org, identities)
+            except PreconditionFailedError:
+                uncertain(False)
+                raise
+            uncertain(False)
         # A write since the prune, which the fence now holds back, may add a name.
         names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
@@ -773,7 +782,9 @@ async def _record_labels(org: str, identities: Sequence[IdentityKey]) -> None:
     the head's, so no record loosens a known label: a later call's fence finds the rows an
     earlier call's deletes took gone, and may read a later incarnation, whose id takes no
     label on the earlier one's edges. A key with no head under either name keeps what was
-    recorded. Edges that rewrites keep taking from the record raise
+    recorded. Its writes are marked uncertain (`deletes`), so a write cut on the client
+    leaves the fence held to its TTL, and no later call's record runs while it may still
+    commit. Edges that rewrites keep taking from the record raise
     PreconditionFailedError, and the group deletes nothing."""
     with decision_reads():
         heads = await memory_rows_by_identity_keys(

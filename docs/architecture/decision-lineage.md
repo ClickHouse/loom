@@ -785,20 +785,20 @@ whose decision has no row to judge under either name included: an earlier incarn
 a key a later decision holds, one whose rows the memory retention window removed, and a
 purged decision's `deleted` edge whose label is not known (purged before the purge
 recorded labels, by a build that records none, or by a purge that found no row of the key
-under either name but a move's tombstone). In an org that may hold a labelled row, its
-statement tells those apart from an edge whose decision has a row it is not served by
-reading the key and id's rows under both names without the label condition, as
-`labels.key_pair` does. For a caller whose scope leaves rows out, an edge whose decision
-row carries a [removal entry](labels.md#reading-labelled-rows) it does not hold counts as
-no edge, and so do those with no row to judge and a label not known. The scope and the org
-alone decide the form of a `cascade` statement: in an org that holds no labelled row no
-row is in the shadow and no label names one, so a caller whose scope leaves no row out
-reads the edges alone. `decisions` has one form for every caller: a live edge counts only
-while its decision's live, decidable row is one the caller's scope admits. `kept_edges`,
-behind the curator's citing check, lists the kept edges of decisions whose row the scope
-admits the same way. A read of the decision rows takes a row before the condition leaves
-it out, so the scope and the org decide before each of these reads whether the request
-holds its store figures back.
+under either name but a move's tombstone under the other name). In an org that may hold a
+labelled row, its statement tells those apart from an edge whose decision has a row it is
+not served by reading the key and id's rows under both names without the label condition,
+as `labels.key_pair` does. For a caller whose scope leaves rows out, an edge whose
+decision row carries a [removal entry](labels.md#reading-labelled-rows) it does not hold
+counts as no edge, and so do those with no row to judge and a label not known. The scope
+and the org alone decide the form of a `cascade` statement: in an org that holds no
+labelled row no row is in the shadow and no label names one, so a caller whose scope
+leaves no row out reads the edges alone. `decisions` has one form for every caller: a live
+edge counts only while its decision's live, decidable row is one the caller's scope
+admits. `kept_edges`, behind the curator's citing check, lists the kept edges of decisions
+whose row the scope admits the same way. A read of the decision rows takes a row before
+the condition leaves it out, so the scope and the org decide before each of these reads
+whether the request holds its store figures back.
 
 The preview, the source and legal hold previews that share it, and the deleted document
 list's `decisions_retired`, `decisions_restorable`, `decisions_restorable_until` and
@@ -1140,16 +1140,21 @@ namespace, in groups of at most 500 keys:
    edge records the label it held joined with the one it takes (`lineage.joined_label`,
    below), so no record loosens a known label: a later purge call of the key finds the
    rows an earlier call's deletes took gone, and may read a later incarnation, whose id
-   takes no label on the earlier one's edges. A decision whose label loosened after a call
-   recorded it (a removal entry dropped, a move back into the namespace) keeps the label
-   that admits fewer readers. The cascade's purge and a rederive's take no per-key lock,
-   but their fences over one key exclude each other, so two calls' records never overlap.
-   An edge is written at its version read plus one, so a later call over the same heads
-   writes nothing. The edges are read back, and one a rewrite took between the read and
-   the write is written again at its new version, in at most three writes in all; an edge
-   still to write after them stops the group before any delete, for its caller's next
-   call. An erasure's purge records none: its confirm deletes every edge of its keys. The
-   fence holds the keys' writes back until the deletes; then the
+   takes no label on the earlier one's edges. A label that names neither of the key's two
+   names, which a decision move's copy carried from the namespace it left, is replaced,
+   not joined. A decision whose label loosened after a call recorded it (a removal entry
+   dropped, a move back into the namespace) keeps the label that admits fewer readers. The
+   cascade's purge and a rederive's take no per-key lock, but their fences over one key
+   exclude each other, and the record's writes are marked uncertain like the deletes: a
+   write cut on the client, which the server may still commit, leaves the fence held to
+   its time to live, as a cut delete does, so two calls' records never overlap. An edge is
+   written at its version read plus one, so a later call over the same heads writes
+   nothing. The edges are read back, and one a rewrite took between the read and the write
+   is written again at its new version, in at most three writes in all; an edge still to
+   write after them stops the group before any delete, for its caller's next call. An
+   erasure's purge records none, since its confirm deletes every edge of its keys, nor
+   does a decision move's, whose `deleted` edges no count takes. The fence holds every
+   write of the namespace back until the deletes; then the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers, usage
    counters and content keys of every id, in one transaction with the commit's lock order
    (heads, generations, deliveries) that marks the org owed a content key retirement last

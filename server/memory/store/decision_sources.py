@@ -669,16 +669,17 @@ async def record_purged_labels(
     """Record on each edge of these decisions but a deleted one the label its purge's
     deleted edge keeps (`set_edge_state`'s `recorded_label`): `heads` maps a key to its
     head's memory id and label, which an edge of that id takes; an edge of another id, an
-    earlier incarnation's, takes none. An edge records the label it held joined with the
-    one it takes (`lineage.joined_label`), so no record loosens a known label: an earlier
-    purge call of the key may have recorded what this call's head no longer shows (the
-    tombstone of a move into the shadow, which that call's deletes took). Each edge whose
-    label that changes is written from its stored head at the version read + 1, so a
-    later call over the same heads writes nothing. The edges are read back: a rewrite
-    between the read and the write keeps the label the edge recorded, so such an edge is
-    written again from its new head. After `_RECORD_ROUNDS` writes in all, the first
-    included, an edge still to write raises PreconditionFailedError, which stops the purge
-    before its deletes."""
+    earlier incarnation's, takes none. An edge records the label it held joined with the one
+    it takes (`lineage.joined_label`), so no record loosens a known label: an earlier purge
+    call of the key may have recorded what this call's head no longer shows (the tombstone
+    of a move into the shadow, which that call's deletes took). A label that names neither
+    of the key's two names, which a decision move's copy carried from the namespace it left,
+    is replaced, not joined. Each edge whose label that changes is written from its stored
+    head at the version read + 1, so a later call over the same heads writes nothing. The
+    edges are read back: a rewrite between the read and the write keeps the label the edge
+    recorded, so such an edge is written again from its new head. After `_RECORD_ROUNDS`
+    writes in all, the first included, an edge still to write raises
+    PreconditionFailedError, which stops the purge before its deletes."""
     if not heads:
         return
     client = ch or _default_client()
@@ -689,7 +690,8 @@ async def record_purged_labels(
         ):
             head_id, head_label = heads[key[:5]]
             taken = head_label if memory_id == head_id else UNKNOWN_LABEL
-            wanted = joined_label((label, taken), key[0])
+            held = label if label[0] in key_names(key[0]) else UNKNOWN_LABEL
+            wanted = joined_label((held, taken), key[0])
             if wanted != label:
                 left.append((key, version, wanted))
         if not left:

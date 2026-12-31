@@ -2,12 +2,12 @@
 cascade's counts judge its `deleted` edge by once its rows are gone
 (`decision_sources.record_purged_labels`, `set_edge_state(..., recorded_label=True)`).
 
-The purge records the label of each head it reads inside its fence on the edges of its key,
-joined with the label each edge records, so no record loosens a known label; it reads the
-edges back and writes again those a rewrite took between its read and its write. Its confirming `deleted` write keeps one label per key and document
-namespace: the labels the key's edges record, joined into the one that admits a reader only
-where each of them does. Every other rewrite of an edge keeps the label recorded, and
-`loom reconcile` reads the removal entries a recorded label carries.
+The purge records the label of each head it reads inside its fence on the edges of its key, joined
+with the label each edge records, so no record loosens a known label; it reads the edges back and
+writes again those a rewrite took between its read and its write. Its confirming `deleted` write
+keeps one label per key and document namespace: the labels the key's edges record, joined into the
+one that admits a reader only where each of them does. Every other rewrite of an edge keeps the
+label recorded, and `loom reconcile` reads the removal entries a recorded label carries.
 
 Real SQL over clickhouse-local (schema.sql).
 """
@@ -225,6 +225,28 @@ async def test_a_record_never_loosens_a_known_label(tmp_path: Path) -> None:
     }
 
 
+async def test_a_record_replaces_a_label_a_decision_move_copied_from_another_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision move's copy carries the label the purge of the namespace it left recorded
+    on its edges, where that purge did not delete. Fails when this namespace's record joins
+    that label, which names another namespace and wins the join: the decision's purge here
+    would count for no caller, not even one who reads every row of `NS`. A label that names
+    neither of the key's two names is replaced: the head's id takes the head's label, and an
+    earlier incarnation's edge none."""
+    copied = ("elsewhere", (LAPSED,))
+    a = _edge("decision:a", 1, "a.md")
+    earlier = dataclasses.replace(a, source_uri="old.md", memory_id=_id(10))
+    ch = await _world(tmp_path, _stored(a, label=copied), _stored(earlier, label=copied))
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    await store.record_purged_labels(ORG, {a.key: (a.memory_id, (NS, ()))}, ch=ch)
+    assert {address: label for address, (_, label, _) in (await _labels_of(ch)).items()} == {
+        ("decision:a", "a.md"): (NS, ()),
+        ("decision:a", "old.md"): ("", ()),
+    }
+    assert await _confirmed(ch, monkeypatch, a) == ((NS, ()), 1)
+
+
 class _Racing(KeptCH):
     """clickhouse-local on which another writer rewrites the edge at `address` (a state
     change, which carries the label the edge records) between a label record's read and
@@ -363,12 +385,12 @@ async def _confirmed(
 async def test_a_purge_s_fence_records_a_move_s_label_over_the_plain_label_an_earlier_call_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An earlier purge call's fence read the plain head and recorded its label, and its
-    deletes failed after the record; the decision then moved into
-    the shadow, which left the plain tombstone under `NS`. Fails when this call's fence,
-    which reads the tombstone, keeps the plain label: its confirm would keep it, and a
-    caller who reads every row of the namespace but not the shadow's set would count the
-    decision. The key's other name joined with the plain label is the other name."""
+    """An earlier purge call's fence read the plain head and recorded its label, and its deletes
+    failed after the record; the decision then moved into the shadow, which left the plain tombstone
+    under `NS`. Fails when this call's fence, which reads the tombstone, keeps the plain label: its
+    confirm would keep it, and a caller who reads every row of the namespace but not the shadow's
+    set would count the decision. The key's other name joined with the plain label is the other
+    name."""
     ch, a, ident = await _purged_world(tmp_path, monkeypatch)
     _answering(monkeypatch, {ident: _head(a)})
     await decision_purge._record_labels(ORG, [ident])  # the earlier call

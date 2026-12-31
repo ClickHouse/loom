@@ -17,11 +17,12 @@ import pytest
 
 from server.core import ch_params, content_keys, governance_journal, lease_writes, rmt_carry
 from server.core.datetimes import UNIX_EPOCH
+from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.naming import is_shadow, shadow_of
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.labels import SUPERSEDED_TRACE
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.lineage import EXTRACTOR_AGENT, MOVED_CAUSE
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
 from server.memory.store import pg_memory
@@ -52,6 +53,10 @@ class _World:
         self.edge_writes: list[tuple[list[Any], dict[str, Any]]] = []
         # Each call's labels recorded on the edges: key -> (head's memory id, label).
         self.labels: list[dict[tuple, tuple[str, Any]]] = []
+        # What the record raises once its write was sent, if anything.
+        self.record_raises: BaseException | None = None
+        # Each fence block's end: released (True), or left to expire, marked uncertain.
+        self.released: list[bool] = []
         self.fences: list[dict[str, Any]] = []
         self.fence_fails: set[str] = set()
         self.pg_pairs: list[list[tuple[str, str]]] = []
@@ -142,11 +147,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if any(g in w.fence_fails for g in kw.get("gates", ())):
             raise lease_writes.FenceUnavailableError("busy", kind="busy")
         w.inside = True
+        uncertain = [False]
+
+        def mark(value: bool) -> None:
+            uncertain[0] = value
+
         try:
             with rmt_carry.under_lease(time.monotonic() + w.block_s):
-                yield lambda _v: None
+                yield mark
         finally:
             w.inside = False
+            w.released.append(not uncertain[0])
 
     async def in_scope(org: str, namespaces: Any, conn: Any = None) -> list[Any]:
         note("sends")
@@ -262,6 +273,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def record_purged_labels(org: str, heads: dict) -> None:
         note("labels")
         w.labels.append(dict(heads))
+        if w.record_raises is not None:
+            raise w.record_raises
 
     async def downgrade(org: str, ns: str, key: str) -> tuple[int, int]:
         note("downgrade")
@@ -818,15 +831,45 @@ async def test_the_labels_recorded_are_those_of_the_heads_read_inside_the_fence(
     assert log.index("labels@fence") < log.index("rows@fence")
 
 
-async def test_an_erasure_records_no_label(world: _World) -> None:
-    """Fails when an erasure's purge records labels: its confirm deletes every edge of its
-    keys, so the record would be work thrown away."""
+@pytest.mark.parametrize("cause", ["erasure", MOVED_CAUSE])
+async def test_an_erasure_or_a_move_records_no_label(world: _World, cause: str) -> None:
+    """Fails when an erasure's purge or a decision move's records labels: an erasure's
+    confirm deletes every edge of its keys, and no count takes the `deleted` edges a move
+    writes, so the record would be work thrown away inside the fence."""
     world.heads = {(ORG, *_key("team", "decision:a")): _head("m-a")}
     world.versions_left = {"decision:a"}
     keys = [_key("team", "decision:a")]
-    await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now")
+    await app.purge_decisions(ORG, keys, cause=cause, pass_id="p", vectors="now")
     assert world.labels == [] and "heads@fence" not in world.log
     assert "heads:other" not in world.log
+
+
+@pytest.mark.parametrize(
+    ("raised", "released"),
+    [
+        (BackendUnavailableError("the write was cut", operation="insert"), False),
+        (PreconditionFailedError("the edges kept changing"), True),
+    ],
+    ids=["cut after it was sent", "edges kept changing"],
+)
+async def test_a_record_write_cut_on_the_client_keeps_the_fence_held(
+    world: _World, raised: BaseException, released: bool
+) -> None:
+    """The record's `INSERT ... SELECT` was sent and the client lost it (the fence's
+    deadline, a timeout, a closed connection); the server may still commit it. Fails when
+    the block releases its stripes: another purge call of the key could enter, record a
+    tighter label and read it back, and the cut write, landing later at the same version,
+    would replace it. The block is left marked uncertain, so its leases expire. A record
+    that stops because rewrites kept taking its edges raises after a read, once every
+    write it sent returned, and releases the fence."""
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-a")}
+    world.versions_left = {"decision:a"}
+    world.record_raises = raised
+    keys = [_key("team", "decision:a")]
+    with pytest.raises(type(raised)):
+        await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now")
+    assert world.released == [released]
+    assert "rows@fence" not in world.log
 
 
 async def test_a_key_with_no_head_here_records_the_label_of_its_row_under_the_other_name(

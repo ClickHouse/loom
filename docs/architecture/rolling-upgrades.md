@@ -31133,11 +31133,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       it does not read, whether the tombstone stays or the retention window removed it.
       N's purge records on the key's edges, inside its fence, the label of the head it
       reads there, under the key's other name where the namespace holds none, joined with
-      the label each edge records, so no record loosens a known label; its `deleted` edge
-      keeps it. N counts that edge for a caller whose scope leaves rows out while its
-      condition on the namespace's own rows admits the label, and for no caller where the
-      label names another namespace, as a move's tombstone records the key's other name. A
-      label not known counts only for a caller whose scope leaves no row out. N counts a
+      the label each edge records where that names one of the key's two names, so no
+      record loosens a known label; its `deleted` edge keeps it. N counts that edge for a
+      caller whose scope leaves rows out while its condition on the namespace's own rows
+      admits the label, and for no caller where the label names another namespace, as a
+      move's tombstone under the namespace's name records the key's other name. A label
+      not known counts only for a caller whose scope leaves no row out. N counts a
       `deleted` edge a decision move's own clean-up writes (cause `moved`) for no caller.
       N-1 counts every edge for every caller, so while both serve, one report can count
       differently by the replica that answers it. N-1 records no label: its purge writes
