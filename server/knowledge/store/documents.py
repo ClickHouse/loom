@@ -19,7 +19,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import audit_label, ch_params, governance_journal, label_scope
+from server.core import audit_label, ch_params, governance_journal, label_scope, request_work
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -2619,14 +2619,29 @@ async def list_deleted(
     """The namespace's deleted documents deleted since `window_start`, newest deletion
     first (then address, descending), from past `before` (deleted_at, source_uri); a
     mirrored copy is left out. `exclude` as `list_with_chunk_counts` takes it. No text and
-    no preview is read."""
+    no preview is read.
+
+    An address is one document across the namespace and its derived shadow, judged as
+    `label_split` judges it (`label_scope.judged_rows`): of the newest row under each name,
+    whatever label it carries, a live one, else the newest deleted one by version (the
+    shadow's at one version). The address is listed once, by that row, only when it is
+    deleted and the request's label scope admits it; otherwise it answers as an address
+    that holds nothing, so a hidden row there takes no place on the page and moves no
+    cursor. Only the addresses the shadow holds a row at are judged across the names. The
+    statement reads those rows, and the namespace's, whatever the scope hides, so the
+    request holds its store figures back by the scope and the org
+    (`request_work.withhold_store_parts_under`), decided before the read."""
     params: dict[str, Any] = {"org": org, "window_start": window_start, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
-    where = prefixes_sql(params, uri_prefixes)
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params)
+    prefixes = prefixes_sql(params, uri_prefixes)
+    where = prefixes
     if before is not None:
         params["c_at"], params["c_uri"] = before
         where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
     where += excluded_sql(params, exclude)
+    where += _judged_sql(params, namespace, prefixes)
     return await (ch or _default_client()).query_all(
         f"""SELECT namespace, source_uri, title, toString(source_class) AS source_class,
                description, tags, ingested_at,
@@ -2646,6 +2661,37 @@ async def list_deleted(
         LIMIT {{lim:UInt32}}""",
         params=params,
     )
+
+
+def _judged_sql(params: dict[str, Any], namespace: str, prefixes: str) -> str:
+    """' AND …' keeping a row of `namespace`'s target or its derived shadow only when it is
+    the deleted row its address is judged by (`label_scope.judged_rows`): no live row under
+    either name, and the newest by version, the shadow's at one version. Only the addresses
+    the shadow holds a row at are judged; a row of the target at any other one is its
+    address's only row. The rows are read whatever label they carry: the read it is added
+    to applies the request's label condition to the judged row. `prefixes` is the read's
+    address filter (`prefixes_sql`), its values already in `params`. Each name's newest row
+    is resolved by aggregation, as `FINAL` resolves it, at about a third of a `FINAL`
+    read's time."""
+    params["jd_names"] = key_names(namespace)
+    params["jd_shadow"] = params["jd_names"][1]
+    in_shadow = (
+        "SELECT source_uri FROM loom.documents"
+        f" WHERE org = {{org:String}} AND namespace = {{jd_shadow:String}}{prefixes}"
+    )
+    return f"""
+          AND (source_uri NOT IN ({in_shadow})
+               OR (source_uri, (version, namespace)) IN (
+                   SELECT source_uri, max((head, namespace))
+                   FROM (
+                       SELECT source_uri, namespace, max(version) AS head,
+                              argMax(superseded_at IS NULL, version) AS live
+                       FROM loom.documents
+                       WHERE org = {{org:String}} AND namespace IN {{jd_names:Array(String)}}
+                         AND source_uri IN ({in_shadow})
+                       GROUP BY source_uri, namespace)
+                   GROUP BY source_uri
+                   HAVING NOT max(live)))"""
 
 
 class DirectoryEntry(NamedTuple):

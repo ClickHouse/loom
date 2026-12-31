@@ -5175,8 +5175,20 @@ tombstoned one included.
   namespace that carries no removal entry, which a get names `readable: false` to a caller
   without a grant there. A document of another namespace's shadow, or one there that
   carries a removal, is one the list's scope cannot judge, so its edge leaves nothing out
-  (`document_links.replaced_targets_sql`). `knowledge.outline`, `knowledge.citations.check`
-  and a proposal's document source read the address as `knowledge.get` serves it: the
+  (`document_links.replaced_targets_sql`). A list of deleted documents (`knowledge.list`
+  `deleted_only`, `documents.list_deleted`) judges each address as `documents.label_split`
+  does: of the newest row under each name, whatever label it carries, the live rows, else
+  the newest deleted one by version. It lists the address once, by that row, only when the
+  row is deleted and the request's label scope admits it. So an address deleted under both
+  names is listed once, a deleted row beside a live document under the other name, such as
+  the tombstone a labelled write leaves under the target, is not listed, and a newer
+  deletion the caller cannot read keeps an older one it reads out: such an address takes no
+  place on the page and moves no cursor, as one that holds nothing. The statement judges
+  across the names only the addresses the shadow holds a row at, and reads their rows and
+  the target's whatever the scope hides, so the request holds its store figures back by the
+  scope and the org (`request_work.withhold_store_parts_under`). `knowledge.outline`,
+  `knowledge.citations.check` and a proposal's document source read the address as
+  `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each
   head on the label columns it selects, as `served_document` does, with no read of a label
