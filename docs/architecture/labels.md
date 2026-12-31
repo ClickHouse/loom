@@ -2195,7 +2195,12 @@ account of its label:
   (`ingest`), or stores content with no label computed yet, as the op it replays does
   (`unlabelled`). A `skips_shadow` worker also leaves out a row of the namespace that
   carries removals (`reach_removed`), since what it writes carries none
-  ([Derived rows](#derived-rows)).
+  ([Derived rows](#derived-rows)). The curator is `carries` for the rows it rewrites; the
+  review candidates and correction plans it drafts store no label column, so it drafts
+  them from passages that went through `labels.derive_from`, of documents that carry no
+  label set and no removal, and a drafted answer is served to an administrator of its
+  namespace whose label condition keeps the document it cites
+  ([drafted answers](curator.md#drafted-answers)).
 
 A new op, worker or insert fails the census until it is classified.
 

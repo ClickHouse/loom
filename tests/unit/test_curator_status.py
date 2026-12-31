@@ -4697,6 +4697,35 @@ async def test_the_drafts_section_counts_the_namespace_and_lists_the_named(
     assert (await _status(sections=["proposals"])).drafts is None
 
 
+async def test_the_drafts_section_lists_a_draft_where_the_request_reads_its_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the section lists a draft whose cited document the request's label
+    condition leaves out, checks that draft's quotes, drops it from the count of the
+    drafts that wait, or checks the listed addresses in more than one call."""
+    from server.knowledge.store import documents
+
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def label_hidden(org: str, namespace: str, source_uris: list[str]) -> set[str]:
+        asked.append((org, namespace, list(source_uris)))
+        return {"kb://doc-2.md"}
+
+    _store(monkeypatch)
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    text = "The refund window is 30 days."
+    checked = _draft_reads(
+        monkeypatch,
+        rows=[_draft(n, tokens=(_token(4, 13),)) for n in (1, 2, 3)],
+        checks={f"kb://doc-{n}.md": [_found(text, 4, 17)] for n in (1, 2, 3)},
+    )
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None
+    assert (out.open, [item.candidate_id for item in out.items]) == (3, [_id(1), _id(3)])
+    assert asked == [(ORG, NS, ["kb://doc-1.md", "kb://doc-2.md", "kb://doc-3.md"])]
+    assert checked == ["kb://doc-1.md", "kb://doc-3.md"]
+
+
 async def test_a_report_s_draft_names_its_report_and_keeps_its_question_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

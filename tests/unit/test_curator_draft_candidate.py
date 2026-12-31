@@ -283,6 +283,67 @@ async def test_only_an_admin_gets_a_draft_entry_with_its_hash_and_pointer(
     assert "evidence" in ch.statements("ORDER BY proposed_at")[0].sql
 
 
+# ---- a draft is read as the document it cites
+
+
+def _label_hides(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> list[tuple[Any, ...]]:
+    """The documents store's label check, answering `addresses` as the ones the request's
+    label condition leaves out; the calls made of it."""
+    from server.knowledge.store import documents
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def label_hidden(org: str, namespace: str, source_uris: list[str]) -> set[str]:
+        asked.append((org, namespace, list(source_uris)))
+        return set(addresses) & set(source_uris)
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    return asked
+
+
+async def test_a_draft_is_listed_where_the_request_reads_the_document_it_cites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a draft is listed whose cited document the request's label condition
+    leaves out, when a draft of a document it keeps, a draft that cites none or a
+    candidate of another kind is not, or when a page's addresses take more than one
+    check."""
+    kept, bare, seeded = (str(uuid.UUID(int=n)) for n in (8, 9, 10))
+    rows = [
+        draft(),
+        draft(candidate_id=kept, evidence=json.dumps({**POINTER, "key": "handbook/shipping"})),
+        draft(candidate_id=bare, evidence=""),
+        draft(candidate_id=seeded, source_kind="conversation_seeder"),
+    ]
+    ch = RecordingCH().on("FROM loom.learnings_queue FINAL", rows)
+    monkeypatch.setattr(repository, "_default_client", lambda: ch)
+    asked = _label_hides(monkeypatch, "handbook/returns")
+    with acting_as(None):
+        out = await learnings.handle_learnings_list(
+            LearningsListInput(org=ORG, namespace=NAMESPACE)
+        )
+    assert [entry.candidate_id for entry in out.rows] == [kept, bare, seeded]
+    assert asked == [(ORG, NAMESPACE, ["handbook/returns", "handbook/shipping"])]
+
+
+@pytest.mark.parametrize("decision", ["promote", "reject", "rewrite"])
+async def test_a_draft_is_decided_where_the_request_reads_the_document_it_cites(
+    review: dict[str, Any], monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    """Fails when a draft whose cited document the request's label condition leaves out
+    takes a decision, or answers otherwise than a candidate that does not exist."""
+    asked = _label_hides(monkeypatch, "handbook/returns")
+    sent = {"value": REWRITE} if decision == "rewrite" else {}
+    with pytest.raises(HTTPException) as missing:
+        await decide(ALICE, decision, approved_sha256=SHA, **sent)
+    assert (missing.value.status_code, missing.value.detail) == (
+        404,
+        {"code": "RESOURCE_NOT_FOUND"},
+    )
+    assert asked == [(ORG, NAMESPACE, ["handbook/returns"])]
+    assert not review["writes"] and not review["decisions"]
+
+
 # ---- review
 
 

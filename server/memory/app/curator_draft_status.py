@@ -7,13 +7,15 @@ still shows it, or the id of the missing-knowledge report the draft answers, who
 words the section does not read; the document revision the draft cites; and the quote
 check's verdict on the draft's stored tokens, made on this call under the caller's
 token (`citation_passage.passages`), with the text around the quotes when every one of
-them stands. Nothing of the evidence is stored: it reflects the document as it is now
-and what the caller may read, so a document the caller cannot read gives a verdict and
-no text, and the text reads `masked` in place of each value of a field class the request
-does not read, an excerpt of it `masked` whole where it does not read as the stored
-words it was cut from do. One check is made per draft, each inside the quote check's own
-limits, one after the other (docs/architecture/curator.md), and the passages of every
-draft are masked in one read for the section (`citation_passage.masked_joined`).
+them stands. A draft whose cited document the request's label condition leaves out is not
+listed (`curator_draft_review.unread`), in one check for the section. Nothing of the
+evidence is stored: it reflects the document as it is now and what the caller may read,
+so a document the check cannot read gives a verdict and no text, and the text reads
+`masked` in place of each value of a field class the request does not read, an excerpt of
+it `masked` whole where it does not read as the stored words it was cut from do. One
+check is made per draft, each inside the quote check's own limits, one after the other
+(docs/architecture/curator.md), and the passages of every draft are masked in one read
+for the section (`citation_passage.masked_joined`).
 
 The section also counts the drafts decided in the last 30 days: accepted, rejected
 and rewritten by their reviewer. One statement counts them, and no id, key, text or
@@ -88,6 +90,9 @@ async def _drafts(org: str, namespace: str, candidate_ids: Sequence[str]) -> Cur
         if named is None
         else await learnings.open_drafts(org, namespace, CURATOR_DRAFT_KIND, limit=cap)
     )
+    # Counted before: the cap is of the drafts that wait, whoever is listed them.
+    hidden = await curator_draft_review.unread(org, namespace, rows)
+    rows = [row for row in rows if str(row["candidate_id"]) not in hidden]
     # A report's draft names no gap: its question is the report, which is not read here.
     asked = [str(row["source_resource_id"]) for row in rows]
     questions = await gap_drafts.kept_questions(

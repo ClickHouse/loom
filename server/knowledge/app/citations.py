@@ -339,6 +339,15 @@ def _for_one_user(
     )
 
 
+async def hidden_by_label(org: str, namespace: str, addresses: Iterable[str]) -> set[str]:
+    """The `addresses` of `namespace` whose document the request's label condition leaves
+    out: its newest row, a deleted one included (`documents.label_hidden`). Text a worker
+    drafted from a document stores no label column, so a read serves it only for an
+    address that is not among them. An address that holds no row is not among them. No
+    read while the condition leaves no row of the namespace out, as outside a request."""
+    return await documents_repo.label_hidden(org, namespace, sorted(set(addresses)))
+
+
 def _unchecked(answers: dict[int, CitationAnswer], reason: str, indexes: Iterable[int]) -> None:
     for index in indexes:
         answers[index] = CitationAnswer(verdict="unchecked", reason=reason)
