@@ -859,6 +859,28 @@ async def test_a_cache_drop_on_a_cluster_waits_for_its_replicas_at_most_the_time
         assert sent == (bounds if cluster else None)
 
 
+@pytest.mark.parametrize(
+    ("ddl_s", "wait_s", "bound"), [(300.0, 700.0, 297), (11.0, 10.0, 8), (0.0, 700.0, 297)]
+)
+async def test_a_cache_drop_s_bound_ends_inside_the_client_s_own_cut(
+    monkeypatch: pytest.MonkeyPatch, ddl_s: float, wait_s: float, bound: int
+) -> None:
+    """Fails when the drop `ON CLUSTER` waits for the replicas past the client's deadline
+    for a DDL statement, or with none set past the driver's read timeout: the client then
+    cuts it with an error that names no replica, or the driver sends it again as a dropped
+    connection (tests/integration/test_org_delete_content_pg.py runs it with a replica
+    down)."""
+    monkeypatch.setattr(settings, "ch_cluster", "default")
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", ddl_s)
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
+    monkeypatch.setattr(settings, "ch_timeout_write_s", 60.0)
+    c = _Service()
+    await org_content.drop_cache(c, wait_s)  # type: ignore[arg-type]
+    [(_, _, sent)] = c.sent
+    assert sent["distributed_ddl_task_timeout"] == bound
+    assert sent["max_execution_time"] == bound + 3
+
+
 async def test_a_cluster_the_service_does_not_know_fails_rather_than_read_one_replica(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

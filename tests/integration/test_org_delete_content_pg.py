@@ -218,14 +218,17 @@ async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_dro
     assert shards.databases[2] not in await _databases(shards)
 
 
+@pytest.mark.parametrize(("wait_s", "ddl_s"), [(3.0, 300.0), (10.0, 6.0)])
 async def test_a_cache_drop_with_a_replica_down_fails_once_within_the_time_given(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, wait_s: float, ddl_s: float
 ) -> None:
     """Fails when a drop `ON CLUSTER` that a replica never finishes is sent again: with a
     result set, the timeout comes in the middle of a body the server already started, the
     client takes it for a dropped connection and sends the drop again, which takes twice
     the time given and queues a second drop for the replica. Fails too when the error is a
-    bare execution timeout rather than the DDL timeout that names the replicas left."""
+    bare execution timeout, or the client's own cut at its DDL deadline (`ch_timeout_ddl_s`)
+    when the time given is longer, rather than the DDL timeout that names the replicas
+    left."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     c = ch.ContentShardClient(settings.ch_host, settings.ch_port, "default")
     await c.connect_once()
@@ -237,7 +240,7 @@ async def test_a_cache_drop_with_a_replica_down_fails_once_within_the_time_given
         if not found["n"]:
             pytest.skip(f"this ClickHouse has no {_REPLICA_DOWN} cluster ({_REPLICA_DOWN_XML})")
         monkeypatch.setattr(settings, "ch_cluster", _REPLICA_DOWN)
-        wait_s = 3.0
+        monkeypatch.setattr(settings, "ch_timeout_ddl_s", ddl_s)
         started = time.monotonic()
         with pytest.raises(Exception) as dropped:
             await org_content.drop_cache(c, wait_s)
@@ -256,7 +259,7 @@ async def test_a_cache_drop_with_a_replica_down_fails_once_within_the_time_given
     assert error_code(dropped.value) == TIMEOUT_EXCEEDED_CODE, dropped.value
     assert "not finished on" in str(dropped.value)  # the DDL timeout, naming the replicas
     assert sent["n"] == 1
-    assert took < 2 * wait_s  # one wait for the replica, not two
+    assert took < min(2 * wait_s, ddl_s)  # one wait, ended before the client's cut
 
 
 async def test_a_key_step_cut_short_goes_on_after_the_namespace_its_record_keeps(
