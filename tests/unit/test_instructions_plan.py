@@ -1337,6 +1337,24 @@ async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: Wor
     assert added_ids(out) == [mid(1), mid(2), mid(3), mid(4)]
 
 
+async def test_a_rule_of_a_derived_shadow_ranks_by_no_folded_score(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fold keeps one row for an identity of the shadow, written for whichever copy it
+    folded last, the caller's or one under a set the caller does not read. Fails when the
+    caller's rule ranks by its own folded score (`mid(1)` first) and so would move once the
+    other copy is folded after it."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(1, "Rule one is here.", ns=SHADOW, label_set_id=1, updated_days_ago=5)
+    world.memory(2, "Rule two is here.", ns=SHADOW, label_set_id=1, updated_days_ago=1)
+    orders = []
+    for folded_for in (mid(1), mid(9)):
+        world.folded = {"rules/k1": (50, folded_for)}
+        orders.append(added_ids(await plan()))
+    assert orders == [[mid(2), mid(1)], [mid(2), mid(1)]]
+    assert world.folded_reads == []
+
+
 async def test_pre_rank_bounds_the_folded_scores_read(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

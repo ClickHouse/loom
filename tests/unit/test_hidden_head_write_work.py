@@ -19,8 +19,9 @@ chunk stores are in memory (`DocumentWrites`), with no client below them: a call
 them counts as the statements its store function sends, none for a call whose list of
 addresses, rows or hashes is empty, since each such function returns before its first
 statement (`_MODELLED`). The confirm reads the Postgres authority adds for a head in its
-state are not counted. Each write runs with its own request work, so a memo one read fills
-serves the request's later reads.
+state are not modelled: a request counts none of them, whatever the head
+(`documents._confirm`, `test_shadow_document_reads_work.py`). Each write runs with its own
+request work, so a memo one read fills serves the request's later reads.
 
 A defect these fail on: a write that removes a live hidden head, under its own name or the
 other one, or re-reads its address after, re-reads a hidden head whole because it names a
