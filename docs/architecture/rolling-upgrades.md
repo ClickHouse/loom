@@ -30277,6 +30277,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1158. **The change read holds the request's store figures back under a scope whose
+      condition reads a label column, and under the plain filter where the org may hold a
+      labelled row** (no migration, no setting, no stored form, no wire field;
+      `past_time.changed_keys` and `change_counts` call
+      `request_work.withhold_store_parts_under` before their first statement). N holds back
+      the statement count, rows and bytes read of a `memory.changes` request, and of a
+      `namespace.history_coverage` request that names a period, under such a scope. Its
+      `Server-Timing` carries no `ch` or `pg` part, its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` and holds
+      `store_parts_withheld = "true"`, so `cost.summary` counts its compute for an org
+      admin alone (rule 1146). N-1 holds them back for a `memory.changes` page only once
+      the page names a key, whose heads it then reads, and never for
+      `namespace.history_coverage`, so while both builds serve, the figures N-1 reports for
+      such a request still grow with the rows of the namespace's version range that the
+      caller cannot read: another person's kept versions, the rows of a shadow's set the
+      caller does not read and the rows that carry a removal it does not hold. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_change_read_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

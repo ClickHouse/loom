@@ -1128,14 +1128,22 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 a block not yet sent reads the same with and without hidden decisions) and a render of
 working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
 plain filter of the names it decides on has the figures held back where labels may be, as a
-read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
-lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
-rows and bytes it reads grow with the active decision records at the key that the caller's
-labels admit in namespaces the caller does not read. By the same sort as above, a read under
-the plain filter at a key in a granule at the edge of its namespace's rows reads the rows
-there of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach.
-In an org that may hold a labelled row the org check holds the read's figures back anyway;
-in an org that holds none, nothing holds them back for those rows.
+read does. The change read of `memory.changes`, and of the counts of a period that
+`namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
+namespace's version range and tests the condition on the rows its granules hold, so the rows
+and bytes it reads grow with another person's kept versions, the rows of a shadow's set its
+caller does not read and the rows that carry a removal its caller does not hold. It decides
+by the same rule before its first statement, whatever it finds (`past_time._change_scope`):
+a scope whose condition reads a label column holds the figures back, and the plain filter
+holds them back where the org may hold a labelled row. The namespaces a decision part's bare
+key is hinted in are found by an org-wide lookup (`records.namespaces_holding`) that holds
+nothing back: its statement counts, and the rows and bytes it reads grow with the active
+decision records at the key that the caller's labels admit in namespaces the caller does not
+read. By the same sort as above, a read under the plain filter at a key in a granule at the
+edge of its namespace's rows reads the rows there of a neighbouring namespace (`team-eu`
+beside `team`), which the caller may not reach. In an org that may hold a labelled row the
+org check holds the read's figures back anyway; in an org that holds none, nothing holds
+them back for those rows.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -1732,10 +1740,11 @@ The other labelled tables follow the same placement:
   form field of sets, how many parameters bind them; a request that reads no set of the
   shadow reads none of its rows and sends no term. The rows a statement reads still
   include the shadow's kept rows, which the term drops after their granules are read.
-  The reads at keys hold the request's store figures back
+  The reads at keys and the change read hold the request's store figures back
   (`request_work.withhold_store_parts_under`), so those bytes grow in the `ch` part of
-  `Server-Timing` only for a statement whose request keeps its figures, such as the
-  change read. On a shadow read whole, and on one read short (`capped`) under the
+  `Server-Timing` only for a statement whose request keeps its figures, such as the as-of
+  set of a search at a past time whose legs rank no key. On a shadow read whole, and on
+  one read short (`capped`) under the
   Postgres memory authority, which keeps the sets in Postgres, the term binds the loaded
   kept sets the request does not read in as many parameters as they take, tested with
   `has` (`ch_params.one_of_unfolded`), so `label_set_id` is read whether the list is

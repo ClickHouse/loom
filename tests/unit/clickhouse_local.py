@@ -240,6 +240,18 @@ def rows_read(
     return [line["row"] for line in lines if "row" in line], read
 
 
+def summarized(
+    setup: Sequence[str], sql: str, params: dict[str, Any] | None = None
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The rows `sql` returns after the `setup` statements, and the `read_rows` and
+    `read_bytes` ClickHouse reports for it, as a server's response summary carries them."""
+    lines = _output(list(setup), sql, params, path=None, fmt="JSONEachRowWithProgress")
+    progress = [line["progress"] for line in lines if "progress" in line]
+    last = progress[-1] if progress else {}
+    summary = {name: int(last.get(name, 0)) for name in ("read_rows", "read_bytes")}
+    return [line["row"] for line in lines if "row" in line], summary
+
+
 # The bytes of each chunk `KeptCH.raw_stream` hands over: a prime, so a row of any
 # fixed width ends inside some chunk.
 STREAM_CHUNK_BYTES = 4093
