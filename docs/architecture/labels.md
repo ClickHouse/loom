@@ -5054,13 +5054,15 @@ tombstoned one included.
   line carries no request id. A failure of the removal itself is logged the same way
   (`diagnostics.log_apart`), with the op, how many rows stay and the error, and leaves
   what it did not remove for the key's next write or delete. Where the request's
-  diagnostics withhold lines, inside other private work or in a request a mirror leg
-  marked, neither line names the op, a count, a key or the error's text: the lines the
-  removal logs are dropped, and its failure is one fixed line, from no request, that a
-  removal of rows a request is not served failed and they stay, with the exception's type
-  name alone. `knowledge.upsert` removes a document at the
-  address, under either name, that its caller is not served under its own claim before its
-  row, as the same private work, with or without a caller
+  diagnostics withhold lines (private work around it, or a mirror leg's mark on the
+  request, set before the removal or while it runs), neither line names the op, a count, a
+  key, the error or its type, which can tell a hold on a row the caller cannot read from a
+  store failure: the lines the removal logs are dropped, and its failure is one fixed line
+  from no request, the caller's own text, that a removal of rows a request is not served
+  failed and they stay, or, for `memory.delete`'s judging of the summaries that cite the
+  key, that they were left unjudged. `knowledge.upsert` removes a document at the address,
+  under either name, that its caller is not served under its own claim before its row, as
+  the same private work, with or without a caller
   (`writes._head_after_removing_unserved`), but a removal there that cannot finish refuses
   the write, and what the write ends over a removed head does not all run apart
   (**Documents** and **Residuals**, below). These reads take a key's, block's, record's or
