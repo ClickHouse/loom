@@ -109,7 +109,7 @@ Delete one session for good: its recorded turns, thread row and embeddings, and 
 | `erasure_id` | `str` | The erasure saga's id; `erasure.status` and `erasure.list` answer it. |
 | `status` | `Literal['in_progress', 'completed', 'failed']` | `completed`, `in_progress` (a delete of the same session already running, answered as it stands, or one handed to the recovery worker) or `failed` (the recovery worker retries it). |
 | `deleted_at` | `datetime \| None` | When the delete finished (UTC); None while it has not. |
-| `rows_affected` | `dict[str, int]` | {saga step: rows it deleted}; {} for a delete already running, and in an org that may hold a row not every reader of its namespace reads, where a count could tell of one the caller is not served. |
+| `rows_affected` | `dict[str, int]` | {saga step: rows it deleted}, never the org's transfer bundles the erasure drops; {} for a delete already running, and in an org that may hold a row not every reader of its namespace reads, where a count could tell of one the caller is not… |
 | `total` | `int` | Sum of `rows_affected`. |
 
 ## `conversation.get`

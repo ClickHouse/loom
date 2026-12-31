@@ -803,6 +803,15 @@ namespace, and to the namespace's admins. `erasure.list` shows it to its request
 org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
 ledger rows expire after 7: its `erasure.completed` audit row is the lasting record.
 
+A session erasure's receipt carries its state, steps, times and reason codes, and no count:
+its census counts the org's instance-transfer rows, which only a platform admin reads, and
+its steps delete the derived shadow's turns of every label set, which its requester and the
+namespace's admins may not be served. `erasure.status`, `erasure.list` and
+`erasure.request` answer `residue_count` 0, `residue` `{}`, `census` and `copies_reached`
+null, each step's `rows_affected` 0, and a residue failure as
+`verify.residue: ErasureResidueError` without its counts; its audit rows keep no count
+either. The ledger row keeps the counts for the recovery worker.
+
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
 
@@ -1386,7 +1395,8 @@ content.
 `erasure.status` (and `erasure.request`'s answer) carries the receipt of the latest run's
 census. `census` is null when the latest ledger row holds no census that counted every
 store: a run in progress, a census that could not run or left a store uncounted, or a row
-written by a build that keeps no census. The receipt's fields:
+written by a build that keeps no census. A session erasure's receipt holds no count
+([one session](#one-session)). The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
