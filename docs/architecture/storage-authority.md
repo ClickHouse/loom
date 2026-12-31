@@ -3571,16 +3571,17 @@ revision (`expected_revision`) answers `conflict`, and a delete of it, alone or 
 list, answers the same and deletes and records nothing, but for one case below, until
 `loom reconcile --restored clickhouse --point <time> --apply` publishes the head again
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). The
-409 of a text write (`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, a
-draft's publish, the reindex of a metadata edit that changes nothing else), of a metadata
-edit (`knowledge.update_metadata`) and of a delete carries
-`detail.reason: "head_unpublished"` and names both reconciles, and the `conflict` of a
-text write, of a `knowledge.bulk_add` entry, of a metadata edit or of a single delete says
-in its `note` that reading again changes nothing: a guarded metadata edit or single delete that names
-the revision a read serves, or a guarded single delete that finds no document served,
-carries it where the same call without `expected_revision` would answer that reason for
-its own document, not the one under the address's other name
-([labels](labels.md#one-current-version-per-key)), from the same reads.
+409 of a text write (`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, a draft's
+publish, the reindex of a metadata edit that changes nothing else), of a metadata edit
+(`knowledge.update_metadata`) and of a delete carries `detail.reason: "head_unpublished"`
+and names both reconciles, and the `conflict` of a text write, of a `knowledge.bulk_add`
+entry, of a metadata edit or of a single delete says in its `note` that reading again
+changes nothing: a guarded metadata edit that stores a new row, or a guarded single
+delete, that names the revision a read serves, or a guarded single delete that finds no
+document served, carries it where the same call without `expected_revision` would answer
+that reason for its own document, not the one under the address's other name
+([labels](labels.md#one-current-version-per-key)), from the same reads. A guarded
+metadata edit that asks `reindex` alone answers its reindex's 409 with the reason.
 A text write answers either before it stores the original's bytes, embeds or inserts a
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer

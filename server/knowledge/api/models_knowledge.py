@@ -3022,9 +3022,10 @@ class KnowledgeUpdateMetadataInput(PerItemInput, AudienceInput):
     reindex: bool = False
     # Edit only this live revision, the `revision` knowledge.get answered; a document at
     # another revision answers `outcome: conflict` with `current` and is left as it is.
-    # Below a newer version no read serves yet, a document at the named revision answers
-    # the same with a `note` that says so. No value names a live document at revision 0,
-    # which no write numbered (an edit does not number it). None (the default) edits
+    # Below a newer version no read serves yet, an edit of the named revision that stores
+    # a new row answers the same with a `note` that says so, and one that asks `reindex`
+    # alone is refused 409 `head_unpublished`. No value names a live document at revision
+    # 0, which no write numbered (an edit does not number it). None (the default) edits
     # whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
@@ -3087,7 +3088,7 @@ class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer, AudienceEcho):
     # run lists in `marks_open` the marks as the confirm left them.
     confirm_results: list[ConfirmResultOut] = Field(default_factory=list)
     # On a confirm conflict, which section changed again and what to read before
-    # confirming it; for an edit of the revision a read serves below a newer version no
+    # confirming it; for a new row at the revision a read serves below a newer version no
     # read serves, why retrying changes nothing until it is published. '' otherwise. A
     # `conflict` on another revision carries none.
     note: Annotated[str, CONTENT] = ""

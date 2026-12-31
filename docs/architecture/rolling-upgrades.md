@@ -30355,20 +30355,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `writes._bulk_entry_alone`). Under the Postgres authority, a guarded metadata edit
       that names the revision a read serves, whose row the commit refuses over such a
       head, answers its `conflict` on N with the `note` a guarded text write's or delete's
-      `conflict` carries over such a head, and so does a guarded `knowledge.bulk_add` entry
-      that names it, written in the batch or alone under its label. N-1 answers the same `conflict` without `note`, which a client reads as ''.
-      The note goes only where the same call without `expected_revision` answers 409
-      `head_unpublished` for its own document, decided by the same reads. An unguarded
-      metadata edit refused so answers that 409 on N, with the reason
-      `head_unpublished`, and on N-1 the 409 of a moved head, with no reason; a caller of
-      N-1 reads a 409 that repeats after a fresh read as such a head. On that refusal
-      path of a metadata edit, guarded or not, N sends the reads that choose that 409's
-      reason (`writes.head_refusal`), two or three statements more, so the ledger row's
-      compute differs between the builds; a `knowledge.bulk_add` sends the same
-      statements on both. A `conflict` on another revision, and one over a head another
-      write moved since, carry no note on either build. The edit or entry that answers that
-      `conflict` stores and records nothing on either build, and both read and write the
-      same rows. A rollback needs no step.
+      `conflict` carries over such a head, and so does a guarded `knowledge.bulk_add`
+      entry that names it, written in the batch or alone under its label. N-1 answers the
+      same `conflict` without `note`, which a client reads as ''. The note goes only where
+      the same call without `expected_revision` answers 409 `head_unpublished` for its own
+      document, decided by the same reads. An unguarded metadata edit refused so answers
+      that 409 on N, with the reason `head_unpublished`, and on N-1 the 409 of a moved
+      head, with no reason; a caller of N-1 reads a 409 that repeats after a fresh read as
+      such a head. On that refusal path of a metadata edit, guarded or not, N sends the
+      reads that choose that 409's reason (`writes.head_refusal`), three to five
+      statements more: three Postgres reads and two ClickHouse reads over a head
+      ClickHouse does not hold, and three over a moved head that ClickHouse holds, plus
+      the confirm reads a read of the document sends for a head whose publication is still
+      owed. So the ledger row's compute differs between the builds; a `knowledge.bulk_add`
+      sends the same statements on both. A `conflict` on another revision, and one over a
+      head another write moved since, carry no note on either build. The edit or entry
+      that answers that `conflict` stores and records nothing on either build, and both
+      read and write the same rows. A rollback needs no step.
       `tests/unit/test_knowledge_write_unpublished_head.py` checks N's side; the
       mixed-version gate does not check this rule.
 

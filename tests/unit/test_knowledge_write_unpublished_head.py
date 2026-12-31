@@ -328,10 +328,12 @@ def test_a_guarded_bulk_add_entry_of_an_older_live_row_notes_an_unpublished_head
     """Fails when a guarded entry that names the revision a read serves, below a head the
     read of the document leaves out, answers a `conflict` without the note that reading
     again and sending the call again change nothing, or when an entry whose
-    `expected_revision` is not the live revision carries it: the guard answers that one,
-    and reading again gives the caller the revision a read serves."""
+    `expected_revision` is not the live revision carries it, over such a head too: the
+    guard answers that one first, and reading again gives the caller the revision a read
+    serves."""
     _leaves_out_a_head(store, older=True)
     asyncio.run(_upsert("text of two", uri=TWO))
+    store.kept[TWO] = HEAD
     served, before = dict(store.documents), store.counts()
     out = asyncio.run(
         _bulk_add(
@@ -592,12 +594,19 @@ def test_a_guarded_write_under_a_label_scope_names_the_row_the_scope_admits(stor
     assert out.note == mark_notes.refusal_text("conflict_unpublished", uri=ONE)
 
 
-def test_a_reindex_alone_over_an_unpublished_head_names_the_reason(store: _Kept) -> None:
+@pytest.mark.parametrize("expected", [None, 1], ids=["unguarded", "guarded"])
+def test_a_reindex_alone_over_an_unpublished_head_names_the_reason(
+    store: _Kept, expected: int | None
+) -> None:
     """Fails when a `knowledge.update_metadata` that asks `reindex` and changes nothing
-    else answers anything but the refusal of the write it sends, or embeds for it."""
+    else answers anything but the refusal of the write it sends, or embeds for it. With
+    `expected_revision` at the revision a read serves, it stores no row of its own and its
+    reindex is an upsert without one, so it answers that refusal too, not a `conflict`."""
     _leaves_out_a_head(store, older=True)
     before, commits = store.counts(), store.commits
-    edit = KnowledgeUpdateMetadataInput(org="org-a", namespace="a", source_uri=ONE, reindex=True)
+    edit = KnowledgeUpdateMetadataInput(
+        org="org-a", namespace="a", source_uri=ONE, reindex=True, expected_revision=expected
+    )
     _names_the_reason(_refusal(kh.handle_knowledge_update_metadata(edit)))
     assert store.counts() == before and store.commits == commits
     assert store.documents[ONE].content == "first text"
