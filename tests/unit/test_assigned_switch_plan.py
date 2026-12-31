@@ -32,7 +32,9 @@ from server.knowledge.app import mirrors, source_controls
 from server.knowledge.app import sources as source_ops
 
 # The function itself: the `world` fixture replaces the module's.
-from server.knowledge.app.source_controls import cancel_pending_retention
+from server.knowledge.app.source_controls import (
+    cancel_pending_retention as real_cancel_pending_retention,
+)
 from server.knowledge.app.source_narrowing import SPLIT_OWED
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
@@ -432,7 +434,7 @@ def test_a_narrowing_reads_the_controls_of_its_switch_before_it_queues_the_retir
     monkeypatch.setattr(controls_store, "read_changes", read_changes)
     monkeypatch.setattr(controls_store, "controls_next_version", next_version)
     monkeypatch.setattr(controls_store, "insert_controls", insert_controls)
-    monkeypatch.setattr(source_controls, "cancel_pending_retention", cancel_pending_retention)
+    monkeypatch.setattr(source_controls, "cancel_pending_retention", real_cancel_pending_retention)
     out = _assign(access="mirrored", mine_decisions=True)
     assert queued == [False, True]
     assert (out.changed, out.switch) == (True, "narrow")

@@ -539,20 +539,26 @@ def test_a_mirrored_assignment_under_bounded_terms_refuses_mining_before_any_wri
 
 
 @pytest.mark.parametrize(
-    ("made", "sent", "reads"),
+    ("earlier", "sent", "reads"),
     [
-        pytest.param({"access": "mirrored"}, {"mine_decisions": True}, 2, id="on, mirrored"),
-        pytest.param({}, {"mine_decisions": True}, 1, id="on, held on by a default"),
-        pytest.param(None, {"access": "mirrored", "mine_decisions": True}, 1, id="on, made here"),
-        pytest.param({"mine_decisions": False}, {"mine_decisions": True}, 0, id="on, held off"),
-        pytest.param({"access": "mirrored"}, {"mine_decisions": False}, 0, id="off, mirrored"),
-        pytest.param({"access": "mirrored"}, {}, 0, id="none sent, mirrored"),
+        pytest.param([{"access": "mirrored"}], {"mine_decisions": True}, 2, id="on, mirrored"),
+        pytest.param([{}], {"mine_decisions": True}, 1, id="on, held on by a default"),
+        pytest.param([], {"access": "mirrored", "mine_decisions": True}, 1, id="on, made here"),
+        pytest.param([{"mine_decisions": False}], {"mine_decisions": True}, 0, id="on, held off"),
+        pytest.param(
+            [{"mine_decisions": False}, {"mine_decisions": True}],
+            {"mine_decisions": True},
+            0,
+            id="on, held on by an admin",
+        ),
+        pytest.param([{"access": "mirrored"}], {"mine_decisions": False}, 0, id="off, mirrored"),
+        pytest.param([{"access": "mirrored"}], {}, 0, id="none sent, mirrored"),
     ],
 )
 def test_the_window_a_switch_is_judged_under_is_read_only_where_it_decides(
     registry: Any,
     monkeypatch: pytest.MonkeyPatch,
-    made: dict[str, Any] | None,
+    earlier: list[dict[str, Any]],
     sent: dict[str, Any],
     reads: int,
 ) -> None:
@@ -561,25 +567,28 @@ def test_the_window_a_switch_is_judged_under_is_read_only_where_it_decides(
     often than its switch is judged by it: twice for a switch on sent to a source that is
     mirrored after the call, for the refusal before any write and for the merge; once for
     one a namespace source holds on by a default, and for one sent with the call that makes
-    a mirrored source; never for another switch or for none. `made` is the assignment that
-    made the source (None for none), of a listed origin, so it holds its switch on by that
-    default unless it sent one."""
+    a mirrored source; never for one a namespace source holds off or holds on as an
+    admin's, for a switch off or for none. `earlier` is the assignments before the one
+    counted: the first makes the source, of a listed origin, so it holds its switch on by
+    that default unless it sent one, and each one after it changes the switch."""
     _assigned_controls(monkeypatch, registry)
     monkeypatch.setattr(settings, SETTING, "document")
-    if made is not None:
-        assert _assign(**made).created is True
+    for call in earlier[:1]:
+        assert _assign(**call).created is True
+    for call in earlier[1:]:
+        assert _assign(**call).changed is True
     read = registry.read_states_across
-    seen: list[list[Any]] = []
+    seen: list[list[str]] = []  # the names of the sources each read asks for
 
     async def counted(sources: dict[Any, str], **kw: Any) -> dict[Any, Any]:
-        seen.append(sorted(sources))
+        seen.append(sorted(key[2] for key in sources))
         return await read(sources, **kw)
 
     monkeypatch.setattr(registry, "read_states_across", counted)
     _preview(**sent)
-    assert len(seen) == reads
+    assert seen == [["notes"]] * reads
     _assign(**sent)
-    assert len(seen) == 2 * reads
+    assert seen == [["notes"]] * (2 * reads)
 
 
 def test_a_first_assignment_of_a_listed_origin_mines(
