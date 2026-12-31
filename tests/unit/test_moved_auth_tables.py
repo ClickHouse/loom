@@ -42,6 +42,15 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
 KINDS = ("copy", "org_deletion", "ch_only", "classification")
 
+# The sites that send the statement `grant_sql.org_links_sql` returns. The census below lists
+# the function and not its callers, so each is here with its kind.
+ORG_LINKS_CALLERS = {
+    "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
+    "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.forget",
+    # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read.
+    "server/core/grant_sql.py:<module>": "ch_only",
+}
+
 MOVED: dict[str, dict[str, str]] = {
     "audit_keys": {
         # _READ_SQL, every process's read of the table.
@@ -417,15 +426,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/sso_links.py:reached_by_sso": "pg:server.auth.pg_sso_links.reached",
         "server/auth/sso_links.py:reaching": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/sso_links.py:linked": "pg:server.auth.pg_sso_links.linked",
-        "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.forget",
         "server/auth/sso_links.py:_write": "pg:server.auth.pg_sso_links.write",
         "server/auth/sso_links.py:copy_step": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/auth/login.py:resolve_identity_for_email": "pg:server.auth.pg_sso_links.reaching",
-        # The readers' ClickHouse-only statements (`_READER_SQL`, `_READERS_SQL`), and their
-        # Postgres forms (`reader_rows`, `reader_rows_many`), which `resolve_reader` and
-        # `resolve_readers` send instead.
-        "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim_people.py:_Decision.linked_since": (
@@ -437,9 +441,11 @@ MOVED: dict[str, dict[str, str]] = {
         # An org's contacts for a rename, which a Postgres source is refused.
         "server/cli/consolidate_people.py:_contacts": "ch_only",
         "server/cli/instance_import.py:_links": "pg:server.auth.pg_sso_links.insert_new",
-        # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read; the Postgres ones
-        # read pg_grants.VERIFIED_EMAIL.
-        "server/core/grant_sql.py:<module>": "ch_only",
+        # The org's links, which VERIFIED_EMAIL_SQL and ClickHouse's own reads of the links
+        # take (`reader_identity`'s two statements, `sso_links.forget_account`). Under
+        # Postgres they read pg_grants.VERIFIED_EMAIL and pg_sso_links (`reader_rows`,
+        # `reader_rows_many`, `forget`).
+        "server/core/grant_sql.py:org_links_sql": "ch_only",
         "server/core/backup_groups.py:<module>": "classification",
         "server/core/governance_replay.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
@@ -662,9 +668,58 @@ def test_every_site_naming_a_moved_table_is_listed() -> None:
         assert not stale, f"{table}: MOVED lists sites that no longer name it: {stale}"
 
 
-@pytest.mark.parametrize("table", sorted(MOVED))
+def _org_links_callers(paths: list[Path]) -> set[str]:
+    """The sites that load `org_links_sql`, by its name, by an import's other name for it or
+    through its module."""
+    found: set[str] = set()
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        if "org_links_sql" not in text:
+            continue
+        tree = ast.parse(text)
+        names = {"org_links_sql"} | {
+            alias.asname
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.name == "org_links_sql" and alias.asname
+        }
+        found |= {
+            f"{path.relative_to(ROOT).as_posix()}:{site}"
+            for site, body in _site_nodes(tree).items()
+            for node in ast.walk(body)
+            if (isinstance(node, ast.Name) and node.id in names)
+            or (isinstance(node, ast.Attribute) and node.attr == "org_links_sql")
+        }
+    return found
+
+
+def test_every_caller_of_the_org_links_statement_is_listed() -> None:
+    """Fails when the sites that load `org_links_sql` are not those listed with their kind."""
+    assert _org_links_callers(sorted(SERVER.rglob("*.py"))) == set(ORG_LINKS_CALLERS)
+
+
+def test_a_caller_of_the_org_links_statement_under_another_name_is_a_site(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(f"{__name__}.ROOT", tmp_path)
+    grants = "server.core.grant_sql"
+    renamed = _module(
+        tmp_path,
+        "renamed.py",
+        f"from {grants} import org_links_sql as links\n\n\ndef read():\n    return links()\n",
+    )
+    passed = _module(
+        tmp_path,
+        "passed.py",
+        "from server.core import grant_sql\n\n\ndef read():\n    return grant_sql.org_links_sql\n",
+    )
+    assert _org_links_callers([renamed, passed]) == {"renamed.py:read", "passed.py:read"}
+
+
+@pytest.mark.parametrize("table", [*sorted(MOVED), "org_links_sql"])
 def test_each_kind_is_known_and_each_postgres_function_exists(table: str) -> None:
-    for site, kind in MOVED[table].items():
+    for site, kind in (MOVED | {"org_links_sql": ORG_LINKS_CALLERS})[table].items():
         if not kind.startswith("pg:"):
             assert kind in KINDS, (site, kind)
             continue

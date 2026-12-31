@@ -653,9 +653,11 @@ class _Table:
 
     @asynccontextmanager
     async def changing(self, org: str) -> Any:
-        yield dict(self.row)
+        yield dict(self.row), []
 
-    async def write(self, row: dict[str, Any], actor: str, action: str, **detail: Any) -> Any:
+    async def write(
+        self, audits: Any, row: dict[str, Any], actor: str, action: str, **detail: Any
+    ) -> Any:
         self.row = dict(row)
         self.audited.append(detail)
         return local_orgs.answer(row)

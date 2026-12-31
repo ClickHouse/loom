@@ -735,22 +735,28 @@ the start.
 Open Review queue → **Link audits**, pick the extractor and label each sample. A sample
 shows the text that matched, with the item it was found in, the relation and both ends.
 **Skip** leaves a sample for later. The header shows the counts, the interval and, while
-the version's links are leads, how many more correct labels would make them strong. A
-shipped rule below the floor needs only enough to lift its share of correct labels to
-the floor, fewer than a pass needs. A sample whose item no longer holds the
-match shows no text and offers only **Skip**, and no later draw shows it again; nor does
-one whose item was deleted. The server refuses a label of a sample whose item changed
-after the draw (409 `audit_sample_stale`): a card whose label is refused so, or whose
-sample is gone, leaves without a skip, and a later draw cuts a changed one again from the
-item's text when the match is still there. Only items you can read are sampled.
+the version's links are leads, how many more correct labels the samples you can read would
+need to pass. It shows no number where your own labels would make the links strong: an
+inline rule's labels that pass, or a shipped rule's that are not below the floor, none
+included. The counts, the interval and that number are of the samples you can read.
+Whether the links are strong or leads, and whether the version is below the floor, are
+decided over every label of the version, including labels on items you cannot read, so
+they can differ from what your interval shows. A shipped rule below the floor needs only
+enough to lift its share of correct labels to the floor, fewer than a pass needs. A sample
+whose item no longer holds the match shows no text and offers only **Skip**, and no later
+draw shows it again; nor does one whose item was deleted. The server refuses a label of a
+sample whose item changed after the draw (409 `audit_sample_stale`): a card whose label is
+refused so, or whose sample is gone, leaves without a skip, and a later draw cuts a
+changed one again from the item's text when the match is still there. Only items you can
+read are sampled.
 
-Fix an extractor below the floor by narrowing its pattern or adding a validator, check
-the change with a dry run and apply it with a new `version`; a shipped rule is narrowed by
+Fix an extractor below the floor by narrowing its pattern or adding a validator, check the
+change with a dry run and apply it with a new `version`; a shipped rule is narrowed by
 holding it inline, under its id, at a version above the shipped one. The admins' worklist
-lists each version that serves leads (`loom worklist --kind extractor_audit_due`), and
-`knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
-`labels_to_promote` to an administrator. `sample` and `label` take a person's own
-`loom login` session; an agent's or a service token gets 403 `person_only`. From a
+lists each version that serves leads (`loom worklist --kind extractor_audit_due`) as
+`undecided` or `below_floor`, and `knowledge.source.list` shows each extractor's `serving`
+to an administrator; neither shows a count of labels. `sample` and `label` take a person's
+own `loom login` session; an agent's or a service token gets 403 `person_only`. From a
 terminal, read the counts, draw five samples, and label one by the `sample_id` the draw
 answered:
 
@@ -773,9 +779,9 @@ rule; in **Extractors** it also offers each rule Loom ships that the profile doe
 name, added by its id, and in **Facets** a template of each rule kind. **Container**
 holds one rule, and removing it clears the key. **Content** also lists the extractors
 the stored profile runs, with what each matched, linked and dropped since its version
-first ran and the items its scan read in part, and for an administrator how its links
-are read, its labels, its lower bound and the correct labels it still needs, with
-**Audit links** on each one. **Dry run** sends only the keys you changed, and its
+first ran and the items its scan read in part, and for an administrator whether its
+links are read as strong or as leads, with **Audit links** on each one, which opens its
+counts on Review queue → Link audits. **Dry run** sends only the keys you changed, and its
 preview marks each match in its context with its outcome and lists each item's **Keys**,
 with "+N more" past the 20 listed, and says how many items the apply would re-derive;
 **Apply** is enabled once a dry run of exactly those changes succeeded, and any edit asks

@@ -1,4 +1,4 @@
-"""Closing a pull request must only retire its own unfinished checks."""
+"""Retire only the unfinished checks of closed PRs and superseded commits."""
 
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ class Github:
         self.runs = runs
         self.prs = [CLOSED]
         self.state = "closed"
+        self.head = HEAD
         self.lookups = 0
         self.posts: list[str] = []
         self.queries: list[dict[str, list[str]]] = []
@@ -52,6 +53,8 @@ class Github:
             assert not self.posts
             self.queries.append(query)
             rows = [r for r in self.runs if "status" not in query or r["status"] in query["status"]]
+            if "head_sha" in query:
+                rows = [r for r in rows if r["head_sha"] in query["head_sha"]]
             start = (int(query["page"][0]) - 1) * 100
             return {"workflow_runs": rows[start : start + 100]}
         if path.startswith("pulls?"):
@@ -59,7 +62,7 @@ class Github:
             return self.prs
         assert path == "pulls/42"
         self.lookups += 1
-        return {"state": self.state}
+        return {"state": self.state, "head": self.head, "merge_commit_sha": "merge"}
 
 
 def test_close_only_cancels_this_pull_requests_unfinished_checks() -> None:
@@ -149,6 +152,79 @@ def test_concurrent_completion_does_not_block_other_cancellations() -> None:
     assert api.posts == ["actions/runs/2/cancel"]
 
 
+def test_sweep_keeps_current_checks_and_cancels_stale_fork_reruns() -> None:
+    api = Github(
+        RUN,
+        # A different repository at the same commit cannot shield the next run.
+        dict(RUN, id=8, head_sha="old", head_repository={"id": 99}),
+        dict(RUN, id=2, head_sha="old", run_attempt=2, pull_requests=[]),
+        dict(RUN, id=3, head_sha="previous", status="queued"),
+        dict(RUN, id=4, head_sha="merge"),
+        dict(RUN, id=5, head_sha="earlier", event="dynamic", head_branch="refs/pull/42/head"),
+        dict(RUN, id=6, head_sha="unknown", head_repository=None),
+        dict(RUN, id=7, head_sha="other", head_branch="other"),
+        dict(RUN, id=9, head_sha="old", path=".github/workflows/pr-cleanup.yml"),
+    )
+    api.state = "open"
+    api.prs = [dict(CLOSED, state="open")]
+    pr_cleanup.cleanup(api, None)
+    assert set(api.posts) == {f"actions/runs/{i}/cancel" for i in (2, 3, 5)}
+
+
+def test_sweep_skips_an_ambiguous_fork_branch() -> None:
+    api = Github(dict(RUN, head_sha="old", pull_requests=[]))
+    api.state = "open"
+    api.prs = [dict(CLOSED, number=n, state="open") for n in (42, 43)]
+    pr_cleanup.cleanup(api, None)
+    assert not api.posts
+
+
+def test_restoring_an_older_commit_stops_its_cancellations() -> None:
+    api = Github(RUN, dict(RUN, id=2))
+    api.state = "open"
+    api.head = dict(HEAD, sha="new")
+
+    def restore(path: str, *, method: str = "GET") -> Any:
+        if method == "POST":
+            api.head = HEAD
+        return api(path, method=method)
+
+    pr_cleanup.cleanup(restore, None)
+    assert api.posts == ["actions/runs/1/cancel"]
+    assert api.lookups == 2
+
+
+def test_synchronize_targets_the_previous_commit_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    event = tmp_path / "event.json"
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    api = Github(
+        RUN,
+        dict(RUN, id=2, head_sha="old"),
+        dict(RUN, id=3, head_sha="old", pull_requests=[{"number": 43}]),
+        dict(RUN, id=4, head_sha="older"),
+    )
+    api.state = "open"
+    for source, previous in (
+        ("contributor/loom", "old"),
+        (pr_cleanup.REPO, ""),
+        (pr_cleanup.REPO, "old"),
+    ):
+        head = dict(HEAD, repo=dict(REPO, full_name=source))
+        payload = {
+            "action": "synchronize",
+            "before": previous,
+            "pull_request": dict(CLOSED, state="open", head=head),
+        }
+        event.write_text(json.dumps(payload))
+        assert not api.queries
+        pr_cleanup.main(api)
+    assert api.queries == [{"head_sha": ["old"], "page": ["1"], "per_page": ["100"]}]
+    assert api.posts == ["actions/runs/2/cancel"]
+
+
 def test_cleanup_event_only_queries_same_repository_closures(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -176,7 +252,7 @@ def test_cleanup_runs_only_the_trusted_script() -> None:
         (ROOT / ".github/workflows/pr-cleanup.yml").read_text(), Loader=yaml.BaseLoader
     )
     assert set(workflow["on"]) == {"pull_request", "schedule"}
-    assert workflow["on"]["pull_request"] == {"types": ["closed"]}
+    assert workflow["on"]["pull_request"] == {"types": ["closed", "synchronize"]}
     assert workflow["permissions"] == {}
     job = workflow["jobs"]["cleanup"]
     assert job["permissions"] == {"contents": "read", "actions": "write", "pull-requests": "read"}
@@ -200,9 +276,11 @@ def test_fork_closures_retire_checks_without_a_write_job() -> None:
     assert "permissions" not in jobs["retire"]
     assert "secrets" not in jobs["retire"]
 
-    def runs(job: str, event: str, head: str, *, repo: str = "ClickHouse/loom") -> bool:
+    def runs(
+        job: str, event: str, head: str, *, repo: str = "ClickHouse/loom", action: str = "closed"
+    ) -> bool:
         source = SimpleNamespace(repo=SimpleNamespace(full_name=head))
-        payload = SimpleNamespace(pull_request=SimpleNamespace(head=source))
+        payload = SimpleNamespace(pull_request=SimpleNamespace(head=source), action=action)
         values = {
             "github.repository": repo,
             "github.event": payload,
@@ -214,6 +292,9 @@ def test_fork_closures_retire_checks_without_a_write_job() -> None:
     for head in ("contributor/loom", ""):
         assert runs("retire", "pull_request", head)
         assert not runs("cleanup", "pull_request", head)
+        assert not runs("cleanup", "pull_request", head, action="synchronize")
+    assert not runs("retire", "pull_request", "ClickHouse/loom", action="synchronize")
+    assert runs("cleanup", "pull_request", "ClickHouse/loom", action="synchronize")
     assert runs("cleanup", "pull_request", "ClickHouse/loom")
     assert runs("cleanup", "schedule", "")
     assert not runs("cleanup", "schedule", "", repo="contributor/loom")
@@ -271,7 +352,10 @@ def test_close_takes_every_pull_request_group_without_running_code(merged: bool)
     assert "needs" not in job and "concurrency" not in job
     assert job["uses"] == "./.github/workflows/pr-retire.yml"
     assert job["with"] == {"prefix": "${{ matrix.prefix }}"}
-    assert job["if"] == "github.event_name == 'pull_request' && github.run_attempt == '1'"
+    assert job["if"] == (
+        "github.event_name == 'pull_request' && github.event.action == 'closed' "
+        "&& github.run_attempt == '1'"
+    )
     assert job["strategy"]["fail-fast"] == "false"
     called = workflows["pr-retire.yml"]
     assert set(called["on"]) == {"workflow_call"}

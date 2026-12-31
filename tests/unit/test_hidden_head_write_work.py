@@ -24,28 +24,31 @@ serves the request's later reads.
 
 A defect these fail on: a write that removes a live hidden head, under its own name or the
 other one, or re-reads its address after, re-reads a hidden head whole because it names a
-person, reads a hidden head's label set by id, outdates the hidden document's open drafts
-or retires its held rows, as counted work; one that skips the chunk count a write at an
-empty address sends; anchoring, by the write, a retry of it or the reconcile of its row
-once published, that reads anchor rows or edges because the address holds a hidden
-document's parse record, or carries that record's section keys, and a `marks.confirm` or a
-move before that reconcile that keys the text or carries code state from that record; an
-end that leaves that record at another instant than its delete's, so a restore finds none
-of the anchor rows, edges and marks that delete left; a write whose row is known not to
-have landed that leaves it as one no parse carries on from, an end cut before it stores
-that record that leaves it a tombstone, so the reconcile no longer runs the effects of a
-delete that did not land, and a parse past the revive window or after a failed revive, or
-the owner's next write after a row that may have landed, that carries its section keys;
-one that places a hidden document's held row again, retires the write's own held row with
-the hidden document's, or retires held rows when its own row did not land; one over a live
+person, reads a hidden head's label set by id, reads the address under the other name
+under its claim only over a kept version, outdates the hidden document's open drafts or
+retires its held rows, as counted work; one that skips the chunk count a write at an empty
+address sends; anchoring, by the write, a retry of it or the reconcile of its row once
+published, that reads anchor rows or edges because the address holds a hidden document's
+parse record, or carries that record's section keys, and a `marks.confirm` or a move
+before that reconcile that keys the text or carries code state from that record; an end
+that leaves that record at another instant than its delete's, so a restore finds none of
+the anchor rows, edges and marks that delete left; a write whose row is known not to have
+landed that leaves it as one no parse carries on from, an end cut before it stores that
+record that leaves it a tombstone, so the reconcile no longer runs the effects of a delete
+that did not land, and a parse past the revive window or after a failed revive, or the
+owner's next write after a row that may have landed, that carries its section keys; one
+that places a hidden document's held row again, retires the write's own held row with the
+hidden document's, or retires held rows when its own row did not land; one over a live
 hidden document a hold keeps, or an erasure under way leaves live under either name, that
 stores a document row or a parse record, or that removes the other name's document after
 the head's removal met such an erasure, and a batch entry over such a head that stores its
-row; and an answer whose store part tells the statements or bytes a hidden document cost."""
+row; and an answer whose store part tells the statements or bytes a hidden document
+cost."""
 
 from __future__ import annotations
 
 import contextvars
+import dataclasses
 import json
 import re
 import uuid
@@ -54,16 +57,17 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import pytest
 
 from server.auth import namespace_labels
-from server.core import label_scope, pg, request_work
+from server.core import label_scope, per_item_scope, pg, request_work, set_ids
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import codes_only
 from server.core.errors import ValidationError
 from server.core.event_source import STORE_PARTS_WITHHELD
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
@@ -109,6 +113,7 @@ from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH, write_attempt
 from tests.unit.document_store_fake import DocumentWrites
+from tests.unit.test_label_one_document import ANOTHER, CALLER, _read_as
 from tests.unit.test_link_effects import (
     AT,
     HIDDEN,
@@ -1098,20 +1103,31 @@ async def _their_code_state(docs: DocumentWrites, seam: _Seam, *, effects_ran: b
     return gone
 
 
-async def _stored_nothing(monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, sent: bool) -> None:
+async def _stored_nothing(
+    monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, sent: bool, found_absent: bool = False
+) -> None:
     """The labelled write at the address, its row's insert cut off once the end of the
     hidden document ran: refused before the client sent it, so the row is known not to
-    have landed, or sent and answered by a failure (`ch.write_attempts`), so it may have
-    landed, and did not."""
+    have landed, or sent and answered by a failure (`ch.write_attempts`). The write then
+    reads the row back (`writes.RowSent.unlanded`): `found_absent`, the read finds none,
+    so the row is known not to have landed; else the read fails, so it may have, and did
+    not."""
     stored = writes.documents_repo.insert_one
+    live_versions = writes._live_versions
+
+    async def unread(*_: Any) -> Any:
+        raise RuntimeError("the row was not read back")
 
     async def fails(row: Any, **_: Any) -> None:
         with write_attempt() if sent else nullcontext():
             raise RuntimeError("the insert was cut off")
 
     monkeypatch.setattr(writes.documents_repo, "insert_one", fails)
+    if not found_absent:
+        monkeypatch.setattr(writes, "_live_versions", unread)
     with pytest.raises(RuntimeError, match="cut off"):
         await _write(seam)
+    monkeypatch.setattr(writes, "_live_versions", live_versions)
     monkeypatch.setattr(writes.documents_repo, "insert_one", stored)
 
 
@@ -1239,6 +1255,7 @@ async def test_a_restore_after_a_write_that_did_not_land_finds_what_the_delete_l
     "cut",
     [
         "known-not-landed",
+        "found-absent",
         "may-have-landed",
         "end-cut-before-its-record",
         "end-cut-after-its-record",
@@ -1251,12 +1268,13 @@ async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_i
     writer, once a write over the deleted document that stored nothing ended it, keys its
     text other than the record that end left says. The record of this document, whose
     delete's effects never ran, is live. A write whose row is known not to have landed
-    puts back the record the end stored as one no parse carries on from, a tombstone once
-    the end ran the delete's effects (`EndedLineage.take_back`), and an end cut before
-    that record leaves it live, so the owner's write carries its section keys. A row that
-    may have landed, or an end whose record insert may have landed, leaves it as one no
-    parse carries on from (`document_parses.left_behind`), so the owner's write keys its
-    text as a first write does. Its record is current, at its version."""
+    (never sent, or found absent when read back) puts back the record the end stored as
+    one no parse carries on from, a tombstone once the end ran the delete's effects
+    (`EndedLineage.take_back`), and an end cut before that record leaves it live, so the
+    owner's write carries its section keys. A row that may have landed, or an end whose
+    record insert may have landed, leaves it as one no parse carries on from
+    (`document_parses.left_behind`), so the owner's write keys its text as a first write
+    does. Its record is current, at its version."""
     docs, seam = _world(monkeypatch)
     await _counting(docs, seam, monkeypatch)
     first = await _first_keys(docs, seam)
@@ -1264,7 +1282,12 @@ async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_i
     if cut.startswith("end-cut-"):
         await _end_cut(monkeypatch, seam, marker=cut == "end-cut-after-its-record")
     else:
-        await _stored_nothing(monkeypatch, seam, sent=cut == "may-have-landed")
+        await _stored_nothing(
+            monkeypatch,
+            seam,
+            sent=cut != "known-not-landed",
+            found_absent=cut == "found-absent",
+        )
     left = _record(seam)
     await writes.handle_knowledge_upsert(_body(THEIRS))
     record = _record(seam)
@@ -1563,6 +1586,53 @@ async def test_a_write_removes_a_hidden_document_under_the_other_name_as_private
     assert ("store documents.insert_one", True) in over_hidden  # its tombstone
 
 
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_a_hidden_documents_removal_logs_notes_and_learns_nothing_of_the_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when what the removal of another label's document under the other name, which
+    a `knowledge.upsert`'s writer is not served, logs, notes or learns reaches the request
+    (`writes._head_after_removing_unserved`): a line with the request id, a `degraded`
+    note or a memo of the request, none of which a write at an empty address leaves. Its
+    line is logged for the operator once the removal ends, from no request."""
+    from server.observability import degradations
+    from tests.unit.test_hidden_removals_private import _call, _Running
+
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
+    remove = writes._remove_landed_over
+
+    async def noted(org: str, ns: str, doc: DocumentRow, held: Any) -> DocumentRow | None:
+        writes.log.warning("the removal's line")
+        degradations.note("documents", "removal", "its note", health=False)
+        request_work.memo("removal")["learned"] = doc.version
+        return await remove(org, ns, doc, held)
+
+    monkeypatch.setattr(writes, "_remove_landed_over", noted)
+
+    async def upsert() -> tuple[dict[str, Any], dict[str, list[str]]]:
+        """The answer, and what each memo of the request learned, by key."""
+        out = await _upsert_op()
+        bag = request_work.current()
+        assert bag is not None
+        learned = {name: sorted(map(repr, memo)) for name, memo in bag.memos.items()}
+        return out.model_dump(exclude={"doc_id"}), learned
+
+    running = _Running()
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    hidden = await _call(running, upsert, caplog)
+    gone = names[SHADOW][HIDDEN[1]]
+    _emptied(docs, seam, names)
+    none = await _call(running, upsert, caplog)
+    assert hidden.answer == none.answer
+    assert "removal" not in hidden.answer[1]
+    # The harness has no fleet to read: both writes log that alike, with the request id.
+    assert (hidden.logs, hidden.notes, hidden.scheduled) == (none.logs, none.notes, none.scheduled)
+    assert hidden.notes == [] and hidden.withheld is none.withheld
+    assert hidden.apart.count("the removal's line") == 1
+    assert gone.superseded_at is not None
+
+
 async def _pending_op() -> None:
     """`_upsert_op`, its row committed and still to publish (`_rows_pending`), which it
     answers."""
@@ -1739,6 +1809,182 @@ async def test_a_bulk_entry_refused_before_its_write_answers_no_store_part(
     assert over_hidden == at_empty == "app;dur=0"
     assert _counted(sent_over) == _counted(seam.sent[start:])
     assert counted
+
+
+OWN_KEPT, THEIR_KEPT = 8, 9  # the caller's kept set of the shadow, and another person's
+# Reads the target and the caller's kept set; its loader read every set of the shadow.
+_CLAIM_SCOPE = label_scope.LabelScope(
+    targets=(NS,),
+    shadows={SHADOW: (OWN_KEPT,)},
+    loaded={SHADOW: frozenset({7, OWN_KEPT, THEIR_KEPT})},
+    kept={SHADOW: frozenset({OWN_KEPT, THEIR_KEPT})},
+)
+# A capped shadow, none of whose sets its loader read: under ClickHouse a set of entries the
+# caller holds, its own kept entry among them, is admitted by those entries alone. Postgres
+# builds no `admit` (`namespace_labels._with_shadows`), so a set there is admitted only by
+# its id among the sets its loader read.
+_CAPPED_SCOPE = label_scope.LabelScope(
+    targets=(NS,),
+    capped=frozenset({SHADOW}),
+    admit=label_scope.AdmitContext(reader=CALLER.lower()),
+)
+_OWN_UNREAD, _THEIR_UNREAD = (
+    label_scope.label_identity([label_scope.kept_entry(p)], 0) for p in (CALLER, ANOTHER)
+)
+# The entries of each label set of the shadow, as `loom.label_sets` holds them.
+_SETS: dict[int, list[str]] = {
+    7: ["r1#0"],
+    OWN_KEPT: [label_scope.kept_entry(CALLER)],
+    THEIR_KEPT: [label_scope.kept_entry(ANOTHER)],
+    _OWN_UNREAD: [label_scope.kept_entry(CALLER)],
+    _THEIR_UNREAD: [label_scope.kept_entry(ANOTHER)],
+}
+# What a read of label sets by id is at the seam, by whether Postgres is the authority.
+_BY_ID = {False: "read label_sets", True: "postgres statement"}
+
+
+def _sets_answered(seam: _Seam, monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> None:
+    """A read of label sets by id (`namespace_labels.sets_by_id`) answers `_SETS`: through
+    the seam under ClickHouse, and under Postgres, in place of `_world`'s read that finds
+    none, as one statement there that the seam records (`request_work.note_pg_statement`)."""
+
+    def by_id(ids: Any) -> list[dict[str, Any]]:
+        wanted = {set_ids.u64(int(i)) for i in ids}
+        return [{"label_set_id": i, "input_namespaces": e} for i, e in _SETS.items() if i in wanted]
+
+    seam.on("FROM loom.label_sets FINAL", lambda sql, params: by_id(params["ids"]))
+    if not postgres:
+        return
+
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        request_work.note_pg_statement(1.0)
+        return {r["label_set_id"]: tuple(r["input_namespaces"]) for r in by_id(ids)}
+
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+
+
+def _kept_by(person: str, label: int) -> DocumentRow:
+    """`person`'s live kept version at the address, in the shadow."""
+    return _theirs(label_set_id=label, input_namespaces=[label_scope.kept_entry(person)])
+
+
+async def _claim_world(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> tuple[_Seam, dict[str, dict[str, DocumentRow]]]:
+    """`_world` with the target's and the shadow's documents apart, and label sets read by
+    id answered (`_sets_answered`)."""
+    docs, seam = _world(monkeypatch, postgres=postgres)
+    await _counting(docs, seam, monkeypatch)
+    _sets_answered(seam, monkeypatch, postgres=postgres)
+    return seam, _two_names(docs, monkeypatch)
+
+
+async def _judged(
+    seam: _Seam,
+    names: dict[str, dict[str, DocumentRow]],
+    head: DocumentRow | None,
+    scope: label_scope.LabelScope,
+    rows: Rows = Rows.ADMITTED,
+    target: DocumentRow | None = None,
+) -> tuple[Any, Sent, dict[str, str]]:
+    """The judgement under its claim (`writes._seen_under_claim`) of `head` at the address
+    by a write that is not kept, inside an HTTP request, under `scope` and the per-item
+    mode `rows`, with `target` the document under the target's name there: what it
+    decides (HeadMoved for its 409), the statements it sent, and its request's work
+    figures (`event_args.request_work_columns` of its bag), which `cost.summary` and the
+    request's spans follow."""
+    names[SHADOW] = {HIDDEN[1]: head} if head is not None else {}
+    names[NS] = {HIDDEN[1]: target} if target is not None else {}
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=SHADOW, source_uri=HIDDEN[1], title="Mine", content=MINE
+    )
+    work, start = request_work.RequestWork(), len(seam.sent)
+    with (
+        _read_as(CALLER),
+        per_item_scope.bound(PerItemScope(Items.ADMITTED, rows)),
+        request_work.http_owner({}),
+        request_work.bind(work),
+    ):
+        try:
+            seen: Any = (await writes._seen_under_claim(body, head, scope)).seen
+        except HeadMoved as e:
+            seen = type(e)
+    return seen, seam.sent[start:], event_args.request_work_columns(work)
+
+
+class _AtClaim(NamedTuple):
+    """A head a write that is not kept finds at its address under its claim, which its
+    caller is not served under `scope` and the per-item mode `rows`, and whether the write
+    is refused 409 over it."""
+
+    head: Callable[[], DocumentRow]
+    refused: bool
+    rows: Rows = Rows.ADMITTED
+    scope: label_scope.LabelScope = _CLAIM_SCOPE
+
+
+_UNSERVED_AT_CLAIM: dict[str, _AtClaim] = {
+    "another's kept version": _AtClaim(lambda: _kept_by(ANOTHER, THEIR_KEPT), True),
+    "another's kept version, its set unread": _AtClaim(
+        lambda: _kept_by(ANOTHER, _THEIR_UNREAD), True, scope=_CAPPED_SCOPE
+    ),
+    "own kept version, per-item none": _AtClaim(
+        lambda: _kept_by(CALLER, OWN_KEPT), True, Rows.NONE
+    ),
+    "another label's document": _AtClaim(_theirs, False),
+    "another label's document, its set unread": _AtClaim(_theirs, False, scope=_CAPPED_SCOPE),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", list(_UNSERVED_AT_CLAIM))
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_the_claims_judgement_of_a_head_its_writer_is_not_served_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, case: str
+) -> None:
+    """Fails when a write's judgement under its claim of the head at its address
+    (`writes._seen_under_claim`), one its caller is not served, counts a statement that
+    its judgement of an address that holds nothing does not: a read of the address under
+    the other name, by a write that is not kept, that depends on the head (one made over
+    a live kept version alone, say), or a read by id of a label set its loader did not
+    read that counts, or runs more than once; or when that write does not read the other
+    name at an empty address too. The request's counted statements and its work figures,
+    which `cost.summary` and the request's spans follow, would tell such a head from none,
+    and its kind from another label's document. Each answer stays: 409 (HeadMoved) over a
+    kept version, and none over another label's document, which the write decides over as
+    none."""
+    at = _UNSERVED_AT_CLAIM[case]
+    # Postgres builds no `admit` for a capped shadow (`namespace_labels._with_shadows`).
+    scope = dataclasses.replace(at.scope, admit=None) if postgres else at.scope
+    seam, names = await _claim_world(monkeypatch, postgres)
+    seen, sent, columns = await _judged(seam, names, at.head(), scope, at.rows)
+    none, at_empty, empty_columns = await _judged(seam, names, None, scope, at.rows)
+    assert (seen, none) == (HeadMoved if at.refused else None, None)
+    assert (_counted(sent), columns) == (_counted(at_empty), empty_columns)
+    # The other name is read under the claim at an empty address too.
+    assert _counted(at_empty)["store documents.get_one"] == 1
+    # A set its loader did not read is read by id once, as private work.
+    assert sent.count((_BY_ID[postgres], True)) == int(at.scope is _CAPPED_SCOPE)
+
+
+@pytest.mark.asyncio
+async def test_the_claims_judgement_reads_the_unread_set_of_a_served_kept_version_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write's judgement under its claim of the caller's own kept version,
+    one it is served whose label set the loader of a capped shadow did not read, beside
+    an older document under the other name, reads that set by id more than once. The
+    write splits the address once, decides over that version, and reads the other name
+    once as counted work. Under ClickHouse alone: Postgres builds no `admit` for a
+    capped shadow (`_CAPPED_SCOPE`), so there a version whose set the loader did not
+    read is never served."""
+    seam, names = await _claim_world(monkeypatch, postgres=False)
+    head = _kept_by(CALLER, _OWN_UNREAD)
+    older = _doc(HIDDEN[1], version=head.version - 1)  # the target's, unlabelled
+    seen, sent, _ = await _judged(seam, names, head, _CAPPED_SCOPE, target=older)
+    assert seen is head
+    assert sent.count((_BY_ID[False], True)) == 1
+    assert _counted(sent)["store documents.get_one"] == 1  # the other name's
 
 
 REMOVAL = "fin#0:default_label"  # a removal entry of the target the caller does not hold

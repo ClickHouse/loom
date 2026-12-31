@@ -1926,7 +1926,10 @@ class _Applied:
         class _CH:
             async def query_all(self, sql: str, params: dict | None = None, **_: object) -> list:
                 keys = (params or {}).get("keys", [])
-                return [store.build_memory_version_row(h) for h in (await _heads(keys)).values()]
+                # A read of heads notes none of their labels, as the store's does not.
+                with audit_label.unnoted():
+                    heads = (await _heads(keys)).values()
+                    return [store.build_memory_version_row(h) for h in heads]
 
             async def insert(self, table: str, rows: list[dict], **_: object) -> None:
                 test.inserted.extend(rows)
@@ -2032,6 +2035,478 @@ async def test_the_calls_removes_of_the_shadow_leave_a_head_written_since_the_pl
     )
     handler._count_applied(out, applied, seen_reinstate=0, applied_at=datetime(2026, 2, 1))
     assert (out.remove, out.skipped_already_gone) == (1, 2)
+
+
+# The label of a head written since the plan: one the caller does not read, and its own.
+_SINCE = pytest.mark.parametrize("since", [_THEIRS, _MINE], ids=["theirs", "mine"])
+
+
+@_SINCE
+async def test_the_calls_reinstates_of_the_shadow_leave_a_head_written_since_the_plan(
+    monkeypatch: pytest.MonkeyPatch, since: Any
+) -> None:
+    """The call's apply of the shadow's reinstates, each key going back to a version then
+    the caller reads: one whose head was written since the plan, under a label the caller
+    does not read or under its own, and one whose head is the one the plan read. Fails
+    when the first is written over, when the labels the request notes for the call's audit
+    row (`request_work.row_labels`) take that head's label, when the answer does not count
+    it as gone already, or when any of it depends on that head's label."""
+    from server.identity.api.models import NamespaceRollbackOutput
+
+    world = _Applied(monkeypatch)
+    plan = svc.RollbackPlan()
+    for key, head in (("moved", 301), ("kept", 300)):
+        label = since if head == 301 else _OTHER
+        world.versions[key, 200] = _row(_SHADOW, key, 200, f"{key} then", _OTHER)
+        world.heads[key] = _row(_SHADOW, key, head, f"{key} now", label)
+        plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
+    try:
+        request_work.begin()
+        applied = await world.apply(plan, apart=False)
+        noted = request_work.row_labels() or {}
+    finally:
+        request_work._current.set(None)
+    assert [(r["memory_key"], json.loads(r["value"])) for r in world.inserted] == [
+        ("kept", "kept then")
+    ]
+    assert (applied.reinstated, applied.reinstate_protected) == (1, 0)
+    assert {e["label_set_id"] for entries in noted.values() for e in entries} == {3}
+    out = NamespaceRollbackOutput(
+        dry_run=False, as_of=datetime(2026, 1, 3), version_at=0, reinstate=2, remove=0
+    )
+    handler._count_applied(out, applied, seen_reinstate=0, applied_at=datetime(2026, 2, 1))
+    assert (out.reinstate, out.skipped_already_gone, out.skipped_no_head) == (1, 1, 0)
+
+
+@_SINCE
+async def test_the_checks_before_the_writes_do_not_judge_a_shadow_key_by_a_head_written_since(
+    monkeypatch: pytest.MonkeyPatch, since: Any
+) -> None:
+    """The checks before the first write of the call's reinstates of the shadow, under a
+    required suite that holds every text, each key going back to a version then the caller
+    reads: one whose head was written since the plan, under a label the caller does not
+    read or under its own, with another text, and one whose head is the one the plan read.
+    Fails when the suite's hold, the blacklist and the deletion checks judge the first,
+    whose head the apply leaves, or when the refusal counts it as a row the caller does not
+    read."""
+    world = _World(monkeypatch, _READS_MINE)
+    world.required = True
+    checked_rows: list[str] = []
+
+    async def _enforce(rows: Iterable[dict], **_k: object) -> dict:
+        checked_rows.extend(r["memory_key"] for r in rows)
+        return {}
+
+    async def _not_forgotten(ch: object, items: list, rows: list) -> tuple[list, list]:
+        checked_rows.extend(r["memory_key"] for r in rows)
+        return list(items), []
+
+    monkeypatch.setattr(blacklist_guard, "enforce_rows", _enforce)
+    monkeypatch.setattr(memory_rollback.refusals, "without_forgotten", _not_forgotten)
+    plan = svc.RollbackPlan()
+    for key, head in ((f"{_PREFIX}moved", 301), (f"{_PREFIX}kept", 300)):
+        world.at[_SHADOW, key] = _row(_SHADOW, key, 200, f"{key} then", _MINE)
+        label = since if head == 301 else _MINE
+        world.heads[_SHADOW, key] = _row(_SHADOW, key, head, f"{key} now", label)
+        plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
+    held = await memory_rollback.held_by_suite("o", _SHADOW, plan, ch=object())
+    assert [h.memory_key for h in held] == [f"{_PREFIX}kept"]
+    checked = await memory_rollback.refuse_before_writes(
+        "o", [(_NS, svc.RollbackPlan()), (_SHADOW, plan)], applied_at=datetime(2026, 2, 1), ch=None
+    )
+    assert checked_rows == [f"{_PREFIX}kept", f"{_PREFIX}kept"]
+    assert checked.unread == frozenset()
+
+
+@_SINCE
+async def test_an_answer_names_no_shadow_key_whose_head_was_written_since_the_plan(
+    monkeypatch: pytest.MonkeyPatch, since: Any
+) -> None:
+    """The keys of the shadow an answer may name (`sample`, `held`) among moves whose head
+    and version then the caller reads: a key to reinstate and a key to remove, each with a
+    head written since the plan, under a label the caller does not read or under its own,
+    and each with the head the plan read. Fails when either key written since is named, so
+    whether it is depends on that head's label."""
+    world = _World(monkeypatch, _READS_MINE)
+    actions = []
+    for key, action, head in (
+        ("back/moved", "reinstate", 301),
+        ("back/kept", "reinstate", 300),
+        ("gone/moved", "remove", 301),
+        ("gone/kept", "remove", 300),
+    ):
+        then = 200 if action == "reinstate" else 0
+        if then:
+            world.at[_SHADOW, key] = _row(_SHADOW, key, then, f"{key} then", _MINE)
+        label = since if head == 301 else _MINE
+        world.heads[_SHADOW, key] = _row(_SHADOW, key, head, f"{key} now", label)
+        actions.append(svc.RollbackAction("a", "-", "-", key, action, 300, then))
+    named = await memory_rollback.readable("o", _SHADOW, actions, ch=object())
+    assert [a.memory_key for a in named] == ["back/kept", "gone/kept"]
+
+
+async def test_a_suite_hold_reads_the_shadow_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dry run's suite hold over the shadow's reinstates, one key with a head written
+    since the plan under a label the caller does not read, and the hold over the
+    namespace's. Fails when a read of the shadow's versions, heads or suite results counts
+    in the request's statements, or runs without the op's name, or when the namespace's
+    reads stop counting."""
+    world = _World(monkeypatch, _READS_MINE)
+    world.required = True
+    plans = {name: svc.RollbackPlan() for name in (_NS, _SHADOW)}
+    for name, key, head in (
+        (_SHADOW, f"{_PREFIX}moved", 301),
+        (_SHADOW, f"{_PREFIX}kept", 300),
+        (_NS, f"{_PREFIX}own", 300),
+    ):
+        label = None if name == _NS else _MINE
+        world.at[name, key] = _row(name, key, 200, f"{key} then", label)
+        label = _THEIRS if head == 301 else label
+        world.heads[name, key] = _row(name, key, head, f"{key} now", label)
+        plans[name].reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
+    for name, plan in plans.items():
+        held = await memory_rollback.held_by_suite("o", name, plan, ch=object())
+        assert len(held) == 1
+    assert [what for what, ns in world.counted() if ns == _SHADOW] == []
+    assert {what for what, ns in world.counted() if ns == _NS} >= {"versions", "heads"}
+    assert world.named and all(world.named)
+
+
+@_SINCE
+@pytest.mark.parametrize("check", ["suite", "pattern", "deletion"])
+async def test_the_pass_leaves_uncounted_a_key_whose_head_was_written_since_its_page(
+    monkeypatch: pytest.MonkeyPatch, since: Any, check: str
+) -> None:
+    """The pass's checks of a page under a required suite that holds every text, a
+    blacklist pattern that matches every value or a deletion that refuses every value: a
+    key whose head was written since the page read it, under a label the caller does not
+    read or under its own, and a key whose head is the one the page read. Fails when the
+    checks leave the first, which the apply leaves as written since, counting it under
+    `left` or keeping its labels for the pass's audit row, or when they do not leave the
+    second."""
+    world = _World(monkeypatch, _READS_MINE)
+    world.required = check == "suite"
+
+    async def _forgotten(ch: object, items: list, rows: list) -> tuple[list, list]:
+        return ([], list(rows)) if check == "deletion" else (list(items), [])
+
+    async def _matched(rows: list, **_k: object) -> list:
+        return list(rows) if check == "pattern" else []
+
+    monkeypatch.setattr(memory_rollback.refusals, "without_forgotten", _forgotten)
+    monkeypatch.setattr(blacklist_guard, "matched_rows", _matched)
+    plan = svc.RollbackPlan()
+    for key, head in ((f"{_PREFIX}moved", 301), (f"{_PREFIX}kept", 300)):
+        world.at[_SHADOW, key] = _row(_SHADOW, key, 200, f"{key} then", _OTHER)
+        label = since if head == 301 else _OTHER
+        world.heads[_SHADOW, key] = _row(_SHADOW, key, head, f"{key} now", label)
+        plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
+    applied = memory_rollback.Applied(labels=[])
+    unrefused, _ = await memory_rollback._unrefused(
+        "o", _SHADOW, plan, applied_at=datetime(2026, 2, 1), applied=applied, ch=object()
+    )
+    assert [a.memory_key for a in unrefused] == [f"{_PREFIX}moved"]
+    assert applied.left == 1
+    assert [e["label_set_id"] for e in applied.labels or []] == [3]
+
+
+def _two_keys(world: Any, action: str) -> Any:
+    """A plan of the shadow that moves `raced` and then `later` (`action`), each over a head
+    of the caller's at version 300 and back to a version then at 200."""
+    plan = svc.RollbackPlan()
+    moves = plan.reinstate if action == "reinstate" else plan.remove
+    for key in ("raced", "later"):
+        world.versions[key, 200] = _row(_SHADOW, key, 200, f"{key} then", _MINE)
+        world.heads[key] = _row(_SHADOW, key, 300, f"{key} now", _MINE)
+        moves.append(svc.RollbackAction("a", "-", "-", key, action, 300, 200))
+    return plan
+
+
+@_SINCE
+@pytest.mark.parametrize("apart", [False, True], ids=["call", "pass"])
+@pytest.mark.parametrize("action", ["reinstate", "remove"])
+async def test_a_shadow_head_written_between_the_applys_read_and_its_write_is_left(
+    monkeypatch: pytest.MonkeyPatch, since: Any, apart: bool, action: str
+) -> None:
+    """The apply, of the call or of the pass, of two batches of the shadow to reinstate or
+    to remove: the first key's head is written, under a label the caller does not read or
+    under its own, after the batch read it and before the write's fenced check. Fails when
+    ClickHouse writes over that head, when the batch or the batches after it fail rather
+    than reading the heads again, which leaves that key, or when the key is not counted as
+    written since."""
+    world = _Applied(monkeypatch)
+    monkeypatch.setattr(memory_rollback, "_INSERT_BATCH", 1)
+    plan = _two_keys(world, action)
+    read = store.memory_rows_by_identity_keys
+
+    async def _raced(keys: list, **k: object) -> dict:
+        # The batch's read, then a write of the key before the write's fenced check.
+        found = await read(keys, **k)
+        world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced since", since)
+        return found
+
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _raced)
+    applied = await world.apply(plan, apart=apart)
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    if action == "reinstate":
+        assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+    else:
+        assert applied.removed == 1
+
+
+@pytest.mark.parametrize("apart", [False, True], ids=["call", "pass"])
+async def test_a_shadow_head_erased_between_the_applys_read_and_its_write_is_left(
+    monkeypatch: pytest.MonkeyPatch, apart: bool
+) -> None:
+    """The apply, of the call or of the pass, of two batches of the shadow to reinstate:
+    the first key's head is erased after the batch read it and before the write's fenced
+    check. Fails when the key is written back, when the batch fails rather than reading
+    the heads again, or when the key is counted as written since: an erased key has no
+    head, and a rollback never brings one back."""
+    world = _Applied(monkeypatch)
+    monkeypatch.setattr(memory_rollback, "_INSERT_BATCH", 1)
+    plan = _two_keys(world, "reinstate")
+    read = store.memory_rows_by_identity_keys
+
+    async def _erased(keys: list, **k: object) -> dict:
+        # The batch's read, then an erasure of the key before the write's fenced check.
+        found = await read(keys, **k)
+        world.heads.pop("raced", None)
+        return found
+
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _erased)
+    applied = await world.apply(plan, apart=apart)
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    assert (applied.reinstated, applied.reinstate_moved) == (1, 0)
+
+
+async def _raced_statements(monkeypatch: pytest.MonkeyPatch, refusal: Exception | None) -> list:
+    """The statements the call's apply of `_two_keys` sends on ClickHouse, one key a batch,
+    when the first key's head is written, under a label the caller does not read, after the
+    batch read it and before the write's fenced check, and the write's admission raises
+    `refusal` over that head (None: admits it). Each read of heads, of the heads held
+    apart, ClickHouse query and insert is listed in order."""
+    from server.memory.domain.admission import admit
+    from server.memory.store import write_fence
+
+    world = _Applied(monkeypatch)
+    monkeypatch.setattr(memory_rollback, "_INSERT_BATCH", 1)
+    plan = _two_keys(world, "reinstate")
+    sent: list[str] = []
+    read = store.memory_rows_by_identity_keys
+    query, insert = world.ch.query_all, world.ch.insert
+
+    async def _raced(keys: list, **k: object) -> dict:
+        sent.append("heads")
+        found = await read(keys, **k)
+        world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced since", _THEIRS)
+        return found
+
+    async def _query(sql: str, *a: Any, **k: Any) -> list:
+        sent.append(" ".join(sql.split())[:60])
+        return await query(sql, *a, **k)
+
+    async def _insert(table: str, *a: Any, **k: Any) -> None:
+        sent.append(f"insert {table}")
+        await insert(table, *a, **k)
+
+    async def _held_apart(heads: Any, **_k: object) -> set:
+        sent.append("held apart")
+        return set()
+
+    def _admit(rows: Any, current: Any, **k: Any) -> None:
+        head = next((h for key, h in current.items() if key[-1] == "raced"), None)
+        if refusal is not None and head is not None and head.version == 301:
+            raise refusal
+        admit(rows, current, **k)
+
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _raced)
+    monkeypatch.setattr(world.ch, "query_all", _query)
+    monkeypatch.setattr(world.ch, "insert", _insert)
+    monkeypatch.setattr(write_fence, "admit", _admit)
+    monkeypatch.setattr(memory_rollback.protection_gate, "keys_held_apart", _held_apart)
+    applied = await world.apply(plan, apart=False)
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+    return sent
+
+
+@pytest.mark.parametrize("refusal", ["suite", "review", "protection"])
+async def test_a_hidden_head_written_before_the_write_sends_the_same_statements_either_way(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """The call's apply of two batches of the shadow on ClickHouse: the first key's head is
+    written, under a label the caller does not read, after the batch read it and before the
+    write's fenced check, and the write's admission would refuse that head (a required
+    suite, the review rule, a protection) or admit it. Fails when the two send different
+    statements, so the call's time would tell the caller what that head holds, or when
+    either does not leave the key and write the other."""
+    from server.core.errors import AuthInsufficientError
+    from server.memory.domain.protection import MemoryProtectedError
+
+    error = {
+        "suite": ChecksRequiredError([]),
+        "review": AuthInsufficientError("review", reason="review_required"),
+        "protection": MemoryProtectedError("raced", "pin", "text", memory_id=_ID, version=301),
+    }[refusal]
+    admitted = await _raced_statements(monkeypatch, None)
+    assert await _raced_statements(monkeypatch, error) == admitted
+
+
+async def test_a_delete_the_commit_refuses_a_live_copy_over_is_left_after_a_second_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call's apply of the shadow's reinstates, whose commit refuses the batch with
+    `SourceDeletedError`, as the Postgres commit does for a live row over a head deleted
+    since its read: the first key's head is a delete written since. Fails when the batch
+    is not read again, when that key is written, or when it is not counted as written
+    since while the other key is written."""
+    from server.memory.store.pg_memory import SourceDeletedError
+
+    world = _Applied(monkeypatch)
+    plan = _two_keys(world, "reinstate")
+    commits: list[list[str]] = []
+
+    async def _commit(rows: list, read: list, *, landed: Any, on_commit: Any, **_k: object) -> int:
+        commits.append([r["memory_key"] for r in rows])
+        if len(commits) == 1:
+            gone = _row(_SHADOW, "raced", 301, "raced now", _MINE)
+            world.heads["raced"] = gone.model_copy(update={"tombstoned_at": _GONE})
+            raise SourceDeletedError("the memory was deleted while it was read")
+        world.inserted.extend(rows)
+        on_commit()
+        await landed()
+        return len(rows)
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    applied = await world.apply(plan, apart=False)
+    assert commits == [["raced", "later"], ["later"]]
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+
+
+@pytest.mark.parametrize("refusal", ["suite", "review"])
+async def test_an_admission_refusal_over_unmoved_heads_reaches_the_caller(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """The call's apply of the shadow's reinstates, whose commit's admission refuses the
+    batch (a required suite, the review rule) over the heads the batch read, which the
+    commit compares first. Fails when the refusal does not reach the caller, or when the
+    batch is committed again."""
+    from server.core.errors import AuthInsufficientError
+
+    world = _Applied(monkeypatch)
+    plan = _two_keys(world, "reinstate")
+    commits: list[list[str]] = []
+    error = (
+        ChecksRequiredError([])
+        if refusal == "suite"
+        else AuthInsufficientError("review", reason="review_required")
+    )
+
+    async def _commit(rows: list, read: list, **_k: object) -> int:
+        commits.append([r["memory_key"] for r in rows])
+        raise error
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    with pytest.raises(type(error)):
+        await world.apply(plan, apart=False)
+    assert (commits, world.inserted) == ([["raced", "later"]], [])
+
+
+async def test_a_refusal_raised_once_the_batch_landed_is_not_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call's apply of the shadow's reinstates, whose commit marks the batch in and
+    then raises a moved head's refusal. Fails when the batch is committed a second time,
+    which a batch in already is not, or when the refusal does not reach the caller."""
+    from server.memory.store import pg_memory
+
+    world = _Applied(monkeypatch)
+    plan = _two_keys(world, "reinstate")
+    commits: list[list[str]] = []
+    error = pg_memory.HeadChangedError("the memory changed while it was read")
+
+    async def _commit(rows: list, read: list, *, on_commit: Any, **_k: object) -> int:
+        commits.append([r["memory_key"] for r in rows])
+        world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced other", _THEIRS)
+        on_commit()
+        raise error
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    with pytest.raises(type(error)):
+        await world.apply(plan, apart=False)
+    assert commits == [["raced", "later"]]
+
+
+@pytest.mark.parametrize("refusal", ["head", "policy"])
+async def test_a_batch_refused_at_every_round_answers_503(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """The call's apply of a batch of the shadow whose commit is refused at every read,
+    for a head that changed since the read or for a write policy changed since its check.
+    Fails when a moved head is read again other than LOOM_PG_ADMISSION_ROUNDS times past
+    the first, when a changed policy, which no read clears, is read again at all, when
+    anything is written, or when the call answers other than 503 `ADMISSION_CONTENDED`
+    with a retry hint."""
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    world = _Applied(monkeypatch)
+    plan = _two_keys(world, "reinstate")
+    commits: list[list[str]] = []
+
+    async def _commit(rows: list, read: list, **_k: object) -> int:
+        commits.append([r["memory_key"] for r in rows])
+        if refusal == "head":
+            raise pg_memory.HeadChangedError("the memory changed while it was read")
+        raise pg_memory.AdmissionContendedError("the write policy changed while it was checked")
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    with pytest.raises(pg_memory.AdmissionContendedError) as refused:
+        await world.apply(plan, apart=False)
+    assert len(commits) == (1 + settings.pg_admission_rounds if refusal == "head" else 1)
+    assert world.inserted == []
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["code"]) == (503, "ADMISSION_CONTENDED")
+    assert refused.value.extra["retry_after_s"] == 1
+
+
+async def test_the_namespaces_own_batches_write_without_the_exact_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The apply of a key to reinstate in the namespace, which the caller reads whole, and
+    in its shadow. Fails when the namespace's batch is written with the exact head check,
+    which only a name whose rows the caller may not read whole takes, or the shadow's
+    without it, or without comparing its heads before the admission (`heads_first`)."""
+    world = _Applied(monkeypatch)
+    commit = store.insert_versions_over_heads
+    exact: dict[str, tuple[bool, bool]] = {}
+
+    async def _commit(rows: list, read: list, **k: Any) -> int:
+        exact[rows[0]["namespace"]] = (k["exact"], k["heads_first"])
+        return await commit(rows, read, **k)
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    for name in (_NS, _SHADOW):
+        world.versions["k", 200] = _row(name, "k", 200, "k then", None if name == _NS else _MINE)
+        world.heads["k"] = _row(name, "k", 300, "k now", None if name == _NS else _MINE)
+        plan = svc.RollbackPlan(
+            reinstate=[svc.RollbackAction("a", "-", "-", "k", "reinstate", 300, 200)]
+        )
+        await memory_rollback.apply_rollback(
+            "o",
+            name,
+            plan,
+            applied_at=datetime(2026, 2, 1),
+            ch=world.ch,
+            applied=memory_rollback.Applied(),
+            checked=memory_rollback.Checked({}, 0),
+        )
+    assert exact == {_NS: (False, False), _SHADOW: (True, True)}
+    assert [r["namespace"] for r in world.inserted] == [_NS, _SHADOW]
 
 
 async def test_the_pass_audits_a_key_protected_since_its_read_under_its_labels(

@@ -717,9 +717,11 @@ from the tags the search legs already read with each hit:
   `loom.memory` returns the fact, not the record. The records leg serves an active record
   while its `valid_to` has not passed, as `memory.record.query` does; a requirement,
   hypothesis, experiment or decision record whatever its end
-  ([typed records](writing.md#typed-records)). Under `unit` a record keeps the text the
-  records leg renders from its own row, the text `full` serves: up to 12 of its fields, with
-  no length clip. It is not marked `body_truncated`.
+  ([typed records](writing.md#typed-records)). It serves none to a reader its writer's
+  memory row at the key is not served to, whatever label the record carries
+  ([labels](../../architecture/labels.md#every-rewrite-carries-them)). Under `unit` a record
+  keeps the text the records leg renders from its own row, the text `full` serves: up to 12
+  of its fields, with no length clip. It is not marked `body_truncated`.
 - Under `source`, a shared row other than a governed definition, and a record, are
   served the passage linked to their key, as a fact is; a governed definition keeps its
   whole value. A shared row's `next` there is the one the `unit` step named, which

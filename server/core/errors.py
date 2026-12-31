@@ -2167,11 +2167,11 @@ class OrgExistsError(LoomServerError):
     wrote or a `backfill` row the host's `loom org admin add` wrote, whose owner claim
     `org.update reissue_owner_claim` issues. Or the org was placed before the directory
     registered it, a placed org has the name under another spelling, or with no router a
-    sign-up names an org in use. Any create or sign-up, and the host's command, also refuse
-    an org that an absorb begun here and not landed brings
-    (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an org the
-    directory holds, though not one an absorb brings until it lands; or create the org under
-    another name."""
+    sign-up names an org in use. Any create or sign-up, the host's command and, with no
+    router, an org admin grant also refuse an org that an absorb begun here and not landed
+    brings (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an
+    org the directory holds, though not one an absorb brings until it lands; or create the
+    org under another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -3033,10 +3033,14 @@ class BackendUnavailableError(LoomServerError):
     refusal is `retryable`. `person.remove` answers it with `reason: "erasure_unfinished"`
     and a 30 s wait when an erasure it started failed, or handed what was left to recovery
     near its deadline: the message names the erasure, whose receipt erasure.status reads,
-    and the release after it did not run. When its erasure fails or refuses before it
-    answers, the wait is the refusal's own, or 1 s when it names none. Send the removal
-    again, for each spelling the message names when it names them; each step repeats
-    harmlessly.
+    and the release after it did not run. It answers `reason: "removal_unfinished"` when
+    another of its steps did not finish: whether the caller reads one of the person's own
+    namespaces could not be read, its erasure failed or refused before it answered (with the
+    refusal's own wait, or 1 s), or the release of one of those namespaces, the second
+    revocation of their grants or read of their namespaces, or the revocation after the
+    releases did not finish; the message names the namespace to release and the revocation a
+    platform admin runs where either is needed. Send the removal again, for each spelling
+    the message names when it names them; each step repeats harmlessly.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.

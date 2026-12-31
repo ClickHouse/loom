@@ -77,8 +77,12 @@ class World:
     refs_over: frozenset[str] = frozenset()
     fake_embedder: bool = True
     embed_error: Exception | None = None
-    # The embedder's width: 0 pins none, as each call's vectors hold an axis per text.
-    dim: int = 0
+    # The embedder's width. Axis 0 is shared by the texts in `same`; every other text keeps
+    # the axis it first got (`axes`) in every later call, so a plan's calls, one per
+    # namespace, answer in one space. 512 holds every text of a plan: at most 400 startup
+    # lines and 30 rules (`MAX_RULE_LINES`; `limit` and `_LOOKAHEAD`).
+    dim: int = 512
+    axes: dict[str, int] = field(default_factory=dict)
     # Texts embedded to one shared vector: the close-match tier reads them as equal.
     same: set[str] = field(default_factory=set)
     # text -> its cosine with the shared vector of `same`
@@ -356,20 +360,17 @@ class World:
         self.embedded.append(list(texts))
         if self.embed_error is not None:
             raise self.embed_error
-        # One axis per distinct text, one shared axis (0) for the texts in `same`; a text
-        # in `near` leans toward the shared axis by its cosine.
-        axes = {t: n + 1 for n, t in enumerate(dict.fromkeys(texts))}
-        size = len(axes) + 1
 
         def vector(t: str) -> list[float]:
-            v = [0.0] * size
+            v = [0.0] * self.dim
             if t in self.same:
                 v[0] = 1.0
-            elif t in self.near:
-                v[0] = self.near[t]
-                v[axes[t]] = math.sqrt(1.0 - self.near[t] ** 2)
-            else:
-                v[axes[t]] = 1.0
+                return v
+            axis = self.axes.setdefault(t, len(self.axes) + 1)
+            assert axis < self.dim, f"the world embeds at most {self.dim - 1} distinct texts"
+            # A text in `near` leans toward the shared axis by its cosine.
+            lean = self.near.get(t, 0.0)
+            v[0], v[axis] = lean, math.sqrt(1.0 - lean**2)
             return v
 
         return [vector(t) for t in texts]
