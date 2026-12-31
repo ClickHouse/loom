@@ -30760,13 +30760,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       column of the ledger row and no compute the cost summary joins by request id. Each
       takes the links of every memory namespace linked to the file, so N-1, which counts
       them, reports rows and bytes that grow with the links of namespaces the caller cannot
-      read, where N's store figures are the same with and without them; the reads' time
-      shows in `app` on both. While both builds serve, the statement count of the same
-      request differs by those reads by the build that serves it; the reads of the found
-      links' memories count on both. Both builds answer the same body, send the same
-      statements and write the same rows. A rollback needs no step.
-      `tests/unit/test_code_lesson_links_figures.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      read, where N's store figures are the same with and without them while the bound
+      does not cut the links read; the reads' time shows in `app` on both. While both
+      builds serve, the statement count of the same request differs by those reads by the
+      build that serves it; the reads of the found links' memories count on both. Both
+      builds answer the same body, send the same statements and write the same rows. A
+      rollback needs no step. `tests/unit/test_code_lesson_links_figures.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

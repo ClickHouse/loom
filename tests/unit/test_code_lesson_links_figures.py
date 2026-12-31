@@ -223,7 +223,7 @@ async def test_another_namespaces_links_leave_a_symbols_lesson_figures_as_they_a
     # the path, its earlier paths and the path a link was made at
     assert read_alone.asked == read_beside.asked == [MINE] * 3
     assert alone == beside
-    _, _, columns, counted = alone
+    _, _, _, counted = alone
     assert counted == (3, 3, 3072)
     _held_or_kept(possible, alone, "3")
 
@@ -403,7 +403,7 @@ async def test_another_namespaces_links_leave_a_code_answers_hint_figures_as_the
     beside, hints_beside, _ = await _path_lessons(op, _elsewhere_hints(3), runs_out, monkeypatch)
     assert hints_alone.asked == hints_beside.asked == [MINE]
     assert alone == beside
-    found, _, columns, counted = alone
+    found, _, _, counted = alone
     if runs_out:
         # the bound ran out after the hint: no file's rows are read
         assert (found.rows, listed) == ([], [])
@@ -463,8 +463,8 @@ async def test_the_hold_is_decided_before_the_links_read_whatever_it_finds(
     name: str, org_labels: Callable[[bool], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In an org that may hold a labelled row, a links read that finds one of the caller's
-    links, after which its memory's reads run, and one that finds none, after which nothing
-    reads, report the same `Server-Timing` and ledger columns, with the store figures held
+    links, after which its memory's reads run, and one that finds none, after which no heads
+    read runs, report the same `Server-Timing` and ledger columns, with the store figures held
     back: the names, which decide the hold, are found before the links read and outside its
     private work, where a hold would be lost."""
     org_labels(True)
@@ -530,6 +530,7 @@ async def test_another_namespaces_links_grow_the_rows_the_links_reads_read(
     others = 3000
     beside = [_links_of(ELSEWHERE, others, "h", moved=True)]
     grew: list[int] = []
+    unmoved: list[int] = []
     for sql, params in await _statements(monkeypatch):
         answers, read = {}, {}
         for case, rows in {"alone": [], "beside": beside}.items():
@@ -543,8 +544,11 @@ async def test_another_namespaces_links_grow_the_rows_the_links_reads_read(
             answers[case] = sorted((r["namespace"], r["qualified_name"]) for r in answer)
         assert answers["alone"] == answers["beside"], sql
         grew.append(read["beside"] - read["alone"])
+        unmoved.append(read["alone"])
     by_path, earlier, made_at, hint = grew
     # each of the other namespace's links, read by the file's path
     assert min(by_path, made_at, hint) >= others, grew
+    # no link moved: the read by earlier paths reads nothing
+    assert unmoved[1] == 0, unmoved
     # the moved link, and the other namespace's links its granule holds beside it
     assert earlier > 1, grew

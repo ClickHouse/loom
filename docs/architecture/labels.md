@@ -1364,14 +1364,14 @@ under, found before the links read and outside its private work
 counted (`code_link_reads.current_links`, `served_excerpts`, `code_links.path_hint_heads`).
 A shadow's links carry no label set, so where the names hold a shadow the links read also
 answers the links of its rows of a set the caller does not read, and the heads read runs
-for them. In an org that may hold a labelled row, and under a scope whose condition reads
-a label column, the request holds its store figures back where the names are found, before
+for them. In an org that may hold a labelled row, or under a scope whose condition reads a
+label column, the request holds its store figures back where the names are found, before
 the links read and whatever it finds (`request_work.withhold_store_parts_under`). In an org
 with no labelled row the figures the request keeps are those of the reads of its own names'
-memories, so what a symbol's lessons or a path hint adds to the `ch` part of
-`Server-Timing` and to the ledger row's `out_ch_*` columns is the same whether or not
-another namespace's rows link to the file, a hint's too when the read's bound runs out
-before the file's rows are read. An operator
+memories, so while the bound does not cut the links read, what a symbol's lessons or a
+path hint adds to the `ch` part of `Server-Timing` and to the ledger row's `out_ch_*`
+columns is the same whether or not another namespace's rows link to the file, a hint's too
+when the read's bound runs out before the file's rows are read. An operator
 finds the links reads in `system.query_log` under the op's name, with no request id. Their
 time still grows with the links of the file in every namespace: `app` and `handler` in
 `Server-Timing` and the ledger row's latency include it, and it spends the read's bound, a
