@@ -1430,13 +1430,14 @@ class NamespaceRollbackOutput(BaseModel):
     version_at: int
     # Keys whose head was (or would be) replaced by an older version.
     reinstate: int
-    # Keys created after as_of that were (or would be) tombstoned.
+    # Keys created after as_of that were (or would be) tombstoned, and keys whose head the
+    # caller reads over a version at as_of it does not read, which are tombstoned the same way.
     remove: int
     # Keys with history at as_of but no live row (hard-deleted): left alone.
     skipped_no_head: int = 0
-    # Keys created after as_of that are already tombstoned; of the derived shadow, also a
-    # key whose head the caller reads is a delete over a version then it does not read, or
-    # whose head was written since the call read it.
+    # Keys created after as_of that are already tombstoned; where the caller may not read
+    # every row, also a key whose readable head deletes a version at as_of hidden from the
+    # caller, or whose head was written after the call read it.
     skipped_already_gone: int = 0
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.

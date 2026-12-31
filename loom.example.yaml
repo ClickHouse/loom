@@ -84,9 +84,9 @@ settings:
   # ch_replicated_mergetree: null
 
   # Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment`
-  # ("<op> <request_id>"), so query_log rows group by shape. A statement that carries a
-  # secret, or one run as the analyst, gets its shape alone. Off by default: readers
-  # that split log_comment on spaces gain tokens. [restart]
+  # ("<op> <request_id> <call tag>"), so query_log rows group by shape. A statement that
+  # carries a secret, or one run as the analyst, gets its shape alone. Off by default:
+  # readers that split log_comment on spaces gain tokens. [restart]
   # ch_log_comment_statement_digest: false
 
   # Append `seq@<module.function>` to the `log_comment` of a sequentially consistent
@@ -470,6 +470,9 @@ settings:
   # in memory_ask_synth_mid_routes go mid; an empty, uncited or hedging mid answer
   # escalates to strong once. [restart]
   # memory_ask_mid_model: ""
+
+  # Model for extracting facts from messages. "" uses llm_model. [restart]
+  # memory_extract_model: ""
 
   # The durability check on a coding capture: one batched call per capture per listed
   # model (CSV) judges each fact durable or not, folds same-claim paraphrases and
@@ -4547,8 +4550,10 @@ settings:
   # Chunks a content shard holds: an org whose chunks pass a tenth of them while it has
   # chunks on pooled shards is reported for dedicated shards by `loom content status`,
   # and by `loom doctor` while it has none
-  # (docs/architecture/content-directory.md#dedicated-shards). The default is an
-  # estimate, not yet measured on a shard. [live]
+  # (docs/architecture/content-directory.md#dedicated-shards), and a namespace that
+  # holds more of them on one shard is reported by both to spread over shards
+  # (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). The default
+  # is an estimate, not yet measured on a shard. [live]
   # content_shard_chunks: 1000000000
 
   # Content namespaces of the cell that change embedding model at once
@@ -4718,6 +4723,13 @@ settings:
   # the copy holds the hash of each target row of its range in memory, about 16 bytes a
   # row. Read at each range; the default is an estimate. [live]
   # content_move_postings_rows: 20000000
+
+  # The `term_df` rows, one a (term, level), a split reads at once from its target at
+  # the flip and inserts negated on its source, so the source's counts leave out the
+  # buckets it moved
+  # (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). Read at each
+  # page; the default is an estimate. [live]
+  # content_move_term_df_rows: 100000
 
   # The deadline of each statement of a content namespace's move: a range's copy or
   # check, the read of where a postings range ends, a whole table's copy. Read at each
@@ -7221,8 +7233,8 @@ settings:
   # cached. [live]
   # memory_bm25_cache_ttl_s: 300.0
 
-  # Most memories one blacklist sweep takes from ClickHouse's match (under the Postgres
-  # authority it also reads the heads ClickHouse keeps refusing, this many at a time).
+  # Most memories one blacklist sweep takes of the matches its caller reads, and of the
+  # rest: ClickHouse's rows, or under the Postgres authority the authority's live heads.
   # [live]
   # memory_blacklist_sweep_limit: 5000
 

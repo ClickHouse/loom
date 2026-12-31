@@ -279,12 +279,15 @@ async def handle_knowledge_dataset_get(
     from server.knowledge.store import documents as documents_repo
 
     # A withheld document is not read, nor one the label condition leaves out: its
-    # datasets answer as an absent document's.
+    # datasets answer as an absent document's. The document is read counted whatever label
+    # columns it carries and judged after, so the request's store figures are held back by
+    # the target's scope and the org first.
+    scope = await documents_repo.judged_scope(input.org, input.namespace)
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return KnowledgeDatasetGetOutput(found=False)
     with own_write_reads():
         doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
-        if doc is None or not await label_scope.admits_row(input.org, input.namespace, doc):
+        if doc is None or not label_scope.admits(doc, scope):
             return KnowledgeDatasetGetOutput(found=False)
         rows = await datasets_repo.at_version(
             input.org, input.namespace, input.source_uri, doc.version, dataset_id=input.dataset_id

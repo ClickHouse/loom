@@ -73,6 +73,14 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
     top_k: int = Field(default=5, ge=1, le=20)
+    overflow_pointers: bool = Field(
+        default=False,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Try short cited lines for memory and knowledge hits past the section budget "
+            "(off by default)."
+        ),
+    )
     snippet_chars: SnippetChars = Field(
         default=None,
         json_schema_extra=MCP_HIDDEN,

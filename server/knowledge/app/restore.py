@@ -3,7 +3,9 @@
 restoring it here would leave it live in both places. A copy at the namespace address of a
 source whose copies live in the namespace's mirror answers `not_restorable`, whether the
 source is still registered or not: a switch to `access: mirrored` retired it, and once
-restored it would be read by every reader of the namespace again.
+restored it would be read by every reader of the namespace again. A document whose label
+the caller's scope leaves out answers as an empty address, and is never restored
+(`_served_row`).
 
 It restores only what carries a delete's signature (the revision's chunks listed in
 `loom.chunk_supersessions` at the row's own `superseded_at`), never what an erasure
@@ -30,7 +32,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from server.auth.authz import row_in_scope
-from server.core import audit_label, governance_journal, org_quota
+from server.core import (
+    audit_label,
+    governance_journal,
+    label_scope,
+    naming,
+    org_quota,
+    request_work,
+)
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
@@ -157,10 +166,14 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
 async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestoreOutput:
     # not served: a restore writes rows back; it serves no text
     org, ns, uri = input.org, input.namespace, input.source_uri
+    # Judged after the read (`_served_row`), whose bytes and Postgres statements would tell a
+    # hidden row from none: the figures are held back by the org, before the read.
+    scope = await label_scope.scope(org, [naming.target_of(ns)])
+    await request_work.withhold_store_parts_in(org)
     # Sequential from the first read: a restore right after the caller's delete must see it.
     # Under the Postgres authority the document's head answers for the delete instead.
     with own_write_reads():
-        doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
+        doc = await _served_row(org, ns, uri, scope)
         # Before `not_found`: a purged document has no row left.
         if (purged := await _purged_answer(org, ns, uri, doc)) is not None:
             return purged
@@ -190,7 +203,9 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
         )
         # Run to its end under the claim; a cancelled caller's restore is taken back.
         try:
-            out = await shielded(_claimed(doc, doc.superseded_at, call), name="knowledge.restore")
+            out = await shielded(
+                _claimed(doc, doc.superseded_at, scope, call), name="knowledge.restore"
+            )
         except asyncio.CancelledError:
             call.caller_gone.set()
             raise
@@ -204,6 +219,19 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
             "decisions_not_restored": DecisionsNotRestored(replaced=replaced, expired=expired),
         }
     )
+
+
+async def _served_row(
+    org: str, ns: str, uri: str, scope: label_scope.LabelScope
+) -> DocumentRow | None:
+    """The newest row at the address, deleted or live, read as an own write, when `scope`,
+    the request's label scope of the target, admits it; else None. A row that carries a
+    removal entry its caller does not hold, or, while the removals are unread, any entry
+    whose holder it does not hold, answers as an empty address does: no answer takes its
+    doc_id or revision from it, and it is never restored."""
+    # not served: a restore writes rows back; it serves no text
+    doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
+    return doc if doc is None or label_scope.admits(doc, scope) else None
 
 
 async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
@@ -225,10 +253,11 @@ async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
 async def _purged_answer(
     org: str, namespace: str, source_uri: str, doc: DocumentRow | None
 ) -> KnowledgeRestoreOutput | None:
-    """`purged` when the address's document was removed for privacy, else None. A live
-    head never answers it. The removal must name the deleted row's doc_id; with no row
-    left, any privacy removal of the address answers. A removal a legal hold deferred
-    answers nothing: its document restores as any deleted one."""
+    """`purged` when the address's document was removed for privacy, else None: for a
+    deleted row the caller may read, a removal that names its doc_id; with no row the
+    caller may read (none left, or one `_served_row` left out), any privacy removal of the
+    address answers. A removal a legal hold deferred answers nothing: its document
+    restores as any deleted one."""
     if doc is not None and doc.superseded_at is None:
         return None
     records = (await document_removals.removed_records_of(org, namespace, [source_uri])).get(
@@ -249,9 +278,12 @@ async def _purged_answer(
     )
 
 
-async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRestoreOutput:
+async def _claimed(
+    doc: DocumentRow, at: datetime, scope: label_scope.LabelScope, call: _Call
+) -> KnowledgeRestoreOutput:
     """The restore under the source's claim, from the re-read to the write back; `at` is
-    the delete's time on the retired row."""
+    the delete's time on the retired row. The re-read is judged by `scope` as the first
+    read was."""
     # not served: a restore writes rows back; it serves no text
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
     # Under the Postgres authority a document whose keys it cannot store is refused (422)
@@ -267,9 +299,7 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
             raise BackendUnavailableError(
                 "another write of this source holds it", operation="knowledge.restore"
             )
-        current = await documents_repo.get_one(
-            org, ns, uri, include_superseded=True, own_write=True
-        )
+        current = await _served_row(org, ns, uri, scope)
         # A privacy removal recorded since the first check: nothing is written.
         if (purged := await _purged_answer(org, ns, uri, current)) is not None:
             return purged

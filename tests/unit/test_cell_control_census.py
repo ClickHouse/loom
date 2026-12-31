@@ -335,10 +335,14 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_sql", "INSERT INTO", "{table}"): 1,
     },
     # A namespace's move between content shards: the copy of its rows into the table of
-    # the same name on the target shard's own database.
+    # the same name on the target shard's own database, and a split's delete of the moved
+    # buckets' rows from the table of that name, and of their originals from
+    # `document_blobs`, on the source shard's own database.
     "server/knowledge/store/content_moves.py": {
         ("copy_sql", "INSERT INTO", "{name}"): 1,
         ("whole_sql", "INSERT INTO", "{quote_identifier(table)}"): 1,
+        ("drop_sql", "DELETE FROM", "{quote_identifier(table.name)}"): 1,
+        ("drop_blobs_sql", "DELETE FROM", "{_BLOBS}"): 1,
     },
     # `loom deployment move`: its staging copies and the target's partitions of the copied
     # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each

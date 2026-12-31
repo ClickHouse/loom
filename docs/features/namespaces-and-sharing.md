@@ -1297,8 +1297,9 @@ switch of **Add memory** on, is about the team's namespace and is kept out of it
 
 - **Where it lives.** In the person's own namespace, whatever namespace the call names. A
   person who has none gets one with the first note. The save says `private: true` and names
-  the namespace; an answer without it did not keep the note private. A service account
-  cannot keep one: 403 `PRIVATE_UNAVAILABLE`.
+  the namespace; an answer without it did not keep the note private. A service account, or
+  an operator of the deployment in an org other than its own, cannot keep one: 403
+  `PRIVATE_UNAVAILABLE`.
 - **Who can read it.** The person, the agents that use their token, the organisation's
   admins, and anyone the person gave access to that namespace. The team cannot, its
   namespace's admins included. A read of the team's namespace by the note's owner shows

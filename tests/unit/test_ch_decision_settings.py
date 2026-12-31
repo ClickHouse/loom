@@ -3429,21 +3429,13 @@ async def _rolling_version_heads(client: _SettingsRecorder) -> None:
 
 
 async def _viewer_compute(client: _SettingsRecorder) -> None:
-    """A compute read by a caller who is not an org admin: the org's ledger retention, read
-    in three statements, and the compute statement, whose left-out scan names the held and
-    marked calls. Their answers decide which calls the caller reads the compute of. The
-    query log's first day, which decides none, is stood in for."""
+    """A compute read by a caller who is not an org admin: the compute statement, which
+    leaves the held and marked rows out, so its answer decides which calls the caller reads
+    the compute of. The query log's first day, which decides none, is stood in for."""
     from server.insights.api.models_cost import CostSummaryInput
     from server.insights.app import cost as cost_app
     from server.insights.store import cost as cost_store
     from server.insights.store import usage_measures
-
-    async def query_all(
-        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
-    ) -> list[dict[str, Any]]:
-        await _SettingsRecorder.query_all(client, sql, params, settings)
-        # The namespaces' bounds, an aggregate with no GROUP BY, answer one row.
-        return [{"days": 0, "lengthened": None}] if "minIf(retention_days" in sql else []
 
     async def no_log_read(*_a: Any, **_k: Any) -> None:
         return None
@@ -3457,8 +3449,6 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
         "acme", day, day, scope_where=scope_where, scope_params=scope_params, filters={}
     )
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(client, "query_all", query_all)
-        patch.setattr(pg, "enabled", lambda: False)
         patch.setattr(cost_app, "_org_admin", lambda org: False)
         patch.setattr(usage_measures, "compute_from", no_log_read)
         await cost_app._compute(
@@ -3471,9 +3461,8 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
             ch=client,  # type: ignore[arg-type]
         )
     # The recorder keeps each statement's first 120 characters.
-    statements = " ".join(sql for sql, _ in client.sent)
-    for read in ("minIf(retention_days", "SELECT table_name,", "compute_cpu_s"):
-        assert read in statements, read
+    ((sql, _),) = client.sent
+    assert "compute_cpu_s" in sql
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -5356,7 +5345,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "connected source cover": _source_cover,
-    # The org's ledger retention and the left-out scan a viewer's compute read is bounded by.
+    # The marked and held rows a viewer's compute read leaves out.
     "viewer's compute read": _viewer_compute,
 }
 

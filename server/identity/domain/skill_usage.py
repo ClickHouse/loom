@@ -220,23 +220,6 @@ def fork_code(forked_sha: str, compared_sha: str, original_sha: str) -> str:
     return ""
 
 
-def drafts_checked(cited: Mapping[str, Sequence[Any]]) -> tuple[list[str], int]:
-    """The drafts whose evidence one report checks, and how many it does not. `cited`
-    holds the evidence entries of each skill's open draft, by the skill's name. The
-    drafts that cite any are taken whole, in the order of the names, until the next
-    one's entries would pass `EVIDENCE_CHECKS_MAX`: that draft and every later one
-    with evidence are counted and not checked."""
-    names = sorted(name for name, entries in cited.items() if entries)
-    taken: list[str] = []
-    entries = 0
-    for at, name in enumerate(names):
-        if entries + len(cited[name]) > EVIDENCE_CHECKS_MAX:
-            return taken, len(names) - at
-        entries += len(cited[name])
-        taken.append(name)
-    return taken, 0
-
-
 def evidence_checked(
     draft_cited: Mapping[str, Sequence[Any]],
     published_cited: Mapping[str, Sequence[Any]],
@@ -249,30 +232,21 @@ def evidence_checked(
     entries would pass `EVIDENCE_CHECKS_MAX`. Returns
     `(taken_published, unchecked_published, taken_drafts, unchecked_drafts)`.
     """
-    pub_names = sorted(name for name, entries in published_cited.items() if entries)
-    draft_names = sorted(name for name, entries in draft_cited.items() if entries)
-    taken_pub: list[str] = []
-    unchecked_pub = 0
-    entries = 0
-    pub_capped = False
-    for at, name in enumerate(pub_names):
-        if entries + len(published_cited[name]) > EVIDENCE_CHECKS_MAX:
-            unchecked_pub = len(pub_names) - at
-            pub_capped = True
-            break
-        entries += len(published_cited[name])
-        taken_pub.append(name)
-    if pub_capped:
-        return taken_pub, unchecked_pub, [], len(draft_names)
-    taken_drafts: list[str] = []
-    unchecked_drafts = 0
-    for at, name in enumerate(draft_names):
-        if entries + len(draft_cited[name]) > EVIDENCE_CHECKS_MAX:
-            unchecked_drafts = len(draft_names) - at
-            break
-        entries += len(draft_cited[name])
-        taken_drafts.append(name)
-    return taken_pub, unchecked_pub, taken_drafts, unchecked_drafts
+    remaining = EVIDENCE_CHECKS_MAX
+
+    def take(cited: Mapping[str, Sequence[Any]]) -> tuple[list[str], int]:
+        nonlocal remaining
+        names = sorted(name for name, entries in cited.items() if entries)
+        for at, name in enumerate(names):
+            if len(cited[name]) > remaining:
+                remaining = 0  # An unchecked publication also stops the draft pass.
+                return names[:at], len(names) - at
+            remaining -= len(cited[name])
+        return names, 0
+
+    published, unchecked_published = take(published_cited)
+    drafts, unchecked_drafts = take(draft_cited)
+    return published, unchecked_published, drafts, unchecked_drafts
 
 
 def stale_codes(

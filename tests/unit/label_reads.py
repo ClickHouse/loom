@@ -19,16 +19,16 @@ of each statement builder it calls (a function `analyse` is told builds a statem
 the condition its caller hands it), so a caller that hands a builder the plain namespace
 term is a read without the condition. A function is guarded when it calls a `label_scope`
 condition (`where`, `where_stored`, `where_pg`, `terms`, `fill`, `filled`,
-`namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a labelled
-org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a
-guarded function that reads no labelled table itself (a condition builder, in its module or
-imported), or is nested in a guarded function. A `fill` or `filled` whose statements, as
-far as the function's own strings and the module strings they name show them, hold the
-`/*key*/` place and no `/*label*/` or `/*newest_label*/` one renders the names alone, as
-`key_sql` does, and guards nothing. A function that applies `admits` to rows it is handed
-(`ROW_FILTERS`) builds no condition: a call to it guards no read of its caller. A function
-that takes the plain filter (`label_scope.every_row`), or builds a `LabelScope` by hand,
-is marked too.
+`namespaces_sql`, `pg_namespaces`, `pg_namespaces_with_key`, `admits`, `admits_row`,
+`kept_rows`), asks for a labelled org scope (`resolve_org_scope` or
+`every_namespace_scope` with `labelled=True`), calls a guarded function that reads no
+labelled table itself (a condition builder, in its module or imported), or is nested in a
+guarded function. A `fill` or `filled` whose statements, as far as the function's own
+strings and the module strings they name show them, hold the `/*key*/` place and no
+`/*label*/` or `/*newest_label*/` one renders the names alone, as `key_sql` does, and
+guards nothing. A function that applies `admits` to rows it is handed (`ROW_FILTERS`)
+builds no condition: a call to it guards no read of its caller. A function that takes the
+plain filter (`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
 """
 
 from __future__ import annotations
@@ -73,6 +73,7 @@ _CONDITIONS = _FILLS | frozenset(
         "terms",
         "namespaces_sql",
         "pg_namespaces",
+        "pg_namespaces_with_key",
         "admits",
         "admits_row",
         "kept_rows",

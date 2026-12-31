@@ -553,6 +553,15 @@ def budget_units(
     return out, used
 
 
+def whole_for_card(card: CodeUnit, ranked: CodeUnit) -> CodeUnit | None:
+    """The same search hit before elision, when it still makes exactly this card."""
+    if not card.elided or not card.unit_id or ranked.elided or not ranked.body:
+        return None
+    if ranked.granularity != "unit" or ranked.kind != "function" or _card_of(ranked) != card:
+        return None
+    return _without_repeated_context(ranked)
+
+
 def _card_of(u: CodeUnit) -> CodeUnit:
     """The unit as an elided card: signature + doc + pointer, body dropped,
     plus the one pasteable escalation (measured to reduce agent flailing
