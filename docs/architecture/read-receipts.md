@@ -2665,8 +2665,9 @@ removed answer answers as missing.
   statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
   the runs of two revisions and what they cost, for `run.compare_revisions`;
   `receipt_namespaces`, `session_servings` and `served_counts`: what a coding session was
-  served; `broad_readers`: the readers of every memory key of a namespace that a live
-  row the request is served holds, for the `pin` section of `curator.status`) and
+  served; `broad_readers`: the readers of every memory key of a namespace, and past its
+  limit of every key a live row the request is served holds, for the `pin` section of
+  `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers, and
   `knowledge.grep`'s), `server/code/app/read_receipts.py` (the code reads':

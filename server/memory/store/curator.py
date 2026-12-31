@@ -17,12 +17,14 @@ the mark and the scope that pass one over. One is the count of overridden opinio
 the decisions people made on the proposals it names, each with the content hash the
 audit log recorded for it and the labels of its audit row, which the handler compares
 and never serves. The statements that read audit rows count, or let the handler count,
-only the rows the request is served (`audit_label.served_labels`). The failed-run keys
-count only a key a live row the request is served holds, as the served days count only an
-id of one. Every read of memory the findings make (`flagged`, `stale`, `pin`, `primer`,
-`unpin`), and the reads of the served-read log and the usage labels by id, hold the
-request's store figures back where a row they read can be one the request is not served
-(`_held_scope`), before they look at what they were asked for."""
+only the rows the request is served (`audit_label.served_labels`). Once the failed-run
+keys reach their limit they count only a key a live row the request is served holds, as the
+served days count only an id of one. Every read of memory the findings make (`flagged`,
+`stale`, `pin`, `primer`, `unpin`) holds the request's store figures back where a row it
+reads can be one the request is not served (`_held_scope`), and the reads of the
+served-read log and the usage labels by id hold them back where the org may hold a
+labelled row (`request_work.withhold_store_parts_in`), each before it looks at what it was
+asked for."""
 
 from __future__ import annotations
 
@@ -208,15 +210,28 @@ _HARMED_SQL = (
 )
 
 # A run counts once for each key it relied on, as `memory.proposals` counts graded runs.
-# The empty key is dropped where the keys are unrolled, and the served keys are kept at the
-# outer level, so no WHERE names the alias `key`. A key counts where the request's label
-# scope admits a live row at it, so neither the list nor the scan cap moves with a key that
-# only rows the caller is not served hold. The rows are looked up by the keys the
+# The empty key is dropped where the keys are unrolled, so the WHERE names no alias.
+_FAILED_KEYS_SQL = """
+    SELECT key AS memory_key, count() AS fails
+    FROM loom.agent_runs FINAL
+    ARRAY JOIN arrayFilter(k -> k != '', arrayDistinct(memories_used)) AS key
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND grade = 'fail'
+    GROUP BY key
+    ORDER BY fails DESC, key
+    LIMIT {lim:UInt32}
+"""
+
+# `_FAILED_KEYS_SQL`, counting a key only where the request's label scope admits a live row
+# at it with a status the caller lists: a run names the key it relied on whatever became of
+# the row since, deleted, given another status, kept by a person in a set the caller does
+# not read or carrying a removal it does not hold. The served keys are kept at the outer
+# level, so no WHERE names the alias `key`. The rows are looked up by the keys the
 # namespace's failed runs name: any version of a run names a key, which only widens the
 # lookup. The key is the last column of the sort key, so the lookup reads the namespace's
 # rows, and the statement skips the key's n-gram index (`memory_key_ngram`): testing
 # thousands of keys against it, granule by granule, takes longer than reading the rows.
-_FAILED_KEYS_SQL = """
+_SERVED_FAILED_KEYS_SQL = """
     SELECT memory_key, fails
     FROM (
         SELECT key AS memory_key, count() AS fails
@@ -228,6 +243,7 @@ _FAILED_KEYS_SQL = """
     WHERE memory_key IN (
         SELECT memory_key FROM loom.memory FINAL
         WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL
+          AND status IN {statuses:Array(String)}
           AND memory_key IN (
               SELECT arrayJoin(memories_used) FROM loom.agent_runs
               WHERE org = {org:String} AND namespace = {ns:String} AND grade = 'fail'))
@@ -494,14 +510,31 @@ async def harmed(
 
 
 async def failed_keys(
-    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    statuses: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the keys the namespace's runs graded `fail` relied on, the key of
     the most runs first: each with its `memory_key` and `fails`, the number of those runs.
-    A key no live row the caller is served holds is not returned (`_FAILED_KEYS_SQL`)."""
+    When the runs name `limit` keys, the read is sent again counting a key only where a
+    live row the caller is served holds it with a status of `statuses`
+    (`_SERVED_FAILED_KEYS_SQL`), so the list reaches `limit` only with such keys. Below
+    `limit` it can name a key no such row holds, which the caller's read of the rows under
+    the keys (`rows_by_key`) passes over. Whether the second statement is sent follows the
+    keys of rows the caller is not served, so the request's store figures are held back
+    first (`_held_scope`), and its time is what such a key still moves."""
+    scope = await _held_scope(org, namespace)
+    client = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
-    sql = await _filled_and_held(_FAILED_KEYS_SQL, params, org=org, namespace=namespace)
-    return await (ch or _default_client()).query_all(sql, params=params)
+    named = await client.query_all(_FAILED_KEYS_SQL, params=params)
+    if len(named) < limit:
+        return named
+    served: dict[str, Any] = {**params, "statuses": list(statuses)}
+    sql = label_scope.fill(_SERVED_FAILED_KEYS_SQL, scope, served, table="loom.memory")
+    return await client.query_all(sql, params=served)
 
 
 async def rows_by_key(

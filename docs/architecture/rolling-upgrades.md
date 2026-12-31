@@ -34196,33 +34196,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `curator.failed_keys`, `receipt_reads.broad_readers`, `curator.rows_by_key`,
       `curator.rows_by_identity`, `curator.unpinned_ids`, `curator.shown_chars`,
       `curator.cited_evidence`, `curator.rows_tagged`, `curator.pinned_rows`,
-      `curator.citing_rows`, `curator.served_days_of`, `curator.used_since`). N's
-      statements of the failed-run keys and of the read record look up the live rows of
-      `loom.memory` the request's label scope admits, and count a key only where such a
-      row holds it. N-1 counts every key the namespace's failed runs name, and every key
-      its receipts of the pin window name, toward the scan cap of 2,000: a key that only
-      rows the caller is not served hold, such as a person's kept version in a set the
-      caller does not read or a row that carries a removal the caller does not hold, and
-      a key no live row holds. So N-1 can answer `too_large` for `flagged`, or carry
-      `partial: breadth_unread` on `pin`, where N lists; the facts listed under the caps
-      are the same on both. The lookup's rows count toward the breadth read's bounds
-      (`BREADTH_MAX_ROWS`, `BREADTH_MAX_SECONDS`), so near them N can carry
-      `breadth_unread` where N-1 lists. A scheduled pass reads under the namespace's
-      plain filter, so its `count_sections` on N-1 can store `too_large` for `flagged`,
-      or a `pin` count without the facts read widely, where a pass on N stores the
-      counts. N's other reads above hold the request's store figures back by its scope,
-      or, for the served-read log and the `used` labels, where the org may hold a
-      labelled row, before they look at what they were asked for, an empty list
-      included. On N-1 these reads hold nothing themselves and their callers decide
-      first, so both builds carry the same figures on every call: `curator.status`
-      decides them before its first read, `namespace.worklist` before its citing read,
-      and `instructions.plan` on every call, and a scheduled pass's status row counts its
-      statements whatever the reads hold back. While both serve, the same call can
-      answer `too_large` or `breadth_unread` on one replica where the other lists, and
-      two passes can store different counts for the same section. A rollback needs no
-      step. `tests/unit/test_curator_status.py` and
-      `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the
-      mixed-version gate does not check this rule.
+      `curator.citing_rows`, `curator.served_days_of`, `curator.used_since`). N sends
+      N-1's statements of the failed-run keys and of the read record first. Only when one
+      returns its limit, one key past the scan cap of 2,000, does N send it again with a
+      lookup of the live rows of `loom.memory` that the request's label scope admits with a
+      status the section lists (`active` for `flagged`, `active` or `conflicted` for
+      `pin`), counting a key only where such a row holds it. N-1 counts every key the
+      namespace's failed runs name, and every key its receipts of the pin window name: a
+      key that only rows the caller is not served hold, such as a person's kept version in
+      a set the caller does not read or a row that carries a removal the caller does not
+      hold, a key of a deleted row or of a row of another status, such as a fact
+      quarantined as `rejected`, and a key no row holds. So past the cap N-1 answers
+      `too_large` for `flagged`, or carries `partial: breadth_unread` on `pin`, where N can
+      list; below it both builds send the same statements and list the same facts. N's
+      second breadth statement counts every row under the scope's names toward the breadth
+      read's bounds (`BREADTH_MAX_ROWS`, `BREADTH_MAX_SECONDS`), and where it passes them N
+      carries `breadth_unread`, as N-1 does past the cap. A scheduled pass reads under the
+      namespace's plain filter, so its `count_sections` on N-1 can store `too_large` for
+      `flagged`, or a `pin` count without the facts read widely, where a pass on N stores
+      the counts. Whether N sends a second statement follows keys the caller is not
+      served: its figures are held back wherever such a key can exist, and its time is
+      what such a key still moves. N's other reads above hold the request's store figures
+      back by its scope, or, for the served-read log and the `used` labels, where the org
+      may hold a labelled row, before they look at what they were asked for, an empty list
+      included. On N-1 these reads hold nothing themselves and their callers decide first,
+      so both builds carry the same figures on every call: `curator.status` decides them
+      before its first read, `namespace.worklist` before its citing read, and
+      `instructions.plan` on every call, and a scheduled pass's status row counts its
+      statements whatever the reads hold back. While both serve, the same call can answer
+      `too_large` or `breadth_unread` on one replica where the other lists, and two passes
+      can store different counts for the same section. A rollback needs no step.
+      `tests/unit/test_curator_status.py` and
+      `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

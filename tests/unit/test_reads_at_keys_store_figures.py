@@ -241,12 +241,14 @@ SERVED: dict[str, Read] = {
     ),
     "curator shown_chars": lambda ch: curator_store.shown_chars(ORG, NS, [REVISION], ch=ch),
     "curator cited_evidence": lambda ch: curator_store.cited_evidence(ORG, NS, [REVISION], ch=ch),
-    "curator failed_keys": lambda ch: curator_store.failed_keys(ORG, NS, limit=5, ch=ch),
+    "curator failed_keys": lambda ch: curator_store.failed_keys(
+        ORG, NS, statuses=["active"], limit=5, ch=ch
+    ),
     "curator served_days": lambda ch: curator_store.served_days(
         ORG, NS, window_days=7, min_days=3, statuses=["active"], limit=5, ch=ch
     ),
     "curator broad_readers": lambda ch: receipt_reads.broad_readers(
-        ORG, NS, window_days=7, min_readers=3, min_days=3, limit=5
+        ORG, NS, window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
     ),
     "curator rows_tagged": lambda ch: curator_store.rows_tagged(
         ORG, NS, "source-changed", statuses=["active"], limit=5, ch=ch

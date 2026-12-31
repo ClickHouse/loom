@@ -160,13 +160,14 @@ async def broad_readers(
     min_readers: int,
     min_days: int,
     limit: int,
+    statuses: Sequence[str],
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's memory keys that at least `min_readers` readers
     were served in the last `window_days` UTC dates, today among them, or that were
     served on at least `min_days` of those dates: each with its `item_key`, `readers`,
     `sessions` and `days`. The reads counted are the recall operations', the ones a
-    served day is written for. A key counts only where a live row the request's label
-    scope admits holds it."""
+    served day is written for. Once they reach `limit` keys, a key counts only where a
+    live row the request's label scope admits holds it with a status of `statuses`."""
     first_day = naive_utc_now().date() - timedelta(days=window_days - 1)
     return await receipt_reads.broad_readers(
         org,
@@ -176,5 +177,6 @@ async def broad_readers(
         min_readers=min_readers,
         min_days=min_days,
         limit=limit,
+        statuses=statuses,
         label=label_scope.without_requested(await label_scope.scope(org, [namespace])),
     )
