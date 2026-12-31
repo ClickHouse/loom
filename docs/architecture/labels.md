@@ -2135,17 +2135,23 @@ The other labelled tables follow the same placement:
   nothing, and an identity that holds only rows the caller cannot read lists no key and
   adds no statement. It compares a row's versions under each name alone and under both
   names together (`upstream_reads.changed_upstreams`), so a kept version under one name
-  never hides a change the other name's versions hold. `memory.chain`, which shows one row,
-  reads the same lists (`ladder_versions_by_name`) and selects the label columns whatever
-  the condition reads, since it notes each version, but each list is cut alone, at a
-  hidden head too: the chain times and judges a row by its own name's versions, so a
-  version hidden under one name leaves a row under the other as it reads without it. Under
-  the Postgres authority the heads the ladder is checked against are read by the names
-  alone and judged by their label fields (`upstream_reads.pg_head_versions`): a hidden
-  head, on label state read whole or short, leaves its identity no version under its name
-  and never reads as lagging, even while the history holds only an older, readable version
-  there, though a cut the ladder made under that name before the history holds the head
-  still stands. The heads it admits are kept by name and identity, so a lag of either
+  never hides a change the other name's versions hold. Before it walks, and for
+  `memory.health`'s `upstream_edges`, the worklist reads whether the namespace holds a
+  counted edge out of a key that holds a live row the caller reads, inside its read scope,
+  under either name (`operator_edges.any_counted_edge`): a labelled decision or record
+  stores its row in the shadow and its edges under the namespace's own name, so an edge out
+  of a row the caller may not read answers as no edge. In an org that holds no labelled
+  row, a request not bound below the namespace reads the edges alone. `memory.chain`, which
+  shows one row, reads the same lists (`ladder_versions_by_name`) and selects the label
+  columns whatever the condition reads, since it notes each version, but each list is cut
+  alone, at a hidden head too: the chain times and judges a row by its own name's versions,
+  so a version hidden under one name leaves a row under the other as it reads without it.
+  Under the Postgres authority the heads the ladder is checked against are read by the
+  names alone and judged by their label fields (`upstream_reads.pg_head_versions`): a
+  hidden head, on label state read whole or short, leaves its identity no version under its
+  name and never reads as lagging, even while the history holds only an older, readable
+  version there, though a cut the ladder made under that name before the history holds the
+  head still stands. The heads it admits are kept by name and identity, so a lag of either
   name's head reads as lagging. A statement that only names keys or versions, or reads a
   fact of a name's whole history (its newest version, whether any version is `high`),
   reads the names alone; the key's fact is taken across the names whose head the caller

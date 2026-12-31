@@ -2199,7 +2199,8 @@ The read walks the namespace's links in key order, in windows of 100,000 link ro
 any relation. Of each window's counted links it keeps the upstream keys whose rows
 changed after the first link into them (at most 2,000 a window), and judges the rows
 resting on those, inside the reader's scope on both sides. A namespace with no counted
-link answers after one statement. The read stops at the namespace's end, after 2.5
+link out of a key that holds a live memory the reader can see, inside its scope, answers
+after one statement. The read stops at the namespace's end, after 2.5
 seconds, or what is left of the call's 3-second budget less 0.3 seconds if that is
 shorter, which it keeps for the kinds read after it, and, when it only counts the kind
 (the all-kinds page, or a listing of another kind), at 1,000 notes. One that stopped
@@ -2223,9 +2224,11 @@ moves the link. Revising the resting memory (`memory.update_by_id`) or verifying
 (`memory.verify`) settles it too. Nothing done to the upstream settles a note.
 
 `memory.health` counts the notes in `staleness.upstream_flagged`. It first reads whether
-the namespace holds a counted link (`staleness.upstream_edges`); with none the count is 0
-after that one statement. Otherwise it counts plainly for what is left of the op's
-budget less 20 milliseconds, at most 120 milliseconds, and a count cut short is a floor
+the namespace holds a counted link out of a key that holds a live memory the reader can
+see, inside its scope (`staleness.upstream_edges`), so a link out of a memory the reader's
+labels or scope hide counts as none; with none the count is 0 after that one statement.
+Otherwise it counts plainly for what is left of the op's budget less 20 milliseconds, at
+most 120 milliseconds, and a count cut short is a floor
 (`upstream_flagged_lower_bound`): out of time, at 1,000 notes, or at 2,000 changed
 upstream keys in one window. A count that failed is null, and so is `upstream_edges`
 when its read failed. `memory.backlinks` answers `dependents_total`: the counted links

@@ -720,7 +720,7 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
     await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
     await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, ch=ch)
-    await operator_edges.any_counted_edge(ORG, NS, ch=ch)
+    await operator_edges.any_counted_edge(ORG, NS, scope=scope, ch=ch)
     since = datetime(2026, 1, 1, tzinfo=UTC)
     # Whether the namespace holds kind rows, and the changes with and without their states.
     await upstream_reads.holds_state_rows(ORG, NS, scope=scope, ch=ch)

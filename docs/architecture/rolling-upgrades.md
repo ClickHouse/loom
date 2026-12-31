@@ -33095,6 +33095,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_links_expand.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1258. **A namespace's counted edges count only out of a key that holds a live row the
+      caller reads** (no migration, no setting, no stored form, no wire field;
+      `operator_edges.any_counted_edge`). N reads whether the namespace holds a counted
+      edge out of a key that holds a live row inside the request's read scope that its
+      label condition admits, under the namespace's name or its derived shadow's. N-1 reads
+      whether it holds any counted edge. So while both serve, `memory.health` can answer
+      `upstream_edges` true, and `upstream_flagged_lower_bound` true when no time is left
+      for the count, on N-1 alone, and `namespace.worklist` can walk the namespace and
+      answer its `upstream_changed` kind capped on N-1 alone, by an edge out of a key whose
+      only rows the caller cannot read or does not hold live: a labelled decision or record
+      in the shadow, a row carrying a removal the caller does not hold, another user's row
+      under a token bound below the namespace, a deleted row, or no row. Where no row can
+      be hidden from the request (an org that holds no labelled row, read by a request not
+      bound below the namespace) N sends the statement N-1 sends. Elsewhere N's read grows
+      with the namespace's rows, about 1,000,000 rows and 160 ms at 1,000,000 memories,
+      and in an org that may hold a labelled row N holds the request's store figures back
+      for it, as the walk's own reads do, so a `namespace.worklist` whose walk N-1 skipped
+      can carry no `ch` part in `Server-Timing` and no `out_ch_*` in its ledger row on N
+      where N-1 reports them. Both builds read the same rows and write none, so a rollback
+      needs no step, and the upgrade needs no operator step. `tests/unit/test_operator_edges_reads.py` and
+      `tests/unit/test_event_ref_reads.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

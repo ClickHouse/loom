@@ -17,8 +17,10 @@ reads only. Given an upstream key it reads only the edges into that key. The wal
 at the namespace's end, at its slice or, counting, at `COUNT_STOP` notes; one that
 stopped early, or whose prefilter filled, is `capped`, and its counts are floors. A row
 whose history cannot be read whole is neither listed nor counted, and the answer's
-`degraded` names it. A namespace with no counted edge answers after one statement
-(`any_counted_edge`).
+`degraded` names it. A namespace with no counted edge out of a key that holds a live row
+the reader reads inside its scope answers after one statement (`any_counted_edge`): a row
+hidden from the reader neither makes the walk run nor turns `memory.health`'s
+`upstream_edges` true.
 
 The lister reads with sequential consistency, so a list read after a settle answered shows
 it settled on any replica. Its count reads plainly, unless the caller already reads with
@@ -305,11 +307,12 @@ async def list_upstream_changed(
     the rows the caller did not write, so the read is the caller's own."""
     mode: Mode = "list" if limit else "count"
     found = Evaluation([], False)
-    if upstream_key is not None or await _holds_counted_edge(org, namespace, mode):
+    scope = request_scope()
+    if upstream_key is not None or await _holds_counted_edge(org, namespace, scope, mode):
         found = await evaluate(
             org,
             namespace,
-            scope=request_scope(),
+            scope=scope,
             slice_s=min(SLICE_S, request_time_left_s("namespace.worklist") - MARGIN_S),
             mode=mode,
             op="namespace.worklist",
@@ -320,11 +323,12 @@ async def list_upstream_changed(
     return answer
 
 
-async def _holds_counted_edge(org: str, namespace: str, mode: Mode) -> bool:
-    """Whether the namespace may hold a counted edge, read as the walk reads: a false is
-    exact, so the walk is skipped."""
+async def _holds_counted_edge(org: str, namespace: str, scope: ReadFilters, mode: Mode) -> bool:
+    """Whether the namespace may hold a counted edge out of a key that holds a live row the
+    request reads inside `scope`, read as the walk reads: a false is exact, so the walk is
+    skipped."""
     with reads(mode):
-        return await operator_edges.any_counted_edge(org, namespace)
+        return await operator_edges.any_counted_edge(org, namespace, scope=scope)
 
 
 class UpstreamCount(NamedTuple):
@@ -339,11 +343,12 @@ class UpstreamCount(NamedTuple):
 
 async def count_upstream_flagged(org: str, namespace: str, *, scope: ReadFilters) -> UpstreamCount:
     """The notes of the namespace's rows inside `scope`, read plainly: 0 after one
-    statement where no counted edge exists, else a count bounded by what is left of
-    `memory.health`'s budget, at most `HEALTH_SLICE_S`, and a floor when cut."""
+    statement where no counted edge goes out of a key that holds a live row the request
+    reads inside `scope`, else a count bounded by what is left of `memory.health`'s
+    budget, at most `HEALTH_SLICE_S`, and a floor when cut."""
     try:
         with plain_reads():
-            edges = await operator_edges.any_counted_edge(org, namespace)
+            edges = await operator_edges.any_counted_edge(org, namespace, scope=scope)
     except Exception as e:  # noqa: BLE001 — the count is one part of the report
         degradations.partial("memory.health", "upstream_unavailable", type(e).__name__)
         return UpstreamCount(None, False, None)

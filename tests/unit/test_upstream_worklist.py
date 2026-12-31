@@ -25,7 +25,7 @@ from server.core.ch import sequential_reads, sequential_reads_var
 from server.core.errors import ValidationError
 from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.identity.app import namespace_worklist
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import upstream, upstream_worklist
 from server.memory.domain.upstream import Edge, Version, counted
 from server.memory.domain.worklist import Caller
@@ -270,6 +270,27 @@ async def test_a_namespace_with_no_counted_edge_lists_after_one_read(store: Stor
     store.edges.append(Edge("notes/a", "notes/b", "related_to", T0))
     answer = await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
     assert (answer, answer.groups, store.reads) == ((0, False, []), 0, ["any_counted_edge"])
+
+
+async def test_the_edge_read_is_bound_to_the_readers_scope(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read that decides whether the namespace holds a counted edge is not
+    given the reader's scope: `memory.health` passes its own and the worklist the
+    request's, so an edge out of a row the reader may not read neither runs the walk nor
+    answers `upstream_edges` true (`operator_edges.any_counted_edge`)."""
+    scopes: list[ReadFilters] = []
+
+    async def any_counted_edge(org: str, namespace: str, *, scope: ReadFilters) -> bool:
+        scopes.append(scope)
+        return False
+
+    own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    monkeypatch.setattr(operator_edges, "any_counted_edge", any_counted_edge)
+    monkeypatch.setattr(upstream_worklist, "request_scope", lambda: own)
+    assert await upstream_worklist.count_upstream_flagged("o", "n", scope=own) == (0, False, False)
+    assert (await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER))[0] == 0
+    assert scopes == [own, own]
 
 
 async def test_the_list_runs_for_what_is_left_of_the_op_budget(

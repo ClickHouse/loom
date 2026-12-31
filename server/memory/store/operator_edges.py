@@ -23,7 +23,8 @@ removes them.
 
 The worklist walks a namespace's watched edges in windows of edge rows in key order
 (`window_end`, then `counted_edge_window`), and `memory.health` asks first whether the
-namespace holds one at all (`any_counted_edge`).
+namespace holds one out of a key that holds a live row the request reads
+(`any_counted_edge`).
 
 A hypothesis's status is derived from every evidence edge into it (`evidence_into`), and
 the hypotheses an experiment assesses are found from the edges out of it
@@ -45,11 +46,15 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, NamedTuple
 
+from server.core import label_scope
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain.record_kinds import EVIDENCE_RELATIONS
 from server.memory.domain.upstream import WATCHED, Edge
+from server.memory.store.past_time import heads_filled
+from server.memory.store.sql import FINAL_INDEX_MAX_KEYS
 
 EDGE_COLS = "from_key, to_key, relation, confidence, explanation, created_at"
 
@@ -348,25 +353,55 @@ async def counted_edge_window(
     return [as_edge(r) for r in collapse(rows)]
 
 
-# Whether the namespace holds a counted edge. `relation` is LowCardinality, so the
-# PREWHERE reads a byte or two a row and the read stops at the first counted edge. No
-# FINAL: a false is exact, and a true may come from a tombstoned edge's older row a merge
-# has not replaced yet, which only costs the caller its bounded count.
-_ANY_COUNTED_SQL = """
-        SELECT 1 AS found FROM loom.operator_edges
+# The counted edges of a namespace: its live watched edges, but a run reflection's.
+# `relation` is LowCardinality, so the PREWHERE reads a byte or two a row. No FINAL: a
+# tombstoned edge's older row a merge has not replaced yet reads as live, which only costs
+# the caller its bounded count.
+_COUNTED_EDGES = """
+        FROM loom.operator_edges
         PREWHERE org = {org:String} AND namespace = {ns:String}
           AND relation IN {watched:Array(String)}
-        WHERE tombstoned_at IS NULL AND from_key != concat('reflection:', run_id)
+        WHERE tombstoned_at IS NULL AND from_key != concat('reflection:', run_id)"""
+
+# Whether the namespace holds a counted edge, read where no row can be hidden from the
+# request: the read stops at the first one.
+_ANY_COUNTED_SQL = f"""
+        SELECT 1 AS found{_COUNTED_EDGES}
         LIMIT 1
         """
 
+# Whether a counted edge goes out of a key that holds a row the request reads: a live row
+# inside the read scope, under the namespace's name or its derived shadow's, that the
+# request's label condition admits. Only such a row takes a note (`upstream.edge_notes`),
+# and a labelled record stores its row in the shadow and its edges under the namespace's
+# name. The heads are read under FINAL, so the newest version decides; the edges' keys,
+# one keyed range read, are handed the index up to `sql.FINAL_INDEX_MAX_KEYS`, and past
+# that filter the namespace's rows unpruned.
+_ANY_COUNTED_READ_SQL = f"""
+        SELECT 1 AS found FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND /*label*/ AND tombstoned_at IS NULL/*scope*/
+          AND memory_key IN (SELECT from_key{_COUNTED_EDGES})
+        LIMIT 1
+        SETTINGS use_index_for_in_with_subqueries_max_values = {FINAL_INDEX_MAX_KEYS}"""
 
-async def any_counted_edge(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether the namespace may hold a counted edge: False only when it holds none."""
-    found = await (ch or _default_client()).query_all(
-        _ANY_COUNTED_SQL, {"org": org, "ns": namespace, "watched": sorted(WATCHED)}
-    )
-    return bool(found)
+
+async def any_counted_edge(
+    org: str, namespace: str, *, scope: ReadFilters, ch: _CHClient | None = None
+) -> bool:
+    """Whether the namespace may hold a counted edge out of a key that holds a live row the
+    request reads inside the read scope `scope`: False only when it holds none, so no
+    answer depends on a row hidden from the caller. Where none can be (`scope` names the
+    whole namespace and the org holds no row that not every reader of its namespace reads,
+    `label_scope.may_hold_labelled_rows`), the edges alone are read, and an edge out of a
+    key no live row holds counts too; elsewhere the rows at the edges' keys are read and
+    judged (`_ANY_COUNTED_READ_SQL`), holding the request's store figures back by its
+    scope. Reads ClickHouse's copy under the Postgres authority, as every edge read here
+    does."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "watched": sorted(WATCHED)}
+    sql = _ANY_COUNTED_SQL
+    if scope.narrowed or await label_scope.may_hold_labelled_rows(org):
+        sql = await heads_filled(_ANY_COUNTED_READ_SQL, scope, params, org=org, namespace=namespace)
+    return bool(await (ch or _default_client()).query_all(sql, params))
 
 
 EDGE_PAGE: Final = 1000  # not a setting: edge rows a page
