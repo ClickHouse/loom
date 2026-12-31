@@ -1215,3 +1215,39 @@ async def test_a_method_keeps_calls_inside_its_parameter_defaults(
         question="How does Queue.take() handle this.nextItem?",
     )
     assert prompt.endswith(_text(method) + "\n\n" + _text(helper))
+
+
+async def test_a_docstring_does_not_hide_default_argument_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    method = _take_method().model_copy(
+        update={
+            "body": 'def take(self, x=fallback()):\n    """Use the default for missing items."""\n    return self.next_item or x',
+            "end_line": 3,
+        }
+    )
+    helper = _unit("fallback", "return 42")
+    cards, _ = budget_units([method], 0, bodies="none")
+    result, prompt = await _run(
+        monkeypatch, cards, extra=[helper], pool=[method], budget=200, question=_FIELD_REQUEST
+    )
+    assert method.body in prompt and prompt.endswith(_text(helper))
+    assert [c["unit_id"] for c in result.citations] == [method.unit_id, helper.unit_id]
+
+
+@pytest.mark.parametrize("path", ["queue.go", "constructors.go"])
+async def test_a_keyed_struct_literal_can_supply_the_requested_initial_value(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    method = _ranked_method(
+        "Queue::Take", "func (q *Queue) Take() Item {\n return q.nextItem }", "queue.go"
+    )
+    init = _ranked_method(
+        "NewQueue", "func NewQueue() *Queue {\n return &Queue{nextItem: fallback} }", path
+    )
+    cards, _ = budget_units([method], 0, bodies="none")
+    question = "How does Queue.Take() read q.nextItem and how is it initialized?"
+    _, prompt = await _run(
+        monkeypatch, cards, extra=[init], pool=[method], budget=200, question=question
+    )
+    assert prompt.endswith(_text(cards[0]) + "\n\n" + _text(init))

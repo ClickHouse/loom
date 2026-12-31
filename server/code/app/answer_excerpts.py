@@ -323,7 +323,7 @@ def _field_calls(method: CodeUnit, member: tuple[str, ...]) -> set[str] | None:
     if method.path.endswith(PYTHON_SUFFIXES):
         header = python_definition_header(lines)
         if header and header.end > header.signature:
-            lines = lines[header.end :]
+            del lines[header.signature : header.end]
     if len(member) == 1:
         receiver = r"(?:self|this|cls)"
     elif len(member) == 2 and method.path.endswith(".go"):
@@ -417,10 +417,13 @@ def member_bodies(
             if other.kind != "function":
                 return []
             shown.append(other)
-        elif (other.path == method.path or _owner_name(other) == _owner_name(method)) and re.search(
-            r"\." + re.escape(field) + r"\b", other.body
+            continue
+        # A constructor can initialize the same field without a receiver.
+        if other.path.endswith(".go") and re.search(r"\b" + re.escape(field) + r"\s*:", other.body):
+            return []
+        if (other.path == method.path or _owner_name(other) == _owner_name(method)) and re.search(
+            r"(?:\." + re.escape(field) + r"\b|\b" + re.escape(field) + r"\s*=)", other.body
         ):
-            # A competing accessor can be the other half of the question.
             return []
     return shown if rendered_code(shown)[1] <= limit else []
 
