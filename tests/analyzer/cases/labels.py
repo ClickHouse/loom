@@ -118,6 +118,7 @@ _BASES = (
     "undecided_pr_decisions",
     "deep_evidence",
     "source_bodies",
+    "evidence_support",
 )
 
 
