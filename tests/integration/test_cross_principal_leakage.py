@@ -11811,7 +11811,7 @@ def test_skill_get_withholds_evidence_of_a_namespace_the_caller_cannot_read(
     # Positive control: the author is answered both entries, each available.
     seen = ok(s["author"], "skill.get", home, **asked)
     assert seen["evidence"] == [
-        {"position": position, **entry, "available": True}
+        {"position": position, **entry, "available": True, "state": "available"}
         for position, entry in enumerate(entries, 1)
     ]
     assert (seen["evidence_count"], seen["evidence_withheld"]) == (2, False)
@@ -11876,6 +11876,9 @@ def test_skill_usage_tells_a_viewer_nothing_of_a_blocked_draft(
     report = ok(viewer, "skill.usage", home)
     [seen] = report["skills"]
     assert (seen["name"], seen["published_revision"], seen["stale"]) == (name, 1, [])
+    # Check the two public fields before scanning the rest for draft evidence.
+    assert seen.pop("published_evidence_changed_count") == 0
+    assert seen.pop("published_evidence_changed_positions") == []
     secrets = ("evidence", "draft", s["memory_id"], draft["content_sha256"], s["nonce"])
     assert not any(secret in json.dumps(report["skills"]) for secret in secrets)
     assert "evidence" not in report["statement"]

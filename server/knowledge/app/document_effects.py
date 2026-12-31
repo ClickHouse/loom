@@ -371,8 +371,9 @@ async def _planned_wave(
     return shared, items
 
 
-# The name under which every document wave of a request run apart keeps the request's
-# memos apart (`context.uncounted_apart`): none of them counts, so they share one set.
+# The name under which every document wave of a request run apart, and the effects of
+# each of its waves on other documents, keep the request's memos apart
+# (`context.uncounted_apart`): none of them counts, so they share one set.
 _APART: Final = "knowledge.document_wave"
 
 
@@ -402,17 +403,30 @@ async def _write_effects(
 ) -> None:
     """The effects on other documents: the source marks of the pages built from the wave's
     documents with a new revision or that went, and the marks the wave's new replaces
-    edges close, written in claim waves of their own."""
+    edges close, written in claim waves of their own, apart from the request
+    (`context.uncounted_apart`) under the name its document waves share. The reverse read
+    returns the edges of every page built from the wave's documents, in any namespace and
+    any derived shadow, and each effect wave reads the replaces edges naming its documents
+    whatever declares them, so what the waves read, claim, write and leave to the
+    reconcile includes documents the caller may not read: none of it adds to the
+    request's counted work or leaves a fact in its memos. A check it could not verify
+    still marks the answer the server's."""
     try:
-        effects: dict[DocKey, list[Effect]] = {k: list(v) for k, v in replacing.items()}
-        for k, found in (await link_effects.source_changes(org, items)).items():
-            effects.setdefault(k, []).extend(found)
-        if effects:
-            await link_effects.write_effects(org, effects, actor=items[0].actor, judged=True)
+        await uncounted_apart(_effects_on_others(org, items, replacing), _APART)
     except ClaimNested:
         raise
     except Exception as e:  # noqa: BLE001 — other documents' marks must not fail a stored write; the links leg repairs them
         log.warning("documents linked from a write in %s deferred: %s", org, type(e).__name__)
+
+
+async def _effects_on_others(
+    org: str, items: Sequence[LinkItem], replacing: Mapping[DocKey, Sequence[Effect]]
+) -> None:
+    effects: dict[DocKey, list[Effect]] = {k: list(v) for k, v in replacing.items()}
+    for k, found in (await link_effects.source_changes(org, items)).items():
+        effects.setdefault(k, []).extend(found)
+    if effects:
+        await link_effects.write_effects(org, effects, actor=items[0].actor, judged=True)
 
 
 def _merged(anchor: AnchorOutcome, link: LinkOutcome | None) -> AnchorOutcome:

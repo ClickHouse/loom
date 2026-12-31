@@ -4139,7 +4139,9 @@ async def _decision_people(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the review record store (`server.memory.store.decision_reviews`):
-    a decision's records, the corrections `reviewed_only` serves (S-R5), the upgrade
+    a decision's records, and of one stored in the derived shadow those its caller reads
+    (under a scope that reads one label set of the shadow) and those every reader of its
+    head reads (`head_set`), the corrections `reviewed_only` serves (S-R5), the upgrade
     backfill's candidates and namespaces, the keyset
     pages of the reconcile leg and of its reject sweep and its stored state, the deletes
     of a purge and of an upgrade record an erasure reached; then the versions a
@@ -4149,6 +4151,19 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.rows import Identity
 
     await store.records_of(ORG, [(NS, _UUID)], ch=ch)
+    shadow = shadow_of(NS)
+    apart = [store.Apart(shadow, AGENT, "-", "-", "k1", _UUID, 200, 7, ("hr#3:declassified",))]
+
+    async def reads_the_shadow(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    loader = label_scope._loader
+    label_scope._loader = reads_the_shadow
+    try:
+        await store.records_of(ORG, [(shadow, _UUID)], apart=apart, ch=ch)
+    finally:
+        label_scope._loader = loader
+    await store.records_of(ORG, [(shadow, _UUID)], apart=apart, head_set=True, ch=ch)
     await store.corrected_in_review(
         ORG, [store.Correction(NS, "k1", _UUID, "human:ana", "a" * 64)], ch=ch
     )

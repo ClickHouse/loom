@@ -827,7 +827,7 @@ until the label set watermark moves (`acl_watermark_poll_seconds`) or the copy's
 lies past the sets a shadow's read keeps; and, on a shadow loaded whole or under the
 Postgres memory authority, one whose set was removed
 ([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)). The
-records `knowledge.restore` writes are read under the same names (deleted and restored,
+records `knowledge.restore` writes are read for the same names (deleted and restored,
 below).
 An answer carries the `label` of today's row, and `labelled` as its audience label when
 that row or a passage it serves is stored in the shadow; each passage is masked for the
@@ -905,16 +905,17 @@ its audience label, masking, title and link are its stored document's.
   with passages under another model, those stored under today's model too included; when
   it left none of them out and more follow, the block lists `cut` in the words of a read
   cut at its bound.
-- **Deleted and restored.** A document deleted at the time asked answers
-  `found: false`, and so does one whose delete was undone later: the record a
-  `knowledge.restore` writes holds the delete time and the version it restored.
-  `knowledge.restore` restores the namespace's own document, so it files the record
-  under the namespace. A record is read under every name the read takes passages from
-  and leaves out only the passages stored under the name it is filed under: a document
-  at the same address in the derived shadow that was live then is still served. A
-  restore that recorded no delete time marks only an answer that serves passages
-  stored under its name (`restored_since`, `not_recorded`). A document deleted since is
-  read by its address (`since: "deleted"`) and is not found by a search.
+- **Deleted and restored.** A document deleted at the time asked answers `found: false`,
+  and so does one whose delete was undone later: the record a `knowledge.restore` writes
+  holds the delete time and the version it restored. `knowledge.restore` files the
+  record under the namespace with the document's label, which names the derived shadow
+  for a document restored there. A record speaks for the name its label names, the
+  namespace when it names none, and is read when the read takes passages from that name:
+  it leaves out only the passages stored under that name, so a document at the same
+  address under the other name that was live then is still served. A restore that
+  recorded no delete time marks only an answer that serves passages stored under its
+  name (`restored_since`, `not_recorded`). A document deleted since is read by its
+  address (`since: "deleted"`) and is not found by a search.
 - **Erasure.** A chunk an erasure stamped is never returned, and while an erasure that
   may cover a document is unfinished the document answers as one that does not exist.
 - **Withheld copies.** A copy of an assigned source nobody verified within the bound is
