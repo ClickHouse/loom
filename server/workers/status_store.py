@@ -257,8 +257,9 @@ def build_row(
     **fields: Any,
 ) -> dict[str, Any]:
     """One `loom.worker_status` row in COLUMNS order. Unknown fields are
-    ignored; missing ones take the migration's defaults. `version` is the
-    finish time in nanoseconds so a re-sent row supersedes cleanly."""
+    ignored; missing ones take the migration's defaults, `next_wait_s` its
+    interval. `version` is the finish time in nanoseconds so a re-sent row
+    supersedes cleanly."""
     stamps = fields.pop("stamps", None) or _stamps()
     started, finished = _utc(started), _utc(finished)
     row: dict[str, Any] = {
@@ -292,7 +293,8 @@ def build_row(
         "detail": str(fields.get("detail") or "")[:_DETAIL_LIMIT],
         "version": int(finished.timestamp() * 1_000_000_000),
         # How long the loop waits after this pass; a restart counts its next pass from it.
-        "next_wait_s": float(fields.get("next_wait_s") or 0.0),
+        # Only an operator's pass, which sets no due time, names none.
+        "next_wait_s": float(fields.get("next_wait_s", fields.get("interval_s")) or 0.0),
     }
     return row
 

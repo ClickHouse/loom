@@ -2,8 +2,9 @@
 
 A worker whose last pass in this deployment family (on this pod, for a workers pod's sharded
 worker) is known runs its first pass when the wait that pass chose ends (its row's
-`next_wait_s`: 0 for a pass a stop cut that was no rerun), plus a phase its name picks
-within DUE_SPREAD_SECONDS; an unknown last pass keeps the crc32 stagger (fail-quiet)."""
+`next_wait_s`: 0 for a pass a stop cut that was no rerun, never longer than the current
+settings' longest wait), plus a phase its name picks within DUE_SPREAD_SECONDS; an unknown
+last pass keeps the crc32 stagger (fail-quiet)."""
 
 from __future__ import annotations
 
@@ -189,7 +190,12 @@ async def test_a_rerun_a_stop_cut_again_waits_its_interval(
         # A failed pass backs off.
         (_spec(), 8.0, 2.0, "interval"),
         # An idle pass of a minute worker waits its hour, longer than its interval.
-        (_spec("graph_relink", 60.0), 3600.0, 100.0, "interval"),
+        (
+            WorkerSpec("graph_relink", 60.0, AsyncMock(), idle_interval_seconds=3600.0),
+            3600.0,
+            100.0,
+            "interval",
+        ),
         (_spec(), 600.0, 700.0, "overdue"),
     ],
     ids=["behind", "failed-leg", "backoff", "idle-longer-than-the-interval", "past"],
@@ -204,6 +210,48 @@ async def test_the_first_pass_waits_the_wait_the_last_pass_chose(
     finished = datetime.fromtimestamp(NOW - seconds_ago, UTC)
     delay, got = await _begin(monkeypatch, spec, finished, wait=wait)
     left = max(0.0, wait - seconds_ago)
+    assert got == trigger and delay == pytest.approx(left + _phase(spec))
+
+
+@pytest.mark.parametrize(
+    ("spec", "wait", "seconds_ago", "left", "trigger"),
+    [
+        # The interval was lowered from a day to an hour; the last pass finished 2 h ago.
+        (_spec(interval=3600.0), DAY, 7200.0, 0.0, "overdue"),
+        (_spec(interval=3600.0), DAY, 1800.0, 1800.0, "interval"),
+        # The idle interval was lowered from an hour to ten minutes.
+        (
+            WorkerSpec("graph_relink", 60.0, AsyncMock(), idle_interval_seconds=600.0),
+            3600.0,
+            100.0,
+            500.0,
+            "interval",
+        ),
+        # A behind wait longer than the interval is one the current settings still give.
+        (
+            WorkerSpec("w", 60.0, AsyncMock(), behind_interval_seconds=600.0),
+            600.0,
+            100.0,
+            500.0,
+            "interval",
+        ),
+    ],
+    ids=["interval-lowered-overdue", "interval-lowered", "idle-lowered", "behind-kept"],
+)
+@pytest.mark.asyncio
+async def test_a_setting_lowered_before_the_restart_bounds_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+    spec: WorkerSpec,
+    wait: float,
+    seconds_ago: float,
+    left: float,
+    trigger: str,
+) -> None:
+    """Fails when the first pass waits a wait its last pass chose under a longer interval
+    or idle interval than the current settings give: an interval lowered from a day to an
+    hour would hold the first pass up to a day after the restart."""
+    finished = datetime.fromtimestamp(NOW - seconds_ago, UTC)
+    delay, got = await _begin(monkeypatch, spec, finished, wait=wait)
     assert got == trigger and delay == pytest.approx(left + _phase(spec))
 
 

@@ -54,7 +54,12 @@ def test_private_status_row_has_no_work_figures_duration_or_failure_count(
         ctx.cursor = '["source metadata", "org hash"]'
         state = supervisor.LoopState()
         supervisor._record_status_row(
-            worker.WORKER, started=time.monotonic() - 17, success=True, partial=ctx, state=state
+            worker.WORKER,
+            started=time.monotonic() - 17,
+            success=True,
+            partial=ctx,
+            state=state,
+            next_wait=60.0,
         )
     assert recorded["started"] == recorded["finished"]
     assert recorded["error"] == "SYNC_FAILED"

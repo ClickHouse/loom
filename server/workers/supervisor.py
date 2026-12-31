@@ -192,9 +192,10 @@ class WorkerSupervisor:
     def start_all(self, *, sharded_only: bool = False) -> None:
         """Boot all enabled workers, or with `sharded_only` the sharded ones alone (a
         workers pod that does not lead, `leader.runs_shards()`). A worker whose task still
-        runs is not started a second time. Only a sharded worker kept running across a lost
-        lease (`stop_all(keep_sharded=True)`) can be one, and it runs on: `stop_all` returns
-        once every task it stopped has ended."""
+        runs is not started a second time. Only a sharded worker on a workers pod can be one,
+        started before the pod took the lease (`boot.start_sharded_workers`) or kept across a
+        lost one (`stop_all(keep_sharded=True)`), and it runs on: `stop_all` returns once
+        every task it stopped has ended."""
         self._tasks = [t for t in self._tasks if not t.done()]
         running = {t.get_name() for t in self._tasks}
         # A supervisor stopped by a lost lease starts again when it is regained.
@@ -412,8 +413,7 @@ class WorkerSupervisor:
                 )
                 # A pass cut at its deadline, or any failed pass of a worker whose interval
                 # is longer than its deadline, waits the interval — a 1 s backoff would
-                # re-run a weekly pass from its first namespace every few minutes. One that
-                # failed held for an LLM waits the held wait; its failure still counts.
+                # re-run a weekly pass from its first namespace every few minutes.
                 wait = failure_hold_seconds(spec, exc, backoff)
                 _finish_pass(
                     spec.name,
@@ -430,6 +430,7 @@ class WorkerSupervisor:
                     next_wait=wait,
                 )
                 _report_failure(spec, exc, ctx, started, deadline, failures.ordinary)
+                # One that failed held for an LLM waits the held wait; its failure still counts.
                 await self._sleep_or_drain(_wait_after_pass(spec, wait))
             finally:
                 # Work of this pass still running (a thread, a cut at the
@@ -670,14 +671,23 @@ def _delay_until_due(
 
     The delay is the time left until `last` plus `wait` (none once that has passed, at most
     `wait` whatever a skewed clock wrote), plus the phase its name picks within the shorter
-    of DUE_SPREAD_SECONDS and its crc32 `stagger`. The wait is the one the loop slept after
-    the pass: its idle, behind, failed leg's, failure's or interval wait, 0 for a pass a
-    stop cut that was no rerun, the interval for a cut rerun (`_record_cancelled`). A cut
-    pass with no wait is a rerun, which resumes from the cursor `resume_cursor` reads (none
-    for a sharded worker on a host that left none). The trigger is `rerun` for a rerun,
-    `overdue` when the pass was already due, else `interval`."""
+    of DUE_SPREAD_SECONDS and its crc32 `stagger`. The wait is the one the pass's row
+    recorded (`next_wait_s`): its idle, behind, failed leg's, failure's or interval wait, 0
+    for a pass a stop cut that was no rerun, the interval for a cut rerun
+    (`_record_cancelled`). It counts no longer than the longest wait the current settings
+    give, the interval, idle or behind wait, so a setting lowered before the restart
+    applies to the first pass. A cut pass with no wait is a rerun, which resumes from the
+    cursor `resume_cursor` reads (none for a sharded worker on a host that left none). The
+    trigger is `rerun` for a rerun, `overdue` when the pass was already due, else
+    `interval`."""
     now = time.time()
     age = now - last.timestamp()
+    longest = max(
+        spec.interval_seconds,
+        spec.idle_interval_seconds or 0.0,
+        spec.behind_interval_seconds or 0.0,
+    )
+    wait = min(wait, float(longest))
     rerun = cut and wait <= 0
     due = min(last.timestamp(), now) + wait
     left = max(0.0, due - now)
@@ -756,26 +766,11 @@ def _after_pass(
     partial = ctx.count
     if not partial:
         _publish_success(spec, time.time())
-    streak = failures.ordinary
+    previous = failures.ordinary
     if not ctx.private_work:
-        failures.ordinary = streak + 1 if partial else 0
+        failures.ordinary = previous + 1 if partial else 0
     retry_streak = failures.completed(ctx)
     wait = next_interval_seconds(spec, ctx, partial=bool(partial), streak=retry_streak)
-    if ctx.private_work:
-        _finish_pass(
-            spec.name,
-            acc,
-            started=started,
-            success=True,
-            partial=ctx,
-            spec=spec,
-            state=state,
-            streak=streak,
-            next_wait=wait,
-        )
-        return wait
-    _publish_partial(spec.name, partial)
-    new_streak = failures.ordinary
     _finish_pass(
         spec.name,
         acc,
@@ -784,28 +779,31 @@ def _after_pass(
         partial=ctx,
         spec=spec,
         state=state,
-        streak=new_streak,
+        streak=failures.ordinary,
         next_wait=wait,
     )
-    _publish_streak(spec.name, _exported_streak(spec, new_streak))
+    if ctx.private_work:
+        return wait
+    _publish_partial(spec.name, partial)
+    _publish_streak(spec.name, _exported_streak(spec, failures.ordinary))
     if partial:
         first = ctx.first()
         log.warning(
             "%s: pass completed with %d failed leg(s) (consecutive_failures=%d): %s",
             spec.name,
             partial,
-            new_streak,
+            failures.ordinary,
             (f"{first[0]} {first[1]}: {first[2]}" if first else ""),
         )
-        if new_streak >= ALERT_THRESHOLD:
+        if failures.ordinary >= ALERT_THRESHOLD:
             log.error(
                 "%s: DEGRADED — %d consecutive passes with a failed leg. "
                 "Check the leg named above.",
                 spec.name,
-                new_streak,
+                failures.ordinary,
             )
-    elif streak > 0:
-        log.info("%s: recovered after %d consecutive failures", spec.name, streak)
+    elif previous > 0:
+        log.info("%s: recovered after %d consecutive failures", spec.name, previous)
     return wait
 
 
@@ -822,7 +820,7 @@ def _finish_pass(
     state: LoopState | None = None,
     streak: int = 0,
     deadline: float = 0.0,
-    next_wait: float = 0.0,
+    next_wait: float,
 ) -> None:
     """The two rows a finished pass leaves: `loom.worker_status` (health,
     where the web tier and the dashboard read it) and the
@@ -871,19 +869,23 @@ def _record_status_row(
     streak: int = 0,
     deadline: float = 0.0,
     cancelled: bool = False,
-    next_wait: float = 0.0,
+    next_wait: float,
 ) -> None:
     """Queue this pass's `loom.worker_status` row: status, error, the worker's counters
     (from the registry outcome the pass wrote), what it read and spent (the work bag and the
     cost accumulator, peeked before the ledger drains it), the trigger, the cursor, the last
-    namespace the pass reached (pass_context.set_namespace) and the wait before the next
-    pass. Idle passes write a row too. Never raises."""
+    namespace the pass reached (pass_context.set_namespace) and `next_wait`, the wait the
+    loop takes before the next pass. A pass that did private source work records its
+    interval instead: an idle, behind or retry wait would tell how the private work went.
+    Idle passes write a row too. Never raises."""
     ctx = partial if partial is not None else pass_context.current()
     if state is not None and ctx is not None and ctx.cursor:
         state.cursor = ctx.cursor
     if ctx is not None and ctx.private_work:
-        interval = spec.interval_seconds if spec is not None else 0.0
-        _record_private_status(name, started, success, ctx, state, error, cancelled, interval)
+        interval = float(spec.interval_seconds) if spec is not None else 0.0
+        _record_private_status(
+            name, started, success, ctx, state, error, cancelled, next_wait=interval
+        )
         return
     try:
         from server.core import request_work
@@ -959,10 +961,11 @@ def _record_private_status(
     state: LoopState | None,
     error: BaseException | None,
     cancelled: bool,
-    interval: float,
+    *,
+    next_wait: float,
 ) -> None:
-    """The row of a pass that did private source work. Its wait is the interval, whatever
-    the loop chose: an idle, behind or retry wait would tell how the private work went."""
+    """The row of a pass that did private source work, with `next_wait`, the interval
+    `_record_status_row` gives it."""
     try:
         failed = not success or bool(ctx.count) or error is not None or cancelled
         at, _ = status_store.wall_from_monotonic(started)
@@ -982,7 +985,7 @@ def _record_private_status(
             namespace=ctx.namespace,
             trigger=state.trigger if state is not None else "",
             detail=status_store.detail_text({"code": code, **counts}) if counts else "",
-            next_wait_s=interval,
+            next_wait_s=next_wait,
         )
         if state is not None:
             state.trigger = "interval" if success else "retry_backoff"

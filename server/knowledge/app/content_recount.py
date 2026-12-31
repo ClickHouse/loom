@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import time
 from collections import deque
@@ -49,6 +50,8 @@ from server.knowledge.store import content_postings as store
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
 from server.workers import pass_context
+
+log = logging.getLogger(__name__)
 
 Corrections = dict[tuple[int, int], tuple[int, int]]
 # Term ranges, each as its first and last term.
@@ -693,8 +696,8 @@ async def _count_unembedded(shards: Sequence[int], refused: Collection[str], res
 async def marked_anywhere() -> bool:
     """Whether a serving shard holds a mark of an org that takes work, for the recount or
     for the count of chunks without a vector, read on each shard's writer service as
-    `recount` reads them. It stops at the first mark and skips a shard that does not
-    answer."""
+    `recount` reads them. It stops at the first mark and skips, with a warning, a shard
+    that does not answer. False while this process may pick no org (`work_refused`)."""
     refused = await org_registry.work_refused()
     if refused is None:
         return False
@@ -705,8 +708,9 @@ async def marked_anywhere() -> bool:
                 marks = await store.marks(c, pass_name)
                 if any(org_registry.takes_work(m.org, refused) for m in marks):
                     return True
-        except Exception:  # noqa: BLE001 — one unreachable shard must not hide the others' marks
-            continue
+        except Exception as e:  # noqa: BLE001 — a shard that does not answer must not hide the rest
+            # Its marks wait for the next pass, which notes the shard if it still fails.
+            log.warning("content_recount: shard %s did not answer the start check: %r", shard, e)
     return False
 
 

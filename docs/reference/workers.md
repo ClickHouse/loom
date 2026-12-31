@@ -38,11 +38,16 @@ starts one asyncio task per enabled spec and owns its loop:
   `loom.worker_status` runs its first pass the wait that pass chose after it
   finished, or at once when that time has passed, plus a phase its name picks
   within 300 s, so the workers a boot finds due do not start in one tick. The
-  wait is the one the loop slept after the pass, kept on its row
-  (`next_wait_s`): its interval, idle or behind wait, a failed leg's retry or a
-  failure's backoff. The last pass is the newest any process of this deployment
-  ran; a sharded worker on a workers pod takes its own pod's when it has one. A
-  pass an operator ran (`trigger = 'manual'`) sets no due time.
+  wait is kept on the pass's row (`next_wait_s`): its interval, idle or behind
+  wait, a failed leg's retry or a failure's backoff. It is the wait the loop
+  then slept, except for a worker held for an LLM, which sleeps the held wait
+  and records the one before it, since a held worker reads no last pass at
+  start. The wait counts no longer than the longest the current settings give
+  (the interval, idle or behind wait), so a setting lowered before the restart
+  applies to the first pass, and a raised one from the pass after it. The last
+  pass is the newest any process of this deployment ran; a sharded worker on a
+  workers pod takes its own pod's when it has one. A pass an operator ran
+  (`trigger = 'manual'`) sets no due time.
 - **A pass a stop cut.** Its row records no wait, so the next pass is due at
   once, plus the same name phase, and resumes from its cursor; a sharded worker
   on a workers pod with no cursor of its own starts over. When a stop cuts that
