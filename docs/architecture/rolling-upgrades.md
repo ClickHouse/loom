@@ -31136,7 +31136,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_cascade_counts_labels.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1182. **`knowledge.dataset_approve` answers a document its caller is not served as a missing
+1184. **`knowledge.dataset_approve` answers a document its caller is not served as a missing
       one, and holds the request's store figures back** (no migration, no setting, no stored
       form, no wire field; `datasets._approve` and `datasets._switch`). On N an approval of a
       document of the target that the caller's label scope leaves out (one that carries a
