@@ -25,7 +25,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -130,7 +130,10 @@ class _Rules:
 
     async def query_all(self, _sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         bound = dict(params or {})
-        self.leaves.append(bound)
+        # A leaf binds its slice. The schema guard's read of the migration ledger, which
+        # comes through this client once per its TTL, binds nothing and is no leaf.
+        if bound:
+            self.leaves.append(bound)
         # No call here touched a labelled row, so none has its arguments withheld.
         if self.trace is None:
             return [{"protected_history": self.protected, "n": 0, "withheld": 0}]
@@ -259,6 +262,15 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         inside = row is not None and row_in_read_scope(scope, row.user_id, row.session_id)
         return row if namespace == out.holder and memory_id == _MID and inside else None
 
+    async def _heads(
+        _org: str, namespace: str, memory_ids: Sequence[str], **_: Any
+    ) -> dict[str, MemoryRow]:
+        # The shared head a review reads by id (`live_head_by_id` with `shared`).
+        row = out.held
+        if row is None or namespace != out.holder or _MID not in memory_ids:
+            return {}
+        return {_MID: row}
+
     async def _source(*_a: Any, **_k: Any) -> None:
         out.reached.append("source read")
 
@@ -343,6 +355,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     )
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
     monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", _heads)
     monkeypatch.setattr(memory_repo, "get_by_key", _source)
     monkeypatch.setattr(memory_repo, "find_history_target", _version)
     monkeypatch.setattr(past_time_store, "namespaces_of_id", _no_history)
