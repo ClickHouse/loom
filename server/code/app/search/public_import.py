@@ -123,6 +123,10 @@ def _plan(spelling: tuple[str, str], rows: list[CodeUnit]) -> _Plan | None:
         for ext in (".py", "/__init__.py")
     } - packages
     shadows |= {p[:-3] + "/__init__.py" for p in modules}
+    # Importing a submodule can replace a package attribute without an assignment.
+    shadows |= {
+        f"{root}{p}/{name}{ext}" for p in (package, owner) for ext in (".py", "/__init__.py")
+    }
     return _Plan(f"{root}{package}/__init__.py", name, packages, shadows, modules)
 
 
@@ -154,7 +158,7 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
         target = await asyncio.to_thread(
             imported_function, plan.entry, plan.name, texts, set(plan.modules)
         )
-        if not target:
+        if not target or (paths & plan.shadows) - {target}:
             return None
         body, _ = await _verified_blob(
             directory, target, head, files[target]["blob_sha"], max_bytes=131072, batch=batch

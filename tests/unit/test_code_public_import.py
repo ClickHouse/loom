@@ -39,6 +39,9 @@ def test_follow_only_explicit_package_bindings() -> None:
     assert imported_function(PUBLIC, "message", imports, {MODULE}) == MODULE
     imports[PUBLIC] = "from ..widget import message\n"
     assert imported_function(PUBLIC, "message", imports, {MODULE}) is None
+    same_name = "src/client/message.py"
+    imports[PUBLIC] = "from .message import message\n"
+    assert imported_function(PUBLIC, "message", imports, {same_name}) == same_name
 
 
 @pytest.mark.parametrize(
@@ -153,6 +156,14 @@ def _modules(case: str) -> tuple[dict[str, bytes], dict[str, dict[str, Any]]]:
         files["client/__init__.py"] = files[PUBLIC]
     if case == "module_conflict":
         files["src/widget/_queue/__init__.py"] = files[MODULE]
+    if case in ("public_submodule", "owner_subpackage"):
+        public = case == "public_submodule"
+        init = PUBLIC if public else INIT
+        sources[init] += b"from .message import ERROR\n"
+        files[init]["blob_sha"] = blob_sha(sources[init])
+        files[init]["loc"] = 2
+        path = "src/client/message.py" if public else "src/widget/message/__init__.py"
+        files[path] = files[MODULE]
     if case == "bad_hash":
         sources[INIT] = b"from ._other import message\n"
     if case == "index_error":
@@ -166,6 +177,8 @@ def _modules(case: str) -> tuple[dict[str, bytes], dict[str, dict[str, Any]]]:
         "match",
         "package_conflict",
         "module_conflict",
+        "public_submodule",
+        "owner_subpackage",
         "bad_hash",
         "different_body",
         "competing_definition",
@@ -213,7 +226,10 @@ async def test_require_a_live_import_and_definition_in_scope(
     monkeypatch.setattr(gitrepo.LocalBlobBatch, "read", read)
     head = "b" * 40 if case == "different_head" else HEAD
     index = SimpleNamespace(
-        get_state=AsyncMock(return_value=head), file_rows_for_paths=AsyncMock(return_value=files)
+        get_state=AsyncMock(return_value=head),
+        file_rows_for_paths=AsyncMock(
+            side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
+        ),
     )
     monkeypatch.setattr(lookup, "CodeRepo", lambda: index)
     monkeypatch.setattr(lookup, "_MAX_SECONDS", 10.0)
