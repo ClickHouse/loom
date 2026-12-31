@@ -29036,7 +29036,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       record time, or as a key that never existed, and `memory.history` lists the
       versions. `since` and `superseded_at` can differ as well, and a key with no version
       at the record time answers `no_recorded_assertion` on N where N-1 can answer
-      `not_retained` for a hidden version first written before it. N dates a status by the
+      `not_retained` for a hidden version first written before it. A key whose only
+      versions counted at the record time are hidden ones a read about a world time passes
+      over for their start answers on N as one with no version there, `pending` while a
+      write may still land at or below that time, `cut` or `not_retained`, where N-1
+      answers `no_recorded_assertion`. N dates a status by the
       version below among the versions the caller may read, so `status_dated` can be true
       on N where N-1 answers false, and lifts a version's start to a bounded correction's
       span end only when the correction is one the caller may read, so about a world time
@@ -29125,8 +29129,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       readable version, where N-1 judges it under the hidden version's identity and shows
       no `now`. For an item no revision matched, N judges `now` at that identity's newest
       readable version, where N-1 counts hidden identities and versions too and can show
-      no `now`. N-1 also reads the shared copies for the revisions it answers `none`, so
-      the statements differ. N's ladder statement under such a scope counts the readable
+      no `now`. Each build reads the shared copies for the revisions it answers `none` or
+      by the nearest version, so the statements differ: N-1 for a revision below a list
+      that hidden versions filled, and N for one that names a hidden version exactly,
+      which N-1 answers by `version` without that read. N's ladder statement under such a scope counts the readable
       versions above each version with a window function: it reads the same rows as N-1's
       and more bytes, for the label columns (measured in the change). Under every scope,
       N's ladder statements of one call return at most 525,312 rows together, of every

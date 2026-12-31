@@ -611,7 +611,7 @@ async def version_rows(
 LADDER_VERSIONS = 512
 # not a setting: the most rows the statements of one ladder call return together, under
 # every scope, of every writer of its keys, readable or hidden: the rows of 1,024 full
-# lists, about 450 MB in this process. A receipt names no writer, so a call whose keys
+# lists, about 435 MiB in this process. A receipt names no writer, so a call whose keys
 # more writers hold, or that holds more hidden versions, is refused as too broad rather
 # than loaded into this process.
 LADDER_ROWS_MAX = 1_024 * (LADDER_VERSIONS + 1)
@@ -647,12 +647,12 @@ _LADDER_SQL = f"""
 
 # Under a label scope, each identity's versions of a key down to its `per`-th one the
 # label condition admits, and the hidden ones above the one before it, or every hidden
-# one of an identity with fewer readable versions: `readable_above`
-# counts the admitted rows of the identity and key above each row, newest first and, of
-# rows that share a version, an admitted one first. A hidden version thus neither takes
-# the place of a readable one nor fills a list, and the `per`-th readable one, which says
-# the list is cut, comes without the hidden ones above it. A hidden version comes with no
-# content hash, so no receipt's hash names it.
+# one of an identity with fewer readable versions: `readable_above` counts the admitted
+# rows of the identity and key above each row, newest first and, of rows that share a
+# version, an admitted one first. A hidden version thus neither takes the place of a
+# readable one nor fills a list, and the `per`-th readable one, which says the list is
+# cut, comes without the hidden ones above it. A hidden version comes with no content
+# hash, so no receipt's hash names it.
 _READABLE_LADDER_SQL = f"""
         SELECT * EXCEPT (readable_above)
         FROM (
