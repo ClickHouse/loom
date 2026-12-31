@@ -1549,15 +1549,16 @@ head the caller's scope leaves out answers as one of a key with no head, as `mem
 answers that key, whatever the head holds and whether or not it is published
 (`pg_validation.Verdict.HIDDEN`). It is dropped, so the older revision ClickHouse still
 holds is not served, and it is not counted in `stale_dropped`. Its place is filled as a
-stale hit's place is. Whether the check reads the rest of the remainder, what it counts
-and the names it reports rejected or replacing are decided as if such hits were served,
-and where only their places send a page on, it reads the rest as private work
-([search](storage-authority.md#search)). So neither `stale_dropped` nor the statements
-validation sends tell a key with such a head from one whose readable head still shows the
-document. The page is the one served once that head is published only where the refill
-picks what the ranking would: a page with no name fills the place from the part of the
-remainder checked first, as it fills a stale hit's, under none of the ranking's per-key,
-session, summary or speaker limits.
+stale hit's place is. Whether the check reads the rest of the remainder, what it counts in
+`stale_dropped` and the names it reports rejected or replacing are decided as if such
+hits were served. Where only their places send a page on, or leave it shorter than it is
+if they were served, it reads the rest as private work: no count or `Server-Timing` part
+counts it; only the search's time grows by it ([search](storage-authority.md#search)). So
+neither `stale_dropped` nor the statements validation sends tell a key with such a head
+from one whose readable head still shows the document. The page is the one served once
+that head is published only where the refill picks what the ranking would: a page with
+no name fills a place in rank order, as it fills a stale hit's, under none of the
+ranking's per-key, session, summary or speaker limits.
 `memory.search_trace`, the recent-first and anchor-first tiers, a parked page and
 `memory.ask`'s pool drop such a hit uncounted too.
 

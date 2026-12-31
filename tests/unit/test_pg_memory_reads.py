@@ -247,9 +247,11 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
     # Search serves only unexpired heads it may show; the check of a writer reads them all.
     assert ("rejected" in sql) is servable
     assert ("AND NOT coalesce(" in sql) is servable
-    # Whether a writer holds a head left out: one probe a writer, which stops at the first.
-    probe = " LIMIT 1) w ON true LEFT JOIN LATERAL ("
+    # Whether a writer holds a head left out: one probe a writer, which stops at the first,
+    # run with the writers apart from their heads.
+    probe = " LIMIT 1) w ON true OFFSET 0) h LEFT JOIN LATERAL ("
     assert (probe in sql and "coalesce(w.hidden, false) AS hidden" in sql) is servable
+    assert " OFFSET 0) h LEFT JOIN LATERAL (" in sql and "h.hidden FROM (SELECT " in sql
     # Each writer's heads by index, in a probe the planner cannot flatten into a join.
     assert "LEFT JOIN LATERAL (" in sql and sql.endswith(" OFFSET 0) head ON true")
     assert await pg_memory.chunk_heads("o", []) == ({}, set())

@@ -2136,17 +2136,17 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Refill.** The check reads up to one page of replacements from the ranked remainder.
   `stale_dropped` counts the dropped hits, but not those whose key's head the caller's
   scope leaves out: their places are filled as a stale hit's are, and whether the check
-  reads the rest of the remainder, what it counts and which names it reports rejected or
-  replacing are decided as if those hits were served. Where only their places send a page
-  with a name on, the check reads the rest as private work, which no count or
-  `Server-Timing` of the request shows; a hit that read drops is not served and stays in
-  the remainder, uncounted ([waiting for publication](labels.md#waiting-for-publication)).
-  An ordinary replacement does not repeat the assembler's per-key, session and token
-  limits. If a
-  match by name goes stale, the replacements skip repeated excerpts, count the rows
-  already kept toward the speaker quota and the session and summary limits, and respect
-  the chunk share. If too few
-  current hits remain, or the speaker quota or chunk share calls for the full pool,
+  reads the rest of the remainder, what it counts in `stale_dropped` and which names it
+  reports rejected or replacing are decided as if those hits were served. Where only their
+  places send a page on, or leave it shorter than it is if they were served, the check
+  reads the rest as private work, apart from the request's label scopes and memos: no
+  count or `Server-Timing` part counts it; only the search's time grows by it. A hit that
+  read drops is not served and stays in the remainder, uncounted ([waiting for
+  publication](labels.md#waiting-for-publication)). An ordinary replacement does not
+  repeat the assembler's per-key, session and token limits. If a match by name goes
+  stale, the replacements skip repeated excerpts, count the rows already kept toward the
+  speaker quota and the session and summary limits, and respect the chunk share. If too
+  few current hits remain, or the speaker quota or chunk share calls for the full pool,
   the check reads the rest of the ranked candidates in one more batch. A replaced row
   (`include_superseded`) whose text its key still holds, in a row the check left, fills no
   place on this page and stays for a later one, so the check reads one more row of the

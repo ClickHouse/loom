@@ -5228,9 +5228,12 @@ async def chunk_heads(
         apart_sql, hidden = "", "false"
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.memory_key, head.content, "
-        f"head.content_key, head.memory_type, {hidden} AS hidden "
-        "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
-        f"AS h(namespace, agent, user_id, memory_key) {apart_sql}"
+        "head.content_key, head.memory_type, h.hidden "
+        # The writers with their probe, apart from their heads: OFFSET 0 keeps the planner
+        # from joining the heads first and probing once a head.
+        "FROM (SELECT h.namespace, h.agent, h.user_id, h.memory_key, "
+        f"{hidden} AS hidden FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
+        f"AS h(namespace, agent, user_id, memory_key) {apart_sql}OFFSET 0) h "
         # Each writer's heads by index: a plain join may hash every head of the org.
         # OFFSET 0 keeps the planner from turning the probe back into that join.
         f"LEFT JOIN LATERAL (SELECT {fields_sql('c', ('value',))} AS content, "

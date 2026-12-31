@@ -18,7 +18,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 import server.embedding
-from server.core import diagnostics, label_scope, pg, unconfirmed
+from server.auth import namespace_labels
+from server.core import diagnostics, label_scope, pg, request_work, unconfirmed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.retrieval import vector_search
 from server.memory.app.search import overlay, pg_validation
@@ -732,7 +733,9 @@ class _Search:
         self.noted: list[str] = []
         # memory_key -> (version, hidden) of the head Postgres holds of each key of "n".
         self.heads: dict[str, tuple[int, bool]] = {}
-        self.private = 0
+        # For each private head read: whether it ran apart from the request's label scopes
+        # and memos.
+        self.private: list[bool] = []
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(settings, "pg_search_overlay_rows", 2)
         monkeypatch.setattr(pg, "fetch", self._fetch)
@@ -800,7 +803,10 @@ class _Search:
         only where the statement selects whether the label scope admits it; a key with no
         entry has no head that shows its document."""
         if diagnostics.codes_only():
-            self.private += 1
+            self.private.append(
+                namespace_labels.reach_memo.get() is not None
+                and request_work._memos_apart.get() is not None
+            )
         else:
             self.store.calls.append((sql, args))
         judged = "AS admitted" in sql
@@ -1011,8 +1017,13 @@ async def test_a_name_read_whole_is_overlaid_or_waited_for_beside_one_the_scope_
     assert n_deadline == deadline + 0.25
 
 
-# Who said each document; only the "speakers" world below sets a speaker quota.
-_SPEAKERS = {"k": "b", "x": "a", "y": "a", "z": "a", "w": "b"}
+# Who said each document; only the worlds with a speaker quota read them.
+_SPEAKERS = {"k": "b", "x": "a", "y": "a", "z": "a", "w": "b", "s": "b", "v": "b"}
+
+
+def _stale(key: str) -> bool:
+    """Whether the head of `key` no longer shows its document ("s", "s1", ...)."""
+    return key.startswith("s")
 
 
 def _hit(key: str, version: int, *, named: bool = False) -> _MemorySearchHit:
@@ -1044,7 +1055,9 @@ async def _validated(
     validation sends outside private work."""
     admitted = await search.outcome()
     sent = len(search.store.calls)
-    ranked = [_hit(k, 1 if k in ("k", "s") else 3, named=named and k == "k") for k in page + tail]
+    ranked = [
+        _hit(k, 1 if k == "k" or _stale(k) else 3, named=named and k == "k") for k in page + tail
+    ]
     ctx = SimpleNamespace(
         input=MemorySearchInput(org="o", namespace="n", query="q", top_k=2, **limits),
         query_shape="default",
@@ -1071,11 +1084,27 @@ async def _validated(
     )
 
 
+async def _three_worlds(
+    monkeypatch: pytest.MonkeyPatch, ranking: list[str], *, parked: bool, **kw: Any
+) -> tuple[tuple[Any, ...], tuple[Any, ...], _Search]:
+    """What validation answers for `ranking` (its first two on the page) in the world
+    without a newer revision of "k", and in the world where one the caller does not read
+    is owed or parked; and that second world's search."""
+    quiet = _Search(monkeypatch)
+    quiet.heads = {key: (1 if key == "k" else 3, False) for key in ranking if not _stale(key)}
+    without = await _validated(quiet, ranking[:2], ranking[2:], **kw)
+    hidden_world = _Search(monkeypatch)
+    hidden_world.owe(2, _hidden("k", 2), parked=parked)
+    hidden_world.heads = quiet.heads | {"k": (2, True)}
+    hidden = await _validated(hidden_world, ranking[:2], ranking[2:], **kw)
+    return without, hidden, hidden_world
+
+
 # Each world: the legs' ranking while ClickHouse holds the revision of "k" the caller reads,
 # its first two on the page; the page and remainder the ranking makes once the newer
-# revision is published and the legs no longer find "k"; and the request's limits. "s" is
-# stale. Under a chunk share or a speaker quota, a page with a name that drops a hit reads
-# the rest of the remainder (`pg_validation._reads_on`).
+# revision is published and the legs no longer find "k"; and the request's limits. A key
+# starting with "s" is stale. Under a chunk share or a speaker quota, a page with a name
+# that drops a hit reads the rest of the remainder (`pg_validation._reads_on`).
 _WORLDS = {
     "page": (["k", "x", "y", "z", "w"], (["x", "y"], ["z", "w"]), {"chunk_cap_share": 0.5}),
     "tail": (["x", "y", "k", "z", "w"], (["x", "y"], ["z", "w"]), {"chunk_cap_share": 0.5}),
@@ -1087,6 +1116,11 @@ _WORLDS = {
     # The quota takes "w" for the page once "k" is gone: "y" and "z" share the speaker of
     # "x", and "w" is past the part of the remainder validation checks first.
     "speakers": (["k", "x", "y", "z", "w"], (["x", "w"], ["y", "z"]), {"per_speaker_quota": 1}),
+    # The part checked first holds one fresh hit: "c" fills the place of "k".
+    "short": (["k", "s1", "s2", "b", "c"], (["s1", "s2"], ["b", "c"]), {}),
+    # The part checked first holds none: the page served if "k" were served holds one hit,
+    # and so does the page without it.
+    "run_out": (["k", "s1", "s2", "s3", "b", "c"], (["s1", "s2"], ["s3", "b", "c"]), {}),
 }
 
 
@@ -1099,6 +1133,9 @@ _WORLDS = {
         ("beside_stale", False),
         ("beside_stale", True),
         ("speakers", True),
+        ("short", False),
+        ("short", True),
+        ("run_out", False),
     ],
 )
 @pytest.mark.parametrize("parked", [False, True], ids=["owed", "parked"])
@@ -1115,15 +1152,11 @@ async def test_a_head_the_caller_does_not_read_answers_as_no_head_and_counts_not
     without the newer revision; or when the page it serves, its remainder or the
     candidates differ from the world where that revision is published, in worlds where the
     refill picks what the ranking would (a page with no name under a speaker quota does
-    not: it fills a place from the part of the remainder checked first)."""
+    not: it fills a place in rank order)."""
     ranking, (page, tail), limits = _WORLDS[world]
-    quiet = _Search(monkeypatch)
-    quiet.heads = {key: (1 if key == "k" else 3, False) for key in ranking if key != "s"}
-    without = await _validated(quiet, ranking[:2], ranking[2:], named=named, **limits)
-    hidden_world = _Search(monkeypatch)
-    hidden_world.owe(2, _hidden("k", 2), parked=parked)
-    hidden_world.heads = quiet.heads | {"k": (2, True)}
-    hidden = await _validated(hidden_world, ranking[:2], ranking[2:], named=named, **limits)
+    without, hidden, hidden_world = await _three_worlds(
+        monkeypatch, ranking, parked=parked, named=named, **limits
+    )
     published = _Search(monkeypatch)
     published.heads = hidden_world.heads
     after = await _validated(published, page, tail, named=named, **limits)
@@ -1132,8 +1165,27 @@ async def test_a_head_the_caller_does_not_read_answers_as_no_head_and_counts_not
     # What it serves, the page's remainder and the candidates are the published world's.
     assert hidden[1:4] == after[1:4]
     assert "k" not in hidden[1] + hidden[2]
-    # Where only the place of "k" sends a page with a name on, the rest is read privately.
-    assert hidden_world.private == int(named and world in ("page", "speakers"))
+    # Where only the place of "k" sends the page on or leaves it short, the rest is read
+    # privately, apart from the request's label scopes and memos.
+    reads_apart = world in ("short", "run_out") or named and world in ("page", "speakers")
+    assert hidden_world.private == [True] * reads_apart
+
+
+@pytest.mark.parametrize("parked", [False, True], ids=["owed", "parked"])
+async def test_what_the_private_read_drops_is_not_served_and_stays_uncounted(
+    monkeypatch: pytest.MonkeyPatch, parked: bool
+) -> None:
+    """A page with a name under a speaker quota of one loses "k", and only its place sends
+    the page on: the private read finds "s" stale, which the quota would seat beside "x".
+    Fails when "s" is served, counted in `stale_dropped`, taken from the remainder or from
+    `candidates_total`, or when what validation decides and sends differs from the world
+    without the newer revision of "k"."""
+    without, hidden, hidden_world = await _three_worlds(
+        monkeypatch, ["k", "x", "y", "z", "s", "v"], parked=parked, named=True, per_speaker_quota=1
+    )
+    assert hidden[1:4] == (["x", "v"], ["y", "z", "s"], 5)
+    assert hidden[6] == 0 and hidden_world.private == [True]
+    assert hidden[0] == without[0] and hidden[4:] == without[4:]
 
 
 async def test_under_clickhouse_alone_nothing_is_read(monkeypatch: pytest.MonkeyPatch) -> None:

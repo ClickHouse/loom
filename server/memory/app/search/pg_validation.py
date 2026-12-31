@@ -27,7 +27,8 @@ from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, overload
 
-from server.core import label_scope, naming, pg, unconfirmed
+from server.auth import namespace_labels
+from server.core import label_scope, naming, pg, request_work, unconfirmed
 from server.core.ch import op_named, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.hashing import hash_text
@@ -642,8 +643,9 @@ class Verdict(enum.IntEnum):
     STALE = 1
     # Its key's head is one the caller's label scope leaves out, whatever that head holds:
     # the hit answers as one of a key with no head, as a read by key answers it, so no older
-    # document stands in for the head; it is counted nowhere, and what the page counts and
-    # reads in counted statements is decided as if it were served (`validate`).
+    # document stands in for the head; it is counted nowhere, and what the page counts in
+    # `stale_dropped` and reads in counted statements is decided as if it were served
+    # (`validate`).
     HIDDEN = 2
 
 
@@ -767,25 +769,40 @@ def _reads_on(
     )
 
 
+def _held(refilled: _Refilled) -> int:
+    """How many hits a refilled page holds."""
+    _, kept, _, added = refilled
+    return len(kept) + len(added)
+
+
 async def _filled_apart(
     ctx: SearchContext,
+    target: tuple[str, str],
     page: list[Any],
+    checked: int,
     filled: _Refilled,
     verdicts: list[Verdict],
     *,
+    places: int,
     named: bool,
 ) -> _Refilled:
-    """`filled` with its places chosen from the whole remainder, for a page with a name
-    whose hidden hits alone send it on to the rest (`_reads_on`). That read runs as private
-    work, so no statement, `Server-Timing` or count of the request tells the page from the
-    one served if those hits were served: a hit it drops is not served and stays in the
-    remainder, as one no read judged."""
-    checked = len(verdicts) - len(page)
-    with private_work(logs_after=True), op_named():
-        more = await stale_flags(ctx.input.org, ctx.input.namespace, ctx.page_tail[checked:])
+    """`filled` with up to `places` hits on its page, chosen from the whole remainder past
+    the `checked` part too, for a page whose hidden hits alone leave it short or send it on
+    to the rest. That read of `target` (org, namespace) runs as private work: no count or
+    `Server-Timing` part counts it; only the search's time grows by it. A hit it drops is
+    not served and stays in the remainder, as one no read judged. The label scopes it
+    builds and the memos it fills stay apart from the request's, so no later read takes
+    them in place of the statements it would send."""
+    with (
+        private_work(logs_after=True),
+        op_named(),
+        namespace_labels.scopes_apart(),
+        request_work.memos_apart(),
+    ):
+        more = await stale_flags(*target, ctx.page_tail[checked:])
     gone_hits, kept, rest, _ = filled
     _, _, _, added = _refill(ctx, page, ctx.page_tail, [*verdicts, *more], named=named)
-    return gone_hits, kept, rest, added
+    return gone_hits, kept, rest, added[: places - len(kept)]
 
 
 async def validate(ctx: SearchContext) -> list[Any]:
@@ -795,9 +812,9 @@ async def validate(ctx: SearchContext) -> list[Any]:
     holds fills no place and stays in the remainder. A hidden hit (`Verdict.HIDDEN`) leaves
     the page, its remainder and the candidates as a row no leg found, and its place is
     filled as a stale hit's is; whether the page reads the rest of the remainder, what it
-    counts and the names it reports rejected or replacing are decided as if those hits were
-    served, and a read on for their places alone is private (`_filled_apart`). The page as
-    it is without the Postgres authority."""
+    counts in `stale_dropped` and the names it reports rejected or replacing are decided as
+    if those hits were served, and a read on for their places alone is private
+    (`_filled_apart`). The page as it is without the Postgres authority."""
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
@@ -825,8 +842,21 @@ async def validate(ctx: SearchContext) -> list[Any]:
     if _reads_on(ctx, page, tail, as_served, named=named):
         verdicts.extend(await stale_flags(org, namespace, ctx.page_tail[len(tail) :]))
         filled, as_served = refill(ctx.page_tail)
-    elif _reads_on(ctx, page, tail, filled, named=named):
-        filled = await _filled_apart(ctx, page, filled, verdicts, named=named)
+    elif _reads_on(ctx, page, tail, filled, named=named) or (
+        len(tail) < len(ctx.page_tail) and _held(filled) < _held(as_served)
+    ):
+        # Only the hidden hits' places send the page on, or leave it shorter than it is
+        # if they were served.
+        filled = await _filled_apart(
+            ctx,
+            (org, namespace),
+            page,
+            len(tail),
+            filled,
+            verdicts,
+            places=_held(as_served),
+            named=named,
+        )
     gone_hits, kept, rest, added = filled
     stale_hits, served_kept, _, served_added = as_served
     if named and len(served_kept) < len(page):
