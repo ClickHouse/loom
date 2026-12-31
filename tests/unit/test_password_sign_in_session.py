@@ -275,6 +275,10 @@ class _NoAccountsYet:
     async def query_one(self, sql: str, params: Any = None) -> Any:
         return {"n": 0} if "count()" in sql else None
 
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        assert "loom.move_partitions" in sql  # `absorbs_here.unlanded`: no absorb here
+        return []
+
     async def insert(self, table: str, *a: Any, **k: Any) -> None:
         self.inserts.append(table)
 

@@ -79,7 +79,7 @@ from server.memory.app.set_commit import (
     set_peers,
     settled,
 )
-from server.memory.domain import fact_scope, memory_stage, protection, review_policy
+from server.memory.domain import admission, fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
@@ -1776,7 +1776,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     review = await _review_outcome(w, ch)
     pin_step = await _agents_pin_step(w, ch)
     try:
-        out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+        # A version the request is not served counts as one of another text in the pass's
+        # commit, so the write sends what it sends whether or not that version holds its text.
+        with admission.unserved(pair.hidden):
+            out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     except pg_lease.PublicationPending as e:
         if e.answer is not None:  # read by a bulk write that made this one alone
             _answer_stored(e.answer, w, pin_step)

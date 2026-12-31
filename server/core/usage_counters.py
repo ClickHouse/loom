@@ -83,29 +83,35 @@ def usage_join(scope: Literal["namespace", "org", "all"]) -> str:
 
 
 def folded_join(writer: str = "") -> str:
-    """LEFT JOIN each `loom.memory` row of the statement's namespace to the score the fold
-    last wrote for its memory into `loom.memory_reinforcement`, as `usage_helped`
+    """LEFT JOIN each `loom.memory` row of the statement's namespace `ns` to the score the
+    fold last wrote for its memory into `loom.memory_reinforcement`, as `usage_helped`
     (`usage_score.helped`). `writer`, a predicate over `agent` and `user_id` in the
-    statement's own parameters, keeps the read to that writer's rows of the table, a
-    prefix of its key.
+    statement's own parameters, keeps the read to that writer's rows of the table, a prefix
+    of its key.
 
     The score is that of the memory's last fold, so it lags usage since then. The table
-    holds one row per (agent, user_id, memory_key): of a key the writer holds in two
-    sessions, only the memory the fold wrote last takes its score here. The other is
-    ordered by its own row's count, its write's. A folded row that names no memory joins
+    holds one row per (namespace, agent, user_id, memory_key), with no session and no label
+    column: of a key the writer holds in two sessions, only the memory the fold wrote last
+    takes its score here. The other is ordered by its own row's count, its write's. A row
+    joins a folded row of its own name and memory id, and only one of `ns` itself: a row of
+    the derived shadow, a person's kept version included, which keeps the shared version's
+    id, takes no folded score and is ordered by its own row's count, so its order never
+    moves with a copy the reader is not served. A folded row that names no memory joins
     none."""
     where = _SCOPES["namespace"] + (f" AND {writer}" if writer else "")
     return f"""
         LEFT JOIN (
-            SELECT agent AS usage_agent, user_id AS usage_user, memory_key AS usage_key,
+            SELECT namespace AS usage_namespace, agent AS usage_agent, user_id AS usage_user,
+                   memory_key AS usage_key,
                    argMax(memory_id, version) AS usage_mid,
                    argMax(reinforcement_count, version) AS usage_helped
             FROM loom.memory_reinforcement
             WHERE {where}
-            GROUP BY agent, user_id, memory_key
+            GROUP BY namespace, agent, user_id, memory_key
         ) AS usage
-          ON usage.usage_agent = memory.agent AND usage.usage_user = memory.user_id
-         AND usage.usage_key = memory.memory_key AND usage.usage_mid = memory.memory_id"""
+          ON usage.usage_namespace = memory.namespace AND usage.usage_agent = memory.agent
+         AND usage.usage_user = memory.user_id AND usage.usage_key = memory.memory_key
+         AND usage.usage_mid = memory.memory_id"""
 
 
 # The summed usage of every memory of one namespace. Both totals reads convert the

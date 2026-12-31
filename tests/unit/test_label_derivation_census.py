@@ -430,10 +430,6 @@ UNLABELLED: dict[str, str] = {
         "appends memories in the namespace; a batch per-item reads attribute is stored whole "
         "in its derived shadow, labelled with their items or kept in its person's own scope"
     ),
-    "memory.change_request_decide": (
-        "an accept revises the memory in place with the text its requester asked, under "
-        "its row's label"
-    ),
     "memory.import_curated": "stores a curated file's memories in the namespace",
     "memory.proposal_decide": (
         "writes each decided proposal again with every column of its row; a reject stores "
@@ -476,18 +472,22 @@ UNLABELLED: dict[str, str] = {
     ),
 }
 
-# Ops that rewrite a row they read with the content they send: the writer's label,
-# computed from its reads as memory.set computes it for an implicit `labels: []` (they
-# take no declaration), is joined with the row's (`write.revised_label`,
-# `write.rewritten_label`) and refused where memory.set refuses it. A revision keeps its
-# row's user. One whose joined label only the derived shadow carries is stored there by
-# the update ops, as memory.set stores it (`update._revise_apart`), and refused by
-# memory.amend; over a kind row it is refused. A move stores its row where memory.set
-# would store it at the new key.
+# Ops that rewrite a row they read with the content they send, or with the text a change
+# request asked for that the writer accepts: the writer's label, computed from its reads
+# as memory.set computes it for an implicit `labels: []` (they take no declaration), is
+# joined with the row's (`write.revised_label`, `write.rewritten_label`) and refused where
+# memory.set refuses it. A revision keeps its row's user. One whose joined label only the
+# derived shadow carries is stored there by the update ops and an accept, as memory.set
+# stores it (`update._revise_apart`), and refused by memory.amend; over a kind row it is
+# refused. A move stores its row where memory.set would store it at the new key.
 REVISES: dict[str, str] = {
     "memory.amend": (
         "stores a past span's correction in place with the writer's label joined, refused "
         "where only the derived shadow carries it"
+    ),
+    "memory.change_request_decide": (
+        "an accept revises the memory with the text its requester asked, the accepting "
+        "person's label joined; what the requester's run read is not in the label"
     ),
     "memory.move": (
         "moves a memory to a new key with its row's label, the mover's joined when it "
@@ -529,6 +529,10 @@ CALLER_READS: dict[str, str] = {
 # `carries:` when each stored row keeps the labels of the rows it came from, `unlabelled:`
 # when it is stored with no label yet.
 DERIVES: dict[str, str] = {
+    "memory.apply_everywhere": (
+        "carries:rewrites the memory it read with its label columns and its tags less or "
+        "plus its scope; adds no text of its own"
+    ),
     "memory.consolidate": "carries:a merged summary keeps the union of the merged rows' labels",
     "memory.consolidate_apply": (
         "carries:a summary is written as memory.consolidate writes it, with the union of the "

@@ -75,6 +75,8 @@ from tests import _loop_state  # noqa: E402
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from server.clients.upstream_draw import DrawScope
     from tests.unit.claims_fake import FakeLockTable
     from tests.unit.clock_fake import ManualClock
@@ -153,6 +155,21 @@ def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(memory_repo, "hidden_keys", no_keys)
     monkeypatch.setattr(memory_repo, "withheld_writer_keys", no_writers)
+
+
+@pytest.fixture
+def list_counts_day(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """`memory.list` reads its clock at the time returned, noon of one UTC day. The key of
+    a remembered count ends in the UTC day (`query._list_counts_cache`), so a case that
+    asserts a count is remembered, or read again, takes this fixture: its lists fall on
+    one day, and it moves the day itself by setting `query.naive_utc_now` again."""
+    from datetime import datetime
+
+    from server.memory.app import query
+
+    noon = datetime(2031, 5, 1, 12)
+    monkeypatch.setattr(query, "naive_utc_now", lambda: noon)
+    return noon
 
 
 @pytest.fixture(autouse=True)

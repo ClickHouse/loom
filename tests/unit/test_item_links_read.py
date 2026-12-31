@@ -1324,6 +1324,187 @@ async def test_a_dropped_rows_per_item_decision_whose_lists_go_unread_is_noted_n
     assert (served["targets"], served["degraded"]) == (["docs/a.md"], ["knowledge: mirror_unread"])
 
 
+async def test_a_dropped_rows_end_is_read_and_checked_by_none(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a links read reads or checks the item at the other end of a row its
+    owner check drops: a copy and a document the reader may not read link the seed to a
+    copy and a document, and no head read names either end, nor is the reach or the plan
+    asked about one, so no count, failure or note of their reads and checks follows those
+    rows. A check of the end copy that would fail its plan fails none: a copy the reader
+    reads that links to the seed is served. Once the reader reads the asserting items,
+    both ends are read and checked."""
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    world.mirror_sources[("acl-1", sid)] = "pub"
+    hidden, end, shown = (f"drive/{name}#{sid}" for name in ("hidden", "notes", "shown"))
+    for uri in (hidden, end, shown):
+        world.doc(uri, ns="acl-1", tags=(f"source-id:{sid}",))
+    world.admitted |= {("acl-1", end), ("acl-1", shown)}
+    world.link(hidden, SEED, "drive/notes", ns="acl-1")
+    world.link(shown, "drive/shown", SEED, ns="acl-1")
+    _hidden_owner(world)
+    world.doc("docs/end.md")
+    world.link("docs/hidden.md", SEED, "docs/end.md")
+    asked: list[tuple[str, str]] = []
+    checked: list[tuple[str, str]] = []
+
+    async def readable(org: str, wanted: Any, **kw: Any) -> set[tuple[str, str]]:
+        wanted = list(wanted)
+        asked.extend(wanted)
+        return await world.readable(org, wanted, **kw)
+
+    async def prepare(org: str, namespaces: list[str], **kw: Any) -> Any:
+        plan = await world.prepare(org, namespaces, **kw)
+        admits = plan.check
+
+        async def check(candidates: list[dict[str, Any]], *, live: bool = True) -> list[Any]:
+            got = [(c["namespace"], c["source_uri"]) for c in candidates]
+            checked.extend(got)
+            if ("acl-1", end) in got:  # a check that reads the end copy fails its plan
+                plan.failed = True
+                return []
+            return list(await admits(candidates, live=live))
+
+        plan.check = check
+        return plan
+
+    monkeypatch.setattr(item_links_read.link_targets, "readable_rows", readable)
+    monkeypatch.setattr(item_links_read.source_access, "prepare", prepare)
+
+    assert targets(await world.get(SEED)) == ["docs/a.md", "drive/shown"]
+    assert ("pub", "docs/end.md") not in asked and ("acl-1", end) not in checked
+    assert not {("pub", "docs/end.md"), ("acl-1", end)} & _heads_read(world)
+
+    world.admitted.add(("acl-1", hidden))
+    world.withheld.clear()
+    asked.clear()
+    world.head_reads.clear()
+    await world.get(SEED)
+    assert ("pub", "docs/end.md") in asked and ("acl-1", end) in checked
+    assert {("pub", "docs/end.md"), ("acl-1", end)} <= _heads_read(world)
+
+
+def _heads_read(world: LinkWorld) -> set[tuple[str, str]]:
+    """Every head the world's head reads named."""
+    return {(ns, uri) for ns, uris in world.head_reads for uri in uris}
+
+
+async def test_a_dropped_rows_end_key_gets_no_alias_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a links read reads the aliases of the key at the other end of a row its
+    owner check drops: a document the reader may not read links the seed to `docs/end.md`,
+    and no alias read names that address's key, while the key of the seed's own link's end
+    is read. Once the reader may read the asserting document, the key is read."""
+    _hidden_owner(world)
+    world.doc("docs/end.md")
+    world.link("docs/hidden.md", SEED, "docs/end.md")
+    keys: list[int] = []
+
+    async def alias_rows(org: str, read: Any, owners: Any, **kw: Any) -> list[Any]:
+        keys.extend(read)
+        return await world.alias_rows(org, read, owners, **kw)
+
+    monkeypatch.setattr(item_links_read.store, "alias_rows", alias_rows)
+    end, shown = key(ORG, "docs/end.md"), key(ORG, "docs/a.md")
+
+    assert targets(await world.get(SEED)) == ["docs/a.md"]
+    assert shown in keys and end not in keys
+
+    world.withheld.clear()
+    keys.clear()
+    assert targets(await world.get(SEED)) == ["docs/a.md", "docs/end.md"]
+    assert end in keys
+
+
+async def test_a_failed_check_at_a_kept_rows_end_keeps_the_owner_admitted_before_it(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check that fails at the end copy of a row the owner check kept takes
+    the owners that check admitted with it: a copy the reader may read links the seed to
+    a document and to a second copy, whose check fails the plan. The copy owner was
+    admitted in the round before, so its link to the document is served and the link to
+    the failed copy is not; a single check of the owner and both ends would drop both."""
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    world.mirror_sources[("acl-1", sid)] = "pub"
+    owner, end = f"drive/owner#{sid}", f"drive/end#{sid}"
+    for uri in (owner, end):
+        world.doc(uri, ns="acl-1", tags=(f"source-id:{sid}",))
+    world.admitted |= {("acl-1", owner), ("acl-1", end)}
+    world.doc("docs/end.md")
+    world.link(owner, SEED, "docs/end.md", ns="acl-1")
+    world.link(owner, SEED, "drive/end", ns="acl-1")
+    checks: list[list[tuple[str, str]]] = []
+
+    async def prepare(org: str, namespaces: list[str], **kw: Any) -> Any:
+        plan = await world.prepare(org, namespaces, **kw)
+        admits = plan.check
+
+        async def check(candidates: list[dict[str, Any]], *, live: bool = True) -> list[Any]:
+            checks.append([(c["namespace"], c["source_uri"]) for c in candidates])
+            if ("acl-1", end) in checks[-1]:  # a check that reads the end copy fails its plan
+                plan.failed = True
+                return []
+            return list(await admits(candidates, live=live))
+
+        plan.check = check
+        return plan
+
+    monkeypatch.setattr(item_links_read.source_access, "prepare", prepare)
+
+    assert targets(await world.get(SEED)) == ["docs/end.md"]
+    assert checks == [[("acl-1", owner)], [("acl-1", end)]]
+
+
+async def test_an_alias_names_its_item_only_once_its_asserter_is_admitted(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a links read reads or checks the item an alias names before the check
+    of the item asserting the alias admitted it: an item the reader may read links an old
+    address to the seed, and a copy the reader may not read maps that address to a copy
+    the reader may read, which is neither read nor checked, so the link names nothing.
+    Once the reader may read the asserting copy, the named copy is read and checked in a
+    third round, after the owner's and the asserter's."""
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    world.mirror_sources[("acl-1", sid)] = "pub"
+    asserter, named = f"drive/asserter#{sid}", f"drive/new#{sid}"
+    for uri in (asserter, named):
+        world.doc(uri, ns="acl-1", tags=(f"source-id:{sid}",))
+    world.admitted.add(("acl-1", named))
+    world.doc("docs/owner.md")
+    world.link("docs/owner.md", "docs/old.md", SEED)
+    world.alias("docs/old.md", "drive/new", ns="acl-1", reason="moved", owner=asserter)
+    checks: list[list[tuple[str, str]]] = []
+
+    async def prepare(org: str, namespaces: list[str], **kw: Any) -> Any:
+        plan = await world.prepare(org, namespaces, **kw)
+        admits = plan.check
+
+        async def check(candidates: list[dict[str, Any]], *, live: bool = True) -> list[Any]:
+            checks.append([(c["namespace"], c["source_uri"]) for c in candidates])
+            return list(await admits(candidates, live=live))
+
+        plan.check = check
+        return plan
+
+    monkeypatch.setattr(item_links_read.source_access, "prepare", prepare)
+
+    assert targets(await world.get(SEED)) == []
+    assert ("acl-1", named) not in _heads_read(world)
+    assert checks == [[("acl-1", asserter)]]
+
+    world.admitted.add(("acl-1", asserter))
+    world.head_reads.clear()
+    checks.clear()
+    assert targets(await world.get(SEED)) == ["drive/new"]
+    assert checks == [[("acl-1", asserter)], [("acl-1", named)]]
+    order = [
+        next(i for i, (ns, uris) in enumerate(world.head_reads) if ns == at[0] and at[1] in uris)
+        for at in (("pub", "docs/owner.md"), ("acl-1", asserter), ("acl-1", named))
+    ]
+    assert order == sorted(set(order))  # the owner's, the asserter's, then the named copy's
+
+
 @pytest.mark.parametrize("judged_after_a_read", [False, True])
 async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch, judged_after_a_read: bool
@@ -2026,8 +2207,9 @@ async def test_resolve_binds_keys_and_addresses_a_form_field_at_a_time(
     scope = LinkScope(ORG, ("pub",), 0, plan, (), LabelScope(targets=("pub",)), EVERY_EXTRACTOR)  # type: ignore[arg-type]
     addresses = [f"https://example.com/{'p' * 60}/{i}" for i in range(6_000)]
 
-    owners = (("pub", "docs/o.md"),)
-    ends = {key(ORG, a): EndRef(key(ORG, a), a, owners, "pub") for a in addresses}
+    # Ends that name no owner, as their caller checked them: their aliases and heads are
+    # read at once.
+    ends = {key(ORG, a): EndRef(key(ORG, a), a, (), "pub") for a in addresses}
     await item_links_read.resolve(scope, ends)
 
     aliases = [c for c in ch.calls if "loom.address_aliases" in c.sql]

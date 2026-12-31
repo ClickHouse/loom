@@ -4492,11 +4492,13 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   (`memory.list` by score, the stack's recent section) joins the count the fold last wrote
   into the writer's `memory_reinforcement` rows instead, a read of that writer's prefix of
   the table's key. Its order follows the fold, and it raises only the rows it serves to the
-  totals by id. That table holds one row per `(agent, user_id, memory_key)`: of a key one
-  writer holds in two sessions, only the memory the fold wrote last takes the folded count.
-  The other is ordered by its own row's, its write's value. Under the Postgres authority the
-  score list serves its heads' counter rows, which the same fold writes by memory, in the
-  same order.
+  totals by id. That table holds one row per `(namespace, agent, user_id, memory_key)`, with
+  no session and no label column, and the join reads the statement's namespace and matches a
+  row by its name and memory id: of a key one writer holds in two sessions, only the memory
+  the fold wrote last takes the folded count, and a row of the derived shadow takes none.
+  Every other row is ordered by the count stored on its own `loom.memory` row when it was
+  written. Under the Postgres authority the score list serves its heads' counter rows, which
+  the same fold writes by memory, in the same order.
 
   A build that counts differently from the one that wrote the rows folds every total once
   more. The first pass that finds every replica on migration `366_usage_formula_gate.sql`
@@ -5207,7 +5209,7 @@ record, then its facet values, which a derive writes before the record;
 namespace's graph link format kept beside its links, by a graph read or a first graph
 write that finds none recorded (its insert is a quorum insert, one at a time, so this one
 holds on a self-hosted replicated cluster too: a replica that lacks the row refuses the
-read; [rolling upgrades](rolling-upgrades.md), rule 1244), under the
+read; [rolling upgrades](rolling-upgrades.md), rule 1261), under the
 ClickHouse authority the read that settles whether a failed text write's document row
 landed ([knowledge](../features/knowledge.md#concurrent-edits)) and, under the Postgres
 authority, five more: the read that confirms a knowledge head ClickHouse does
