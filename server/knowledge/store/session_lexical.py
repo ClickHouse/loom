@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import bm25, label_scope, naming, pg
+from server.core import bm25, label_scope, naming, pg, request_work
 from server.core.ch import caller_shaped
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
@@ -118,8 +118,12 @@ class TurnFilter:
 
 
 async def load_label(f: TurnFilter) -> TurnFilter:
-    """`f` with the request's label scope over its namespaces."""
-    return replace(f, label=await label_scope.scope(f.org, f.namespaces))
+    """`f` with the request's label scope over its namespaces. The reads that take it scan
+    the namespaces by their names, so the request's store figures are held back by the
+    scope (`request_work.withhold_store_parts_under`) before any of them."""
+    label = await label_scope.scope(f.org, f.namespaces)
+    await request_work.withhold_store_parts_under(f.org, label)
+    return replace(f, label=label)
 
 
 def _label(f: TurnFilter) -> label_scope.LabelScope:

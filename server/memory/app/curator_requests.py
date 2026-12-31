@@ -31,6 +31,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import label_scope, request_work
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.leases import LeaseBusy, cluster_lease
@@ -98,7 +99,11 @@ async def handle_curator_opinions_request(
 
 
 async def _request(input: CuratorOpinionsRequestInput) -> CuratorOpinionsRequestOutput:
+    """The request: its gates, then the rows it asks about. Both scan the namespace by its
+    names, so the call holds the request's store figures back by the request's scope
+    (`request_work.withhold_store_parts_under`) before either reads."""
     org, namespace = input.org, input.namespace
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     unmet = await gates.first_unmet(org, namespace)
     if unmet is not None:
         raise await _unmet(org, namespace, unmet)

@@ -53,7 +53,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_filters import not_proposal_sql
@@ -509,7 +509,9 @@ async def queue_keys(
     (whose items), `people_tags` (whose owned or decided decisions) and `caller` (whose
     confirmations, '' for no caller) are what `participant_mine` keeps; `owner_tags` the
     departed owners' tags the `owner_inactive` kind matches, and `unadmitted` the ids of
-    the decisions the `owner_unadmitted` kind lists."""
+    the decisions the `owner_unadmitted` kind lists. The page scans the namespace's
+    decision records by its names, so the read holds the request's store figures back by
+    its scope (`request_work.withhold_store_parts_under`)."""
     params = queue_keys_params(
         org,
         namespace,
@@ -523,7 +525,9 @@ async def queue_keys(
     )
     if "owner_unadmitted" in f.kinds:
         params["unadmitted"] = list(unadmitted) or [""]
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params)
     sql = queue_keys_sql(f, names, after=after is not None, params=params, owner_tags=owner_tags)
     rows = await (ch or _default_client()).query_all(sql, params)
     keys = [

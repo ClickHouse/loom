@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.ingest_states import OPEN_STATES, TURN_MAP_RETRYING
@@ -72,8 +72,12 @@ _HELD = "startsWith(embed_last_error, {held:String})"
 
 async def _docs(params: dict[str, Any], org: str, namespace: str) -> str:
     """The FROM and WHERE of a read of the namespace's documents, its namespace condition
-    bound in `params`."""
-    names = await label_scope.where(params, org=org, targets=[namespace], prefix="ld")
+    bound in `params`. Each such read scans the namespace by its names, so the request's
+    store figures are held back by its scope (`request_work.withhold_store_parts_under`)
+    before it is built, as `_live_chunks` and `_retired_chunks` hold them."""
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, prefix="ld")
     return f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names}"
 
 
@@ -83,6 +87,7 @@ async def _live_chunks(params: dict[str, Any], org: str, namespace: str) -> str:
     condition reads, the readable shadow included (`label_scope.read_names`), bound as
     `nss`."""
     scope = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, scope)
     params["nss"] = label_scope.read_names(scope)
     names = label_scope.namespaces_sql(scope, params, prefix="lc")
     return (
@@ -133,6 +138,7 @@ async def _retired_chunks(
     whose first three columns are the chunks' sort key after `org`, so the primary index
     prunes by address."""
     scope = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, scope)
     params["nss"] = label_scope.read_names(scope)
     names = label_scope.namespaces_sql(scope, params, prefix="lr")
     return (

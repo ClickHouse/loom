@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import caller_shaped, decision_reads
 from server.core.listed_names import quoted_name
 from server.core.repo_base import _CHClient, _default_client
@@ -659,10 +659,14 @@ async def active_record_tally(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
     """Active records of the namespace under the request's label scope (a rewritten
-    record's earlier version is a `superseded` row), and the newest write among them."""
+    record's earlier version is a `superseded` row), and the newest write among them. The
+    count scans the namespace by its names, so it holds the request's store figures back
+    by its scope (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest "
         f"FROM loom.memory_records FINAL WHERE org = {{org:String}} AND {names} "
@@ -674,7 +678,9 @@ async def active_record_tally(
 
 async def shared_record_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """How many active records the namespace holds written for no one user (`user_id` is
-    '-')."""
+    '-'). The count scans the namespace by name, so it holds the request's store figures
+    back where the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     ch = ch or _default_client()
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.memory_records FINAL "

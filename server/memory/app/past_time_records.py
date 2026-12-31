@@ -29,7 +29,7 @@ import json
 import time
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import caller_shaped, get_client, sequential_reads, uncounted_in_request
 from server.core.ifc import copied_class
 from server.core.past_time import (
@@ -171,10 +171,13 @@ async def _history_start(
 
 async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryRecordQueryOutput:
     """The schema's records at `instants`, with what the answer covers. A store or a
-    ledger that fails fails the request: there is no partial answer."""
+    ledger that fails fails the request: there is no partial answer. The query scans the
+    schema's versions by the namespace's names, so it holds the request's store figures
+    back by its scope (`request_work.withhold_store_parts_under`)."""
     started_s = int(time.time())
     org, namespace, schema = input.org, input.namespace, input.schema_name
     label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     sql, params = _build_record_query_at(input, instants.record_ns, instants.world, label)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with sequential_reads(), caller_shaped():

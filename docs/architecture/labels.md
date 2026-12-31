@@ -1146,6 +1146,52 @@ namespace, the scan reads the same rows whatever the shadow holds; after the mer
 hidden row among the shadow's first rows can add a row, and its bytes, to what the scan
 reads. In an org that holds no labelled row it keeps its figures.
 
+The same sort holds in each table outside `loom.memory` that stores a shadow's rows beside
+its target's under a key that starts with `(org, namespace)`: the documents with their
+chunks, copies, parses, marks and links, the conversation turns and their vectors, the
+records with their fields and conflicts, and the evidence turns. So each scan of those
+tables by namespace name, with no key or id to find, decides the same way before its first
+statement, or before it builds the condition a statement takes: under its scope
+(`request_work.withhold_store_parts_under`), or by the org where it binds the names with no
+scope (`request_work.withhold_store_parts_in`). A scope over the targets alone
+(`label_scope.without_shadows`) reads no label set, so it holds by the org check. In
+knowledge: the listings and the condition the filtered reads share
+(`documents.list_with_chunk_counts`, `directory_entries`, `list_deleted`,
+`documents_term`), the counts (`own_document_counts`, `shared_document_exists`,
+`shared_document_count`, `current_document_counts`, `_current_where`), the duplicate checks
+of `knowledge.add` and `knowledge.dedup_list` (`chunks.find_doc_by_content_sha256`,
+`count_matching_chunk_hashes`, `find_doc_duplicate_clusters`,
+`find_chunk_duplicate_clusters`), each leg of `knowledge.search` (`search._common_where`,
+`vector_copy.candidates`), `knowledge.inspect` (`inspect._docs`, `_live_chunks`,
+`_retired_chunks`), `knowledge.grep` (`document_grep.grep_keys`), the tuning and
+near-duplicate reads (`tune._live`, `near_duplicates._compared`, `section_counts`,
+`other_model_documents`), the past-time reads (`past_time.retired_in_second`,
+`retained_from`, `holds_imported`), the link reads (`documents.live_uris_by_link`,
+`source_documents.uris_by_link`, `document_links.gone_sources`,
+`item_links.witness_candidates`, `link_checks._filled`), the parse, mark and stratum reads
+(`document_parses.repos_of_namespaces`, `_scoped`, every read of `document_marks` by
+namespace, `decision_strata._names`), a source's copies (`sources.source_documents`,
+`count_documents`, `count_items`, `sample_source_uris`, `documents.shared_items`,
+`held_items`, `item_addresses`, `uris_at_address_sha256`,
+`discussion_turns.precision_counts`) and the protection reads
+(`documents.protected_in`, `holds_protected`). In conversations: `list_saved_messages`,
+`recent_threads`, the vector search (`conversation_search.vector_search`), every
+past-session read through `session_lexical.load_label`, `conversation.undo_import` and the
+evidence recall (`evidence_recall.recall_page`). In records: `memory.record.query`, for an
+audience and at a past time too (`past_time_records.query_at`), `memory.record.history`
+(`records._records_by_ids`), `memory.record.conflicts`, the counts and probes
+(`record_query.active_record_tally`, `shared_record_count`, `records.any_decision_record`,
+`decision_orphans`), the assessed fields (`records.assessed_fields`), the review queue's
+page (`review_queue.queue_keys`) and the precedents' reads (`ask_precedents.evidence_for`,
+`record_classes`). The curator's reads decide in `curator.status`, `curator.opinions_request`
+and `curator.citing_rows`; a namespace's reads in `namespace.taxonomy`, `namespace.summary`
+and the tuning reads (`namespace_tune._label`, `row_identities`); a run's derivations in
+`runs.written_keys` and `observation_count`. `loom.skills`, `loom.session_briefs` with its
+revisions and `loom.knowledge_reports` hold no labelled row and no shadow's row: no write
+path stores one there (`declassify.NOT_REWRITTEN`), each row is written under the namespace
+its request names, and a request cannot name a shadow (`naming.SHADOW_REFUSED`). No hidden
+row sorts beside a target's rows there, so their scans keep their figures.
+
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op

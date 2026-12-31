@@ -53,6 +53,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import label_scope, request_work
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.tenant_pool import TenantPool, current_key
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
@@ -200,8 +201,13 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
 
 
 async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
+    """The sections asked for. Each scans the namespace by its names (`loom.memory` and the
+    usage, run and report tables beside it), so the call holds the request's store figures
+    back by the request's scope (`request_work.withhold_store_parts_under`) before the
+    first of them reads."""
     wanted = set(input.sections) or set(codes.STATUS_SECTIONS)
     org, ns = input.org, input.namespace
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [ns]))
     (
         (running, proposals, flagged, stale, pin, (primer, unpin)),
         judged,

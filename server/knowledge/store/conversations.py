@@ -1077,7 +1077,9 @@ async def list_saved_messages(
 
     Under the Postgres authority the saved keys and their `saved_at` are the user's
     claims in the projection, or the thread's versions when the call names one, each
-    confirmed on its latest version."""
+    confirmed on its latest version. The page scans the namespace by its names, so the
+    read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1085,7 +1087,9 @@ async def list_saved_messages(
         "lim": int(limit),
         "listed": int(listed),
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    names, key = label_scope.namespaces_sql(label, params), label_scope.key_sql(label, params)
     where = ["org = {org:String}", names, reach_sql(reach, params)]
     saved_at, joined = "c.saved_at", ""
     if pg.enabled():
@@ -1607,7 +1611,9 @@ async def recent_threads(
     latest message's agent (`last_agent`), role and first
     `THREAD_EXCERPT_CHARS + LISTED_MARGIN_CHARS` characters (`last_content`, so the listing
     can check them for a high shape before it cuts the excerpt); off, they are empty. With
-    both off, the page's threads are not read whole."""
+    both off, the page's threads are not read whole. The read scans the namespace by its
+    names, so it holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1615,7 +1621,9 @@ async def recent_threads(
         "lim": limit,
         "off": offset,
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    names, key = label_scope.namespaces_sql(label, params), label_scope.key_sql(label, params)
     # Both statements: a thread with no turn in reach is not listed, and the count and the
     # last turn of a listed one are read from the turns in reach.
     reach_clause = reach_sql(reach, params)

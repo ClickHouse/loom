@@ -25,7 +25,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
-from server.core import audit_label, label_scope, org_registry, pg, pg_registry
+from server.core import audit_label, label_scope, org_registry, pg, pg_registry, request_work
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -539,11 +539,13 @@ async def citing_rows(
     are graded `cited` or are a definition whose source is the address of a document
     row of the namespace, the last written first:
     each with its `id`, live `version`, `grounding`, `memory_type` and
-    `source_resource_id`."""
+    `source_resource_id`. The read scans the namespace by its names, so it holds the
+    request's store figures back by its scope (`request_work.withhold_store_parts_under`),
+    for a worklist as for `curator.status`."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
-    sql = await label_scope.filled(
-        _CITING_ROWS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(_CITING_ROWS_SQL, label, params, table="loom.memory")
     return await (ch or _default_client()).query_all(sql, params=params)
 
 

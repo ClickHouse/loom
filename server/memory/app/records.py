@@ -1982,10 +1982,17 @@ async def _records_by_ids(
     memory_keys: Sequence[str] = (),
     shared: bool = False,
 ) -> list[MemoryRecordRow]:
+    """The records `record_ids` names that the request reads, whole, or with `history`
+    each one's versions. In ClickHouse the ids are no prefix of the tables' sort key, so
+    each statement scans the namespace's records by its names, and the read holds the
+    request's store figures back by its scope (`request_work.withhold_store_parts_under`)
+    first."""
     if not record_ids:
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     # No version of the key's active record whose writer's row the request may not read.
     hidden = await record_query.hidden_records(
         org, namespace, record_ids, schema_name=schema_name, memory_keys=memory_keys
@@ -2019,7 +2026,7 @@ async def _records_by_ids(
     # the history, so a hidden version is absent from it. The field rows are looked up for
     # the served records alone, by the namespace's names.
     params: dict[str, Any] = {"org": org, "ids": record_ids}
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = label_scope.namespaces_sql(label, params), label_scope.key_sql(label, params)
     rec_rows = await get_client().query_all(
         f"""
         SELECT toString(record_id) AS rid, schema_name, memory_key,
@@ -2152,7 +2159,9 @@ async def handle_memory_record_query(
         return await query_at(input, instants)
     if reach.narrowed():
         return await _query_for_audience(input)
-    rows = await _matching(input, await label_scope.scope(input.org, [input.namespace]))
+    label = await label_scope.scope(input.org, [input.namespace])
+    await request_work.withhold_store_parts_under(input.org, label)
+    rows = await _matching(input, label)
     served = await _served_page(input, rows)
     return MemoryRecordQueryOutput(
         rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
@@ -2163,9 +2172,12 @@ async def _query_for_audience(input: MemoryRecordQueryInput) -> MemoryRecordQuer
     """memory.record.query for an audience that narrows the read: the records written for
     no one user that the request's label scope, what both the caller and the audience
     read, admits, with what that cost the page counted beside it (`_beside_audience_cost`)
-    among the rows the page would have held (`_near_page`)."""
+    among the rows the page would have held (`_near_page`). Both scan the schema's records
+    by the namespace's names, so the request's store figures are held back by the scope
+    (`request_work.withhold_store_parts_under`) before either."""
     with coverage_tally.collect() as tally:
         label = await label_scope.scope(input.org, [input.namespace])
+        await request_work.withhold_store_parts_under(input.org, label)
         rows, cost = await _beside_audience_cost(
             label,
             _matching(input, label, shared=True),
@@ -2188,7 +2200,9 @@ async def _matching(
     input: MemoryRecordQueryInput, label: label_scope.LabelScope, *, shared: bool = False
 ) -> list[dict[str, Any]]:
     """The records the query matches under `label`, `input.limit` + 1 at most
-    (`_build_record_query`)."""
+    (`_build_record_query`). A scan of the schema's records by the namespace's names: its
+    caller holds the request's store figures back by `label` first
+    (`request_work.withhold_store_parts_under`)."""
     sql, params = _build_record_query(input, label, shared=shared)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with caller_shaped():
@@ -2217,8 +2231,11 @@ async def handle_memory_record_history(
         return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
     # For an audience that narrows the read: the versions written for no one user that
     # the request's label scope admits, with what that cost the history counted beside them.
+    # Both read the namespace's records by its names, so the request's store figures are
+    # held back by the scope first (`request_work.withhold_store_parts_under`).
     with coverage_tally.collect() as tally:
         label = await label_scope.scope(input.org, [input.namespace])
+        await request_work.withhold_store_parts_under(input.org, label)
         rows, cost = await _beside_audience_cost(
             label,
             _records_by_ids(
@@ -2282,6 +2299,10 @@ def _count_audience_cost(
 async def handle_memory_record_conflicts(
     input: MemoryRecordConflictsInput,
 ) -> MemoryRecordConflictsOutput:
+    """The namespace's recorded field conflicts, newest first. With no key the read scans
+    the namespace by name, so it holds the request's store figures back where the org may
+    hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(input.org)
     where = ["org = {org:String}", "namespace = {ns:String}", "tombstoned_at IS NULL"]
     params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "limit": input.limit + 1}
     if input.schema_name:
