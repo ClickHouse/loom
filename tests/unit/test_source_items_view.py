@@ -15,9 +15,15 @@ from server.core import ch
 from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
 from server.knowledge.app.source_items_view import ItemsView
-from server.knowledge.domain import listing_visibility
+from server.knowledge.domain import kinds, listing_visibility
 from server.knowledge.domain.access_list import AccessList, to_json
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.native_proof import NATIVE_PERSON_LISTING
+from server.knowledge.domain.sources import (
+    ITEM_FIELDS,
+    PRIVATE_OPTION,
+    KnowledgeSource,
+    mirror_capable,
+)
 from server.observability import degradations
 from server.settings import settings
 
@@ -524,28 +530,52 @@ def test_channels_and_items_are_projected_as_their_view_says() -> None:
 def test_an_audit_row_names_a_follow_item_of_a_source_of_private_channels_by_its_type() -> None:
     """An audit row names the items of an add's or an update's answer as the answer does,
     each a copy one level deep, except a follow or a propose item of an answer that states
-    private channels, of either access, or no options: that item by its type."""
+    private channels, of either access, or no options: that item by its type; a channel
+    item of an answer that states member access, or no options: by its type; and a team
+    item of an answer that states member access, no options, or `items` that name no team
+    and no workspace: by its type."""
+    audit_items = source_items_view.audit_items
     channel = {"type": "channel", "id": SECRET, "read_from": "2026-12-01T00:00:00+00:00"}
     follow = {"type": "follow", "include": ["plans-*"], "exclude": ["plans-old-*"]}
     propose = {"type": "propose", "include": ["plans-*"], "exclude": []}
     items = [channel, follow, propose]
-    by_type = [channel, {"type": "follow"}, {"type": "propose"}]
+    by_type = [{"type": "channel"}, {"type": "follow"}, {"type": "propose"}]
     # A later item type of the chat kind fails here: its author decides how a row names it.
     assert source_items_view._PATTERN_ITEMS == {"follow", "propose"}
-    for access in ("namespace", "members"):
-        answer = {"kind_options": {"private_channels": {"access": access}}, "added": items}
-        assert source_items_view.audit_items(answer, "added") == by_type
+    namespace = {"kind_options": {"private_channels": {"access": "namespace"}}, "added": items}
+    assert audit_items(namespace, "added") == [channel, *by_type[1:]]
+    members = {"kind_options": {"private_channels": {"access": "members"}}, "added": items}
+    assert audit_items(members, "added") == by_type
     assert by_type[1] == listing_visibility.project_item(follow, "name_only")
     # A source of public channels: every item as the answer names it.
     public = {"kind_options": {"private_channels": None, "author_tags": True}, "items": items}
-    named = source_items_view.audit_items(public, "items")
+    named = audit_items(public, "items")
     assert named == items
     named[1]["include"] = []
     assert follow["include"] == ["plans-*"]
     for unstated in ({"removed": items}, {"kind_options": None, "removed": items}):
-        assert source_items_view.audit_items(unstated, "removed") == by_type
+        assert audit_items(unstated, "removed") == by_type
     folder = [{"type": "folder", "id": "f", "recursive": True}]
-    assert source_items_view.audit_items({"kind_options": None, "items": folder}, "items") == folder
+    assert audit_items({"kind_options": None, "items": folder}, "items") == folder
+    # A tracker source: each answer states its `items`, as an add's and an update's do.
+    team = {"type": "team", "id": "T-SEC", "include": ["issues"]}
+    workspace = {"type": "workspace", "include": ["issues"]}
+    project = {"type": "project", "id": "p1"}
+    mirrored = {"private_teams": {"access": "members"}}
+    answer = {"kind_options": mirrored, "items": [team], "added": [team, workspace]}
+    assert audit_items(answer, "added") == [{"type": "team"}, workspace]
+    for options in ({"private_teams": {"access": "namespace"}}, {"private_teams": None}):
+        answer = {"kind_options": options, "items": [team, workspace]}
+        assert audit_items(answer, "items") == [team, workspace]
+    answer = {"kind_options": {"private_teams": None}, "items": [team], "removed": [team]}
+    assert audit_items(answer, "removed") == [team]
+    # An update that leaves the source with project items alone states no team option.
+    left = {"kind_options": {"private_teams": None}, "items": [project]}
+    left |= {"removed": [team, workspace], "added": [project]}
+    assert audit_items(left, "removed") == [{"type": "team"}, workspace]
+    assert audit_items(left, "added") == [project]
+    unstated = {"kind_options": None, "removed": [team, workspace, project]}
+    assert audit_items(unstated, "removed") == [{"type": "team"}, workspace, project]
 
 
 # A tracker source's teams.
@@ -623,6 +653,44 @@ async def test_a_tracker_every_reader_reads_shows_its_turn_s_counts_and_reads_no
     assert view.visibility == {"T-OPS": "full", "T-SEC": "hidden"}
     assert view.documents == {"T-OPS": 4} and view.listing_state == ""
     assert world["read"] == [] and world["prepared"] == 0
+
+
+def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits() -> None:
+    """An audit row names whole the items a list shows a reader of the namespace whom no
+    copy admits, and every other item by its type: of a chat source of member access, of
+    private channels the namespace reads and of public channels, and of a tracker source
+    of member access and of one the namespace reads, with team items no turn has listed
+    and with the workspace item."""
+    # A later item type of the tracker kind fails here: its author decides how a row names it.
+    assert set(ITEM_FIELDS["linear"]) == {"project", "team", "workspace"}
+    # A kind with a private option whose shared source the mirror can hold without it fails here:
+    # the author who proves that access decides how a row names its items.
+    assert not any(mirror_capable(k) or k in NATIVE_PERSON_LISTING for k in PRIVATE_OPTION)
+    reader = source_items_view.Seen(frozenset(), "knowledge.source.list")
+    chat = [
+        {"type": "channel", "id": SECRET, "read_from": "2026-12-01T00:00:00+00:00"},
+        {"type": "follow", "include": ["plans-*"], "exclude": []},
+    ]
+    listed = []
+    for src in (MEMBERS, ATTESTED, PUBLIC):
+        view = reader.view(src, source_items_view.item_channels(chat))
+        listed.append((src, chat, source_items_view.apply_items(chat, view)))
+    teams = [{"type": "team", "id": t, "include": ["issues"]} for t in ("T-SEC", "T-OPS")]
+    workspace = [{"type": "workspace", "include": ["issues"]}]
+    for src in (TRACKER, dataclasses.replace(TRACKER, access="namespace", kind_options={})):
+        view = reader.team_view(src, [])
+        for items in (teams, workspace):
+            held = dataclasses.replace(src, items=items)
+            listed.append((held, items, source_items_view.apply_team_items(items, view)))
+    whole = []
+    for src, items, shown in listed:
+        answer = {"kind_options": kinds.entry_options(src), "items": items}
+        named = source_items_view.audit_items(answer, "items")
+        assert [n for n, i in zip(named, items, strict=True) if n == i] == shown
+        assert all(n in (i, {"type": i["type"]}) for n, i in zip(named, items, strict=True))
+        whole.append(len(shown))
+    # Each source is told from the others: no item, one and both shown.
+    assert whole == [0, 1, 2, 0, 1, 2, 1]
 
 
 async def test_the_mirrored_trackers_own_states_are_read_in_one_statement(world) -> None:

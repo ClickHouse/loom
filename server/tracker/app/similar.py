@@ -686,6 +686,7 @@ class _ItemVector:
     async def get(self) -> list[float]:
         from server.embedding.documents import document_vector
         from server.embedding.embedder import get_embedder
+        from server.llm.embedding_route import Stored
 
         async with self._lock:
             if self._failed is not None:
@@ -694,7 +695,10 @@ class _ItemVector:
                 try:
                     with endpoint_posture.carrying([(self.org, self.namespace)]):
                         self._vector = await document_vector(
-                            get_embedder(), self.text, path="tracker"
+                            get_embedder(),
+                            self.text,
+                            path="tracker",
+                            stored=Stored(self.org, self.namespace),
                         )
                 except Exception as e:
                     self._failed = e

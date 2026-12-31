@@ -140,7 +140,7 @@ async def compact_shard(shard_id: int, result: Result, bound_hours: int) -> None
     ch.set_query_tag("content_compaction")
     c = await content_directory.writer_client(shard_id)
     now = await store.now(c)
-    found = await placements(c)
+    found = await placements(c, shard_id)
     entries = found.active
     if entries:
         result.namespaces += len(entries)

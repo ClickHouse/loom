@@ -244,7 +244,14 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
     fence = {"since_s": int(time.time()), "margin_s": 60}
     every_row = label_scope.every_row(me["namespace"])
     sent, params = store.scope_reduction(
-        query, record_ns, scope=WHOLE_NAMESPACE, label=every_row, after=None, limit=101, **fence
+        query,
+        record_ns,
+        scope=WHOLE_NAMESPACE,
+        label=every_row,
+        after=None,
+        limit=101,
+        world=None,
+        **fence,
     )
     # The statement leaves out the users an erasure's fence holds: with no such erasure
     # it returns the rows it returns without that leg, and the pair shows what it costs,
@@ -276,7 +283,14 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
     # A page from the middle of the namespace: the cursor, in each of its two forms.
     middle = ("agent-2", "u500", "-", "key/0000000")
     after, after_params = store.scope_reduction(
-        query, record_ns, scope=WHOLE_NAMESPACE, label=every_row, after=middle, limit=101, **fence
+        query,
+        record_ns,
+        scope=WHOLE_NAMESPACE,
+        label=every_row,
+        after=middle,
+        limit=101,
+        world=None,
+        **fence,
     )
     assert after.count(store._AFTER) == 1
     as_tuple = after.replace(
