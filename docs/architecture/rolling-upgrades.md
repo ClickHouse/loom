@@ -32920,7 +32920,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_document_reads_work.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1249. **A folded usage count boosts only the memory it was folded for, and no row of the
+1252. **A folded usage count boosts only the memory it was folded for, and no row of the
       derived shadow; a curator count counts only the rows its reader reads** (no
       migration, setting or wire field). The statements that change: the search's holds
       read (`reads.fetch_holds`) also selects the memory each row holds, and is sent
