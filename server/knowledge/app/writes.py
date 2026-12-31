@@ -6024,7 +6024,7 @@ async def _rows_in(
     counted, their turn maps `carried`, and what follows their screens over the heads they
     replaced (`screening.after_stored`), as over none for a head the call is not served
     (`b.left_behind`), whose held rows then go but those of the values the entry's own
-    screen held, in one statement for every such head, as private work
+    screen held, in one statement for all such heads, as private work
     (`screening.retire_unserved`), as under a single write (`_after_text_row_in`). Never
     raises."""
     org, ns = b.input.org, b.input.namespace

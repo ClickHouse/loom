@@ -30291,19 +30291,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       private work, whose `log_comment` names the op alone; it logs a head that stays from
       no request, reads such a head whole as private work when it names a person, places
       none of that head's held values again in the entry's document, and retires its held
-      rows once the row is in, in one private statement for every such head. N-1 runs the
+      rows once the row is in, in one private statement for all such heads. N-1 runs the
       end, the take-back, the retirement and the whole-row read as private work that fills
       the request's memos and whose lines carry the request id; its batch removes those
       heads as counted work, places a held value of such a head again when the entry's text
       keeps its placeholder, and retires the rows of the values the entry's text dropped in
-      the batch's counted statement. So while both builds serve, a request N-1 serves can log a line with its
-      id, fill a memo or count a statement that depends on a document its caller cannot
-      read; in an org that may hold a labelled row both builds hold the store figures back,
-      and the difference shows in the ledger row's compute, which counts the statements
-      tagged with the request's id. A document a batch on N-1 wrote keeps such a held row
-      until it is retired or purged. N stores nothing N-1 does not read, so a rollback needs
-      no step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      the batch's counted statement. So while both builds serve, a request N-1 serves can
+      log a line with its id, fill a memo or count a statement that depends on a document
+      its caller cannot read; in an org that may hold a labelled row both builds hold the
+      store figures back, and the difference shows in the ledger row's compute, which
+      counts the statements tagged with the request's id. A document a batch on N-1 wrote
+      keeps such a held row until it is retired or purged. N stores nothing N-1 does not
+      read, so a rollback needs no step. `tests/unit/test_hidden_head_write_work.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

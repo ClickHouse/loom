@@ -575,7 +575,7 @@ async def retire_unserved(
     `retire_dropped` of each head with the new text holding only the values its own screen
     held, since none of the head's rows was placed again in it (`held_rows`' `carried`),
     so each of the head's held rows goes but one of a value the screen held again, which
-    the write's own row replaced. One statement for every head, as `retire_dropped`, as
+    the write's own row replaced. One statement for all the heads, as `retire_dropped`, as
     private work apart from the request (`labels.unserved_apart`): the request's counted
     statements, spans, metrics, memos, `degraded` notes and the lines that carry its
     request id show nothing of a document its caller cannot read. Never raises, as

@@ -2032,7 +2032,7 @@ async def test_a_bulk_batch_builds_no_label_scope_in_its_private_work(
     request, which a call at an empty address does not. Every scope the call takes is
     built outside private work, and the call's scope memo holds the same scopes whatever
     its address holds."""
-    from server.auth import context, namespace_labels
+    from server.auth import context
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
@@ -2179,18 +2179,76 @@ async def test_a_bulk_batch_over_several_hidden_heads_works_over_them_at_once_as
     seam.tables["knowledge_held_items"] += [_held_row(h) for h in hidden]
     out, over_hidden = await _sent(seam, _many_op)
     stored = [names[NS][u] for u in MANY]
+    left = list(seam.tables["knowledge_held_items"])
     _emptied(docs, seam, names)
     first, at_empty = await _sent(seam, _many_op)
     assert [o.outcome for o in out.outcomes or ()] == ["published"] * 4
     assert [o.outcome for o in first.outcomes or ()] == ["published"] * 4
     assert _counted(over_hidden) == _counted(at_empty)
     assert retired == [({u: [] for u in MANY[:3]}, True)]
-    assert [w for w, private in over_hidden if w == "execute knowledge_held_items"] == [
-        "execute knowledge_held_items"
+    assert [(w, private) for w, private in over_hidden if w == "execute knowledge_held_items"] == [
+        ("execute knowledge_held_items", True)
     ]
-    assert seam.tables["knowledge_held_items"] == []  # no row of a hidden head stays
+    assert left == []  # no row of a hidden head stays
     assert all((s.superseded_at, s.reach_removed) == (None, []) for s in stored)
-    assert all(s.version > h.version for s, h in zip(stored, hidden, strict=False))
+    assert all(s.version > h.version for s, h in zip(stored[:3], hidden, strict=True))
+
+
+MIXED = MANY[:3]  # over a served head, over a hidden head, over none
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's effects run
+async def test_a_mixed_bulk_batch_retires_a_served_heads_rows_counted_and_a_hidden_heads_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.bulk_add` whose entries the batch writes over a head its
+    caller is served, over one it is not served (live for it to remove) and at an empty
+    address, each head's text holding a value whose placeholder the entry drops, retires
+    the hidden head's held rows in the batch's counted statement, the served head's as
+    private work, or either one's rows other than in one statement: the request would
+    count a statement over a document its caller cannot read, or none over one it reads.
+    It counts what the same batch counts with the hidden head's address empty, the served
+    head's rows going in one counted delete and the hidden head's in one private delete."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _many_op)
+    _unheld(monkeypatch)
+    retired = _retirements(monkeypatch)
+    content = f"# Theirs\n\nThe key: {HELD}\n"
+
+    def served() -> DocumentRow:
+        row = _doc(MIXED[0], namespace=NS, content=content)
+        names[NS][MIXED[0]] = row
+        seam.tables["knowledge_held_items"].append(_held_row(row))
+        return row
+
+    def batch() -> Awaitable[KnowledgeBulkAddOutput]:
+        return _many_op(*MIXED)
+
+    theirs = served()
+    hidden = _unheld_head(names, MIXED[1], removed=True, content=content)
+    seam.tables["knowledge_held_items"].append(_held_row(hidden))
+    out, over_hidden = await _sent(seam, batch)
+    left = list(seam.tables["knowledge_held_items"])
+    over_hidden_retired = list(retired)
+    _emptied(docs, seam, names)
+    retired.clear()
+    served()
+    first, at_empty = await _sent(seam, batch)
+    deletes = [
+        [(w, private) for w, private in sent if w == "execute knowledge_held_items"]
+        for sent in (over_hidden, at_empty)
+    ]
+    assert [o.outcome for o in out.outcomes or ()] == ["published"] * 3
+    assert [o.outcome for o in first.outcomes or ()] == ["published"] * 3
+    assert _counted(over_hidden) == _counted(at_empty)
+    assert over_hidden_retired == [({MIXED[0]: []}, False), ({MIXED[1]: []}, True)]
+    assert retired == [({MIXED[0]: []}, False)]
+    assert deletes == [
+        [("execute knowledge_held_items", False), ("execute knowledge_held_items", True)],
+        [("execute knowledge_held_items", False)],
+    ]
+    assert left == []  # neither head's row stays
+    assert names[NS][MIXED[0]].version > theirs.version
 
 
 @pytest.mark.asyncio

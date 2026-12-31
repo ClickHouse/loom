@@ -5157,8 +5157,8 @@ tombstoned one included.
     deleted before, the write then ends what that head left
     (`document_effects.end_left_behind`): a failure there refuses the write too. A
     `knowledge.bulk_add` entry over such a head whose removal cannot finish is refused
-    alike, alone, and the whole call for holds that cannot be read or an unfinished
-    erasure; a failure ending what such heads left refuses the whole call, since the batch
+    alone, as a single write is; holds that cannot be read or an unfinished erasure refuse
+    the whole call, and so does a failure ending what such heads left, since the batch
     ends them all in one wave (**Documents**).
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
@@ -5357,7 +5357,7 @@ tombstoned one included.
   stores over that its caller is not served: it removes the live ones in one commit of
   their tombstones and reads the addresses again as that private work, logs a head that
   stays from no request, places none of their held values again in its own documents, and
-  retires their held rows as a single write does, in one statement for every such head.
+  retires their held rows as a single write does, in one statement for all such heads.
   `knowledge.delete` deletes the served document, then the other name's; with none served it
   removes the hidden ones, as private work, and then runs as for a missing document,
   retiring the target's orphan chunks at the address unless a hidden document under the
@@ -5654,7 +5654,7 @@ tombstoned one included.
   whose head moved, whose version holds it. A failure of that end refuses the whole call.
   The batch places none of those documents' held values again in its own documents, and
   once the rows are in it retires their held rows but those of the values each entry's own
-  screen held, in one statement for every such document, as private work. A source
+  screen held, in one statement for all such documents, as private work. A source
   worker's batch decides over each head as read, its conflicts too.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
