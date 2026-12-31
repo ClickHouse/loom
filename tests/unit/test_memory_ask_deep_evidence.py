@@ -531,7 +531,7 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
     # Two keyed reads, neither FINAL: links by key, then evidence by name and id.
     assert len(ch.calls) == 2
     assert "FINAL" not in ch.calls[0][0] and "FINAL" not in ch.calls[1][0]
-    assert "LIMIT 1 BY namespace, memory_key, evidence_id" in ch.calls[0][0]
+    assert "LIMIT 1 BY org, namespace, memory_key, evidence_id" in ch.calls[0][0]
     assert "LIMIT 1 BY namespace, evidence_id" in ch.calls[1][0]
     pairs = [("ns", "ev-0"), ("ns", "ev-1"), ("ns", "ev-2")]
     assert ch.calls[1][1] == {"org": "o", "linked": ["ns"], "pairs": pairs}
@@ -781,12 +781,12 @@ async def test_fetch_keeps_the_links_of_the_hits_rows_not_of_every_row_of_their_
     # keys, a tombstone winning a tie of one second, and only then are the links of the
     # terms' memories kept.
     outer, rest = links.split("FROM (", 1)
-    picked, kept = rest.split("LIMIT 1 BY namespace, memory_key, evidence_id")
+    picked, kept = rest.split("LIMIT 1 BY org, namespace, memory_key, evidence_id")
     assert "AND memory_key IN (" in picked and "has(" not in picked
     assert "created_at DESC, tombstoned_at IS NOT NULL DESC" in " ".join(picked.split())
     assert "has(own_memories, (memory_key, link_memory)) AS own_key" in outer
     assert " ".join(kept.split()) == (
-        ") WHERE tombstoned_at IS NULL AND (own_key OR has(cited_memories, (memory_key, link_memory)))"
+        ") WHERE NOT tombstoned AND (own_key OR has(cited_memories, (memory_key, link_memory)))"
     )
     assert "FROM loom.memory\n" not in links
     # Whether a link's memory is held is read from the same rows, in the same read.

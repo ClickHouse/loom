@@ -155,6 +155,16 @@ class Entry:
     def shard_ids(self) -> tuple[int, ...]:
         return tuple(dict.fromkeys(r.shard for r in self.shards))
 
+    def placed_like(self, other: Entry) -> bool:
+        """Whether `other` has this row's ids, bucket count, shard entries and generation:
+        a flip, a renumbering, a change of bucket count and a restore each change one."""
+        return (self.ns_id, self.writer_buckets, self.shards, self.generation) == (
+            other.ns_id,
+            other.writer_buckets,
+            other.shards,
+            other.generation,
+        )
+
     def buckets_on(self, shard: int) -> list[int]:
         """The writer buckets whose documents `shard` holds."""
         return [b for r in self.shards if r.shard == shard for b in range(r.first, r.last + 1)]
@@ -881,14 +891,9 @@ async def set_state(
 
 
 def _same_place(row: Mapping[str, Any], entry: Entry, state: str) -> bool:
-    """Whether the locked `row` still has `entry`'s ids, bucket count, shard entries and
-    generation, in `state`."""
-    return (
-        str(row["state"]) == state
-        and (int(row["ns_id"]), int(row["writer_buckets"]), int(row["generation"]))
-        == (entry.ns_id, entry.writer_buckets, entry.generation)
-        and _ranges(row["shard"]) == entry.shards
-    )
+    """Whether the locked `row` is still placed like `entry` (`Entry.placed_like`), in
+    `state`."""
+    return str(row["state"]) == state and _entry(entry.org, entry.org_id, row).placed_like(entry)
 
 
 async def start_move(w: Writing, entry: Entry, target: int, first: int, last: int) -> Entry:
