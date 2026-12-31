@@ -2,7 +2,7 @@
 scope, its namespace's derived shadow among them when the scope reads one, and apply the label
 condition to the rows those names prune to. The rows and bytes they read grow with a turn the
 caller is not served, so `Server-Timing` and the request's ledger row would tell that turn from
-no turn. Each read now decides the request's store figures by its scope before its statement,
+no turn. Each read decides the request's store figures by its scope before its statement,
 whatever it finds (`request_work.withhold_store_parts_under`):
 
 - a thread's turns and their count (`list_thread`, `count_thread_msgs`), the recent threads,
@@ -18,15 +18,14 @@ yet of the org's labels; the plain filter holds them back where the org may hold
 row. The reads of a thread's row and of a turn's copies at their keys take every row there
 whatever the caller reads, and take the org check (`request_work.withhold_store_parts_in`).
 
-Before, nothing in these ops held, and these answered before any read that might:
-`conversation.get` by thread id finding no turn, a `ref` read finding no session,
-`conversation.list`, and `conversation.search` finding no hit.
-
-A defect these fail on: a read or an op whose `Server-Timing` differs between two worlds that
-differ by one turn the caller is not served; a read under a scope that reads a label set that
-keeps its figures where the org check has seen none; a read under the plain filter, or a read
-at a key, that keeps them in an org that may hold a labelled row, or holds them back in one
-that holds none.
+A defect these fail on: a read whose `Server-Timing` differs between two worlds that differ
+by one turn the caller is not served; a read under a scope that reads a label set that keeps
+its figures where the org check has seen none; a read under the plain filter, or a read at a
+key, that keeps them in an org that may hold a labelled row, or holds them back in one that
+holds none; and an op that answers once it finds nothing, before any other read decides
+(`conversation.get` by thread id finding no turn, a `ref` read finding no session,
+`conversation.list`, `conversation.search` finding no hit), whose `Server-Timing` tells the
+hidden turn from no turn.
 """
 
 from __future__ import annotations
@@ -418,9 +417,9 @@ async def test_an_op_that_finds_nothing_answers_the_figures_of_no_turn(
     scope_of: Callable[[LabelScope], None],
     stores: Callable[[_FiguresCH], None],
 ) -> None:
-    """Each op answers before the reads of who may delete a session, which held where
-    nothing before them did: its `Server-Timing` is the same with and without the shadow's
-    turn of a set its scope does not read."""
+    """Fails when an op that finds nothing answers `Server-Timing` that differs with and
+    without the shadow's turn of a set its scope does not read: it answers before the reads
+    of who may delete a session, so the conversation reads it made decide alone."""
     org_labels(False)
     scope_of(READS_A_SET)
     timings = []

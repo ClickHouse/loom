@@ -4719,7 +4719,7 @@ The reads of threads and sessions take the rows under the names of the request's
 scope, the shadow's among them when the scope reads one, and apply the condition to the
 rows those names prune to, so the rows and bytes they read grow with a turn the caller is
 not served. Each decides the request's store figures by its scope before its statement,
-whatever it finds (`request_work.decided_scope`):
+whatever it finds (`request_work.decided_scope`, `decided_terms`):
 
 - in `conversations`, a thread's turns and their count (`list_thread`,
   `count_thread_msgs`), the recent threads, the saved messages and their ids, the live
@@ -4749,12 +4749,16 @@ erased with the session. The answer counts what each step deleted only in an org
 no labelled row (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere
 `rows_affected` is `{}` and `total` 0, since the steps delete the shadow's turns of every
 label set, and the evidence turns and chunks a capture stored there, so a count would tell
-the caller how many rows the session held that they cannot read. `memory.clear` answers its
-counts the same way: it tombstones every live head of its filter, and leaves the locked and
-protected ones, whatever its caller is served. `conversation.undo_import` reads, counts and
-tombstones a batch under both names, a page of whole turns a call, which holds at most
-`UNDO_PAGE_KEYS_PER_CALL` threads under a name and label set, each reconciling its vector
-rows apart. The removed turns a transcript's extraction leaves out are read under both
+the caller how many rows the session held that they cannot read. `memory.clear` tombstones
+every live head of its filter, and leaves the locked and protected ones, whatever its caller
+is served, but reads only rows under the namespace's own name: a head it counts is kept from
+its caller only by a removal they do not hold. It answers its counts only where the caller's
+scope leaves out no row of the namespace (`LabelScope.leaves_out`, decided before the clear,
+which also holds where the removals could not be read), and elsewhere `{}` and 0.
+`conversation.undo_import` reads, counts and tombstones a batch under both names, a page of
+whole turns a call, which holds at most `UNDO_PAGE_KEYS_PER_CALL` threads under a name and
+label set, each reconciling its vector rows apart. The removed turns a transcript's
+extraction leaves out are read under both
 names too (`removed_msg_ids`), so a kept turn an undo removed is not extracted again.
 
 That erasure is an exception to the rule that Loom deletes only what its writer asked to

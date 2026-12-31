@@ -1393,6 +1393,16 @@ async def decided_scope(org: str, targets: Iterable[str] | None) -> label_scope.
     return scope
 
 
+async def decided_terms(
+    params: dict[str, Any], *, org: str, targets: Iterable[str] | None
+) -> tuple[str, str]:
+    """The whole condition and the names alone of the current request's label scope over
+    `targets`, as `label_scope.terms` renders them, the request's store figures decided by
+    that scope first (`decided_scope`)."""
+    scope = await decided_scope(org, targets)
+    return label_scope.namespaces_sql(scope, params), label_scope.key_sql(scope, params)
+
+
 def mirror_marked() -> bool:
     bag = _current.get()
     return bag is not None and bag.mirror_marked

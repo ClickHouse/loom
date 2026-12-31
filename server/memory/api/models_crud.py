@@ -1362,8 +1362,9 @@ class MemoryClearOutput(BaseModel):
 
     # UTC time the clear ran.
     cleared_at: datetime
-    # {table_name: rows_tombstoned}; `{}` in an org that may hold a row not every reader of
-    # its namespace reads, where a count could tell of one the caller is not served.
+    # {table_name: rows_tombstoned}, every table named, 0 rows too; `{}` where the caller's
+    # label scope leaves out a row of the namespace, so a count could tell of a row the
+    # caller is not served.
     rows_affected: dict[str, int]
     # Sum across all tables; 0 where `rows_affected` is `{}`.
     total: int

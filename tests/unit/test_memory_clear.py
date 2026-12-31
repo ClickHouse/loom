@@ -186,28 +186,50 @@ async def test_clear_zero_rows_is_well_formed(
 
 
 @pytest.mark.parametrize(
-    ("possible", "counted"),
-    [(True, False), (False, True)],
-    ids=["an org that may hold a labelled row", "an org that holds none"],
+    ("possible", "left_out", "counted"),
+    [
+        (True, {}, True),
+        (False, {"unheld": {"chat": ("e1",)}}, False),
+        (False, {"summary_unread": True}, False),
+        (False, {}, True),
+    ],
+    ids=[
+        "a labelled org whose caller holds every removal",
+        "a removal the caller does not hold",
+        "removals that could not be read",
+        "an org that holds no labelled row",
+    ],
 )
-async def test_a_clear_answers_its_counts_only_where_no_row_it_counts_can_be_hidden(
-    monkeypatch: pytest.MonkeyPatch, possible: bool, counted: bool
+async def test_a_clear_answers_its_counts_only_where_its_caller_is_served_every_head(
+    monkeypatch: pytest.MonkeyPatch,
+    possible: bool,
+    left_out: dict[str, object],
+    counted: bool,
 ) -> None:
-    """Fails when a clear in an org that may hold a labelled row answers its counts: it
-    tombstones every live head of its filter, and leaves the locked and protected ones,
-    whatever its caller is served, so a count would tell them of a head a removal they do
-    not hold keeps from them. In an org that holds none every reader is served every head,
-    and the counts are answered."""
+    """Fails when a clear answers its counts while the caller's label scope leaves out a
+    row of the namespace (`LabelScope.leaves_out`), or withholds them from a caller served
+    every row of it. The clear tombstones every live head of its filter, and leaves the
+    locked and protected ones, whatever its caller is served, and reads only rows under the
+    namespace's own name: a head it counts is kept from its caller by a removal they do not
+    hold, or by removals the scope could not read, which hide every row carrying one. A
+    count there would tell the caller of a head they are not served, whatever the org check
+    of labelled rows answers (`label_scope.may_hold_labelled_rows`), which stays yes for an
+    org once it has held one and can lag a new removal on this replica."""
+    import dataclasses
+
     from server.core import label_scope
     from server.memory import store as memory_repo
     from server.memory.api.models_crud import MemoryClearInput
     from server.memory.app.handlers import handle_memory_clear
 
-    asked: list[str] = []
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
 
     async def check(org: str) -> bool:
-        asked.append(org)
         return possible
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        asked.append((org, targets))
+        return dataclasses.replace(label_scope.LabelScope(targets=targets), **left_out)
 
     async def fake_bulk(**_kw):
         return {
@@ -218,6 +240,7 @@ async def test_a_clear_answers_its_counts_only_where_no_row_it_counts_can_be_hid
         }
 
     monkeypatch.setattr(label_scope, "_labels_possible", check)
+    monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", fake_bulk)
     out = await handle_memory_clear(
         MemoryClearInput(org="acme", namespace="chat", user_id="u1", confirm_subject="u1")
@@ -226,7 +249,7 @@ async def test_a_clear_answers_its_counts_only_where_no_row_it_counts_can_be_hid
     left = (1, 1) if counted else (0, 0)
     assert (out.rows_affected, out.total) == (counts, sum(counts.values()))
     assert (out.locked_skipped, out.skipped_protected) == left
-    assert asked == ["acme"]
+    assert asked == [("acme", ("chat",))]
 
 
 @pytest.mark.asyncio
