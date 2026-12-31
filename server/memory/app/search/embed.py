@@ -7,6 +7,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from server.embedding.bound import bounded_embed
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.query_spelling import embed_query
@@ -91,10 +92,11 @@ async def _embed_search_query(
     search_budget: SearchBudget,
     actual_work: dict[str, Any],
     _clock: StageClock,
+    reads: Reads,
 ) -> list[float]:
-    """Phase 10: the one query embedding. When the plan turned HyDE on, a
-    bounded hypothetical answer joins the embedded text (fail-open to the
-    bare query). Returns the query vector."""
+    """Phase 10: the one query embedding, for a search reading `reads` with it. When the
+    plan turned HyDE on, a bounded hypothetical answer joins the embedded text (fail-open
+    to the bare query). Returns the query vector."""
     from server.observability.otel import traced
 
     # HyDE is the planner's call, made before the first pass; nothing re-spends it after.
@@ -113,7 +115,7 @@ async def _embed_search_query(
 
     async def embed(text: str) -> list[float]:
         actual_work["embedding_calls"] = int(actual_work["embedding_calls"]) + 1
-        return await bounded_embed(embedder, text, actual_work)
+        return await bounded_embed(embedder, text, actual_work, reads=reads)
 
     with traced("embed.compute.query", model=embedder.model_name):
         _clock.mark("plan")

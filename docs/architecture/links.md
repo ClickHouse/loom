@@ -1034,9 +1034,11 @@ source row carries (`sources.ROW_KINDS`, the worker kind `mcp` among them) is ne
 kind, so a filter of those kinds alone reads no profile. The org's profile rows that
 declare a key kind are read in one statement and kept 60 s per org
 (`key_outputs.declared_key_kinds`), and only the readable sources' are answered; an
-apply drops this replica's entry of the org. A key kind declared only where the caller
-cannot read selects nothing, as an unknown kind does, so no answer tells it exists, and
-a key kind with no term in the query is refused (`key_kind_needs_query`).
+apply drops this replica's entry of the org. The read is private work of the request
+that finds no entry kept, so it counts in none of that request's `Server-Timing` or
+ledger figures. A key kind declared only where the caller cannot read selects nothing, as
+an unknown kind does, so no answer tells it exists, and a key kind with no term in the
+query is refused (`key_kind_needs_query`).
 
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
 one statement per namespace, plus one for the registered ids of the names that hold rows,
@@ -1337,7 +1339,9 @@ profile row's version, which the profile read holds, is when the source's profil
 last applied, what a worklist entry waits since. The index is kept 30 s per replica from
 the start of its read. Once it is 15 s old, the next links read starts its next read
 behind it and takes the held one, so a links read waits on the read only when no index
-of the org was read within its life. The reads that miss an org's entry at once share
+of the org was read within its life. That read covers every active source of the org, so
+it is private work of the links read that makes it: it counts in none of that read's
+`Server-Timing` or ledger figures. The reads that miss an org's entry at once share
 one read. A label starts a read of the org's index on the labelling replica behind
 its links reads, which take the held index until that read replaces it: the label counts
 are read on every replica's writes, so the read holds the label, and no other org's
@@ -1428,6 +1432,29 @@ check reads (`item_links_read.head_rows`, `visible`).
 The reads of `link_audit_labels` read every replica's writes, so a call sees the samples
 and labels an earlier one wrote, and so does the liveness check of the found links, as the
 write path reads them; the draw's arms and its reads of the items do not wait on them.
+
+A call's walk, from its read of the version's samples to the draw's last round, reads
+samples and links whose owner or end the caller may not read before its checks drop them,
+and where those fall decides how many batches and rounds it reads. So the walk runs as
+private work (`link_audits._picked`, through `item_links_read.uncounted`), as a links
+read's pages do ([the end read](#the-end-read)), and so do `label`'s read and check of
+the sample it names and every call's read of the label counts, which reads every stored
+sample of the version. Their statements, the samples the walk stores included, count in no
+`ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement figures, and
+carry no request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out. The
+request's time, and with it the `app` and `handler` durations of `Server-Timing`, still
+includes them. Reads that no sample decides stay counted, such as those of the source, its
+profile, the caller's link scope and the field classes where the answered ends are stored,
+so no `ch` or `pg` part of a call's `Server-Timing` and none of its ledger row's statement
+figures move whether or not a sample or link the caller may not read lies on its walk.
+`label` takes the caller's link scope whether or not the sample is stored, so a stored
+sample the caller may not read leaves those figures as a missing one does. A check inside that could not verify still marks the answer the
+server's, and what the checks note, a platform grant's `namespace.platform_access` audit
+row, a check a repeat of the call must pass or the audience's cut, reaches the request only
+for a row they keep (`link_targets.readable_rows`), and nothing for the decisions and
+records they resolve (`item_links_read._unnoted`). The counts an answer carries are the
+version's, whoever reads them: `correct`, `incorrect`, `labels` and `unlabelled` count
+every sample of the version, those the caller may not read included.
 
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
 admin, each current version of the namespace's sources that serves leads, with the labels
@@ -1704,10 +1731,25 @@ code plane's closure, each link that adds a change
 or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes, each
 link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
 decision chain notes each item asserting a link it keeps that is no decision
-([lineage links](decision-lineage.md#lineage-links)). A per-item decision is
-noted as a read of the item it governs from by the check that admitted it
-(`decision_mirror.admit`), for each one a read resolves, which notes more than an
-answer that drops its link serves and never less.
+([lineage links](decision-lineage.md#lineage-links)). A per-item decision's row carries
+the item it governs from (`_decision_row`), so an answer that serves it, as an end or as
+the item asserting a link, and a chain that places or counts it, note that item as read.
+
+The reads that resolve the finding records and decisions at the ends and owners of a
+page's rows run before the owner check, so they also resolve the ends of rows it then
+drops. What they note for an answer stays off the request (`_unnoted`): no row or item
+served, no shadow their label scopes let in, no per-item row those scopes leave out, no
+platform grant that admitted a check and no check a repeat of the call must pass. Each
+namespace a record or a decision resolves in is one of the links read's scope, whose plan
+and label scope noted those when the scope was taken, before any row was read, and the
+mirror a per-item decision is stored in has no shadow a label scope reads. What still
+reaches the request, as from a step an audit page decides its rows in
+(`audit_pages.decided`): a check they could not verify marks the answer the server's, a
+count that failed marks the per-item entry, and a read that failed names its `degraded`
+entry and logs a line. So, unless a read or check of theirs fails, the run's record of the
+reads, the stored answer of an idempotent call, the `include_per_item` count and the
+`namespace.platform_access` audit rows are the same whether or not a row the reader may
+not read names a decision.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one

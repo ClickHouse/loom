@@ -405,6 +405,34 @@ async def test_stamps_that_cannot_be_read_answer_every_namespace_unread_and_cach
     assert _reads(ch) == (3, 1)
 
 
+async def test_the_stamps_are_read_as_the_org_s_own_and_not_the_request_s() -> None:
+    """Every request of the namespace shares a stamps read, so its statements carry their own
+    tag, the org's quota key and the org's tenant key, and the request keeps its own. Fails
+    when the read sends no quota key or counts under the `-` tenant key: the reads of every
+    org would then share the slots the tenant reserve leaves one key."""
+    from server.core import ch as ch_mod
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+
+    def registry(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        seen.append(
+            (ch_mod.current_query_tag(), ch_mod.quota_key_var.get(), tenant_pool.current_key())
+        )
+        return []
+
+    ch = RecordingCH().on(REGISTRY, registry)
+
+    async def request() -> tuple[str, str, str]:
+        ch_mod.set_query_tag("knowledge.search req-1")
+        ch_mod.set_quota_key(f"{ORG}:alice")
+        await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+        return ch_mod.current_query_tag(), ch_mod.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(request()) == ("knowledge.search req-1", f"{ORG}:alice", "-")
+    assert seen == [("knowledge.copy_stamps", f"{ORG}:", ORG)]
+
+
 async def test_a_reserved_name_is_answered_without_a_read() -> None:
     """Fails when a mirror's, a code store's or a derived shadow's name reaches the store."""
     ch = RecordingCH()

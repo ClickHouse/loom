@@ -416,6 +416,24 @@ async def test_a_block_reads_the_collection_limits_of_its_request(unbound: None)
     assert set(per_item_scope.limits_read()) == {("acme", "c"), ("acme", "d")}
 
 
+async def test_a_block_apart_keeps_the_limits_it_reads_to_itself(unbound: None) -> None:
+    """Fails when a read of a collection's limits made in a block whose reads rows the
+    caller may not read decide (`limits_apart`, `bound` with `limits_apart`) reaches the
+    request: a later plan would skip a statement for it, or fail on a read that failed
+    there. The block still starts from the request's reads."""
+    loop = asyncio.get_running_loop()
+    per_item_scope.bind(resolve(RECALL, True, PACK))
+    per_item_scope.limits_read()[("acme", "c")] = read = loop.create_future()
+    for block in (
+        per_item_scope.limits_apart(),
+        per_item_scope.bound(resolve(RECALL, True, PACK), carries=False, limits_apart=True),
+    ):
+        with block:
+            assert per_item_scope.limits_read()[("acme", "c")] is read
+            per_item_scope.limits_read()[("acme", "d")] = loop.create_future()
+        assert set(per_item_scope.limits_read()) == {("acme", "c")}
+
+
 def test_a_set_of_rows_left_out_counts_once_and_marks_each_read_that_counts_rows(
     unbound: None,
 ) -> None:

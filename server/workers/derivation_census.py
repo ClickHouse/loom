@@ -411,6 +411,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "appends the governance outbox to its journal, no labelled table",
         ),
         "credential_upkeep": ("no_content", "counts stored credentials by age; writes no row"),
+        "embedding_route_recheck": (
+            "no_content",
+            "verifies embedding routes with fixed canary texts; stores their verdicts",
+        ),
         "security_canary": (
             "no_content",
             "sends the requests the deployment must refuse and stores each check's status",

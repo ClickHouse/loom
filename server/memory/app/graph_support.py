@@ -17,6 +17,7 @@ import time
 from collections.abc import Iterable
 
 from server.core import label_scope
+from server.core.ch import uncounted_in_request
 from server.memory.domain.graph_relink import WORKER, Cursor, furthest
 from server.workers import status_store
 
@@ -34,10 +35,13 @@ async def applies(org: str, namespace: str) -> bool:
     the worker's newest `loom.worker_status` rows, of which the furthest place counts
     (`furthest`); once true for a namespace it stays true in this process. A read that
     fails raises, and the next call reads again: a row that could not be read never
-    answers as before the sweep."""
+    answers as before the sweep. The worker's rows are the deployment's, so their read is
+    the request's private work (`ch.uncounted_in_request`)."""
     global _seen, _read_at
     if not _seen.passed(org, namespace) and time.monotonic() - _read_at >= _REFRESH_SECONDS:
-        cursor = Cursor.parse(furthest(await status_store.read_resume_cursors(WORKER)))
+        with uncounted_in_request():
+            cursors = await status_store.read_resume_cursors(WORKER)
+        cursor = Cursor.parse(furthest(cursors))
         _read_at = time.monotonic()
         if cursor.place() > _seen.place():
             _seen = cursor

@@ -11,6 +11,8 @@ import sys
 from functools import cache
 from typing import Final
 
+from server.core.single_flight import SingleFlight
+
 _ASCII_LOWER: Final = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 # The one character beyond ASCII that `str.lower()` lowers into ASCII, to `k`.
 KELVIN_SIGN: Final = "\u212a"
@@ -40,14 +42,20 @@ def _capitals() -> dict[str, str]:
     return out
 
 
+# The build of `_capitals` that runs on an event loop: the callers that arrive there while
+# it does wait for it.
+_BUILD: SingleFlight[None, dict[str, str]] = SingleFlight()
+
+
 async def translation_ready() -> None:
     """Builds the table `translation` reads (`_capitals`) in a worker thread, once for the
     process: the scan reads every code point, which a caller on the event loop would hold
-    the loop for. A caller on the loop awaits this before it calls `translation`; once
-    the table is built it hops to no thread."""
+    the loop for, and the callers that arrive on that loop while it runs wait for that one
+    scan. A build that fails is not kept: the next caller scans. A caller on the loop
+    awaits this before it calls `translation`; once the table is built it hops to no
+    thread."""
     if not _capitals.cache_info().currsize:
-        # Two first callers at once may each scan: both build the same table.
-        await asyncio.to_thread(_capitals)
+        await _BUILD.run(None, lambda: asyncio.to_thread(_capitals))
 
 
 def translation(name: str) -> tuple[str, str, str] | None:

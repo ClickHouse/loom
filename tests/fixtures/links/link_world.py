@@ -155,6 +155,9 @@ class LinkWorld:
     live_reads: list[list[str]] = field(default_factory=list)
     # decision address -> the namespace that stores it and its title; any other names none
     decisions: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # stored address of a per-item decision -> its end, as the resolver answers one the list
+    # of the item it governs from admits the reader to (`decision_ends.DecisionEnd.item`)
+    per_item: dict[str, DecisionEnd] = field(default_factory=dict)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -440,11 +443,15 @@ class LinkWorld:
             *,
             mirrors: Mapping[str, str] | None = None,
         ) -> dict[str, DecisionEnd | None]:
-            # The world's decisions live in their namespaces; none is a per-item decision.
+            # The world's decisions live in their namespaces; a per-item one, in its mirror,
+            # resolves as its list admits the reader.
             return {
-                a: DecisionEnd(*self.decisions[a], "derived")
-                if a in self.decisions and self.decisions[a][0] in namespaces
-                else None
+                a: self.per_item.get(a)
+                or (
+                    DecisionEnd(*self.decisions[a], "derived")
+                    if a in self.decisions and self.decisions[a][0] in namespaces
+                    else None
+                )
                 for a in addresses
                 if parse_decision_address(a) is not None
             }

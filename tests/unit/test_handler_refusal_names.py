@@ -617,7 +617,7 @@ def test_the_session_delete_refusal_names_the_session_and_the_namespace_through_
 
     monkeypatch.setattr(conversations.session_lexical, "session_writers", _two_writers)
     monkeypatch.setattr(conversations, "my_writer_list", _mine)
-    message = _raised(conversations._authorize_session_delete(ORG, name, name, "alice"))
+    message = _raised(conversations._authorize_session_delete(ORG, name, name, "alice", "alice"))
     quoted = quoted_name(name)
     assert message == (
         f"part of session {quoted} was written by another writer or before Loom recorded "

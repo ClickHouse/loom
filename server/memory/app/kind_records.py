@@ -139,7 +139,7 @@ from server.memory.store import (
 )
 from server.memory.store.lifecycle import CONTENDED_TRIES, is_live
 from server.memory.store.pg_memory import AdmissionContendedError
-from server.memory.store.reads import heads_by_ids, kind_heads
+from server.memory.store.reads import kind_heads, own_heads_by_ids
 
 log = logging.getLogger(__name__)
 
@@ -313,12 +313,15 @@ async def checked_text(
 
 
 async def set_kind_row(input: MemorySetInput) -> MemorySetOutput | None:
-    """memory.set for a decision or kind row. Returns None when it raised
-    PublicationPending: the row is committed but not yet published (under Postgres only a
-    'high' row waits for publication), so the caller still writes the record and the rest of
-    the call, then raises the pending."""
+    """memory.set for a decision or kind row, refused 422 `label_too_wide` (cause `record`)
+    when the label it stores, joined with that of the version it is served, is stored
+    apart: its record is stored in the namespace (`write._set_fetch_existing`). Returns
+    None when it raised PublicationPending: the row is committed but not yet published
+    (under Postgres only a 'high' row waits for publication), so the caller still writes
+    the record and the rest of the call, then raises the pending."""
     from server.memory.app.write import handle_memory_set
 
+    input._kind_row = True
     try:
         return await handle_memory_set(input)
     except pg_lease.PublicationPending:
@@ -900,8 +903,8 @@ async def adopt_kinds(
     out |= {mid: Adopted(*want[mid][1:], changed=True) for mid in written}
     if rest := [mid for mid in want if mid not in written]:
         # Left by the write: another acceptor's kind on the text read is no change; any
-        # other kind or text is None.
-        heads = await heads_by_ids(org, namespace, rest, strong=True)
+        # other kind or text is None. Read as the write reads: the namespace's own rows.
+        heads = await own_heads_by_ids(org, namespace, rest, strong=True)
         for mid in rest:
             head, (read, kind, status) = heads.get(mid), want[mid]
             same = (

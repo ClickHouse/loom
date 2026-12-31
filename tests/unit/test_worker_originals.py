@@ -568,11 +568,11 @@ def test_a_document_put_over_a_head_that_moved_keeps_its_upload_as_its_original(
     heads_under_claim = writes.source_claims.heads_under_claim
     moved: list[int] = []
 
-    async def moving(org: str, ns: str, read: Any) -> Any:
+    async def moving(org: str, ns: str, read: Any, **kw: Any) -> Any:
         # Another write of the copy lands between the write's read and its claim.
         head = library.docs[uri]
         library.docs[uri] = head | {"version": head["version"] + 1, "blob_path": "f" * 64}
-        heads = await heads_under_claim(org, ns, read)
+        heads = await heads_under_claim(org, ns, read, **kw)
         moved.append(len(heads.moved))
         return heads
 

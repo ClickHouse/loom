@@ -209,7 +209,7 @@ def test_local_override_shares_the_source_label_without_loading_a_model(
     fastembed_installed(True)
     built = []
 
-    def build(name: str, provider: str):
+    def build(name: str, provider: str, *, space: str = ""):
         built.append((name, provider))
         return SimpleNamespace(model_name=name)
 
