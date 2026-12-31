@@ -33470,6 +33470,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_code_lesson_links_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1272. **The evidence pack's audit estimate adds no stored length of a subject a reader
+      can be served cut** (no migration, no setting, no stored form, no wire field;
+      `compliance.audit_estimate`, `failure_reason.CUT_EVENTS`). N counts each unlabelled
+      audit row of the window in the caller's scope at 235 bytes plus the mean length of
+      the subjects among them that are served as stored, so a row of an event whose
+      subject a reader can be served cut (an erasure's counts, a copy's source, the
+      namespaces an access row names) counts as a row and adds none of its stored length.
+      The `audit` estimate of `compliance.export`'s plan, and of a `pack_too_large`
+      refusal from the plan or the stream route, then depends on no count or name the
+      caller's rows withhold. While both builds serve, N-1 still adds the mean stored
+      length of every unlabelled subject, so near `compliance_export_max_bytes` a plan one
+      build answers can be refused `pack_too_large` by the stream route on the other. A
+      rollback needs no step. `tests/unit/test_compliance_window.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 1272. **A labelled hit that a search annotates, a session start lists or `memory.ask` grounds
       takes its code state from its own row's links in the derived shadow** (no migration,
       no setting, no stored form, no wire field; `code_link_reads._identity` names the hit's
