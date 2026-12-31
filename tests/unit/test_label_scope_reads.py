@@ -1480,8 +1480,9 @@ PLAIN_SCOPE: dict[str, str] = {
         "every experiment that may assess it, whoever asked"
     ),
     "server.memory.store.conflict_candidates:pinned_key_holders": (
-        "a write's guard of a pinned key: the pin of a row the caller's label scope leaves "
-        "out still guards its key, and the holder is returned marked `hidden`"
+        "a write's guard of a pinned key: every row of the target and of the write's own "
+        "label set in the shadow (`beside_write`), since the pin of a row the caller's label "
+        "scope leaves out still guards its key, and the holder is returned marked `hidden`"
     ),
     "server.memory.store.reads:_judged": (
         "which keys, or writers' keys, the typed links and chunks a read serves name that the "
