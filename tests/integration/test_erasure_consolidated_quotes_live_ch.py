@@ -514,9 +514,9 @@ async def test_a_statement_a_step_sends_again_is_a_command_of_its_own_on_the_liv
 ) -> None:
     """`llm_response_cache.delete` run twice in one saga, each run over one cached response
     of the org that lists no key, so both send the statement that binds the org alone.
-    Fails when a run leaves its row, when a wait does not list the command its run sent, or
-    when the two sends are not two finished commands whose tags are equal but for the 32
-    characters each send adds."""
+    Fails when a run leaves its row, when a wait lists no command for its tag, or when the
+    two sends are not two finished commands whose tags are equal but for the 32 characters
+    each send adds."""
     org = unique_org("ersent")
     cache = "SELECT key FROM loom.llm_response_cache WHERE org = {org:String}"
     with (

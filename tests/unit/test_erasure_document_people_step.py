@@ -283,9 +283,9 @@ async def test_each_rewrite_of_a_run_tags_its_own_mutation(
 ) -> None:
     """Fails when a later rewrite of one run carries the tag of the first: a rewrite
     looks for a pending command by its tag before it sends, and one that carried the
-    first's would wait on the first's command in place of sending its own. Fails too
-    when a rewrite carries the step's own tag, which the same rewrite of every run
-    would share."""
+    first's would wait on the first's command, while it is pending, in place of sending
+    its own. Fails too when a rewrite carries the step's own tag, which the same rewrite
+    of every run would share."""
     stores = _Stores(monkeypatch)
     stores.found = [[A], [A], [A]]
     with mutations.saga_scope("e1"), mutations.step_scope(STEP):
@@ -300,8 +300,8 @@ async def test_no_rewrite_of_a_repeated_run_carries_a_tag_of_the_run_before(
 ) -> None:
     """Fails when a rewrite of a run the saga repeats carries the tag of a rewrite of the
     run before: each run names its rewrites apart, so no run finds another's command by
-    its own tag, and a run again waits on the saga's pending commands before its first
-    rewrite."""
+    its own tag, and a repeated run waits on the saga's pending commands before its
+    first rewrite."""
     stores = _Stores(monkeypatch)
     passes = saga_steps._PEOPLE_PASSES
     stores.found = [[A]] * (passes + 1) + [[A]]
