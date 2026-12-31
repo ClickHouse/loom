@@ -5467,17 +5467,52 @@ append did not store is repaired from that copy's own text. In the shadow it cou
 live vector rows under a turn's key, in a namespace a retired row too, which a turn a
 compaction removed keeps, and it passes over a turn whose rows carry a removal stamp.
 
+The reads of threads and sessions take the rows under the names of the request's label
+scope, the shadow's among them when the scope reads one, and apply the condition to the
+rows those names prune to, so the rows and bytes they read grow with a turn the caller is
+not served. Each decides the request's store figures by its scope before its statement,
+whatever it finds (`request_work.decided_scope`, `decided_terms`):
+
+- in `conversations`, a thread's turns and their count (`list_thread`,
+  `count_thread_msgs`), the recent threads, the saved messages and their ids, the live
+  threads, turns and messages, and the titles of a namespace's threads;
+- in `session_lexical`, a search's scope (`load_label`), the sessions it finds recorded, a
+  session's turn numbers, holder and window, and the titles of its hits;
+- the meaning leg's nearest turns (`conversation_search.vector_search`).
+
+A scope whose condition reads a label column holds the figures back. Under the plain filter
+they are held back in an org that may hold a labelled row: once a table's parts merge, a
+granule at the edge of a namespace's rows can hold rows of the shadow sorted beside it. The
+read of a thread's row (`conversations.fetch_thread`) and the lookup of a turn's copies by
+its msg_id (`message_home`) take every row at their key whatever the caller is served, and
+hold the figures back in such an org too (`request_work.withhold_store_parts_in`). There,
+`conversation.get`, `conversation.list`, `conversation.threads`, `conversation.search` and
+the saved-message reads carry no `ch` or `pg` part in `Server-Timing`, and their ledger rows
+no statement figures, whether or not they find a turn; so do the writes that look a turn up
+by its msg_id. In an org that holds no labelled row they keep their figures.
+
 A session delete, its census and its Postgres heads cover both names
 (`scopes.SESSION_SHADOW_TABLES`); a namespace erasure reaches the shadow with its target,
 and a user erasure reaches the turn by its user. Who may delete a session counts, of the
 shadow's turns, the writers of those the caller reads (`session_lexical.session_writers`):
 a turn another reader holds there neither refuses a caller who wrote every other turn nor
 clears the session's `deletable`, so the answer tells the caller nothing of it, and it is
-erased with the session. `conversation.undo_import` reads, counts and tombstones a batch
-under both names, a page of whole turns a call, which holds at most
-`UNDO_PAGE_KEYS_PER_CALL` threads under a name and label set, each reconciling its vector
-rows apart. The removed turns a transcript's extraction leaves out are read under both
-names too (`removed_msg_ids`), so a kept turn an undo removed is not extracted again.
+erased with the session. The answer counts what each step deleted only in an org that holds
+no labelled row (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere
+`rows_affected` is `{}` and `total` 0, since the steps delete the shadow's turns of every
+label set, and the evidence turns and chunks a capture stored there, so a count would tell
+the caller how many rows the session held that they cannot read. `memory.clear` tombstones
+every live head of its filter, and leaves the locked and protected ones, whatever its caller
+is served, but reads only rows under the namespace's own name: a head it counts is kept from
+its caller only by a removal they do not hold. It answers its counts only where the caller's
+scope leaves out no row of the namespace (`LabelScope.leaves_out`, decided before the clear,
+which also holds where the removals could not be read, or the org holds more than
+`label_removals_max`), and elsewhere `{}` and 0.
+`conversation.undo_import` reads, counts and tombstones a batch under both names, a page of
+whole turns a call, which holds at most `UNDO_PAGE_KEYS_PER_CALL` threads under a name and
+label set, each reconciling its vector rows apart. The removed turns a transcript's
+extraction leaves out are read under both names too (`removed_msg_ids`), so a kept turn an
+undo removed is not extracted again.
 
 That erasure is an exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): the writer of a shadow turn the

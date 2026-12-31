@@ -31388,6 +31388,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_kept_share.py` and `tests/unit/test_publication_request_closing.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1194. **The conversation reads hold the request's store figures back, a session delete
+      answers no counts where a row the caller is not served can count, and a clear none
+      where the caller's label scope leaves out a row of its namespace** (no migration, no
+      setting, no stored form, no wire field; `request_work.decided_scope`,
+      `request_work.decided_terms`, `request_work.withhold_store_parts_in`,
+      `label_scope.may_hold_labelled_rows`, `LabelScope.leaves_out`). N holds back the
+      statement count, rows and bytes read of a request that reads turns or threads under
+      a scope whose condition reads a label column, and, in an org that may hold a
+      labelled row, under any scope or at a thread's or a turn's key: `conversation.get`,
+      `conversation.list`, `conversation.threads`, `conversation.search`,
+      `conversation.search_saved_messages`, `conversation.list_saved_messages`,
+      `conversation.saved_status`, `conversation.compact`, `conversation.update` under
+      ClickHouse, the writes that look a turn up by its msg_id (`conversation.append`,
+      `conversation.import`, `conversation.save_message`, `conversation.unsave_message`)
+      and the reads of turns other ops make, such as a search's or a context pack's
+      conversation leg, among them. Its `Server-Timing` carries no `ch` or `pg` part and
+      its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. In an org that may hold a labelled row, N answers
+      `conversation.delete` with `rows_affected` `{}` and with `total` 0. Where the
+      caller's label scope leaves out a row of the namespace (a removal the caller does
+      not hold, removals that could not be read, or an org with more than
+      `label_removals_max` removal entries, where every caller's scope treats the removals
+      as unread), N answers `memory.clear` with `rows_affected` `{}` and `total`,
+      `locked_skipped` and `skipped_protected` 0; the dashboard then says the memories
+      were forgotten without a count. While both builds serve, what N-1 reports and
+      answers for such a request still counts a turn or a row the caller is not served,
+      and a dashboard N-1 served toasts 0 memories forgotten for such an answer of N. A
+      rollback needs no step. `tests/unit/test_conversation_reads_store_figures.py`,
+      `tests/unit/test_conversation_delete.py` and `tests/unit/test_memory_clear.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

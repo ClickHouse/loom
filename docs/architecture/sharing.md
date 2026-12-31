@@ -671,10 +671,11 @@ hidden value:
   heading id a heading is cleaned of, in it also without the opening `#` run or `<hN>`
   tags of a spelling that is a heading line or the one `<hN>` tag a spelling begins or
   ends with, in the text after the first `>` of a spelling that begins inside the
-  attributes of a tag (the text before that `>` holds `=` or a quote and no `<`), in each
-  of these as a heading is cleaned that closes a bracket the spelling leaves open at its
-  start, at its end or at both, in each cleaned form without any `*` or backtick and
-  without any `*`, backtick, `<` or `>`, as a heading spells it, and in the form a
+  attributes of a tag (the text before that `>` holds `=` or a quote and no `<`), in that
+  text also without the one `<hN>` tag it begins or ends with, in each of these as a
+  heading is cleaned that closes a bracket the spelling leaves open at its start, at its
+  end or at both, in each cleaned form without any `*` or backtick and without any `*`,
+  backtick, `<` or `>`, as a heading spells it, and in the form a
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
   passage around a quote spells it; a form shorter than three characters is not looked
   for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
