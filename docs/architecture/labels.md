@@ -5340,8 +5340,26 @@ tombstoned one included.
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
   stored, as private work with the read of the address after it
-  (`writes._head_after_removing_unserved`). Its revision still
-  numbers the write's, as the side tables of a document are keyed by revision. A live
+  (`writes._head_after_removing_unserved`). A write judged a draft removes such a live
+  head the same way before it stores the draft (`writes._draft_under_claim`): a draft of
+  a new address over a live document reads outdated to every reader, and no publish could
+  land it. The document under the other name stays, since a draft stores no row beside
+  it. Over such a head, removed or deleted before, the draft is decided as at an address
+  that holds nothing (`drafts.DraftBatch.store`'s `hidden`): only the author's own drafts
+  there are judged, so the write stores none of another author's outdated (the removed
+  document's delete outdates them, as private work), and its publish dry run reads that
+  document's parse record and open marks as any address's are read and plans over neither,
+  so it reads no anchor row for them and keeps none of its marks open. The write's
+  revision still numbers past the hidden head's, and its answer shows that number: the
+  tables beside a document tell its revisions apart by number at its address, so a
+  document numbered from 1 again would share numbers with the one it replaced. A turn map
+  is stored and read by address and revision (`loom.discussion_turns`), so the new
+  document would read the old one's map at a revision it stored none for; a stored-open
+  draft an outdating missed reads outdated only while no revision there takes its base
+  again (`drafts.effective_state`); held rows are deleted by address, value and revision
+  when a write takes them back; and a stewardship review compares its `target_revision`
+  with the head's. Numbering from 1 again would need each of those keyed by the
+  document's identity too, or every revision a caller sends or is served translated. A live
   document under the other name that the caller is not served, and that is no kept
   version, goes so too, before the row, unless the write is kept: under the claim, which
   covers both names, a write that is not kept reads the other name's address whatever
@@ -5499,10 +5517,11 @@ tombstoned one included.
   and stores nothing; the other entries go on. The hold check over the heads the caller is
   served counts every entry of the batch in its wording, so neither a refused entry nor a
   hidden head changes a word of it. Under its claims, before it stores any draft, the
-  batch removes every other such live head it stores over at once, in one commit of their
-  tombstones; each row lands above what its address then holds, its revision numbered past
-  it, so the entry answers that revision and its call counts the removal's statements,
-  where a single write over such a head removes it as private work. A refusal of that
+  batch removes every other such live head it stores over or holds a draft over at once,
+  in one commit of their tombstones; each row lands above what its address then holds,
+  its revision numbered past it, so the entry answers that revision, each draft is held
+  as at an address that holds nothing, as under a single write, and its call counts the
+  removal's statements, where a single write over such a head removes it as private work. A refusal of that
   commit that one head can cause, which wrote nothing, has each head removed alone, and an
   entry over one that stays stores nothing and answers as a single write whose removal is
   refused (`writes._head_stayed`): 422 `row_key_held` for a hold placed since, its own 409

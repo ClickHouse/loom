@@ -30277,6 +30277,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1158. **A write held as a draft over a document its writer is not served removes a live
+      one first and holds the draft as at an address that holds nothing** (no migration,
+      no setting, no stored form, no wire field; `writes._draft_under_claim`,
+      `writes._over_unserved`, `drafts.DraftBatch.store`, `drafts._dry_run`). N removes
+      such a live document under the address's name before it stores the draft, as a
+      write that stores its row removes it: as private work for a single write, in the
+      batch's counted removal for a `knowledge.bulk_add` entry. Over such a document,
+      removed or deleted before, N judges only the author's own drafts there, so it stores
+      none of another author's outdated, and its dry run plans over no parse record or open
+      mark there. N-1 stores the draft while the document stays live, so the draft, of a new
+      address, reads outdated on both builds and its publish is refused; it stores that
+      document's open drafts outdated, with the read of their text, as counted work; and it
+      keeps that document's open marks in the draft's `keeps_open` and counts the read of
+      its anchor rows. Both builds answer the write alike, and each reads the rows the other
+      writes. A rollback needs no step. `tests/unit/test_hidden_head_draft_work.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
