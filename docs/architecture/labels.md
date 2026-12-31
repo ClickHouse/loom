@@ -1473,7 +1473,13 @@ reads whole waits at its barrier, every revision of it included. A name whose ro
 leave out (`LabelScope.leaves_out`: the derived shadow, and the namespace itself where a
 removal entry the caller does not hold lapsed or the removals could not be read), and every
 namespace of an org-wide read, waits for the revisions the scope admits alone
-(`pg_validation.admit_readable`).
+(`pg_validation.admit_readable`). Beside the names a read lists, the wait takes the derived
+shadow of each target whose label sets the scope reads on `loom.memory`
+(`label_scope.reads_shadows`), those it reads on the caller's own rows alone included: the
+read serves that shadow's rows, and a labelled write is stored there. So a read right after
+its caller's labelled write, or a write kept for its caller's person, reads that write, as
+it reads an unlabelled one, and a revision of the shadow the scope does not admit still
+holds nothing. A caller whose scope reads no set of the shadow sends nothing for it.
 
 A probe first finds whether those names hold anything to judge
 (`pg_memory.unpublished_any`): one statement that stops at the first owed delivery, parked

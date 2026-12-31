@@ -29798,6 +29798,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
+1141. **Under the Postgres authority a read made for a caller also waits for the derived
+      shadow whose label sets its scope reads** (no migration, no setting, no wire field;
+      no stored row changes shape). On N a read of ClickHouse that waits for publication
+      for a caller (`memory.list`, a past-time read, `memory.definitions.disputes`, the
+      namespace inventory and the other callers that pass `scope`) waits, beside the
+      names it lists, for the revisions its scope admits in the derived shadow of each
+      target whose label sets the scope reads on `loom.memory`, those it reads on the
+      caller's own rows alone included, so a read right after the caller's labelled
+      write, stored in the shadow, lists it or answers 503 `PROJECTION_BEHIND` past the
+      wait. A revision of the shadow the scope does not admit holds no N read. N-1 waits
+      for the names it lists alone, so its read can answer before ClickHouse holds such a
+      write and leave it out. While both builds serve, a read right after a labelled
+      write can list it or leave it out, or answer 503, by the replica that served it.
+      The statements are those N sends for a shadow its reads list already. No operator
+      step is needed and a rollback needs none.
+      `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

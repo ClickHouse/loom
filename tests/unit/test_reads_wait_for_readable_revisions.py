@@ -324,19 +324,19 @@ async def _dedup_list(monkeypatch: pytest.MonkeyPatch) -> str:
     return out.clusters[0].bulk_revision
 
 
-# Each caller by the class of its wait, and whether it waits for the derived shadow.
+# Each caller by the class of its wait.
 _ADMIT = [
-    pytest.param(_memory_list, False, id="memory.list"),
-    pytest.param(_past_time, False, id="past-time-read"),
-    pytest.param(_definition_disputes, False, id="memory.definitions.disputes"),
-    pytest.param(_upstream_notes, True, id="upstream-notes"),
+    pytest.param(_memory_list, id="memory.list"),
+    pytest.param(_past_time, id="past-time-read"),
+    pytest.param(_definition_disputes, id="memory.definitions.disputes"),
+    pytest.param(_upstream_notes, id="upstream-notes"),
 ]
 _PUBLISHED_READS = [
-    pytest.param(_inventory, False, id="namespace.inventory"),
-    pytest.param(_keys_held, False, id="key-holders"),
-    pytest.param(_validate, True, id="namespace.validate"),
+    pytest.param(_inventory, id="namespace.inventory"),
+    pytest.param(_keys_held, id="key-holders"),
+    pytest.param(_validate, id="namespace.validate"),
 ]
-_REVIEW_ROWS = [pytest.param(_proposals, True, id="memory.proposals")]
+_REVIEW_ROWS = [pytest.param(_proposals, id="memory.proposals")]
 _READS = [*_ADMIT, *_PUBLISHED_READS, *_REVIEW_ROWS]
 
 Write = Callable[[_Publication], None]
@@ -368,14 +368,31 @@ def _parked(name: str, row: dict[str, Any] | None) -> Write:
 
 _REMOVED_ROW = _row(_NS, removed=(_ENTRY,))
 _THEIR_SHADOW_ROW = _row(_SHADOW, label_set=2)
-# Writes the caller does not read: (scope, write, whether it is in the shadow).
+# The caller's writer actor, and a scope that reads the shadow's set 3 on the caller's own
+# rows alone (`LabelScope.own_only`: a set whose items' lists admit it but a collection
+# limit of its clamp refuses).
+_ME = "me"
+_OWN_ONLY = label_scope.LabelScope(
+    targets=(_NS,), own_only={_SHADOW: frozenset({3})}, own_actor=_ME
+)
+
+
+def _written(label_set: int, actor: str) -> dict[str, Any]:
+    """The journal row of a write `actor` stored in the shadow under `label_set`."""
+    return {**_row(_SHADOW, label_set), "actor": actor}
+
+
+# Writes the caller does not read: (scope, write).
 _HIDDEN = [
-    pytest.param(_HIDES, _owed(_NS, _REMOVED_ROW), False, id="namespace-row-a-removal-hides"),
-    pytest.param(_HIDES, _marked(_NS, _REMOVED_ROW), False, id="namespace-row-marked"),
-    pytest.param(_HIDES, _parked(_NS, _REMOVED_ROW), False, id="namespace-row-parked"),
-    pytest.param(_HOLDS, _owed(_SHADOW, _THEIR_SHADOW_ROW), True, id="shadow-row-of-another"),
-    pytest.param(_HOLDS, _marked(_SHADOW, _THEIR_SHADOW_ROW), True, id="shadow-row-marked"),
-    pytest.param(_HOLDS, _parked(_SHADOW, _THEIR_SHADOW_ROW), True, id="shadow-row-parked"),
+    pytest.param(_HIDES, _owed(_NS, _REMOVED_ROW), id="namespace-row-a-removal-hides"),
+    pytest.param(_HIDES, _marked(_NS, _REMOVED_ROW), id="namespace-row-marked"),
+    pytest.param(_HIDES, _parked(_NS, _REMOVED_ROW), id="namespace-row-parked"),
+    pytest.param(_HOLDS, _owed(_SHADOW, _THEIR_SHADOW_ROW), id="shadow-row-of-another"),
+    pytest.param(_HOLDS, _marked(_SHADOW, _THEIR_SHADOW_ROW), id="shadow-row-marked"),
+    pytest.param(_HOLDS, _parked(_SHADOW, _THEIR_SHADOW_ROW), id="shadow-row-parked"),
+    pytest.param(
+        _OWN_ONLY, _owed(_SHADOW, _written(3, "other")), id="another-writers-row-of-an-own-set"
+    ),
 ]
 
 
@@ -394,15 +411,10 @@ async def _outcome(
     return answer, world.confirmed, world.noted
 
 
-@pytest.mark.parametrize(("read", "_reads_shadow"), _READS)
-@pytest.mark.parametrize(("scope", "hidden", "_in_shadow"), _HIDDEN)
+@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize(("scope", "hidden"), _HIDDEN)
 async def test_a_revision_the_caller_does_not_read_changes_nothing_a_read_answers(
-    monkeypatch: pytest.MonkeyPatch,
-    read: Read,
-    _reads_shadow: bool,
-    scope: label_scope.LabelScope,
-    hidden: Write,
-    _in_shadow: bool,
+    monkeypatch: pytest.MonkeyPatch, read: Read, scope: label_scope.LabelScope, hidden: Write
 ) -> None:
     """Two worlds, one holding a revision the caller does not read that ClickHouse lacks,
     a self-managed replica may not show yet, or whose delivery parked. Fails when the read
@@ -415,33 +427,52 @@ async def test_a_revision_the_caller_does_not_read_changes_nothing_a_read_answer
 
 
 _READABLE = [
-    pytest.param(_HIDES, _owed(_NS, _row(_NS)), False, id="namespace-row-it-reads"),
-    pytest.param(_HIDES, _owed(_NS, None), False, id="namespace-row-not-found"),
-    pytest.param(_HIDES, _marked(_NS, _row(_NS)), False, id="namespace-row-marked"),
-    pytest.param(_HOLDS, _owed(_NS, _row(_NS)), False, id="namespace-read-whole"),
-    pytest.param(_HOLDS, _owed(_SHADOW, _row(_SHADOW, 1)), True, id="its-shadow-row"),
-    pytest.param(_HOLDS, _owed(_SHADOW, None), True, id="shadow-row-not-found"),
-    pytest.param(_HOLDS, _marked(_SHADOW, _row(_SHADOW, 1)), True, id="its-shadow-row-marked"),
+    pytest.param(_HIDES, _owed(_NS, _row(_NS)), id="namespace-row-it-reads"),
+    pytest.param(_HIDES, _owed(_NS, None), id="namespace-row-not-found"),
+    pytest.param(_HIDES, _marked(_NS, _row(_NS)), id="namespace-row-marked"),
+    pytest.param(_HOLDS, _owed(_NS, _row(_NS)), id="namespace-read-whole"),
+    pytest.param(_HOLDS, _owed(_SHADOW, _row(_SHADOW, 1)), id="its-shadow-row"),
+    pytest.param(_HOLDS, _owed(_SHADOW, None), id="shadow-row-not-found"),
+    pytest.param(_HOLDS, _marked(_SHADOW, _row(_SHADOW, 1)), id="its-shadow-row-marked"),
 ]
 
 
-@pytest.mark.parametrize(("read", "reads_shadow"), _READS)
-@pytest.mark.parametrize(("scope", "readable", "in_shadow"), _READABLE)
+@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize(("scope", "readable"), _READABLE)
 async def test_a_revision_the_caller_reads_still_holds_the_read(
-    monkeypatch: pytest.MonkeyPatch,
-    read: Read,
-    reads_shadow: bool,
-    scope: label_scope.LabelScope,
-    readable: Write,
-    in_shadow: bool,
+    monkeypatch: pytest.MonkeyPatch, read: Read, scope: label_scope.LabelScope, readable: Write
 ) -> None:
     """Fails when a revision the caller reads, or one whose journal row the wait cannot
-    find, of a name the read waits for, that ClickHouse lacks or a replica may not show,
-    does not change the answer from a world without it: the read would miss what the
-    caller, or a writer it reads, just wrote."""
+    find, of the namespace or of its derived shadow, which every read made for a caller
+    serves rows of, that ClickHouse lacks or a replica may not show, does not change the
+    answer from a world without it: the read would miss what the caller, or a writer it
+    reads, just wrote."""
     quiet = await _outcome(monkeypatch, read, scope)
     held = await _outcome(monkeypatch, read, scope, readable)
-    assert (held != quiet) is (reads_shadow or not in_shadow)
+    assert held != quiet
+
+
+# The caller's own writes stored in the shadow, each under a label set it reads.
+_OWN_WRITES = [
+    pytest.param(_HOLDS, _written(1, _ME), id="labelled-write"),
+    pytest.param(_OWN_ONLY, _written(3, _ME), id="write-of-a-set-read-on-its-own-rows"),
+]
+
+
+@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize(("scope", "row"), _OWN_WRITES)
+async def test_the_callers_own_write_to_the_shadow_holds_the_read_until_published(
+    monkeypatch: pytest.MonkeyPatch, read: Read, scope: label_scope.LabelScope, row: dict[str, Any]
+) -> None:
+    """The caller's own write, stored in the namespace's derived shadow under a label set
+    the caller reads, read right after the write answered at its commit. Fails when the
+    read answers before ClickHouse holds the write, so it misses what its caller just
+    wrote, or when it does not answer once the write is published."""
+    quiet = await _outcome(monkeypatch, read, scope)
+    held = await _outcome(monkeypatch, read, scope, _owed(_SHADOW, row))
+    published = await _outcome(monkeypatch, read, scope, _owed(_SHADOW, row), _lands("publish"))
+    assert held != quiet
+    assert published[0] != ProjectionBehindError.code and published[1:] == ([], [])
 
 
 @pytest.mark.parametrize(

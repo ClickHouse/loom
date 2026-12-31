@@ -1697,7 +1697,9 @@ Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no l
 `memory.definitions.disputes`, `profile.structured` (in a namespace with a schema), a
 `memory.get` or `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at
 the barrier for the lanes, at most a lane pass and an insert after the write. Each but
-`profile.structured` waits for the revisions the caller's label scope admits
+`profile.structured` waits for the revisions the caller's label scope admits, in the
+namespace and in its derived shadow where the scope reads a label set there, so a labelled
+write is read back as an unlabelled one is
 ([waiting for publication](labels.md#waiting-for-publication)).
 A proposal list or count must also see a rejection or deletion that the lanes stopped
 trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery of a revision
@@ -2021,12 +2023,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `memory.search: writes_parked`, where a 503 would refuse the whole namespace until an
   operator retries the delivery. The probe is namespace-wide, so a search narrowed to one
   `user_id` or agent is flagged by another identity's parked write. A read made for a
-  caller passes its label scope: a name whose rows the scope may leave out (the derived
-  shadow, and the namespace itself where a removal entry the caller does not hold lapsed)
-  waits for, confirms and names as parked the revisions the scope admits alone, found by a
-  probe and, when it finds something, one statement of its own, as private work, so below
-  its bound of 1,000 rows of a kind in a name a write the caller does not read holds no
-  wait and answers no 503 ([waiting for publication](labels.md#waiting-for-publication)).
+  caller passes its label scope, and waits for the derived shadow of each target whose
+  label sets the scope reads beside the names it lists: a name whose rows the scope may
+  leave out (the derived shadow, and the namespace itself where a removal entry the caller
+  does not hold lapsed) waits for, confirms and names as parked the revisions the scope
+  admits alone, found by a probe and, when it finds something, one statement of its own,
+  as private work, so below its bound of 1,000 rows of a kind in a name a write the caller
+  does not read holds no wait and answers no 503
+  ([waiting for publication](labels.md#waiting-for-publication)).
   A delivery the barrier waits for can park during the wait, when a claim finds it out of
   attempts, and the wait then ends without it: the namespaces waited for are probed again
   once it ends, a statement only a wait sends. A statement Postgres does not answer fails

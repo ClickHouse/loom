@@ -84,7 +84,10 @@ async def admit(
     scope admits alone (`admit_readable`), on the deadline the names it reads whole wait
     on, so below `pg_memory.UNPUBLISHED_MAX` (`admit_readable`) neither the wait, its 503,
     the read's consistency nor its `writes_parked` depends on a revision the caller does
-    not read. Without it every revision is waited for: what a read for no caller, or a
+    not read. The derived shadow of each named target that the scope reads a label set of
+    is waited for so too (`_apart`): the read serves its rows, and a labelled write is
+    stored there, so a read right after its caller's labelled write reads it. Without a
+    scope every revision of `namespaces` is waited for: what a read for no caller, or a
     write that decides over every row, takes."""
     if not pg.enabled():
         return False
@@ -137,14 +140,20 @@ def _apart(
     """`namespaces` (every namespace of the org when None) as a wait under `scope` takes
     them: those it reads whole, waited for at their barrier, and those whose rows it may
     leave out, waited for by the revisions it admits (`admit_readable`), the org's every
-    namespace (None) under a scope. Without one, every name waits at its barrier. The split
-    depends on the caller's scope alone."""
+    namespace (None) under a scope. A scope's read serves the rows of each named target's
+    derived shadow it reads a label set of on loom.memory (`label_scope.reads_shadows`),
+    where a labelled write is stored, its caller's own among them, so those shadows are
+    waited for too, by the revisions it admits. Without one, every name waits at its
+    barrier. The split depends on the caller's scope alone."""
     if scope is None:
         return namespaces, []
     if namespaces is None:
         return [], None
-    apart = [n for n in namespaces if scope.leaves_out(n)]
-    return [n for n in namespaces if n not in apart], apart
+    targets = [n for n in namespaces if not naming.is_shadow(n)]
+    shadows = label_scope.reads_shadows(scope, targets, table="loom.memory")
+    names = list(dict.fromkeys([*namespaces, *shadows]))
+    apart = [n for n in names if scope.leaves_out(n)]
+    return [n for n in names if n not in apart], apart
 
 
 def _deadline(deadline: float | None, cap_s: float | None) -> float:
@@ -494,8 +503,9 @@ async def published_reads(
     and reports why through `skip`. A nested read waits only for additional
     namespaces. A caller that found Postgres down can suppress the wait with
     `down`. `scope`, the request's label scope of what the reads serve, as `admit` takes
-    it: in a name whose rows it may leave out, only the revisions it admits are waited for.
-    On ClickHouse, the reads as they are."""
+    it: in a name whose rows it may leave out, only the revisions it admits are waited for,
+    in the derived shadow of each target it reads a label set of too. On ClickHouse, the
+    reads as they are."""
     covered = _published.get()
     prior: frozenset[str] = frozenset()
     if covered is not None and covered[0] == org:
