@@ -38,6 +38,7 @@ from server.core.errors import (
     OverloadedError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.label_scope import ItemRef
 from server.core.principals import actor_for
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -90,7 +91,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import ItemEntry, LabelSet
 from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
@@ -4388,6 +4389,37 @@ def test_a_copy_whose_label_names_a_namespace_is_refused(
         0,
     )
     assert detail["namespaces"] == ["r1"]
+    assert library.copies(src.source_id) == [] and library.audits == []
+
+
+def read_an_item(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker's reads hold one item of an access mirror, as a document served to it
+    through a labelled row leaves: the item and no entry of the mirror."""
+    item = ItemRef("acl-" + "ab" * 12, "https://docs.example.com/1")
+
+    async def reads(org: str, key: str, **_: Any) -> Any:
+        entry = ItemEntry(item, "", "", "", datetime(2026, 1, 1), key)
+        return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items=(entry,))
+
+    monkeypatch.setattr(kh.write_labels.run_reads, "marked_reads", reads)
+
+
+def test_an_upload_drawn_from_items_stores_no_copy(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload its worker's per-item reads attribute is stored or audited: the
+    copy would be stored in the namespace, where no item's list decides who reads it."""
+    src = world.assign()
+    claim = _claim().claim
+    read_an_item(monkeypatch)
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["message"]) == (
+        422,
+        "derived_from_mirror",
+        kh.write_labels.COPY_FROM_ITEMS_TEXT,
+    )
     assert library.copies(src.source_id) == [] and library.audits == []
 
 

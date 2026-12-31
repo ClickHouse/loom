@@ -31004,7 +31004,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1180. **A source's upload that per-item reads attribute is refused** (no migration, no
-      setting, no stored form, no wire field; `labels._refuse_ingested_items`). On N,
+      setting, no stored form, no wire field; `labels._computed`). On N,
       `knowledge.source.worker.put` and each entry of `knowledge.source.worker.put_batch`
       take the writer's per-item reads into the upload's label, with their markers, as a
       content write does: an upload they attribute answers 422 `derived_from_mirror` with
@@ -31014,11 +31014,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its items, served to every reader of the namespace, or of the copy's own access list
       on a mirror. While both serve, the same upload can be stored or refused by the
       replica that answers it; a copy N-1 stored stays as it is until the source uploads
-      or retires it. N sends one more statement per upload call from a bot with a token
-      (the marker read of its token run and writer identity), and for a person writer the
-      read of its run's or writer identity's item reads and their markers. No operator
-      step is needed and a rollback needs none. `tests/unit/test_per_item_write.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      or retires it. For each record N-1 already read for an upload's label (a bot's token
+      run with its writer identity, a bot's own run, a cited run), N sends one marker read
+      more. Where N-1 read none, N reads the item reads and their markers: two statements
+      for a bot with no token and no run of its own (its MCP session run and writer
+      identity), and for a person writer in a target that does not label people's writes
+      (its run's levels, or its MCP session run and writer identity). A put_batch sends
+      them once per call. No operator step is needed and a rollback needs none.
+      `tests/unit/test_per_item_write.py`, `tests/unit/test_source_worker_ops.py` and
+      `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

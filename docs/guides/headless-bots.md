@@ -928,8 +928,13 @@ its token recorded a read, and is stored unlabelled with the declaration `implic
 which its audit row records. Once the worker's run or token read a namespace, that read
 labels the upload, and an upload whose label names a namespace is refused (422
 `label_too_wide` with `cause: source_copy`, or `derived_from_mirror` on a mirrored
-source): a copy is stored in the source's namespace, never apart. An upload is labelled
-only where its copy is about to be written: one answered `unchanged` or `over_cap` reads
+source): a copy is stored in the source's namespace, never apart. A copy carries no
+item either, so on any source an upload is refused 422 `derived_from_mirror` when its
+writer read restricted documents, each served through its own access list, in its run,
+the run it cites, or within `LOOM_LABELS_TOKEN_RUN_WINDOW_S` under its token or writer
+identity: write content drawn from such documents with `knowledge.upsert`, which serves
+it only to the readers they admit. An upload is labelled only where its copy is about to
+be written: one answered `unchanged` or `over_cap` reads
 no run record, and one whose write is then refused (`over_budget`, a required suite)
 counts no declaration. A table or push source assigned with `derived` (a flag on its
 card, set by `knowledge.source.worker_assign` or `--derived true` in the CLI) carries

@@ -1490,6 +1490,25 @@ def test_a_derived_sources_undeclared_entry_ends_the_batch_before_it_is_read(
     assert audit["subject"]["labels"][address_sha256(uri)]["declaration"] == "external"
 
 
+def test_an_entry_drawn_from_items_ends_the_batch_with_no_copy(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry the worker's per-item reads attribute is stored, audited, or
+    answered otherwise than its put is refused (`derived_from_mirror`), or when an entry
+    after it is written."""
+    src = world.assign()
+    claim = ops._claim().claim
+    ops.read_an_item(monkeypatch)
+    answer = _batch(claim, _entry("page-1"), _entry("page-2"))
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    assert (answer.results[0].error_code, answer.results[0].reason) == (
+        "VALIDATION_FAILED",
+        "derived_from_mirror",
+    )
+    assert lane.copies(src.source_id) == []
+    assert [a for a in lane.audits if a["event_type"] == PUT_BATCH] == []
+
+
 def test_each_entrys_own_label_reaches_its_row(
     world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:

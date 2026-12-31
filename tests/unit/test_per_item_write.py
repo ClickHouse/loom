@@ -730,6 +730,51 @@ async def test_an_upload_drawn_from_items_is_refused(
     assert world.counted == [("refused", "service_account")] * 2 + [("refused", "person")]
 
 
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_whose_item_reads_were_lost_is_held(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an upload is stored, or refused, while item reads it may draw on are not
+    all recorded: what they held cannot be told apart from nothing, so the upload is held
+    503 as a content write is. Lost item reads of the writer identity hold it for the
+    window; a cited run's mirror read with no item entry under it, for good. Neither is
+    counted as a refused write."""
+    key = "tok:jti-b::"
+    writer = "wid:bot:sa:helper"
+    world.records[key] = _record(key, items_lost=frozenset({writer}))
+    with pytest.raises(DerivationPendingError) as e:
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared.implicit_empty())
+    detail = _classified(e.value)
+    assert (detail["retryable"], detail["message"]) == (True, labels.IDENTITY_ITEMS_LOST_TEXT)
+    assert world.lost_asked == [writer]
+    del world.records[key]
+
+    async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
+        run = f"run:{run_id}"
+        return _record(run, mirror_reads=frozenset({MirrorRead(run, MIRROR, SINCE)}))
+
+    monkeypatch.setattr(run_reads, "cited", cited)
+    with pytest.raises(DerivationPendingError) as e:
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared(derived_from_run="c1"))
+    detail = _classified(e.value)
+    assert (detail["retryable"], detail["message"]) == (False, labels.RUN_ITEMS_LOST_TEXT)
+    assert world.counted == []
+
+
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_whose_item_reads_are_too_many_to_read_is_refused(
+    world: World, op: str
+) -> None:
+    """Fails when an upload whose writer's item reads hold more than one read takes is
+    stored: the items left unread could be any, so it is refused 422 `label_too_wide`
+    with cause `reads`, as a content write is."""
+    key = "tok:jti-b::"
+    world.records[key] = _record(key, items_truncated=True)
+    with pytest.raises(LabelTooWideError) as e:
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared.implicit_empty())
+    assert e.value.to_detail()["cause"] == "reads"
+
+
 async def test_a_record_takes_its_runs_reads_and_no_item(world: World, bot_read: Any) -> None:
     """Fails when memory.record.write's label leaves out a namespace its writer's token run
     read, or takes per-item reads into it: a record is stored in its namespace, where no
