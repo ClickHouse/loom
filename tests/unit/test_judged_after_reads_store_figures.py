@@ -118,8 +118,14 @@ class _OneCandidateCH(_FiguresCH):
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         await super().query_all(sql, params)
         return [
-            {"namespace": NS, "agent": "a", "user_id": "-", "session_id": "-"}
-            | {"memory_key": "peer", "dist": 0.1}
+            {
+                "namespace": NS,
+                "agent": "a",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "peer",
+                "dist": 0.1,
+            }
         ]
 
 
@@ -329,7 +335,6 @@ async def test_a_first_stage_on_no_proposed_key_decides_all_the_same(
     assert work.store_parts_withheld
 
 
-@pytest.mark.usefixtures("clickhouse_authority")
 async def test_the_candidates_heads_on_postgres_are_read_after_the_first_stage_decides(
     org_labels: Callable[[bool], list[str]],
     scope_of: Callable[[LabelScope], None],
@@ -350,6 +355,7 @@ async def test_the_candidates_heads_on_postgres_are_read_after_the_first_stage_d
     async def exact(*_: Any) -> str:
         return "exact"
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
     monkeypatch.setattr(conflicts, "_serving_method", exact)
     ch = _OneCandidateCH(False)
