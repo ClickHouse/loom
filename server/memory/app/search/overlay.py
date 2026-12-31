@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from server.core import pg, unconfirmed
+from server.core import pg, request_work, unconfirmed
 from server.memory.app.pg_delivery import search_document, served_row
 from server.memory.app.retrieval import gap_leg
 from server.memory.app.search import pg_validation
@@ -33,9 +33,13 @@ async def admit(
     set, and on self-managed replicas the markers of the namespaces in `gap.unread` or with
     a marked revision the overlay cannot score are confirmed (`pg_validation.admit_seen`).
     A parked live head the overlay does not serve is named in `degraded`. Under ClickHouse
-    alone nothing is read. storage-authority.md, "Search"."""
+    alone nothing is read. storage-authority.md, "Search". The gap read takes every one of
+    `namespaces` by its name, with no label condition and no scope, so the request holds its
+    store figures back first wherever the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
     if not pg.enabled():
         return {}, False
+    await request_work.withhold_store_parts_in(org)
     listing = await unconfirmed.listing()
     gap = await pg_memory.gap(org, namespaces, settings.pg_search_overlay_rows, listing)
     overlays = {}

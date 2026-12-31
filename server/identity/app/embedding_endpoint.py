@@ -11,11 +11,19 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
-from server.core import embedding_routes, pg, secrets_at_rest
-from server.core.errors import AuthInsufficientError, GatewayRequiredError, ValidationError
+from server.clients.embedding_route import RouteFailure
+from server.core import embedding_routes, secrets_at_rest
+from server.core.errors import (
+    AuthInsufficientError,
+    GatewayRequiredError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.identity.api.models_embedding_endpoint import (
     EmbeddingEndpointAdminInput,
@@ -26,6 +34,7 @@ from server.identity.api.models_embedding_endpoint import (
     RouteState,
     VerifiedSpace,
 )
+from server.identity.app.embedding_route_verify import content_endpoint
 from server.identity.app.org_admin import caller, one_org
 from server.llm import embedding_route
 from server.settings import settings
@@ -59,12 +68,31 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def _deployment_refusal() -> str:
-    """Why the deployment's embedder takes no route; '' when it does."""
+def _deployment_refusal(role: str) -> str:
+    """Why the embedder a route of `role` would stand in for takes none; '' when it
+    does."""
     from server.embedding.embedder import provider_for
 
     if settings.gateway_required():
         return ""  # refused as GatewayRequiredError
+    if role == "content":
+        if not content_endpoint():
+            return (
+                "the content namespaces embed with the deployment's embedder, which the "
+                "org's served route stands in for (a content route needs "
+                "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible under the Postgres authority)"
+            )
+        try:
+            settings.content_model()
+        except ValueError as e:  # a boot with no content namespaces allows this
+            return str(e)
+        if not settings.content_embedding_max_input_tokens:
+            return (
+                "the content endpoint states no input limit "
+                "(LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS is 0), so no canary can cover what "
+                "it sends"
+            )
+        return ""
     provider = provider_for(settings.embedding_model)
     if provider in ("bedrock", "gemini"):
         return (
@@ -75,11 +103,6 @@ def _deployment_refusal() -> str:
         return (
             "the deployment's compatible embedder states no input limit "
             "(LOOM_EMBEDDING_MAX_INPUT_TOKENS is 0), so no canary can cover what it sends"
-        )
-    if pg.enabled() and settings.content_embedding_provider == "compatible":
-        return (
-            "the content namespaces embed at their own endpoint "
-            "(LOOM_CONTENT_EMBEDDING_PROVIDER is compatible), which a route does not serve"
         )
     return ""
 
@@ -126,37 +149,109 @@ def _spaces_out(raw: str) -> list[VerifiedSpace]:
     return out
 
 
-def _state(row: dict[str, Any]) -> RouteState:
+def current_space(role: str) -> str:
+    """The space a route of `role` must serve now: the deployment's for `served`, the
+    content endpoint's model for `content`; '' when no content endpoint is configured or
+    its settings are refused."""
     from server.embedding.embedder import served_space
 
+    if role != "content":
+        return served_space()
+    if not content_endpoint():
+        return ""
+    from server.embedding.content import content_space
+
+    try:
+        model = settings.content_model()
+    except ValueError:  # a boot with no content namespaces allows this; a set says why
+        return ""
+    return content_space(model, settings.content_embedding_base_url)
+
+
+def _serves(role: str) -> tuple[str, int]:
+    """The model name a route of `role` sends its endpoint and the width it must answer,
+    so an org admin can start its server before the first save; ("", 0) while the
+    deployment's embedder takes no route."""
+    from server.embedding.content import content_embedder
+    from server.embedding.embedder import get_embedder, served_refusal
+    from server.embedding.routed import Routable
+
+    if settings.gateway_required() or _deployment_refusal(role):
+        return "", 0
+    if role == "content":
+        embedder: object = content_embedder(settings.content_model())
+    elif served_refusal() is None:
+        embedder = get_embedder()
+    else:
+        return "", 0
+    # Routable: the refusal above leaves out bedrock, gemini and a content model on the
+    # served embedder's prefix.
+    routed = cast(Routable, embedder)
+    return routed.route_model(), routed.dim
+
+
+def health_rows() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What Health reads of the routes this process last copied, with no read of its own:
+    each route that failed verification for the space it must serve, "<org> (<role>)",
+    and the orgs whose served route a queued model change's rebuild waits on (fallback
+    off, and held or not verified for the change's target)."""
+    target = embedding_route.target_space()
+    failing: list[str] = []
+    waiting: list[str] = []
+    for route in embedding_route.routes_in_hand():
+        current = current_space(route.role)
+        if route.error_stored and current not in route.spaces:
+            failing.append(f"{route.org} ({route.role})")
+        if (
+            target
+            and route.role == "served"
+            and not route.fallback
+            and (route.held or target not in route.spaces)
+        ):
+            waiting.append(route.org)
+    return tuple(sorted(failing)), tuple(sorted(waiting))
+
+
+def _state(row: dict[str, Any]) -> RouteState:
     if not row["base_url"]:
         return "none"
     if row["held"]:
         return "held"
     if settings.gateway_required():
         return "gateway_required"
-    current = served_space()
-    if not any(s.get("space") == current for s in embedding_route.spaces_of(str(row["spaces"]))):
-        return "not_verified"
-    # A save clears the last error: one stored since is a call the route failed.
-    return "failing" if row["last_error"] else "verified"
+    # A save clears the last error: one stored since is a call or a recheck the route
+    # failed.
+    if row["last_error"]:
+        return "failing"
+    current = current_space(str(row["role"]))
+    spaces = embedding_route.spaces_of(str(row["spaces"]))
+    if current and any(s.get("space") == current for s in spaces):
+        return "verified"
+    return "not_verified"
 
 
 def _output(row: dict[str, Any]) -> OrgEmbeddingEndpointOutput:
     named = bool(row["base_url"])
+    model, dims = _serves(str(row["role"]))
+    # A route saved before the setting was lowered runs at the setting: the number shown,
+    # and the one a Test sends back, is the one each process sends at.
+    concurrency = min(int(row["concurrency"]), settings.embedding_route_max_concurrency)
     return OrgEmbeddingEndpointOutput(
         org=str(row["org"]),
         role=row["role"],
         base_url=str(row["base_url"]),
         has_key=bool(row["key_enc"]),
         fallback_to_deployment=bool(row["fallback"]) and named,
-        concurrency=int(row["concurrency"]) if named else 0,
+        concurrency=concurrency if named else 0,
+        model=model,
+        dims=dims,
         spaces=_spaces_out(str(row["spaces"])) if named else [],
         state=_state(row),
         last_error=str(row["last_error"]),
         admitted_host=str(row["admitted_host"]),
         admitted_private=bool(row["admitted_private"]),
         note=embedding_route.EMBEDDING_ONLY,
+        generation=int(row["generation"]),
         updated_by=str(row["updated_by"]),
         updated_at=row["updated_at"] if row["updated_by"] else None,
     )
@@ -204,22 +299,6 @@ async def handle_org_embedding_endpoint(
     return _output(await _current(input.org, input.role))
 
 
-async def _spaces_to_verify() -> list[tuple[str, str, Any]]:
-    """(space, model label, embedder) for each embedding space a route may serve: the
-    deployment's current one first, then a queued model change's target."""
-    from server.embedding.embedder import get_embedder, served_model_label, served_space
-    from server.insights.app.provider_coordinator import queued_target
-
-    current = served_space()
-    found: list[tuple[str, str, Any]] = [
-        (current, served_model_label(settings.embedding_model), get_embedder())
-    ]
-    queued = await queued_target()
-    if queued is not None and queued[0] != current:
-        found.append(queued)
-    return found
-
-
 async def handle_org_set_embedding_endpoint(
     input: OrgSetEmbeddingEndpointInput,
 ) -> OrgEmbeddingEndpointOutput:
@@ -227,25 +306,30 @@ async def handle_org_set_embedding_endpoint(
     verified for the deployment's embedding space before it is stored, and one that fails
     is refused with nothing changed; a queued model change's target is verified too, and
     the route serves it only when that passes (an endpoint serving one model passes it
-    once its server serves the target, saved again)."""
+    once its server serves the target, saved again). The precondition: a route no longer
+    at `expected_generation`, or one whose generation moved while the save verified the
+    endpoint (a platform admin's clear, another save, a failed recheck), answers 409
+    PRECONDITION_FAILED (`reason: "embedding_route_changed"`) with nothing stored."""
     from server.auth.grant_claims import embedding_route_change
-    from server.identity.app.embedding_route_verify import verify
+    from server.identity.app.embedding_route_verify import verify_spaces
 
     org = input.org
     one_org(org)
     _require_reach(org)
     base_url = input.base_url.strip().rstrip("/")
     if not base_url:
-        # A clear always goes through: the org's content returns to the deployment's
-        # provider, whatever the deployment's embedder now is.
+        # A clear goes through whatever the deployment's embedder now is: the org's content
+        # returns to the deployment's provider.
         async with embedding_route_change(org):
-            return await _save(org, input.role, "", "", input, [], await _current(org, input.role))
+            row = await _current(org, input.role)
+            _require_unchanged(org, row, input.expected_generation)
+            return await _save(org, input.role, "", "", input, [], row)
     if settings.gateway_required():
         raise GatewayRequiredError(
             f"{settings.gateway_required_by()} sends model calls only to the inference gateway: "
             "an org's embedding route is not used"
         )
-    if why := _deployment_refusal():
+    if why := _deployment_refusal(input.role):
         raise ValidationError(
             f"no embedding route can be set: {why}", reason="embedding_route_refused"
         )
@@ -256,6 +340,7 @@ async def handle_org_set_embedding_endpoint(
             field="concurrency",
         )
     before = await _current(org, input.role)
+    _require_unchanged(org, before, input.expected_generation)
     if why := _url_refusal(base_url, before):
         raise ValidationError(f"base_url: {why}", field="base_url")
     same_url = embedding_route.endpoint_public(base_url) == embedding_route.endpoint_public(
@@ -280,27 +365,37 @@ async def handle_org_set_embedding_endpoint(
         admitted_host=str(before["admitted_host"]),
         admitted_private=bool(before["admitted_private"]),
         admitted_ranges=tuple(before["admitted_ranges"]),
+        role=input.role,
     )
-    spaces = []
-    for i, (space, label, embedder) in enumerate(await _spaces_to_verify()):
-        if why := await verify(candidate, embedder, space):
-            if i:
-                continue  # the target is served once a save verifies it
-            raise ValidationError(
-                f"the endpoint failed verification for {label}: {why}",
-                reason="embedding_route_unverified",
-            )
-        spaces.append(
-            {
-                "space": space,
-                "model": label,
-                "dims": embedder.dim,
-                "verified_at": _now().isoformat(),
-            }
+    try:
+        spaces, why = await verify_spaces(candidate)
+    except RouteFailure as failure:
+        # Busy, a wait the endpoint asked for or no room in this process: no verdict.
+        raise OverloadedError(
+            f"the endpoint was not verified: the route {failure.why}; nothing was saved, try again",
+            reason="embedding_route_busy",
+            retry_after_s=max(1, math.ceil(failure.retry_after_s)),
+        ) from None
+    if why:
+        raise ValidationError(
+            f"the endpoint failed verification for {why}", reason="embedding_route_unverified"
         )
     async with embedding_route_change(org):
-        return await _save(
-            org, input.role, base_url, key, input, spaces, await _current(org, input.role)
+        row = await _current(org, input.role)
+        # The verification vouches for the route as `before` held it, and for no URL, key
+        # or clear written since: each of those moves the generation.
+        _require_unchanged(org, row, int(before["generation"]))
+        return await _save(org, input.role, base_url, key, input, spaces, row)
+
+
+def _require_unchanged(org: str, row: dict[str, Any], generation: int | None) -> None:
+    """Refuse (409) a save of a route that is no longer at the `generation` it was read at;
+    None: no generation was read."""
+    if generation is not None and int(row["generation"]) != generation:
+        raise PreconditionFailedError(
+            f"the embedding route of org {quoted_name(org)} changed since it was read, so "
+            "nothing was saved: read it again",
+            reason="embedding_route_changed",
         )
 
 
@@ -379,7 +474,7 @@ async def admin_set(input: EmbeddingEndpointAdminInput, by: str) -> EmbeddingEnd
                 row["generation"] = int(row["generation"]) + 1
             else:
                 row["held"] = int(input.action == "hold")
-            row |= {"platform_by": by, "updated_at": _now()}
+            row["platform_by"] = by
             await embedding_routes.write(row)
         embedding_route.note_change()
         return _admin_output(row)
@@ -415,7 +510,6 @@ async def admin_set(input: EmbeddingEndpointAdminInput, by: str) -> EmbeddingEnd
                 "admitted_private": int(input.private),
                 "admitted_ranges": ranges,
                 "platform_by": by,
-                "updated_at": _now(),
             }
             await embedding_routes.write(row)
     embedding_route.note_change()

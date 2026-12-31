@@ -26,7 +26,8 @@ SMALL_VEC = [0.1] * 8
 # leaves none out, the plain namespace filter every other case renders; "unheld" holds a
 # lapsed removal of each target the request does not hold; "unread" is a scope whose
 # removal summary could not be read; "own" reads a shadow set that carries items, of
-# which a read under `own` serves the rows `OWN_ACTOR` wrote.
+# which a read under `own` serves the rows `OWN_ACTOR` wrote; "kept" reads one of a
+# shadow's two kept sets, so a read at a past time leaves out the other's rows.
 NARROWING: ContextVar[str] = ContextVar("analyzer_label_narrowing", default="")
 # The removal entry an "unheld" scope leaves out.
 LAPSED = "r#0:default_label"
@@ -34,6 +35,8 @@ LAPSED = "r#0:default_label"
 # that carries items.
 OWN_ACTOR = "sa:bot"
 OWN_SETS = (11, 12)
+# A "kept" scope's shadow sets: a person's kept set it reads, and another person's.
+KEPT_SETS = (13, 14)
 
 
 def label_for(targets: Iterable[str] | None) -> LabelScope:
@@ -52,6 +55,14 @@ def label_for(targets: Iterable[str] | None) -> LabelScope:
             shadows=dict.fromkeys(shadows, OWN_SETS),
             per_item=dict.fromkeys(shadows, frozenset(OWN_SETS[1:])),
             own_actor=OWN_ACTOR,
+        )
+    if form == "kept":
+        shadows = [shadow_of(t) for t in key or (NS,)]
+        return LabelScope(
+            targets=key,
+            org=ORG,
+            shadows=dict.fromkeys(shadows, KEPT_SETS[:1]),
+            kept=dict.fromkeys(shadows, frozenset(KEPT_SETS)),
         )
     return LabelScope(targets=key)
 

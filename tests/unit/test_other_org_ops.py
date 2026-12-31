@@ -16,6 +16,7 @@ grant reads, the classification, the rows and SCIM are faked."""
 from __future__ import annotations
 
 import dataclasses
+import uuid
 from collections.abc import Iterable, Iterator
 from typing import Any
 
@@ -181,7 +182,7 @@ async def test_a_listed_op_naming_a_namespace_goes_to_the_gate() -> None:
 # -- each listed op, run for an operator of another org -------------------------------------
 
 # Where each memory id lives: one per namespace.
-IDS = {f"id-{ns}": ns for ns in (NS, NOTES, VAULT, TEAM)}
+IDS = {str(uuid.UUID(int=i)): ns for i, ns in enumerate((NS, NOTES, VAULT, TEAM), 1)}
 
 
 @pytest.fixture

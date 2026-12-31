@@ -159,16 +159,17 @@ async def test_an_active_canonical_answers_under_a_newer_superseded_copy(
     assert durable == []
 
 
-async def test_an_id_is_live_in_scope_when_any_copy_inside_the_scope_is(conn: Any) -> None:
+async def test_an_id_is_read_in_scope_when_any_copy_inside_the_scope_is(conn: Any) -> None:
+    """A deleted copy counts: a reply may name a deleted successor's id."""
     mixed, foreign, gone = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     await _head(conn, "mine", 2, memory_id=mixed, status="superseded")
     await _head(conn, "theirs", 9, memory_id=mixed, user="u2")
     await _head(conn, "theirs-only", 4, memory_id=foreign, user="u2")
     await _head(conn, "gone", 3, memory_id=gone, tombstoned_at=UPDATED)
     ids = [str(mixed), str(foreign), str(gone), "junk"]
-    assert await dedup.live_ids_in_scope("o", ["n"], ids, scope=OWN_USER) == {str(mixed)}
-    whole = await dedup.live_ids_in_scope("o", ["n"], ids, scope=WHOLE_NAMESPACE)
-    assert whole == {str(mixed), str(foreign)}
+    assert await dedup.read_ids_in_scope("o", ["n"], ids, scope=OWN_USER) == {str(mixed), str(gone)}
+    whole = await dedup.read_ids_in_scope("o", ["n"], ids, scope=WHOLE_NAMESPACE)
+    assert whole == {str(mixed), str(foreign), str(gone)}
 
 
 async def test_a_successor_is_named_by_its_copy_inside_the_scope(conn: Any) -> None:

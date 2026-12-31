@@ -173,3 +173,65 @@ def test_the_first_boot_copies_each_route_once_but_a_retired_org_s(monkeypatch) 
     assert args[0] == ["acme", "beta"]
     assert args[11] == ['["10.1.0.0/16"]', "[]"]
     assert args[-1][0] == datetime(2030, 1, 2, 3, 4, 5, 678000, tzinfo=UTC)
+
+
+class _Namespaces:
+    """loom.namespaces in clickhouse-local, holding `rows`."""
+
+    def __init__(self, rows: list[str]) -> None:
+        self.rows = rows
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        insert = (
+            "INSERT INTO loom.namespaces (org, namespace, active, embedding_route_host, "
+            "updated_at) VALUES "
+        )
+        return run([ddl("namespaces"), insert + ", ".join(self.rows)], sql, params)
+
+
+def test_the_opted_in_namespaces_are_each_orgs_active_ones_at_their_newest_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a withdrawn consent, a deactivated namespace or another org's consent
+    reads as the org's opt-in."""
+    if CLICKHOUSE is None:
+        pytest.skip("needs the clickhouse binary")
+    rows = [
+        "('acme', 'secret', true, 'old.acme.example', '2030-01-01 00:00:00')",
+        "('acme', 'secret', true, 'embed.acme.example', '2030-01-02 00:00:00')",
+        "('acme', 'withdrawn', true, 'embed.acme.example', '2030-01-01 00:00:00')",
+        "('acme', 'withdrawn', true, '', '2030-01-02 00:00:00')",
+        "('acme', 'gone', false, 'embed.acme.example', '2030-01-01 00:00:00')",
+        "('acme', 'plain', true, '', '2030-01-01 00:00:00')",
+        "('beta', 'secret', true, 'embed.beta.example', '2030-01-01 00:00:00')",
+    ]
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Namespaces(rows))
+    found = asyncio.run(embedding_routes.opted_in_of(["acme", "gamma"]))
+    assert found == {"acme": {"secret": "embed.acme.example"}, "gamma": {}}
+
+
+def test_under_postgres_the_opted_in_namespaces_of_every_org_are_one_registry_select(
+    monkeypatch,
+) -> None:
+    from server.core import pg_registry
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def select(columns: Any, where: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((columns, where, args))
+        return [
+            {"org": "acme", "namespace": "secret", "embedding_route_host": "embed.acme.example"}
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_registry, "select", select)
+    found = asyncio.run(embedding_routes.opted_in_of(["acme", "beta"]))
+    assert found == {"acme": {"secret": "embed.acme.example"}, "beta": {}}
+    assert asked == [
+        (
+            ("org", "namespace", "embedding_route_host"),
+            "org = ANY($1::text[]) AND active AND embedding_route_host <> ''",
+            (["acme", "beta"],),
+        )
+    ]

@@ -203,13 +203,11 @@ LIMIT {{read_plus_one:UInt32}}
 # At `/*readable*/`, with decisions stored in a derived shadow (`records_of`'s `apart`):
 # a record of one of them only when made on the version of its row the request was served
 # or on one the request's label scope admits (`{in_label}`, the scope of the stored names'
-# targets, rendered for the history, so the reader's own rows of a set read on those rows
-# alone are let in), each matched on the record's own row key too, so a record of another
-# row key of the id (a person's kept version) folds for no other row holding the same
-# version number. The history is no table of the live heads, so the term lets in no
-# version an open publication request names, which only a read of those heads does
-# (`label_scope.REQUESTED_TABLES`), as no history read admits one. Version 0, which a
-# build before migration 535 stores, names neither.
+# targets), each matched on the record's own row key too, so a record of another row key
+# of the id (a person's kept version) folds for no other row holding the same version
+# number. The history term admits the reader's own versions. Only live heads admit a
+# version named by a publication request (`label_scope.REQUESTED_TABLES`). Version 0,
+# which a build before migration 535 stores, names neither.
 _READABLE_SQL: Final = """
   AND ((namespace, memory_id) NOT IN {apart_pairs:Array(Tuple(String, UUID))}
        OR (namespace, agent, user_id, session_id, memory_key, memory_id, reviewed_version)

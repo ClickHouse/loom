@@ -152,8 +152,8 @@ def test_each_profile_has_a_job_with_its_timeout_and_profile() -> None:
 
 
 def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_checks() -> None:
-    assert schedule.cases("content") == {"I1", "I2", "I3", "I4", "R"}
-    assert schedule.cases("postgres") == set(schedule.CASES) - {"I4"}
+    assert schedule.cases("content") == {"I1", "I2", "I3", "I4", "I5", "R"}
+    assert schedule.cases("postgres") == set(schedule.CASES) - {"I4", "I5"}
     assert schedule.cases("clickhouse") == {
         *("F2", "F4", "F5", "F6", "F8a", "F8b"),
         *("I1", "I2", "I3", "R"),

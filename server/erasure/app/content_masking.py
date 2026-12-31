@@ -49,7 +49,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from server.core import ch, content_directory, content_placement, rmt_carry
+from server.core import ch, content_directory, content_placement, org_registry, rmt_carry
 from server.core.content_directory import Entry
 from server.core.content_placement import Placed
 from server.erasure.store import content_passes as store
@@ -172,7 +172,9 @@ async def placements(
 ) -> Placements:
     """The namespaces of shard `shard_id`, behind `c`, a pass works on (step 1), on a
     `pooled` one the `dropping` namespaces of the orgs being deleted among those it drops. A
-    move's source copy is taken on the shard alone: its directory row places it elsewhere."""
+    move's source copy is taken on the shard alone: its directory row places it elsewhere. An
+    org a move between cells fences is left to the cell that serves it after the flip: both
+    cells reach the shard, and only one masks it."""
     worked = ("active", DROPPING, "draining")
     placed = [p for p in await content_placement.every(c) if p.state in worked]
     by_org: dict[str, list[Placed]] = defaultdict(list)
@@ -185,6 +187,8 @@ async def placements(
     dropped: list[Placed] = []
     moved: list[Placed] = []
     for org, rows in sorted(by_org.items()):
+        if org_registry.fenced(org):
+            continue
         entries = {e.ns_id: e for e in await content_directory.org_entries(org)}
         here = {ns_id for ns_id, e in entries.items() if shard_id in _shards_of(e)}
         dropped += [

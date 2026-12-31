@@ -16,7 +16,10 @@ statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`).
+shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
+run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
+version, bounds and reduction statements leave out the other's rows
+(`label.kept.memory_repo.past_time`).
 """
 
 from __future__ import annotations
@@ -118,6 +121,7 @@ _BASES = (
     "undecided_pr_decisions",
     "deep_evidence",
     "source_bodies",
+    "evidence_support",
 )
 
 
@@ -189,7 +193,7 @@ async def _duplicate_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.canonical_rows_by_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
     await M.superseded_successors(ORG, rows[:1], scope=WHOLE_NAMESPACE, ch=ch)
     await M.successor_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
-    await M.live_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
+    await M.read_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
 
 
 def _under_forms(drive: Drive) -> Drive:
@@ -494,4 +498,14 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("label.record_audience", "server.memory.app.records", _record_audience, {}))
+    past = by_name["memory_repo.past_time"]
+    out.append(
+        Case(
+            "label.kept.memory_repo.past_time",
+            past.module,
+            _under_forms(past.drive),
+            {**past.axes, "label": ("kept",)},
+            past.rows,
+        )
+    )
     return out
