@@ -631,13 +631,14 @@ def test_report_origins_are_read_in_one_statement(
     assert "WHERE org = {org:String}" in sql
     assert "AND (namespace, report_id) IN {pairs:Array(Tuple(String, String))}" in sql
     assert sql.endswith("SETTINGS select_sequential_consistency = 1")
-    # no report exists: every case loads with its run entries only, and no grant is read
+    # no report exists: every case loads with its run entries only; the grant of each
+    # namespace read was asked before the read, as for reports that exist
     assert _origins(out) == {
         "a": [],
         "b": [],
         "c": [{"namespace": "x", "run_id": "r", "report_id": ""}],
     }
-    assert reports.admin_asks == []
+    assert reports.admin_asks == ["desk", "team"]
     # a caller with no grant on any origin namespace reads no report
     ch.calls.clear()
     reports.ungranted = {"closed", "team", "desk"}
@@ -659,13 +660,11 @@ def test_an_unresolved_person_is_served_only_as_a_maintainer(
     reports.rows = {("team", REPORT): LEAD, ("desk", OTHER_REPORT): LEAD}
     both = [_as_report("desk", OTHER_REPORT), _as_report("team")]
     _publish(0, [_case(origin=[_report("team"), _report("desk", OTHER_REPORT)])])
-    # the reporter is served both, and no grant is asked for an answer it cannot change
+    # the reporter is served both
     assert _origins(_get()) == {"refund-window": both}
-    assert reports.admin_asks == []
     # someone else is served the reports of the namespace they administer
     reports.person, reports.administers = "other@example.com", {"desk"}
     assert _origins(_get()) == {"refund-window": both[:1]}
-    assert reports.admin_asks == ["desk", "team"]
     # the reporter, unresolved, is someone else
     reports.person = unresolved("the directory did not name one person")
     out = _get()
@@ -675,11 +674,11 @@ def test_an_unresolved_person_is_served_only_as_a_maintainer(
     assert _origins(_get()) == {"refund-window": []}
 
 
-def test_the_admin_grant_is_asked_once_for_a_namespace_that_holds_another_person_report(
+def test_the_admin_grant_is_asked_once_for_each_namespace_before_the_read(
     stored: _Suites, reports: _Reports
 ) -> None:
-    """Fails when the grant is read once a report, or for a namespace whose reports are
-    all the caller's or do not exist."""
+    """Fails when the grant is read once a report, or only for a namespace that holds
+    another person's report: whether it is asked would then say what the read found."""
     mine = "a" * 32
     reports.rows = {
         ("team", REPORT): LEAD,
@@ -695,7 +694,7 @@ def test_the_admin_grant_is_asked_once_for_a_namespace_that_holds_another_person
     ]
     _publish(0, [_case(origin=origin)])
     assert _origins(_get()) == {"refund-window": [_as_report("desk", mine), _as_report("team")]}
-    assert reports.admin_asks == ["desk"]
+    assert reports.admin_asks == ["desk", "gone", "team"]
     reports.administers = {"desk"}
     assert _origins(_get()) == {
         "refund-window": [
@@ -703,7 +702,7 @@ def test_the_admin_grant_is_asked_once_for_a_namespace_that_holds_another_person
             _as_report("team"),
         ]
     }
-    assert reports.admin_asks == ["desk"] * 2 and len(reports.reads) == 2
+    assert reports.admin_asks == ["desk", "gone", "team"] * 2 and len(reports.reads) == 2
 
 
 def test_a_stored_entry_as_an_older_build_republished_it_is_served_as_a_report(

@@ -123,18 +123,20 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   relation a record schema's `link` names, from `memory.record.write` and
   `knowledge.links.confirm`) write the name they quote by the same rule, `(name not shown)`
   included. So do the refusals of `hypothesis.record`, `requirement.record`,
-  `experiment.record`, `memory.set_aside` and `memory.chain` that name a memory key or the
-  type of the row it holds, and the `profile_schema.set` refusal of a property's name. A
-  value is no name: `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and `CONSTRAINT_VIOLATION` quote
-  the value a record write sent, and the `profile_schema.set` refusal the `type` of a
-  property, in at most 500 characters, and a longer one is cut and ends in `…`. The fields
-  follow the name alone, as sent: the code or tracker index refusal carries `namespace`
-  whenever the namespace itself can be listed, also where the text writes
-  `(name not shown)` for the pair, and leaves it out otherwise; `UNKNOWN_BRANCH` carries an
-  empty `branch` for a branch that cannot be listed; `UNKNOWN_FIELD` carries `fields`
-  whenever the undeclared names can be listed together, also where the text gives their
-  count, and leaves it out otherwise. The text is for a person: a client reads `code` and
-  `detail`.
+  `experiment.record`, `memory.set_aside` and `memory.chain` that quote a memory key or the
+  type of the row it holds (the refusal of a record at a key that holds a row of another
+  type, the `memory.set_aside` refusals with reason `not_a_kind` and `not_permitted`, and
+  the `NOT_FOUND` of a key with no live row), and the `profile_schema.set` refusal of a
+  property's name. A value is no name: `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and
+  `CONSTRAINT_VIOLATION` quote the value a record write sent, and the `profile_schema.set`
+  refusal the `type` of a property, in at most 500 characters, and a longer one is cut and
+  ends in `…`. The fields follow the name alone, as sent: the code or tracker index refusal
+  carries `namespace` whenever the namespace itself can be listed, also where the text
+  writes `(name not shown)` for the pair, and leaves it out otherwise; `UNKNOWN_BRANCH`
+  carries an empty `branch` for a branch that cannot be listed; `UNKNOWN_FIELD` carries
+  `fields` whenever the undeclared names can be listed together, also where the text gives
+  their count, and leaves it out otherwise. The text is for a person: a client reads `code`
+  and `detail`.
 - Some codes add fields to `detail`: `errors`, `errors_more`, `ignored_args` and
   `did_you_mean` on a validation failure, `refused` and `position` on a regular
   expression that `code.grep`, `code.search`, `context.fetch` or `knowledge.grep`
