@@ -83649,7 +83649,7 @@
         },
         {
          "dest": "status",
-         "help": "Print each content shard's load as placement reads it (stored bytes against its target, bytes written and search CPU of its newest metered hour), each org whose chunks pass a tenth of a shard's while it holds chunks on pooled shards, which takes dedicated shards, the pooled shards or an org's dedicated ones when no shard of the set that placement draws from is under its target, and the shards that placement leaves out for totals more than an hour behind.",
+         "help": "Print each content shard's load as placement reads it (stored bytes against its target, bytes written and search CPU of its newest metered hour), each org whose chunks pass a tenth of a shard's while it holds chunks on pooled shards, which takes dedicated shards, the pooled shards or an org's dedicated ones when no shard of the set that placement draws from is under its target, the shards that placement leaves out for totals more than an hour behind, and the shards that did not answer, whose chunks are not counted.",
          "metavar": "status"
         }
        ]
