@@ -5764,7 +5764,8 @@ revision's ingest. A working namespace lists none. Each read of the waiting runs
 the longest waiting first up to a bound, and the read of the review targets' label sets
 stops at one too, as does the read of the org's label namespaces and shadowed targets,
 where a shadow's person entries take one place however many people they name; past any of
-them the kind answers `capped` and its count is a floor. Each `label_upkeep` pass first
+them the kind answers `capped` and its count is a floor. Those reads hold the request's
+store figures back first, as the `namespaces` view's do. Each `label_upkeep` pass first
 counts the items of every org, whoever reviews them, and the age of the oldest
 (`loom.governance.labelled_awaiting_review`, `..._oldest_s`), in at most half of the
 pass's time, so the recount of the removal summary always has the rest. It leaves out an

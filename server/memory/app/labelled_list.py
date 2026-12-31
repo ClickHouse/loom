@@ -621,10 +621,14 @@ async def labelled_outputs_waiting(
     whose admin or declassify-role holder the caller is, one per run with a Declared
     complete write since the run's last review. None for a caller under the bot rules,
     which reviews nothing. An entry holds no count and no title. The count is a floor when
-    a read reached its bound (`capped`), the read of the org's review names included."""
+    a read reached its bound (`capped`), the read of the org's review names included. Its
+    reads of the label sets and of the waiting runs read as the `namespaces` view's do, so
+    the request holds its store figures back first, where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
     del caller  # the role checks read the request's caller
     if is_bot():
         return 0, False, []
+    await request_work.withhold_store_parts_in(org)
     names = await namespace_labels.review_names(org)
     if not names.review:
         return 0, False, []

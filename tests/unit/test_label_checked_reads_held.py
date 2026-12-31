@@ -3,7 +3,8 @@ store figures back before its first counted statement, decided by the caller's s
 the org, never by what the read finds: the heads an erasure preview's added documents, its
 listing and a person export serve (`speaker_documents.served_heads`), the heads a
 namespace-wide proposal's citations are judged on (`citations.first_unshared`), a
-declassification (`governance.declassify`) and a labelled list (`governance.labelled_list`).
+declassification (`governance.declassify`), a labelled list (`governance.labelled_list`)
+and the worklist's `labelled_output` items (`labelled_list.labelled_outputs_waiting`).
 
 A head of the target that carries a removal the caller does not hold answers as no head,
 but the statement that read it counted its row and bytes; a declassification's selection
@@ -35,7 +36,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, namespace_labels
-from server.auth.namespace_labels import NamespaceLabelFacts
+from server.auth.namespace_labels import NamespaceLabelFacts, ReviewNames
 from server.core import ch as ch_module
 from server.core import diagnostics, label_scope, pg, request_work, set_ids
 from server.core.label_scope import LabelScope
@@ -135,7 +136,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], _HeldCH]:
     documents' ClickHouse client and the Postgres heads; the clients the declassification
     and the labelled lists read through, a native withhold in NS, so a check of an address
     there sends the documents' tags read; a caller who reads and holds the declassify role
-    of every namespace; and one label set of the shadow naming the label namespace."""
+    of every namespace; and one label set of the shadow naming the label namespace, whose
+    target asks for review."""
 
     def install(postgres: bool) -> _HeldCH:
         client = _HeldCH(strict=False)
@@ -161,6 +163,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], _HeldCH]:
         async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
             return {n: NamespaceLabelFacts() for n in names}
 
+        async def review_names(org: str) -> ReviewNames:
+            return ReviewNames(
+                label_namespaces=frozenset({LABEL}),
+                shadowed=frozenset({NS}),
+                review=frozenset({NS}),
+            )
+
         monkeypatch.setattr(pg, "enabled", lambda: postgres)
         monkeypatch.setattr(documents, "_default_client", lambda: client)
         monkeypatch.setattr(pg_documents, "heads", heads)
@@ -173,6 +182,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], _HeldCH]:
         monkeypatch.setattr(labelled_list, "declassifies", allowed)
         monkeypatch.setattr(namespace_labels, "facts", facts)
         monkeypatch.setattr(authz, "row_reach", allowed)
+        monkeypatch.setattr(declassify, "declassifies", allowed)
+        monkeypatch.setattr(labelled_list, "is_bot", lambda: False)
+        monkeypatch.setattr(namespace_labels, "review_names", review_names)
         return client
 
     return install
@@ -196,6 +208,10 @@ async def _labelled_rows() -> Any:
     return await LABELLED_LIST(GovernanceLabelledListInput(org=ORG, namespace=LABEL, view="rows"))
 
 
+async def _labelled_output_items() -> Any:
+    return await labelled_list.labelled_outputs_waiting(ORG, LABEL, 10, None)
+
+
 # Each reader that judges by the request's scope of its target.
 BY_SCOPE: dict[str, Read] = {
     "erasure preview's added documents": _added_documents,
@@ -205,6 +221,7 @@ BY_SCOPE: dict[str, Read] = {
 BY_ORG: dict[str, Read] = {
     "declassification": _declassify,
     "labelled list's rows": _labelled_rows,
+    "labelled output worklist items": _labelled_output_items,
 }
 AUTHORITIES = pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 

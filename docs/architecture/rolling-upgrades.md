@@ -29908,8 +29908,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       declassification and the labelled lists hold the request's store figures back
       before they read** (no migration, no setting, no stored form, no wire field;
       `speaker_documents.served_heads` and `citations.first_unshared` call
-      `request_work.withhold_store_parts_under`, `governance.declassify` and
-      `governance.labelled_list` call `request_work.withhold_store_parts_in`). N holds back
+      `request_work.withhold_store_parts_under`, `governance.declassify`,
+      `governance.labelled_list` and `labelled_list.labelled_outputs_waiting` call
+      `request_work.withhold_store_parts_in`). N holds back
       the statement count, rows and bytes read of a request whose `served_heads` or
       `first_unshared` reads under a scope whose condition reads a label column, or under
       the plain filter in an org that may hold a labelled row: `erasure.speaker_preview`
@@ -29917,7 +29918,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       added rows, `erasure.export`, a `memory.set` whose proposal for the whole namespace
       cites documents, and a `knowledge.corrections.close` whose plan cites documents in
       an item for the whole namespace. It holds them back on every `governance.declassify`
-      and `governance.labelled_list` in an org that may hold a labelled row. Its
+      and `governance.labelled_list`, and on a `namespace.worklist` that reads the
+      `labelled_output` items, in an org that may hold a labelled row. Its
       `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
       while both builds serve, the figures N-1 reports for such a request still grow with
