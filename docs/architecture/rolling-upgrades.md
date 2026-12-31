@@ -28865,48 +28865,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_instruction_refs_store.py`, `tests/unit/test_instruction_hide.py`,
       `tests/unit/test_instructions_sync.py` and `tests/unit/test_instructions_plan.py`
       check N's side; the mixed-version gate does not check this rule.
-1121. **A list of memory at a past time names no key whose deciding version the caller's
-      labels hide, in the common shapes** (no migration, no setting, no wire field;
-      `past_time.scope_reduction`, `past_time.heads_behind`). N's statement that names the
-      keys of `memory.list` with `known_as_of` or `as_of` tests the caller's label
-      condition on each version, reduces each name a key is held under apart as rule 1134
-      says, and names a key only when, under some name, the condition admits a version of
-      it that may decide at the record time: the head then with `known_as_of` alone, and
-      with `as_of` the head too when it starts by the world time, else, and for any world
-      time before 1970, any live version not below that name's last delete. N's statement
-      that reads the heads the history lacks counts only the history rows the condition
-      admits under the head's name; `memory.search` with a time field reads it too. N-1
-      names a key by the namespace's names alone, reads its bounds and head, and judges
-      it, and counts every history row. Beyond what rule 1134 states, each key answers the
-      same on both builds but one: a hidden version a restore wrote with a snapshot's
-      older first write, the head at the record time, whose first write the retention
-      window has passed but not that of a readable version below it. N-1 lists that
-      version below, and N leaves the key out. For a caller who may not read every key N
-      sends fewer statements, with other parameters, and counts fewer in `Server-Timing`.
-      The coverage of a list or of a search at a past time can differ too, with either
-      time field. On N-1 a key hidden at the record time whose head today the caller reads
-      adds a `pending` gap when the history lacks that head, or a `retention_window` gap
-      when the window has passed it, since the head check answers before the label check;
-      N adds that gap only when the history holds no row of the key the caller may read
-      under the head's name. With `as_of`, N-1 adds a `cut` gap for an all-hidden key of
-      256 or more versions when none of its 256 newest decides, and keeps an all-hidden
-      key none of whose versions starts by the world time, since no version decides and
-      the label check never runs. Such keys count on N-1 toward the keys a page judges
-      without listing, so `complete`, the gap counts and where a page that reaches that
-      bound ends can differ between builds. N's naming statement also holds up to about a
-      fifth more memory under a label-reading scope. While
-      `max_bytes_ratio_before_external_group_by` keeps ClickHouse's default of 0.5, the
-      statement spills its aggregation to disk at about half the caller-shaped memory
-      limit. With `known_as_of` N reaches that at a smaller scope than N-1, about
-      2,000,000 keys of four versions, and answers that scope about twice as slowly, so a
-      scope near the caller-shaped time limit that N-1 answers can get the 422 that asks
-      to narrow it on N. A server or profile that sets that setting to 0 turns the spill
-      off, and N then gets the memory 422 for scopes N-1 answers. A cursor holds a key
-      position either build continues after, so the pages of one list served by both
-      builds skip no key and list none twice. The change stores nothing, so a rollback
-      needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the
-      mixed-version gate does not check this rule.
-
 1121. **`namespace.audit` and `namespace.validate` answer `healthy: false` when a rule
       the verdict rests on did not run** (no migration, no stored form; wire change): N
       answers `healthy: false` on `namespace.audit` when `coverage.rules_skipped` names
@@ -29924,6 +29882,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       granule the target's read takes. Both builds answer the same body and write the same
       rows. A rollback needs no step. `tests/unit/test_shadow_document_reads_work.py` checks
       N's side; the mixed-version gate does not check this rule.
+
+1145. **A list of memory at a past time names no key whose deciding version the caller's
+      labels hide, in the common shapes** (no migration, no setting, no wire field;
+      `past_time.scope_reduction`, `past_time.heads_behind`). N's statement that names the
+      keys of `memory.list` with `known_as_of` or `as_of` tests the caller's label
+      condition on each version, reduces each name a key is held under apart as rule 1134
+      says, and names a key only when, under some name, the condition admits a version of
+      it that may decide at the record time: the head then with `known_as_of` alone, and
+      with `as_of` the head too when it starts by the world time, else, and for any world
+      time before 1970, any live version not below that name's last delete. N's statement
+      that reads the heads the history lacks counts only the history rows the condition
+      admits under the head's name; `memory.search` with a time field reads it too. N-1
+      names a key by the namespace's names alone, reads its bounds and head, and judges
+      it, and counts every history row. Beyond what rule 1134 states, each key answers the
+      same on both builds but one: a hidden version a restore wrote with a snapshot's
+      older first write, the head at the record time, whose first write the retention
+      window has passed but not that of a readable version below it. N-1 lists that
+      version below, and N leaves the key out. For a caller who may not read every key N
+      sends fewer statements, with other parameters, and counts fewer in `Server-Timing`.
+      The coverage of a list or of a search at a past time can differ too, with either
+      time field. On N-1 a key hidden at the record time whose head today the caller reads
+      adds a `pending` gap when the history lacks that head, or a `retention_window` gap
+      when the window has passed it, since the head check answers before the label check;
+      N adds that gap only when the history holds no row of the key the caller may read
+      under the head's name. With `as_of`, N-1 adds a `cut` gap for an all-hidden key of
+      256 or more versions when none of its 256 newest decides, and keeps an all-hidden
+      key none of whose versions starts by the world time, since no version decides and
+      the label check never runs. Such keys count on N-1 toward the keys a page judges
+      without listing, so `complete`, the gap counts and where a page that reaches that
+      bound ends can differ between builds. N's naming statement also holds up to about a
+      fifth more memory under a label-reading scope. While
+      `max_bytes_ratio_before_external_group_by` keeps ClickHouse's default of 0.5, the
+      statement spills its aggregation to disk at about half the caller-shaped memory
+      limit. With `known_as_of` N reaches that at a smaller scope than N-1, about
+      2,000,000 keys of four versions, and answers that scope about twice as slowly, so a
+      scope near the caller-shaped time limit that N-1 answers can get the 422 that asks
+      to narrow it on N. A server or profile that sets that setting to 0 turns the spill
+      off, and N then gets the memory 422 for scopes N-1 answers. A cursor holds a key
+      position either build continues after, so the pages of one list served by both
+      builds skip no key and list none twice. The change stores nothing, so a rollback
+      needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
