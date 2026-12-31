@@ -103,10 +103,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `facet_person_grouping`, a default answer set or label settings sends no setting that
     # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
     # and stores nothing. So does a call that sends only the per-item limits, which a
-    # current server echoes. A server that does not keep decision categories or upload
-    # mining treats `decision_categories` and `mine_uploads` alike: it names the field in
-    # `ignored_args` beside another setting it writes, and refuses a call that sends only
-    # that field with that 422.
+    # current server echoes. A server that does not keep decision categories, upload
+    # mining or the embedding route's host treats `decision_categories`, `mine_uploads`
+    # and `embedding_route_host` alike: it names the field in `ignored_args` beside another
+    # setting it writes, and refuses a call that sends only that field with that 422.
     "collection.settings_set": {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
@@ -117,6 +117,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "declassify_role": "",
         "default_label": "",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "mine_uploads": "",
@@ -192,7 +193,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # one that does not keep the memory protection, the automatic clean-up or the person
     # grouping names it. A server that stores `label_person_writes` echoes it; one a release
     # behind names the other label settings in `ignored_args`, a default answer set,
-    # `decision_categories` and `mine_uploads` likewise.
+    # `decision_categories`, `mine_uploads` and `embedding_route_host` likewise.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -209,6 +210,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",

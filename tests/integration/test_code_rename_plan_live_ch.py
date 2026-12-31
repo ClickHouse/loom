@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from tests._inner_run import run_inner
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
@@ -151,10 +152,8 @@ def _node_strips_types() -> str:
 
 
 def _pytest(work: Path) -> int:
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
-        cwd=work,
-        capture_output=True,
+    return run_inner(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], cwd=work
     ).returncode
 
 

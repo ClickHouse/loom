@@ -1433,6 +1433,29 @@ The reads of `link_audit_labels` read every replica's writes, so a call sees the
 and labels an earlier one wrote, and so does the liveness check of the found links, as the
 write path reads them; the draw's arms and its reads of the items do not wait on them.
 
+A call's walk, from its read of the version's samples to the draw's last round, reads
+samples and links whose owner or end the caller may not read before its checks drop them,
+and where those fall decides how many batches and rounds it reads. So the walk runs as
+private work (`link_audits._picked`, through `item_links_read.uncounted`), as a links
+read's pages do ([the end read](#the-end-read)), and so do `label`'s read and check of
+the sample it names and every call's read of the label counts, which reads every stored
+sample of the version. Their statements, the samples the walk stores included, count in no
+`ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement figures, and
+carry no request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out. The
+request's time, and with it the `app` and `handler` durations of `Server-Timing`, still
+includes them. Reads that no sample decides stay counted, such as those of the source, its
+profile, the caller's link scope and the field classes where the answered ends are stored,
+so no `ch` or `pg` part of a call's `Server-Timing` and none of its ledger row's statement
+figures move whether or not a sample or link the caller may not read lies on its walk.
+`label` takes the caller's link scope whether or not the sample is stored, so a stored
+sample the caller may not read leaves those figures as a missing one does. A check inside that could not verify still marks the answer the
+server's, and what the checks note, a platform grant's `namespace.platform_access` audit
+row, a check a repeat of the call must pass or the audience's cut, reaches the request only
+for a row they keep (`link_targets.readable_rows`), and nothing for the decisions and
+records they resolve (`item_links_read._unnoted`). The counts an answer carries are the
+version's, whoever reads them: `correct`, `incorrect`, `labels` and `unlabelled` count
+every sample of the version, those the caller may not read included.
+
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
 admin, each current version of the namespace's sources that serves leads, with the labels
 it still needs (`state`: `too_few_labels`, `undecided` or `below_floor`).

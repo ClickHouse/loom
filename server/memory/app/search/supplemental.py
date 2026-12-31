@@ -34,7 +34,7 @@ async def _supplemental_leg(
     input = ctx.input
     try:
         ctx.actual_work["embedding_calls"] = int(ctx.actual_work["embedding_calls"]) + 1
-        sub_vec = await bounded_embed(ctx.embedder, sub_q, ctx.actual_work)
+        sub_vec = await bounded_embed(ctx.embedder, sub_q, ctx.actual_work, reads=ctx.reads)
     except Exception as err:  # noqa: BLE001 — a failed sub-query embed drops only that sub-query
         degradations.partial("embedder", "sub_query_dropped", err)
         return []

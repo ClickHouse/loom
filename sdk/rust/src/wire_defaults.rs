@@ -7173,6 +7173,9 @@ fn default_collection_entry_decision_categories() -> Option<Vec<String>> {
 fn default_collection_entry_mine_uploads() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_embedding_route_host() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_entry_assistant_default_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -7229,6 +7232,9 @@ fn default_collection_settings_set_output_decision_categories() -> Vec<String> {
 }
 fn default_collection_settings_set_output_mine_uploads() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_collection_settings_set_output_embedding_route_host() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_attribution_preview_held() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -22377,6 +22383,9 @@ fn default_namespace_get_output_decision_categories() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_mine_uploads() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_embedding_route_host() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_assistant_default_namespaces() -> Option<Vec<String>> {

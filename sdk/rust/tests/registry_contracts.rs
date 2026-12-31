@@ -14453,6 +14453,11 @@ fn namespace_get() {
         "namespace.get:mine_uploads"
     );
     assert_eq!(
+        encoded["embedding_route_host"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:embedding_route_host"
+    );
+    assert_eq!(
         encoded["assistant_default_namespaces"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:assistant_default_namespaces"
@@ -16254,6 +16259,11 @@ fn collection_settings_set() {
         encoded["mine_uploads"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "collection.settings_set:mine_uploads"
+    );
+    assert_eq!(
+        encoded["embedding_route_host"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "collection.settings_set:embedding_route_host"
     );
     assert_eq!(
         encoded["attribution_preview"],

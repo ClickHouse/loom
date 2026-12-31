@@ -257,7 +257,8 @@ both names where the caller may read the row of the name that holds them, and a 
 may not read under one name, such as another writer's own row, changes no answer. One
 exception fails closed by design: a version the caller may not read below a row it may
 read under the same name still counts toward the key's `high`, the expiry's anonymize
-and that name's newest delete.
+and that name's newest delete, except another person's kept version, which the reads
+leave out first, so it counts toward none of them.
 
 A row drawn from documents read through their own access lists ([which reads serve
 per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))
@@ -792,12 +793,13 @@ caller may not read that ingestion, the read answers `found: false` and the sear
 the document out, never serving an older ingestion in its place. A person's kept
 revision of a shared document, stored in the shadow at its address, is no ingestion of
 the document for another reader: the reads leave it out first, so another reader is
-answered as if it were absent, by time and by revision alike. Two kinds of kept revision
-are not left out, and are judged as any newer ingestion the caller may not read: on a
-shadow loaded whole, one whose set was stored since the replica loaded its sets, until
-the label set watermark moves (`acl_watermark_poll_seconds`) or the copy's TTL
-(`grant_cache_ttl_seconds`) passes; and, under the Postgres memory authority, one whose
-set lies past the sets a shadow's read keeps
+answered as if it were absent, by time and by revision alike. Three kinds of kept
+revision are not left out, and are judged as any newer ingestion the caller may not read:
+on a shadow loaded whole, one whose set was stored since the replica loaded its sets,
+until the label set watermark moves (`acl_watermark_poll_seconds`) or the copy's TTL
+(`grant_cache_ttl_seconds`) passes; under the Postgres memory authority, one whose set
+lies past the sets a shadow's read keeps; and, on a shadow loaded whole or under the
+Postgres memory authority, one whose set was removed
 ([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)). The
 records `knowledge.restore` writes are read under the same names (deleted and restored,
 below).
