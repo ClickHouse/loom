@@ -1462,8 +1462,11 @@ async def _rechunk_batch(
     result.read_misses += int(getattr(healed, "read_misses", 0) or 0)
     lost = int(getattr(healed, "lost_rounds", 0) or 0)
     if lost:
-        # The lost write holds the walk, so it fails the tier as one that raised does.
+        # The lost write holds the walk, so it fails the tier with the write's error, as
+        # one that raised out of the heal does.
         why = f"rechunk: {lost} round(s) lost a write at {cursor}/{total}"
+        if cause := getattr(healed, "lost_error", ""):
+            why += f": {cause}"
         result.errors.append(f"{cfg.label}: {why}")
         result.tier_failed(cfg, "ingest", why)
         attempted = identical = 0

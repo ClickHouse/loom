@@ -379,6 +379,7 @@ async def test_a_heal_round_that_lost_a_write_leaves_its_paths_for_the_next_meas
         round_files=3,
     )
     assert out.errors == 2 and out.lost_rounds == 1  # c.py, and the round's lost write
+    assert out.lost_error == "TimeoutError"
     assert repo.written == [("code_symbols", "a.py")]
 
 
