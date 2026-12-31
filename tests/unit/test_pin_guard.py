@@ -961,6 +961,31 @@ async def test_a_labelled_write_is_held_by_the_pins_of_its_own_label_set_alone(
 
 
 @pytest.mark.pinned_holders
+async def test_an_updates_new_text_meets_the_pins_of_the_label_set_its_row_stores(
+    pins: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update's new text whose row stores a label other than its head's, the
+    caller's label joined with the head's (`update._revision_label`), is judged beside the
+    pinned rows of the head's set: another identity's pin of another text in the set the
+    row stores refuses it 409, named, though no pin of the head's set holds the key."""
+    joined = (*_HELD, *_READ)
+    monkeypatch.setattr(
+        label_scope, "_loader", _reading(_HELD_SET, label_scope.label_identity(joined, 0))
+    )
+    head = _labelled_head()
+    await _hold(pins, _pin_of(joined))
+    sha = sha256_value(_OTHER)
+    # Judged beside the head's set, the new text meets no pin.
+    assert await pin_guard.refuse_new_text(head, _OTHER, sha, [], {}, ch=pins.ch)
+    with pytest.raises(HTTPException) as refused:
+        await pin_guard.refuse_new_text(
+            head, _OTHER, sha, [], {}, ch=pins.ch, label_columns=_set_columns(joined)
+        )
+    assert refused.value.status_code == 409
+    assert refused.value.detail["pinned_blocker_id"] == _PIN
+
+
+@pytest.mark.pinned_holders
 @pytest.mark.parametrize("how", ["memory.set", "update", "restore"])
 async def test_a_write_that_restates_its_targets_pin_meets_another_text_pinned_in_its_set(
     pins: Any, monkeypatch: pytest.MonkeyPatch, how: str

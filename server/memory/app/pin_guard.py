@@ -322,15 +322,19 @@ async def refuse_new_text(
     standing_columns: Mapping[str, Any],
     *,
     ch: Any,
+    label_columns: Mapping[str, Any] | None = None,
 ) -> bool:
     """Refuse, as `refuse_beside_pin` does, a new text `value`, of the hash `sha`, with `tags` and
     with who stands behind it (`standing_columns`), for the live row `head` beside a pinned
     row, before it is embedded: no status its conflict check gives it changes the answer.
-    False for a revision not asked about: one that keeps the text or is over a row that is
-    not live is for `refuse_beside_pin`, once it has its status."""
+    `label_columns`: the label the revision stores in place of the head's, beside whose
+    set's pinned rows it is judged (None: the head's). False for a revision not asked
+    about: one that keeps the text or is over a row that is not live is for
+    `refuse_beside_pin`, once it has its status."""
     if sha == head.content_sha256 or head.status not in LIVE_STATUSES:
         return False
     row = dict(head) | {"content_sha256": sha, "tags": tags, **standing_columns}
+    row |= label_columns or {}
     await refuse_beside_pin(row, ch=ch, head=head, value=value)
     return True
 

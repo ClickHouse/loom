@@ -65,18 +65,18 @@ class NotShared(LookupError):
 @dataclass(frozen=True, slots=True)
 class Share:
     """A share the checks let through: the label the row's next version stores, how its
-    answer reads (`resolved`), the key's versions under the other name it replaces, the
-    label columns the revision stores in place of the kept row's (`columns`; None for a
-    row shared already, which keeps its own), the cap it stores (`char_limit`): the
-    one the call sends, else the row's own, since a share stores the row as it is, and the
-    row's target (`home`), under whose shadow its label set is stored (`store_label`)."""
+    answer reads (`resolved`), the key's versions under the other name it replaces, those
+    the request is served (`replaced`) and the rest (`hidden`), the label columns the
+    revision stores in place of the kept row's (`columns`; None for a row shared already,
+    which keeps its own), and the cap it stores (`char_limit`): the one the call sends,
+    else the row's own, since a share stores the row as it is."""
 
     label: LabelSet
     resolved: Resolved
     replaced: tuple[MemoryRow, ...]
+    hidden: tuple[MemoryRow, ...]
     columns: Mapping[str, Any] | None
     char_limit: int | None
-    home: str
 
     @property
     def items_read(self) -> bool:
@@ -143,7 +143,8 @@ async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     """The share of `existing`, fetched for a caller with write access on its target
     whatever its label, as the revision `input` asks it, checked, storing nothing: a dry
     run is answered from the share returned (`answer`), and the write stores the label set
-    of a kept row's next version once its own checks pass (`store_label`). A row that is
+    of a kept row's next version once its own checks pass (`update._land_revision`). A row
+    that is
     neither kept nor carries an item, which holds nothing to share, and a row the request
     is not served (`labels.serves`) are answered as missing (`NotShared`), never revised
     with no change. Its checks over a kept row, in order: the row is kept for the caller's
@@ -176,30 +177,17 @@ async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     pair = await labels.key_pair(
         identity_of(existing), existing.memory_key, scope=WHOLE_NAMESPACE, own_actor=own
     )
-    replaced = pair.others(existing.namespace)
-    await protection_gate.refuse_early(replaced, "text")
+    others = pair.others(existing.namespace)
+    await protection_gate.refuse_early(others, "text")
+    replaced, hidden = pair.admitted(others), pair.hidden_of(others)
     # A row shared already names no person: its answer is the caller's.
     person = revised.person or labels.request_person()
     resolved = await labels.shared_outcome(input.org, revised.home, revised.items, person)
     cap = existing.char_limit if input.char_limit is None else input.char_limit
     if not revised.kept:
-        return Share(label, resolved, replaced, None, cap, revised.home)
+        return Share(label, resolved, replaced, hidden, None, cap)
     columns = {"input_namespaces": list(label.entries), "label_set_id": label.label_set_id}
-    return Share(label, resolved, replaced, columns, cap, revised.home)
-
-
-async def store_label(org: str, share: Share | None) -> None:
-    """Store the label set a kept row's shared version carries (`labels.record_write`),
-    which its write (`update._write_revision`) asks right before the row, once every check
-    of the share and of the write has passed, so a share refused before then stores none; a
-    head moved since the read (503 `ADMISSION_CONTENDED`) leaves the set stored, serving no
-    row. Nothing for a revision that shares nothing (None) or a row shared already, which
-    keeps its own."""
-    if share is None or share.columns is None:
-        return
-    await labels.record_write(
-        org, share.home, share.label, actor=app_provenance.writer_actor() or ""
-    )
+    return Share(label, resolved, replaced, hidden, columns, cap)
 
 
 def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:
@@ -216,9 +204,11 @@ def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:
 
 
 async def finished(share: Share, op: str) -> dict[str, Any]:
-    """Once the shared version is stored: the key's versions under the other name retired
-    (`labels.supersede_other_name`), and the answer's per-item parts (`answer`)."""
+    """Once the shared version is stored: the key's versions under the other name retired,
+    those the request is not served as private work (`labels.supersede_unserved`), and
+    the answer's per-item parts (`answer`)."""
     await labels.supersede_other_name(share.replaced, op)
+    await labels.supersede_unserved(share.hidden, op)
     return answer(share)
 
 

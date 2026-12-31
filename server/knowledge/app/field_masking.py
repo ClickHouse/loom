@@ -4,16 +4,16 @@ A facet field a source's profile declares with a class is classed in the namespa
 source is registered in. To a caller whose access there does not include the class
 (`field_access.held`), its cells read `masked`, and so does every spelling of a value the
 item holds under it (as stored, with every run of whitespace one space, in that form as a
-heading is cleaned, and in the form quotes are compared in), at any revision, in every
-content field of the answer (`server.operations.content`). A whole word is read in the
-text served, except in a text that spells cleaned headings (`_CLEANED`), where a spelling
-is found wherever its characters stand and each word it stands in reads `masked` with it;
-the passage around a quote is also read in the stored words it was cut from
-(`ItemMasking.as_cut`). A model nested in an answer that names another item (a
-link's node, a replacing document) is masked by that item's values, a link's edge by the
-values of the items it records, its two ends, every other item the link found at the
-address of either end and every item that asserts the link, taken together, and a derived
-link's `projected` by the item it was read from, the link's end.
+heading is cleaned, and in the form quotes are compared in, each composed and decomposed),
+at any revision, in every content field of the answer (`server.operations.content`). A
+whole word is read in the text served, except in a text that spells cleaned headings
+(`_CLEANED`), where a spelling is found wherever its characters stand and each word it
+stands in reads `masked` with it; the passage around a quote is also read in the stored
+words it was cut from (`ItemMasking.as_cut`). A model nested in an answer that names
+another item (a link's node, a replacing document) is masked by that item's values, a
+link's edge by the values of the items it records, its two ends, every other item the link
+found at the address of either end and every item that asserts the link, taken together,
+and a derived link's `projected` by the item it was read from, the link's end.
 A mirrored copy is masked as its namespace's, a derived shadow as its target's. Masking
 runs before the answer is built, so nothing recorded from an answer holds a hidden value. A
 read whose masking cannot be decided refuses (`FieldClassesUnavailable`); the answer of a
@@ -30,6 +30,7 @@ import dataclasses
 import logging
 import math
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -594,8 +595,9 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
     without any `*` or backtick, and without any `*`, backtick, `<` or `>`, which one
     end of an emphasis pair, of a code span, of a tag or of an autolink leaves in it;
     and in the form quotes are compared in (`compared_text`), which the passage around a
-    quote is cut from. A form shorter than MIN_TERM_CHARS is left out, as a stored
-    spelling that short is."""
+    quote is cut from; and, for a spelling past ASCII, the spelling and each of these with
+    its letters composed and with them decomposed (NFC, NFD). A form shorter than
+    MIN_TERM_CHARS is left out, as a stored spelling that short is."""
     for s in spellings:
         forms = [" ".join(s.split()), compared_text(s)]
         if not _HEADING_MARKUP.isdisjoint(s):
@@ -614,6 +616,8 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
                 for cleaned in (_clean_title(text), *closed):
                     unmarked = (cleaned.translate(m) for m in (_PAIR_MARKS_OUT, _MARKS_OUT))
                     forms += [cleaned, *(" ".join(u.split()) for u in unmarked)]
+        if not s.isascii():
+            forms += [unicodedata.normalize(to, f) for to in ("NFC", "NFD") for f in (s, *forms)]
         for form in dict.fromkeys(forms):
             if form != s and len(form) >= MIN_TERM_CHARS:
                 yield form

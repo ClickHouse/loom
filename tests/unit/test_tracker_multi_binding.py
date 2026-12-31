@@ -18,6 +18,7 @@ from server.settings import settings
 from server.tracker.app import handlers as h
 from server.tracker.app import similar as tsim
 from server.tracker.app import source as tsrc
+from tests.unit.principals import acting_as, principal
 
 ORG = "acme"
 CODE = "code-widgets"
@@ -356,7 +357,6 @@ async def test_set_source_writes_the_ordered_list(wired, monkeypatch) -> None:
     monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
     monkeypatch.setattr(adm.reg, "refresh_db_repos", _refresh)
     monkeypatch.setattr(adm, "_require_same_org", lambda org: None)
-    monkeypatch.setattr(adm, "current_caller", lambda: ("alice", ORG))
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace",
         lambda org, ns: SimpleNamespace(repo="Acme/widgets"),
@@ -591,7 +591,6 @@ async def test_set_source_says_which_branches_read_the_links_too(wired, monkeypa
     monkeypatch.setattr(adm.reg, "refresh_db_repos", _noop)
     monkeypatch.setattr(b, "refresh_overrides", _noop)
     monkeypatch.setattr(adm, "_require_same_org", lambda org: None)
-    monkeypatch.setattr(adm, "current_caller", lambda: ("alice", ORG))
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace",
         lambda org, ns: SimpleNamespace(repo="Acme/widgets"),
@@ -608,3 +607,43 @@ async def test_set_source_says_which_branches_read_the_links_too(wired, monkeypa
     assert "read these links too" not in out.warning  # a clear delegates nothing
     # the stored links that decide which link is new read their own writes
     assert sequential == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_set_source_detail_names_an_operator_of_another_org(wired, monkeypatch) -> None:
+    """An operator of org ops is `platform:<subject>` in acme, so the links it sets there
+    are never recorded as set by the member who shares its handle."""
+    import server.code.app.repo_admin as adm
+    from server.code.api.models_repos import CodeRepoSetSourceInput
+    from server.operations.base import Role
+
+    details: list[str] = []
+
+    class _Repo:
+        async def get_state(self, org, ns, key):
+            return ""
+
+        async def set_state(self, org, ns, key, value, detail=""):
+            details.append(detail)
+
+    async def _noop(**_):
+        return None
+
+    async def _scope(org, ns, role=None, *, hides_answer=True):
+        return True
+
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
+    monkeypatch.setattr(adm.reg, "refresh_db_repos", _noop)
+    monkeypatch.setattr(
+        "server.code.domain.index.repos.repo_for_namespace",
+        lambda org, ns: SimpleNamespace(repo="Acme/widgets"),
+    )
+    monkeypatch.setattr(authz, "row_reach", _scope)
+    operator = principal(
+        Role.PLATFORM_ADMIN, org="ops", namespaces=("*",), subject="alice", service_account=False
+    )
+    with acting_as(operator):
+        await adm.handle_code_repo_set_source(
+            CodeRepoSetSourceInput(org=ORG, namespace=CODE, tracker_namespaces=[QA])
+        )
+    assert details == ["tracker links set by platform:alice"]

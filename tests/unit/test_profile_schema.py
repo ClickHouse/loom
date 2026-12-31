@@ -830,6 +830,30 @@ async def test_a_set_parses_its_schema_off_the_event_loops_thread(
 
 
 _TYPES = "type must be one of ['string', 'number', 'integer', 'boolean'] or array"
+# Half of a UTF-16 pair: a JSON body can carry it, and UTF-8 cannot encode it.
+_SURROGATE = "\ud800"
+_HOLDS_A_SURROGATE = "holds a lone surrogate (half of a UTF-16 pair), which UTF-8 cannot encode"
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_schema(a=_TZ | {"description": f"zone {_SURROGATE}"}), id="description"),
+        pytest.param(_schema(a=_DIET | {"enum": ["vegan", _SURROGATE]}), id="enum-value"),
+        pytest.param(_schema(a=_TZ | {_SURROGATE: 1}), id="keyword"),
+        pytest.param(_schema(a=_TZ) | {_SURROGATE: 1}, id="schema-keyword"),
+        pytest.param(_schema(**{_SURROGATE: _TZ}), id="property-name"),
+    ],
+)
+def test_a_schema_that_holds_a_lone_surrogate_is_refused(schema: dict[str, Any]) -> None:
+    """Fails when `parse` raises an encoding error for a schema that holds a lone surrogate
+    in a name or a value, which a call answers as a 500, or when its refusal repeats a
+    word of the schema: the refusal is the one a schema's other faults get, with one text
+    wherever the surrogate stands."""
+    with pytest.raises(ValidationError) as refused:
+        ps.parse(schema)
+    assert refused.value.status_code == 422
+    assert refused.value.message == f"profile schema: {_HOLDS_A_SURROGATE}"
 
 
 @pytest.mark.asyncio
@@ -838,27 +862,33 @@ _TYPES = "type must be one of ['string', 'number', 'integer', 'boolean'] or arra
     [
         pytest.param(
             _schema(a=_TZ) | {"it's": 1, 'a "b"': 2},
-            r"unsupported keyword(s) ['a \x22b\x22', 'it\x27s']",
+            r"unsupported keywords ['a \x22b\x22', 'it\x27s']",
             id="keywords",
         ),
         pytest.param(
             _schema(a=_TZ) | {"k" * 1_100: 1, "l" * 1_100: 2},
-            "2 unsupported keyword(s)",
+            "2 unsupported keywords",
             id="keywords-past-the-bound-together",
+        ),
+        pytest.param(_schema(a=_TZ) | {"": 1}, "1 unsupported keyword", id="keyword-empty"),
+        pytest.param(
+            _schema(a=_TZ) | {"k" * 2_047: 1},
+            "1 unsupported keyword",
+            id="keyword-past-the-bound",
         ),
         pytest.param(
             _schema(a=_TZ | {"it's": 1}),
-            r"a: unsupported keyword(s) ['it\x27s']",
+            r"a: unsupported keyword ['it\x27s']",
             id="property-keyword",
         ),
         pytest.param(
             _schema(a=_LANGS | {"it's": 1}),
-            r"property 'a': unsupported keyword(s) ['it\x27s']",
+            r"property 'a': unsupported keyword ['it\x27s']",
             id="array-keyword",
         ),
         pytest.param(
             _schema(a=_LANGS | {"items": {"type": "string", "plan\ufe0f": 1}}),
-            r"a.items: unsupported keyword(s) ['plan\ufe0f']",
+            r"a.items: unsupported keyword ['plan\ufe0f']",
             id="items-keyword",
         ),
         pytest.param(_schema(a=_TZ | {"type": "date"}), f"a: {_TYPES}, got 'date'", id="type"),
@@ -877,6 +907,16 @@ _TYPES = "type must be one of ['string', 'number', 'integer', 'boolean'] or arra
             "property name (name not shown) must match [a-zA-Z_][a-zA-Z0-9_]{0,63}",
             id="property-name-past-the-bound",
         ),
+        pytest.param(
+            _schema(**{"": _TZ}),
+            "property name (name not shown) must match [a-zA-Z_][a-zA-Z0-9_]{0,63}",
+            id="property-name-empty",
+        ),
+        pytest.param(
+            _schema(a=_TZ | {"description": f"zone {_SURROGATE}"}),
+            _HOLDS_A_SURROGATE,
+            id="lone-surrogate",
+        ),
     ],
 )
 async def test_a_refused_schema_writes_the_callers_words_within_a_bound(
@@ -885,9 +925,11 @@ async def test_a_refused_schema_writes_the_callers_words_within_a_bound(
     """Fails when `profile_schema.set` refuses a schema with a word of the caller's written
     as `repr` writes it, however long: the message lists the unsupported keywords together
     between brackets, each quoted with a quote mark and a character that renders as nothing
-    written as its escape, or counts them when they cannot be listed together; it names a
-    property that is no field name as one quoted name, or says the name is not shown; and
-    it quotes a type in at most 500 characters. Nothing is stored."""
+    written as its escape, or counts them when they cannot be listed together, one keyword
+    in the singular; it names a property that is no field name as one quoted name, or says
+    the name is not shown; and it quotes a type in at most 500 characters. A schema that
+    holds a lone surrogate is refused too, where an encoding error would answer a 500.
+    Nothing is stored."""
     from server.memory.api.models_profile import ProfileSchemaSetInput
     from server.memory.app import profile_schema as app
     from server.memory.store import profile_schemas

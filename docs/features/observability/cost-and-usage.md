@@ -304,12 +304,13 @@ What the measures leave out:
   the query tag for work under `ch.op_named` (the op for an audit page's reads, a
   summary's measure, source-name and grouped `idp_group` reads, a derived shadow's
   document heads read by address inside a request, a write's reads of the memories it
-  cites, an op by id's lookup of the namespaces that hold the id with their reach checks,
-  a refusal's write of its pattern's hit count, the grant reads of a request's access
-  checks and scope, the subject reads of `server.auth.aliases` and every read in
-  `server.auth.alias_rows`, the statement that folds a grant listing's, a member count's or
-  a grant resolution's spellings onto their people, a reader's contact rows, the mail
-  guard's person stores, the addresses an admin mail goes to, the contact rows of
+  cites, a write's or delete's removal of the rows its caller is not served
+  (`labels.remove_unserved`), an op by id's lookup of the namespaces that hold the id with
+  their reach checks, a refusal's write of its pattern's hit count, the grant reads of a
+  request's access checks and scope, the subject reads of `server.auth.aliases` and every
+  read in `server.auth.alias_rows`, the statement that folds a grant listing's, a member
+  count's or a grant resolution's spellings onto their people, a reader's contact rows, the
+  mail guard's person stores, the addresses an admin mail goes to, the contact rows of
   `admin.users`, the principal check of an org-wide `person.export` and the account check
   of a namespace admin's, `person.remove`'s read of the links of the account it releases,
   the reads before a link write, the mail limits' counts, a join request's or a source
@@ -320,8 +321,10 @@ What the measures leave out:
   as `vector.replicas`, for the reads that fill a process cache; `labels.sets_by_id` for a
   label set read by id); the
   [query attribution](../../architecture/clickhouse.md#query-attribution) list names
-  them), a row whose `call_tag` is the zero UUID, which a build that mints no call tag
-  files ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), and
+  them), the reads of an org's extractor serving index (`knowledge.extractor_serving`),
+  which a request may wait on but which run in no request, a row whose `call_tag` is the
+  zero UUID, which a build that mints no call tag files
+  ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), and
   statements already rotated out of `system.query_log` count nothing. No caller chooses
   the call tag, so calls sent under one request id (`X-Request-Id`) count apart, each its
   own statements. A [held request](../../guides/debugging.md#1-capture-the-requests-ids),
