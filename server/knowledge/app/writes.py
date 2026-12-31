@@ -2442,7 +2442,6 @@ async def _claim_rows(
 async def _head_after_removing_unserved(
     org: str,
     ns: str,
-    uri: str,
     head: DocumentRow | None,
     unserved: Sequence[DocumentRow],
     held: HeldSet,
@@ -2450,21 +2449,23 @@ async def _head_after_removing_unserved(
     served: Sequence[DocumentRow] = (),
     scope: LabelScope | None = None,
 ) -> DocumentRow | None:
-    """Removes `unserved`, the live documents at `uri` that the request is not served and
-    that a write lands over (`_seen_under_claim`): `head`, the one under `ns`, the name the
-    write lands in, and the other name's. Each goes unannounced with its effects and
-    chunks (`_remove_unserved`). Returns the row the write goes above: `head`, or when
-    `head` was removed, the address under `ns` re-read as an own write, the tombstone or
-    what an erasure of the document since left (the erasure took it, its marks and edges
-    with it), never a live row. An erasure that refused the tombstone while the address
-    still reads `head` live (its Postgres step ran, its ClickHouse step not yet) is
-    HeadMoved (409): the write neither ends what that document left nor lands above it. A
-    removal that cannot finish refuses the write, which stores no row: a row above a
-    document that stays would leave that document's open marks and edges under it, served
-    to readers who cannot read the document, and one beside the other name's would leave
-    the address two current documents, the hidden one served to its readers as if the
-    write had not replaced it. A hold covering one of them in `held`, the target's holds
-    the write read under the claim (`_holds_under_claim`), refuses the write before any is
+    """Removes `unserved`, the live documents at an address that the request is not
+    served and that a write lands over (`_seen_under_claim`): `head`, the one under
+    `ns`, the name the write lands in, and the other name's. Each goes unannounced with
+    its effects and chunks (`_remove_unserved`), and the address is read again under its
+    name as an own write (`_remove_landed_over`). Returns the row the write goes above:
+    `head`, or when `head` was removed, what that read found under `ns`, the tombstone
+    or what an erasure of the document since left (the erasure took it, its marks and
+    edges with it), never a live row. An erasure that refused a tombstone while the
+    document's name still reads it live (its Postgres step ran, its ClickHouse step not
+    yet), under either name, is HeadMoved (409) before the next removal: the write
+    neither ends what that document left nor lands above or beside it. A removal that
+    cannot finish refuses the write, which stores no row: a row above a document that
+    stays would leave that document's open marks and edges under it, served to readers
+    who cannot read the document, and one beside the other name's would leave the
+    address two current documents, the hidden one served to its readers as if the write
+    had not replaced it. A hold covering one of them in `held`, the target's holds the
+    write read under the claim (`_holds_under_claim`), refuses the write before any is
     removed, and one placed since, which the store's tombstone check meets, refuses it
     too: 422 `row_key_held`, the one answer for every version at the address the caller
     does not read and the write may not land on or remove. Next, still before any is
@@ -2479,22 +2480,18 @@ async def _head_after_removing_unserved(
     undone: one refused after `head` went leaves `head` removed, and so does a failure
     storing the row once both went (`commit_text`). Under a hold the retry is refused
     before its claim (`_labelled`, `_other_name_held`), so the removed `head` stays gone
-    while the hold stands. The removals and the read after them run as private work, under
-    the op's name (`ch.op_named`): a write at an address that holds nothing sends none of
-    them, so the request's counted statements, spans and metrics leave them out."""
+    while the hold stands. The removals and the reads after them run as private work,
+    under the op's name (`ch.op_named`): a write at an address that holds nothing sends
+    none of them, so the request's counted statements, spans and metrics leave them out."""
     if any(_covers(held, doc) for doc in unserved):
         raise _row_key_held()
     await _refuse_served_held(org, served, held, scope)
-    # not served: the row a write's version and revision go above; the write serves no text
     with private_work(logs_after=True), op_named(), own_write_reads(), _unread_holds_refuse():
         for doc in unserved:
-            await _remove_landed_over(org, ns, doc, held)
-        if head is None or not any(doc is head for doc in unserved):
-            return head
-        now = await documents_repo.get_one(org, ns, uri, include_superseded=True)
-    if _live_id(now):  # an erasure under way: its ClickHouse step has yet to drop the row
-        raise HeadMoved(uri)
-    return now
+            left = await _remove_landed_over(org, ns, doc, held)
+            if doc is head:
+                head = left
+    return head
 
 
 class _OtherNameMoved(HeadMoved):
@@ -2508,15 +2505,27 @@ class _OtherNameMoved(HeadMoved):
         super().__init__(moved.source_uri, moved.message, **moved.extra)
 
 
-async def _remove_landed_over(org: str, ns: str, doc: DocumentRow, held: HeldSet) -> None:
+async def _remove_landed_over(
+    org: str, ns: str, doc: DocumentRow, held: HeldSet
+) -> DocumentRow | None:
     """`_remove_unserved` of `doc` under `held`, for a write that lands in `ns`
-    (`_head_after_removing_unserved`): a hold the store's tombstone check meets is 422
-    `row_key_held`; an unfinished erasure that holds the removal back is worded as the
-    write's own store words it (`erasure_hold.write_refused`), as at an address with no
-    such document; and a head that moved under the other name than `ns`, or that
-    ClickHouse does not hold there, `_OtherNameMoved`."""
+    (`_head_after_removing_unserved`), then the address under `doc`'s own name read
+    again, which it returns: the tombstone, or what an erasure of the document since
+    left. A hold the store's tombstone check meets is 422 `row_key_held`; an unfinished
+    erasure that holds the removal back is worded as the write's own store words it
+    (`erasure_hold.write_refused`), as at an address with no such document. A head moved
+    since the claim's read, one ClickHouse does not hold, and a row still live after the
+    removal (an erasure under way took the document under the Postgres authority, its
+    ClickHouse step not yet) are HeadMoved, `_OtherNameMoved` under the other name than
+    `ns`."""
+    # not served: the row a write's version and revision go above; the write serves no text
     try:
         await _remove_unserved(org, doc, held=held)
+        now = await documents_repo.get_one(
+            org, doc.namespace, doc.source_uri, include_superseded=True
+        )
+        if _live_id(now):  # an erasure under way: its ClickHouse step has yet to drop the row
+            raise HeadMoved(doc.source_uri)
     except LegalHoldError:
         raise _row_key_held() from None
     except ErasureUnfinished as e:  # the delete's wording would name a removal
@@ -2525,6 +2534,7 @@ async def _remove_landed_over(org: str, ns: str, doc: DocumentRow, held: HeldSet
         if doc.namespace == ns:
             raise
         raise _OtherNameMoved(e) from e
+    return now
 
 
 def _rules_changed(namespace: str) -> OverloadedError:
@@ -2641,7 +2651,7 @@ async def commit_text(
     if unserved or served:  # decided before the row: no row stands beside a held document
         try:
             head = await _head_after_removing_unserved(
-                org, ns, uri, head, unserved, holds, served=served, scope=p.scope
+                org, ns, head, unserved, holds, served=served, scope=p.scope
             )
         except HeadMoved as moved:  # no row stored: answered as `_store_text`'s below
             # A conflict would name the head under ns, which did not move.
@@ -6170,7 +6180,10 @@ async def _over_unserved(
     past it, as a single write's (`commit_text`). An entry over one that stays stores
     nothing and answers as a single write whose removal is refused (`_head_stayed`): a row
     above a document that stays would leave its open marks and edges under it, and a draft
-    of a new address over it would read outdated to every reader."""
+    of a new address over it would read outdated to every reader. So does one whose address
+    still reads its document live once removed, HeadMoved: an erasure under way took it
+    (its Postgres step ran, its ClickHouse step not yet), as a single write's removal
+    (`_remove_landed_over`)."""
     org, ns = b.input.org, b.input.namespace
     over = {e.source_uri: heads[e.source_uri] for e in entries}
     hidden = [h for u, h in over.items() if h is not None and u not in seen and _live_id(h)]
@@ -6182,10 +6195,12 @@ async def _over_unserved(
         gone = [d.source_uri for d in hidden if d.source_uri not in stay]
         now = await documents_repo.get_many_by_uris(org, ns, gone, include_superseded=True)
     found = {d.source_uri: d for d in now}
+    # an erasure under way: its ClickHouse step has yet to drop the row
+    stay |= {u: HeadMoved(u) for u in gone if _live_id(found.get(u))}
     by_uri = {e.source_uri: e for e in entries}
     for uri, refusal in stay.items():
         b.outcomes[uri] = await _head_stayed(b, by_uri[uri], refusal)
-    for uri in gone:
+    for uri in (u for u in gone if u not in stay):
         over[uri] = found.get(uri)
         b.plans[uri] = replace(b.plans[uri], revision=next_revision(over[uri]))
     return over
@@ -6195,11 +6210,12 @@ async def _head_stayed(
     b: _Bulk, entry: _KnowledgeBulkEntry, refusal: HeadMoved | LegalHoldError
 ) -> _KnowledgeBulkEntryOutcome:
     """The outcome of `entry`, whose head the call is not served stayed, refused by
-    `refusal` (`_remove_unserved_many`), as a single write's whose removal is refused
-    (`commit_text`): a head moved since the claim's read, or one ClickHouse does not hold
-    (HeadMoved), answers a guarded entry's `conflict`, naming the head as the caller is
-    served it (`_settled_after_head_moved`), and refuses any other entry with its own
-    409; a hold keeping it refuses the entry 422 `row_key_held`
+    `refusal` (`_remove_unserved_many`, or a row an erasure under way left live,
+    `_over_unserved`), as a single write's whose removal is refused (`commit_text`): a
+    head moved since the claim's read, one ClickHouse does not hold, or one an erasure
+    left live (HeadMoved), answers a guarded entry's `conflict`, naming the head as the
+    caller is served it (`_settled_after_head_moved`), and refuses any other entry with
+    its own 409; a hold keeping it refuses the entry 422 `row_key_held`
     (`_head_after_removing_unserved`)."""
     uri = entry.source_uri
     if not isinstance(refusal, HeadMoved):

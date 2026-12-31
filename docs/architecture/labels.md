@@ -1130,11 +1130,12 @@ the org's removals bound (`summary_unread`) is not. A stored `memory.ask` answer
 precedent) keys on what the ask's search may read of each namespace it reads, that
 namespace's scope read alone as the search legs read it: the namespaces it reads beside the
 addressed one while every reader of each reads the same rows (`LabelScope.plain`), else
-each scope whole. An answer whose window holds a row of a namespace the key does not read,
-or a labelled row those scopes leave out, is not stored. Its evidence names a labelled row
-by the shadow it is stored in, read again under its target's scope, so it never shares an
-identity with the target's row of the same key. That read names `loom.memory`, as the legs
-read the row: under per-item `own`, and for a set read on its own rows alone
+each scope whole. An answer is not stored when a row of its window, or a ranked row its
+window leaves out, which the synthesis prompt stands for with one line, is of a namespace
+the key does not read or is a labelled row those scopes leave out. Its evidence names a
+labelled row by the shadow it is stored in, read again under its target's scope, so it never
+shares an identity with the target's row of the same key. That read names `loom.memory`,
+as the legs read the row: under per-item `own`, and for a set read on its own rows alone
 (`LabelScope.own_only`), it reads the caller's own rows, and it reads no version an open
 publication request lets in, which no search serves. A search document carries its memory
 row's label set and removals, which the search legs test on the document. Each leg also
@@ -4085,7 +4086,15 @@ principal (`context.uncounted_apart`): the read returns the marks the caller is 
 too, which decide what the plans read, and a close of one writes its rows with the labels
 it reads, so none of it may add to the request's statements, bytes or `Server-Timing`, nor
 leave a fact a later read of the request would skip a statement for. A check it could not
-verify still marks the answer the server's. A move carries to where the document goes only
+verify still marks the answer the server's. The effects of every wave on other documents,
+a namespace's wave's too, run uncounted in the request the same way, over the same copies
+(`document_effects._write_effects`): the reverse read returns the edges of every page
+built from the wave's documents, in any namespace and in any derived shadow, and each page
+it finds is claimed, read and written in an effect wave or left to the reconcile, so a
+page the caller may not read would otherwise add statements, rows and bytes to the
+request's `Server-Timing` and ledger row. The request's spans and metrics leave the
+effects out too: the mark counters do not count the parts they raise and close. The
+write's answer takes nothing from them. A move carries to where the document goes only
 the open marks whose episode's newest version is not withheld and carries the document's
 label (`anchoring.carry_code_state`), since each copy is a new episode there, which takes
 the destination's label, served, as in a declassification's move to the target; the others
@@ -6358,15 +6367,31 @@ tombstoned one included.
   read of a mirror or `degraded` entry and takes no count off the `include_per_item`
   entry, while a check that could not be verified still marks the answer as the
   server's, as a label check or a search prior's read that fails does, taking the
-  replacers it was to judge as hidden. A write counts a live replaces edge naming a
+  replacers it was to judge as hidden. A list of deleted documents (`knowledge.list`
+  `deleted_only`, `documents.list_deleted`) judges each address as `documents.label_split`
+  does: of the newest row under each name, whatever label it carries, the live rows, else
+  the newest deleted one by version. Unlike `label_split`, it leaves out a newest row of
+  the shadow that is another person's own kept version, of a set the request does not read
+  (`label_scope.unkept_and`), as a document read at a past time does, so every other
+  reader judges the address by the shared document. It lists the address once, by the
+  judged row, only when the row is deleted and the request's label scope admits it. So an
+  address deleted under both names is listed once, a deleted row beside a live document
+  under the other name, such as the tombstone a labelled write leaves under the target, is
+  not listed, and a newer deletion the caller cannot read keeps an older one it reads out:
+  such an address takes no place on the page and moves no cursor, as one that holds
+  nothing. The statement judges across the names only the addresses the shadow holds a row
+  at, and reads their rows and the target's whatever the scope hides, so the request holds
+  its store figures back by the scope and the org
+  (`request_work.withhold_store_parts_under`). A write counts a live replaces edge naming a
   document it writes or affects only when its writer's scope over the declaring document's
   own namespace admits that document, and the follow leg, the links leg and a worker's
   parse, which write for no one, count every live edge (`link_targets.replacing`,
   [living documents](living-documents.md#replaces)). Mark
   state is shared by every reader of a document: a mark closed because a live document
   replaces it (`how: replaced`, with `by`) is served to each reader of the target, one who
-  cannot read the replacer included. `knowledge.outline`, `knowledge.citations.check`
-  and a proposal's document source read the address as `knowledge.get` serves it: the
+  cannot read the replacer included. `knowledge.outline`,
+  `knowledge.citations.check` and a proposal's document source read the address as
+  `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each
   head on the label columns it selects, as `served_document` does, with no read of a label
@@ -6506,17 +6531,20 @@ tombstoned one included.
   would; a write that sends `expected_revision` answers a `conflict` for such a head under
   the name it lands in, and 409 for one under the other name, where a conflict would name
   a head that did not move. A hidden document an erasure took meanwhile is gone with its
-  marks and edges, and the write lands above its tombstone. A head under the name the
-  write lands in whose erasure has run under the Postgres authority but not yet in
-  ClickHouse, which the address still reads live, refuses the write 409, and the write
-  ends nothing it left. An unfinished erasure that holds the removal of a hidden document
-  back refuses the write 503, worded as the write's own store words that refusal
-  (`erasure_hold.write_refused`), as at an address with no such document, though there the
-  write sends its chunk and side rows before the store's check refuses its row, and here
-  it stops at the removal, before them. A document removed under the other name keeps what
-  its delete leaves (its `derived_from` edges, live for a restore) under its own name,
-  which the write's row, stored and read under the other name, never reads, so no end runs
-  for it. A head stored there since the write read the address is judged under the claim
+  marks and edges, and the write lands above its tombstone. After each removal the write
+  reads the address again under that document's name, as private work: a hidden document
+  under either name whose erasure has run under the Postgres authority but not yet in
+  ClickHouse, which its name still reads live, refuses the write 409 before any further
+  removal, as a head moved under that name, so the write lands neither above nor beside a
+  document under erasure and ends nothing it left. An unfinished erasure that holds the
+  removal of a hidden document back refuses the write 503, worded as the write's own store
+  words that refusal (`erasure_hold.write_refused`), as at an address with no such
+  document, though there the write sends its chunk and side rows before the store's check
+  refuses its row, and here it stops at the removal, before them. A document removed under
+  the other name keeps what its delete leaves (its `derived_from` edges, live for a
+  restore) under its own name, which the write's row, stored and read under the other
+  name, never reads, so no end runs for it. A head stored there since the write read the
+  address is judged under the claim
   as that read judges a head (`labels.over_other_side`), and one it refuses is never
   removed or written over in passing: a person's kept version
   the caller is not served, a shared version under a kept write, and the caller's own kept
@@ -6611,13 +6639,16 @@ tombstoned one included.
   refused (`writes._head_stayed`): 422 `row_key_held` for a hold placed since, its own 409
   for a head moved since the claims' read or one ClickHouse does not hold, or the
   `conflict` naming the head as the caller is served it for an entry that sends
-  `expected_revision`. A head that stays so refuses no other entry. Holds the store cannot
-  read (503 `HOLDS_UNREADABLE`) and an unfinished erasure that may reach the namespace
-  (503 worded as the write's own store words it, as under a single write) refuse the whole
-  call, since no removal there could pass: met at that commit, they refuse it with no row,
-  draft or tombstone stored; met while each head is removed alone, they refuse it with no
-  row or draft stored, and the heads removed alone before stay removed, as after a single
-  write that removed them. Right before the store, what each deleted document then at an
+  `expected_revision`. A head whose erasure has run under the Postgres authority but not
+  yet in ClickHouse, which the batch's read after the removal still finds live, stays
+  so too, answered as a head moved since. A head that stays so refuses no other entry.
+  Holds the store cannot read (503 `HOLDS_UNREADABLE`) and an unfinished erasure that may
+  reach the namespace (503 worded as the write's own store words it, as under a single
+  write) refuse the whole call, since no removal there could pass: met at that commit,
+  they refuse it with no row, draft or tombstone stored; met while each head is removed
+  alone, they refuse it with no row or draft stored, and the heads removed alone before
+  stay removed, as after a single write that removed them. Right before the store, what
+  each deleted document then at an
   entry's address left there, a head the batch removed or one deleted before, ends as
   under a single write, every such document's in one wave
   (`writes._hidden_lineage_ended`); each such document's parse record is stored as one no

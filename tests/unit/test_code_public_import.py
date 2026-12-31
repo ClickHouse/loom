@@ -1,0 +1,296 @@
+"""A package can expose a function under a shorter name."""
+
+from __future__ import annotations
+
+import json
+import time
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.app.index import gitrepo
+from server.code.app.search import handler
+from server.code.app.search import public_import as lookup
+from server.code.app.search.public_import import imported_function
+from server.code.domain.git_blob import blob_sha
+from server.code.domain.index.repos import WHOLE_TREE
+from server.code.domain.units import CodeUnit, estimate_json_tokens
+from server.core import request_work
+from server.core.read_envelope import ReplyBudget, bind_budget
+from server.memory.app import read_receipts
+from server.observability import invocation
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import gates, mcp_call, mcp_outcome, post_rows
+from server.transport.lean_results import mcp_op_result
+from server.transport.mcp_call import _validated_input
+
+INIT = "src/widget/__init__.py"
+MODULE = "src/widget/_queue.py"
+PUBLIC = "src/client/__init__.py"
+
+
+def test_follow_only_explicit_package_bindings() -> None:
+    imports = {INIT: "from ._queue import message as message\n"}
+    assert imported_function(INIT, "message", imports, {MODULE}) == MODULE
+    imports[PUBLIC] = "from widget import (\n    message,\n)\n"
+    assert imported_function(PUBLIC, "message", imports, {MODULE}) == MODULE
+    imports[PUBLIC] = "from ..widget import message\n"
+    assert imported_function(PUBLIC, "message", imports, {MODULE}) is None
+    same_name = "src/client/message.py"
+    imports[PUBLIC] = "from .message import message\n"
+    assert imported_function(PUBLIC, "message", imports, {same_name}) == same_name
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from ._queue import *\n",
+        "from ._queue import send as message\n",
+        "from ._queue import message as send\n",
+        "if enabled:\n    from ._queue import message\n",
+        "from ._queue import message\nmessage = other\n",
+        "from ._queue import message\nfrom .other import message\n",
+        "from ._queue import message\nfrom .other import *\n",
+        "from ._queue import message\ndel message\n",
+        "def load():\n    from ._queue import message\n",
+        "from ._queue import (\n    message,\n",
+    ],
+)
+def test_an_import_must_bind_the_requested_name_unambiguously(source: str) -> None:
+    assert imported_function(INIT, "message", {INIT: source}, {MODULE}) is None
+
+
+HEAD = "a" * 40
+QUERY = "How does client.message handle an empty request?"
+BODY = "def message(request):\n    if not request:\n        return None\n    return request[0]\n"
+OWNER = "src.widget._queue::message"
+
+
+def _request(**options: Any) -> CodeSearchInput:
+    args = {"query": QUERY, **options}
+    request = _validated_input(1, OPERATIONS_BY_NAME["code.search"], args, "r")
+    assert isinstance(request, CodeSearchInput)
+    return request
+
+
+def _page() -> CodeSearchOutput:
+    impl = CodeUnit(path=MODULE, symbol=OWNER, kind="function", body=BODY, start_line=1, end_line=4)
+    other = impl.model_copy(
+        update={"path": "src/widget/_other.py", "symbol": "src.widget._other::message"}
+    )
+    notes = "# The empty request and its default message from this queue.\n" * 2
+    more = [CodeUnit(path=f"other{i}.py", body=notes, start_line=1, end_line=2) for i in range(3)]
+    return CodeSearchOutput(results=[other, impl, *more], route="hybrid", as_of={"commit": HEAD})
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"token_budget": 0},
+        {"explain": True},
+        {"bodies": "auto"},
+        {"bodies": "none"},
+        {"cursor": "next"},
+        {"namespaces": ["a", "b"]},
+        {"repo_group": "group"},
+        {"query": "Where is client.message defined?"},
+        {"query": "How does Store.message handle an empty request?"},
+        {"query": "How do one.message and two.message differ?"},
+        {"query": "Given self.client.message(), what happens if request is empty?"},
+        {"query": "My client sends a request. How does client::message() handle an empty request?"},
+    ],
+)
+def test_only_one_public_behavior_on_a_compact_first_page(option: dict[str, Any]) -> None:
+    assert _request(**option)._public_spelling is None
+
+
+def test_verified_import_changes_source_only() -> None:
+    req = _request()
+    out = _page()
+    assert req._public_spelling == ("client", "message")
+    proof = (OWNER, "client.message")
+    out._public_import = proof
+    assert "_public_spelling" not in req.model_dump()
+    assert "_public_import" not in out.model_dump()
+
+    def places(public: tuple[str, str] | None) -> list[dict[str, Any]]:
+        reply = mcp_op_result(
+            "code.search", out.model_dump(), {"query": QUERY}, None, public_import=public
+        )
+        return list(reply["results"])
+
+    old, new = places(None), places(proof)
+    assert all("body" not in item for item in old)
+    assert new[1]["body"] == BODY and "body" not in new[0]
+    assert [item["path"] for item in old] == [item["path"] for item in new]
+    assert new[1]["symbol"] == OWNER
+    assert estimate_json_tokens(new) <= estimate_json_tokens(old)
+
+
+def _modules(case: str) -> tuple[dict[str, bytes], dict[str, dict[str, Any]]]:
+    sources = {
+        PUBLIC: b"from widget import message\n",
+        INIT: b"from ._queue import message\n",
+        MODULE: BODY.encode(),
+        "src/widget/_other.py": BODY.encode(),
+    }
+    sources[MODULE] += {
+        "competing_definition": b"def message(request): return 42\n",
+        "reassigned": b"message = lambda request: 1\n",
+        "deleted": b"del message\n",
+        "imported": b"from ._other import message\n",
+    }.get(case, b"")
+    files = {
+        path: {
+            "indexed_commit": HEAD,
+            "index_error": "",
+            "blob_sha": blob_sha(data),
+            "loc": data.count(b"\n"),
+        }
+        for path, data in sources.items()
+    }
+    if case == "package_conflict":
+        files["client/__init__.py"] = files[PUBLIC]
+    if case == "module_conflict":
+        files["src/widget/_queue/__init__.py"] = files[MODULE]
+    if case in ("public_submodule", "owner_subpackage"):
+        public = case == "public_submodule"
+        init = PUBLIC if public else INIT
+        sources[init] += b"from .message import ERROR\n"
+        files[init]["blob_sha"] = blob_sha(sources[init])
+        files[init]["loc"] = 2
+        path = "src/client/message.py" if public else "src/widget/message/__init__.py"
+        files[path] = files[MODULE]
+    if case == "bad_hash":
+        sources[INIT] = b"from ._other import message\n"
+    if case == "index_error":
+        files[MODULE]["index_error"] = "skipped"
+    return sources, files
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "match",
+        "package_conflict",
+        "module_conflict",
+        "public_submodule",
+        "owner_subpackage",
+        "bad_hash",
+        "different_body",
+        "competing_definition",
+        "reassigned",
+        "deleted",
+        "imported",
+        "unit_filter",
+        "fan_in_filter",
+        "index_error",
+        "different_head",
+        "scoped",
+        "prefix",
+        "deadline",
+        "budget_spent",
+        "denied",
+        "partial",
+        "overload",
+    ],
+)
+async def test_require_a_live_import_and_definition_in_scope(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    req, out = _request(), _page()
+    sources, files = _modules(case)
+    if case == "unit_filter":
+        req.exclude_unit_ids = ["other"]
+    if case == "fan_in_filter":
+        req.min_fan_in = 1
+    if case == "different_body":
+        out.results[1].body = "def message(): pass"
+    if case == "prefix":
+        req.path_prefix = "src/"
+    if case == "partial":
+        out.partial = True
+    if case == "deadline":
+        req.deadline_ms = 1
+    if case == "budget_spent":
+        monkeypatch.setattr(request_work, "age_s", lambda: 120.0)
+    prefixes = ("src/widget/",) if case == "scoped" else WHOLE_TREE
+    monkeypatch.setattr(
+        lookup, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=prefixes)
+    )
+    monkeypatch.setattr(lookup, "present_dir", AsyncMock(return_value="checkout"))
+    read = AsyncMock(side_effect=lambda commit, path, **kw: sources[path])
+    monkeypatch.setattr(gitrepo.LocalBlobBatch, "read", read)
+    head = "b" * 40 if case == "different_head" else HEAD
+    index = SimpleNamespace(
+        get_state=AsyncMock(return_value=head),
+        file_rows_for_paths=AsyncMock(
+            side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
+        ),
+    )
+    monkeypatch.setattr(lookup, "CodeRepo", lambda: index)
+    monkeypatch.setattr(lookup, "_MAX_SECONDS", 10.0)
+    if case == "denied":
+        index.file_rows_for_paths.side_effect = PermissionError
+        with pytest.raises(PermissionError):
+            await lookup.check_public_import("o", "ns", req, out, time.monotonic())
+        return
+    if case == "overload":
+        index.file_rows_for_paths.side_effect = TimeoutError
+    actual = await lookup.check_public_import("o", "ns", req, out, time.monotonic())
+    if case == "match":
+        assert actual == (OWNER, "client.message")
+        assert index.file_rows_for_paths.await_args.args[:2] == ("o", "ns")
+        assert [call.args for call in read.await_args_list] == [
+            (HEAD, p) for p in (PUBLIC, INIT, MODULE)
+        ]
+    else:
+        assert actual is None
+    if case in ("prefix", "scoped", "deadline", "budget_spent", "partial", "different_head"):
+        index.file_rows_for_paths.assert_not_awaited()
+        read.assert_not_awaited()
+
+
+async def test_search_keeps_the_match_off_the_shared_page_and_sends_the_definition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arguments = {"org": "o", "namespace": "ns", "query": QUERY}
+    req, shared = _request(**arguments), _page()
+    op = OPERATIONS_BY_NAME["code.search"]
+    target = gates.authz_target(op, org="o", namespace="ns", auth=None)
+    call = mcp_call._AdmittedCall(
+        1,
+        op,
+        req,
+        arguments,
+        None,
+        "r",
+        "",
+        "ns",
+        "o",
+        target,
+        toolset="coding",
+        fenced_structured=True,
+    )
+    monkeypatch.setattr(handler, "require_code_intel", lambda: None)
+    monkeypatch.setattr(handler, "_single_search", AsyncMock(return_value=shared))
+    verify = AsyncMock(return_value=(OWNER, "client.message"))
+    monkeypatch.setattr(lookup, "check_public_import", verify)
+    monkeypatch.setattr(post_rows, "post_handler_rows", AsyncMock())
+    monkeypatch.setattr(read_receipts, "flush_deferred", AsyncMock())
+    with (
+        request_work.bind(request_work.RequestWork()),
+        bind_budget(ReplyBudget()),
+        invocation.bind({"caller_type": "plugin"}),
+    ):
+        out = await handler._code_search(req)
+        reply = await mcp_outcome._success_response(call, out, 0, (None, None), None)
+    assert verify.await_args is not None and verify.await_args.args[:2] == ("o", "ns")
+    assert shared._public_import is None
+    sent = reply["result"]
+    assert sent["structuredContent"] == json.loads(sent["content"][0]["text"])
+    assert sent["structuredContent"]["results"][1]["body"] == BODY
+    assert "_public_import" not in sent["content"][0]["text"]
