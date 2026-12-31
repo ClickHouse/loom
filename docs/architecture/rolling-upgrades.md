@@ -31752,7 +31752,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_change_read_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1160. **A shadow-stored decision's review projects and decides from the records its readers
+1209. **A shadow-stored decision's review projects and decides from the records its readers
       read** (no migration, no setting, no stored form, no wire field;
       `decision_review._head_set_records`, `decision_reviews.records_of` with `head_set`,
       `decision_review._stored`, `decision_review._write_reread`). For a decision stored in
