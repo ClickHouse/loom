@@ -31460,8 +31460,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       statement count, rows and bytes read of the list under a scope whose condition reads
       a label column, and under the plain filter in an org that may hold a labelled row
       (`request_work.withhold_store_parts_under`): its `Server-Timing` carries no `ch` or
-      `pg` part and its ledger row no `out_ch_*` or `out_pg_*` figure. N-1 counts them. Both
-      send one statement. The change stores nothing, so a rollback needs no step.
+      `pg` part and its ledger row no `out_ch_statements`, `out_ch_read_rows`,
+      `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`,
+      `out_pg_elapsed_ms` or `out_pg_wait_ms` (`out_ch_share_wait_ms` and
+      `out_ch_share_peak` stay). N-1 counts them. Both send one statement. The change
+      stores nothing, so a rollback needs no step.
       `tests/unit/test_deleted_list_labels.py` checks N's side; the mixed-version gate
       does not check this rule.
 

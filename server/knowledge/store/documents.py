@@ -655,12 +655,13 @@ def held_addresses_sql(
 
 
 async def judged_scope(org: str, namespace: str) -> label_scope.LabelScope:
-    """The request's scope of `namespace`'s target, for a read that takes the target's heads
-    by address, counted, whatever label columns they carry, and judges them by it after
-    the read. The request holds its store figures back by the scope and the org first
-    (`request_work.withhold_store_parts_under`), for a list of no address too: a caller
-    may pass what its own read of the target found, and the hold must not tell whether
-    that read found a row."""
+    """The request's scope of `namespace`'s target, for a read that takes the target's heads,
+    counted, whatever label columns they carry, and judges them by it: by address after the
+    read, or in its own statement, as `list_deleted` judges each address across the target
+    and its derived shadow. The request holds its store figures back by the scope and the
+    org first (`request_work.withhold_store_parts_under`), for a list of no address too: a
+    caller may pass what its own read of the target found, and the hold must not tell
+    whether that read found a row."""
     scope = await label_scope.scope(org, [target_of(namespace)])
     await request_work.withhold_store_parts_under(org, scope)
     return scope
@@ -2757,12 +2758,10 @@ async def list_deleted(
     otherwise it answers as an address that holds nothing, so a hidden row there takes no
     place on the page and moves no cursor. Only the addresses the shadow holds a row at are
     judged across the names (`_judged_sql`). The statement reads those rows, and the
-    namespace's, whatever the scope hides, so the request holds its store figures back by
-    the scope and the org (`request_work.withhold_store_parts_under`), decided before the
-    read."""
+    namespace's, whatever the scope hides, so the scope comes from `judged_scope`, which
+    holds the request's store figures back by the scope and the org before the read."""
     params: dict[str, Any] = {"org": org, "window_start": window_start, "lim": int(limit)}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await judged_scope(org, namespace)
     names = label_scope.namespaces_sql(label, params)
     prefixes = prefixes_sql(params, uri_prefixes)
     where = prefixes
