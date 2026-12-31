@@ -3652,6 +3652,17 @@ says nothing of where such a version lies, in the shadow or in the namespace beh
 removal entry, only what a read of it already answers. Such a row matched to a version
 the caller is served, and every other such row, is judged by the label the plan gave it.
 
+The plan's read of the stored versions finds each payload row's version wherever it lies,
+in a namespace the caller cannot read and under a label it is not served too, and the
+reads after it follow what it found: the reach check of each namespace that holds one, the
+item sets of a matched version's label in a shadow, and the caller's label scope of a
+matched kind's row's namespace. So a restore whose payload holds a memory row holds its
+store figures back (`request_work.withhold_store_parts`), decided by the payload alone
+before that read (`snapshot_rows._by_version`). Neither the `ch` and `pg` parts of
+`Server-Timing` nor the ledger row's `out_ch_*` and `out_pg_*` columns tell a version the
+caller may not read from none, or where it lies. The restore's `app` and `handler` time
+still grows with those reads.
+
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was
 stored with and nothing of the caller's reads. What it reports is a read for its caller,
