@@ -15,7 +15,7 @@ export interface SourcePurge {
 }
 
 /** What a receipt says in place of its counts where the server withheld them. */
-export const PURGE_COUNTS_WITHHELD = "counts withheld: your labels may hide a copy";
+const PURGE_COUNTS_WITHHELD = "counts withheld: your labels may hide a copy";
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 const copies = (n: number) => `${n.toLocaleString()} ${n === 1 ? "copy" : "copies"}`;

@@ -6876,9 +6876,9 @@ name, id and kind, the cause, the mechanism `revocation`, the records of the cau
 changed since `revoked_since` in states `removed` and `purged` (`removed`) and
 `deferred` (`deferred`), and `done_at`. A reader whose labels may hide a row of the
 namespace reads both counts null ([reading labelled rows](labels.md#reading-labelled-rows)).
-Right after the row it sets `revoked_purged_at`
-under the sources lease, while the stored `revoked_since` is unchanged, rather than with
-the turn's state at its end, so a later failure of the turn does not lose the mark. A
+Right after the row it sets `revoked_purged_at` under the sources lease, while the stored
+`revoked_since` is unchanged, rather than with the turn's state at its end, so a later
+failure of the turn does not lose the mark. A
 receipt that could not be written is written by a later turn; only a failure between the
 row and its mark writes the row a second time.
 

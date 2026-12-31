@@ -1550,8 +1550,10 @@ of the row's namespace leaves a row out, or whose removals were not read, `audit
 an erasure export answer it with `removed`, `deferred` and `purged` null and no `hold_ids`
 (`removals.RECEIPT_COUNTS`), with no `row_hash`, and a snapshot's audit tail answers every
 caller so. A hold that deferred only a hidden copy would name that copy's hold, so the
-holds go with the counts. The dashboard's source purges list says such a receipt's counts
-are withheld instead of reading them as none.
+holds go with the counts. A mirrored source's receipt still counts the mirror's copies and
+names their holds to every reader whose labels hide no row of the namespace. The
+dashboard's source purges list says such a receipt's counts are withheld instead of reading
+them as none.
 
 What these rows still tell such a reader: that a row exists. A retirement writes one row a
 page of up to 500 copies (`ASSIGNED_PAGE`) and a release one a page of up to 500, source

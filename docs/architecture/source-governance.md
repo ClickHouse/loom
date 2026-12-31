@@ -2109,11 +2109,12 @@ window closing hours later. One `knowledge.source.copies_purged` audit row in th
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
 counted. The counts and the holds take every copy the walk reached, so a reader whose
-labels may hide a row of the namespace is answered them null and none
-([reading labelled rows](labels.md#reading-labelled-rows)). The receipt is filed and the entry written `done` under the sources lease, unless a
-home was added since the walk ended. A pass cut anywhere is run again whole:
-`privacy_remove` writes its records before its tombstones, the next pass reads them, and a
-pass that finds the entry's receipt filed already files no second one.
+labels may hide a row of the namespace reads them null, with no holds ([reading labelled
+rows](labels.md#reading-labelled-rows)). The receipt is filed and the entry written `done`
+under the sources lease, unless a home was added since the walk ended. A pass cut anywhere
+is run again whole: `privacy_remove` writes its records before its tombstones, the next
+pass reads them, and a pass that finds the entry's receipt filed already files no second
+one.
 
 The leg marks the pass behind, so the next one runs
 `knowledge_source_governance_behind_interval_seconds` later, only for work it can go on
@@ -2139,8 +2140,9 @@ to every reader of the namespace, any other's to a namespace admin alone, as a s
 source's details are shown to no one, with the counts and the holds to the admin only
 where the admin's labels hide no row of the namespace. A read narrowed to an audience is
 answered throughout as a reader who is no admin is, so it names no hold. Once such a
-source's purge is done it leaves the list, and its receipt, which every reader of the
-namespace reads in the audit log, names its counts and holds. The gauge
+source's purge is done it leaves the list, and its receipt in the audit log names its
+counts and holds to a reader whose labels hide no row of the namespace ([reading labelled
+rows](labels.md#reading-labelled-rows)). The gauge
 `loom.knowledge.revocation_purge_overdue` counts the pending entries past their `due_by`
 once the leg has run
 ([`LoomRevocationPurgeOverdue`](../operations/alerts.md#loomrevocationpurgeoverdue)), and
