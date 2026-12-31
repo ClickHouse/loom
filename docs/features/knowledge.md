@@ -1844,8 +1844,7 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   past its earlier copy, nor one left waiting on a record at that key, which a rerun
   splits once the copy's own record lands and leaves for a person (`refused`) once
   another writer's record lands there, nor one a widening moved into the namespace
-  whose edit would be lost
-  while only texts and times tell its earlier copy in the mirror from a decision mined
+  whose edit would be lost while only texts and times tell its earlier copy in the mirror from a decision mined
   there, and neither does any later answer: which decisions those are turns on rows of
   the mirror the admin may not read, so the note reads for them as for a decision the
   store was busy for. A bare `decisions_left` can therefore mean a decision that stays

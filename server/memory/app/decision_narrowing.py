@@ -665,8 +665,9 @@ async def _target(
     derives holds neither a copy nor such a row, since before the mark the other form is
     the key a mining of the item's copy derives. A copy at the other key form that holds
     a record past the part's (`_goes_on`) gives way to a copy at the key the run derives,
-    which an older build that passed it over made there, so the split goes on from that
-    one rather than refusing at the other form."""
+    or to a row there no record states that the copy may take (`_maybe_copy`), which an
+    older build that passed it over made there, so the split goes on from that one rather
+    than refusing at the other form."""
     # The copy of the part's item in the mirror is its own list origin.
     copy_address = change.copy_address(part.origin)
     scope = item_scope(change.collection, change.mirror, copy_address, copy_address)
@@ -680,13 +681,13 @@ async def _target(
     if copied_there and _goes_on(part, wanted, there, change.mirror):
         return there
     target = await _target_at(change, read, part, wanted, key, scope)
-    if _copy_of(change, read, part, wanted, target):
+    if _copy_of(change, read, part, wanted, target) or _maybe_copy(
+        change, read, part, target, own_ids
+    ):
         return target
-    if copied_there:
+    if copied_there or _maybe_copy(change, read, part, there, own_ids):
         return there
-    if _maybe_copy(change, read, part, target, own_ids):
-        return target
-    return there if _maybe_copy(change, read, part, there, own_ids) else target
+    return target
 
 
 async def _target_at(

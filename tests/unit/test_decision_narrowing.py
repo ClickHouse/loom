@@ -4213,22 +4213,31 @@ async def test_a_retired_mined_decision_with_no_row_leaves_the_keeper_to_move_wh
     assert (calls.steps, calls.edit_reads, mirror.cited_reads) == (["move drive/a"], 0, [under])
 
 
-@pytest.mark.parametrize("whole", [False, True], ids=["cut off", "whole"])
+@pytest.mark.parametrize("made", ["row", "cut", "whole"], ids=["its first row", "cut off", "whole"])
 async def test_a_copy_an_older_build_made_at_the_runs_key_beside_a_partial_one_is_gone_on_from(
-    mirror: _Mirror, whole: bool
+    mirror: _Mirror, made: str
 ) -> None:
     """A split begun at the other key form left a copy of the part there holding its
     first version and then one the part no longer holds; an older build, which passes
-    such a copy over, copied the part again at the key the run derives, cut off after its
-    first version or whole, and left the decision owed. Fails when the run refuses at the
-    other form's copy, which no run removes, so a split the older build would finish is
-    left for a person. The run goes on from the copy at its own key, and nothing is
-    written at the other form."""
+    such a copy over, copied the part again at the key the run derives and left the
+    decision owed: cut off between its first version's row and its record, which under
+    ClickHouse alone never lands, after that version, or whole. Fails when the run
+    refuses at the other form's copy, which no run removes, so a split the older build
+    would finish is left for a person. The run goes on from the copy at its own key, and
+    nothing is written at the other form."""
     read, part, under, after = _scoped_part()
-    mirror.fail_at = None if whole else 1
-    with contextlib.nullcontext() if whole else pytest.raises(RuntimeError):
-        await _fork_part(read, part)
-    mirror.fail_at = None
+    if made == "row":
+        mirror.heads[under] = SimpleNamespace(
+            memory_id="m-copy",
+            value="served:row",
+            content_sha256=_states(HELD["r1"]),
+            source_resource_id="",
+        )
+    else:
+        mirror.fail_at = None if made == "whole" else 1
+        with contextlib.nullcontext() if made == "whole" else pytest.raises(RuntimeError):
+            await _fork_part(read, part)
+        mirror.fail_at = None
     gone = _record("o2", after, 1.5, "We retry six times.")
     mirror.records.update(o1=HELD["r1"]._replace(memory_key=after, record_id="o1"), o2=gone)
     mirror.heads[after] = SimpleNamespace(
@@ -4248,6 +4257,98 @@ async def test_a_copy_an_older_build_made_at_the_runs_key_beside_a_partial_one_i
     assert {r: rec for r, rec in mirror.records.items() if rec.memory_key == after} == there
     assert mirror.heads[after].memory_id == "m-earlier"
     assert any(e.key == extractor_key(MIRROR, under) for e in mirror.edges)
+
+
+async def test_a_widened_decisions_partial_copy_at_the_other_form_goes_on_beside_a_minings_row(
+    mirror: _Mirror,
+) -> None:
+    """A decision a widening moved into the collection, whose head cites the mirror. A
+    split begun at the other key form left a copy of the part there holding its first
+    version and nothing past it, and at the key the run derives a mining of the item's
+    copy wrote its first row, citing the mirror as the copy would, before its record.
+    Fails when the run reads past the other form's copy, which it can go on from
+    (`_goes_on`), and takes that row for a copy whose record has not landed: the
+    decision waits on the mining (`unrecorded`). The run goes on from its copy at the
+    other form, the mining's row left as it is."""
+    read, part, under, after = _scoped_part()
+    read = dataclasses.replace(
+        read, head=SimpleNamespace(**{**vars(HEAD), "source_resource_id": _MINED})
+    )
+    first = HELD["r1"]._replace(memory_key=after, record_id="o1")
+    mirror.records["o1"] = first
+    mirror.heads[after] = SimpleNamespace(
+        memory_id="m-earlier",
+        value="served:o1",
+        content_sha256=_states(first),
+        source_resource_id=_MINED,
+    )
+    mirror.heads[under] = SimpleNamespace(
+        memory_id="m-mined",
+        value="served:x1",
+        content_sha256=_states(HELD["r1"]),
+        source_resource_id=_MINED,
+    )
+    assert await _fork_part(read, part) == ("", after)
+    at = [
+        json.loads(r.record_json)["outcome"]
+        for r in mirror.records.values()
+        if r.memory_key == after
+    ]
+    assert at == ["We retry three times.", "We retry five times."]
+    assert mirror.heads[under].memory_id == "m-mined"
+    assert not any(r.memory_key == under for r in mirror.records.values())
+
+
+@pytest.mark.parametrize("edit", [True, False], ids=["an edit", "no edit"])
+@pytest.mark.parametrize("landed", [True, False], ids=["its records", "its rows alone"])
+async def test_a_keepers_move_an_older_build_began_at_the_runs_key_beside_a_partial_copy(
+    calls: _Calls, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, landed: bool, edit: bool
+) -> None:
+    """Nothing stays. A split begun at the other key form left a copy of the keeping
+    part there holding its first version and then one the part no longer holds; an older
+    build, which passes such a copy over, began the decision's move whole to the key the
+    run derives and was cut off. Fails when the run refuses at the other form's copy
+    while the move's records are at its key: the move then never finishes. Once those
+    records are there the move goes on (`_move_left`), the decision moving whole with its
+    edit unread; before they land, the key holds only rows under the decision's own
+    memory id, so the run refuses at the other form's copy, its edit read first, and
+    removes the move's rows (`_moves_left` with no keeper)."""
+    read, part, under, after = _scoped_part()
+    read = dataclasses.replace(read, plan=dataclasses.replace(read.plan, keeper=part.origin))
+    mirror.held = dict(HELD)
+    calls.head_edit = edit
+    gone = _record("o2", after, 1.5, "We retry six times.")
+    mirror.records.update(o1=HELD["r1"]._replace(memory_key=after, record_id="o1"), o2=gone)
+    mirror.heads[after] = SimpleNamespace(
+        memory_id="m-earlier",
+        value="served:o2",
+        content_sha256=_states(gone),
+        source_resource_id="",
+    )
+    # The move keeps the decision's memory id and its records' ids.
+    mirror.heads[under] = SimpleNamespace(
+        memory_id=HEAD.memory_id,
+        value="served:r2",
+        content_sha256=_states(HELD["r2"]),
+        source_resource_id="",
+    )
+    if landed:
+        mirror.records.update({r: HELD[r]._replace(memory_key=under) for r in ("r1", "r2")})
+    removed: list[str | None] = []
+
+    async def moves_left(_change: Any, _read: Any, keeper: str | None, _own: Any) -> str:
+        removed.append(keeper)
+        return ""
+
+    monkeypatch.setattr(dn, "_moves_left", moves_left)
+    outcome = await dn._narrow_one(CHANGE, read)
+    if landed:
+        assert (outcome, calls.steps, calls.edit_reads) == (("moved", ""), ["move drive/a"], 0)
+        assert removed == [part.origin]
+    else:
+        want = ("none", "edited" if edit else "refused")
+        assert (outcome, calls.steps, calls.edit_reads) == (want, [], 1)
+        assert removed == [None]
 
 
 async def test_a_partial_copy_at_the_other_key_form_past_the_part_is_never_copied_again(
