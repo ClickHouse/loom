@@ -58,7 +58,7 @@ const SHOWN = 5;
 const ALL_KINDS = "*";
 // The `degraded` notes of a page whose example read, and of a dry run whose read of the
 // mentions, ran out of time.
-const EXAMPLES_UNREAD_NOTE = "identity: mention_examples_unread";
+const EXAMPLE_UNREAD_NOTE = "identity: mention_examples_unread";
 const PREVIEW_UNREAD_NOTE = "identity: mention_preview_unread";
 
 const STATES: { value: SuggestionState; label: string }[] = [
@@ -126,7 +126,7 @@ const pairKey = (p: SuggestedPair) => `${p.kind}/${p.left}/${p.right}`;
 /** The pairs of a page whose example read ran out of time: the page does not say which
  *  end's read it left, so each of its name-only ends with no example says it was not read. */
 const unreadOn = (page: SuggestionsAnswer) =>
-  page.degraded?.includes(EXAMPLES_UNREAD_NOTE) ? page.pairs.map(pairKey) : [];
+  page.degraded?.includes(EXAMPLE_UNREAD_NOTE) ? page.pairs.map(pairKey) : [];
 
 /** How many mentions a decision resolves differently, in words, or that they could not be
  *  read in time. A repeat of a decision in force reads none and answers no count either. */
