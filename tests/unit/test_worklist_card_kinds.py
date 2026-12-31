@@ -89,7 +89,8 @@ def test_the_card_and_its_pages_hold_the_scan_of_the_suggestions_list_read() -> 
     )
     assert int(m[1]) == LIST_SCAN
     page = _flat(PAGE)
-    assert f"under a count of at most {LIST_SCAN}, the pending suggestions one list read" in page
+    assert f"One list read examines the newest {LIST_SCAN} pending suggestions." in page
+    assert f"under a count of at most {LIST_SCAN}, a line under the rows says" in page
     assert f"of a count of at most {LIST_SCAN}, the line on what the count includes" in page
     assert f'the line is "The newest {LIST_SCAN} suggestions name memories' in page
     # The op's page: which suggestions the kind's entries are taken from.

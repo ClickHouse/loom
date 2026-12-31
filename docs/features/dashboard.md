@@ -3281,14 +3281,14 @@ under, "Waiting for review" and what is suggested, a kind with its status or a l
 relation's words. Both open the Review queue's Suggestions tab. The count of Kinds and
 links Loom suggested holds the pending suggestions (one on a session memory held for
 review only for a caller who sees every held row), and the rows only those whose memories
-the caller reads as they were when suggested. So where the card counts more of that kind
-than it lists, having read it whole or listed it with **List all** short of its 100 rows
-under a count of at most 500, the pending suggestions one list read examines, a line under
-the rows says "The count includes suggestions that name memories you cannot read or that
-changed since.", in the tab's words for what it does not show. Where **List all** lists
-none of a larger count, the line is "The newest 500 suggestions name memories you cannot
-read or that changed since. The Review queue's Suggestions tab reads the older ones." with
-**Open the suggestions in the Review queue**, which opens that tab.
+the caller reads as they were when suggested. One list read examines the newest 500
+pending suggestions. So where the card counts more of that kind than it lists, having read
+it whole or listed it with **List all** short of its 100 rows under a count of at most
+500, a line under the rows says "The count includes suggestions that name memories you
+cannot read or that changed since.", in the tab's words for what it does not show. Where
+**List all** lists none of a larger count, the line is "The newest 500 suggestions name
+memories you cannot read or that changed since. The Review queue's Suggestions tab reads
+the older ones." with **Open the suggestions in the Review queue**, which opens that tab.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied
@@ -4110,7 +4110,8 @@ The To decide tabs, in order:
   text read, and an item it did not apply is listed with why ("Changed since you loaded
   it; reload"). **From my sessions** lists the suggestions from the caller's own sessions.
   Lines say when suggestions are paused and why, and how many suggestions name a memory
-  the caller cannot read or one that changed since the suggestion was made. While a
+  the caller cannot read or one that changed since the suggestion was made. **Load more**
+  reads the older suggestions, also where a page shows none of those it read. While a
   replica still runs a build without these suggestions, their count reads 0 and this half
   says so.
 - **Skills**: the skill drafts that wait for review.
