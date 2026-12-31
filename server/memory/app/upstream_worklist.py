@@ -24,8 +24,10 @@ the edges out of a key that holds a live row the reader reads inside its scope
 window's prefilter, nor dates an upstream's change, nor adds a statement to the walk, nor
 turns `memory.health`'s `upstream_edges` true. That is every
 namespace of an org that has stored a label set or holds a removal entry
-(`label_scope.may_hold_labelled_rows` answers per org), and any request bound below the
-namespace. Elsewhere every counted edge counts, one out of a key no live row holds too.
+(`label_scope.may_hold_labelled_rows` answers per org). A read scope narrowed below the
+namespace that a caller passes is judged too, though neither `memory.health` nor
+`namespace.worklist` serves a token bound below the namespace today. Elsewhere every
+counted edge counts, one out of a key no live row holds too.
 A namespace with no edge the walk takes answers after one statement (`any_counted_edge`),
 sent within what is left of the op's budget less the margin the reads after it keep
 (`_check_bound`); the walk's slice is taken from what that statement leaves, and
@@ -381,9 +383,12 @@ async def count_upstream_flagged(org: str, namespace: str, *, scope: ReadFilters
     if not edges:
         return UpstreamCount(0, False, False)
     slice_s = min(HEALTH_SLICE_S, request_time_left_s("memory.health") - HEALTH_MARGIN_S)
-    # Each window of the walk reads at least what the check read: where a row may be hidden,
-    # the same scan of the namespace's rows for the served keys; elsewhere more edge rows.
-    # A check that took the slice leaves a walk cut before its first window answers.
+    # Where a row may be hidden, the walk's first window repeats the check's scan of the
+    # namespace's rows for the served keys, so a check that took the slice leaves a walk
+    # cut before that window answers. Elsewhere the check is one read of the edges that
+    # stops at the first counted one, usually 10 to 17 ms: one that took the slice means
+    # statements answer slowly, and the first window sends at least two in sequence (its
+    # bound, then its edges), so it would not answer inside the slice either.
     if time.monotonic() - started >= slice_s:
         return UpstreamCount(0, True, True)
     try:

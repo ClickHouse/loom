@@ -1770,7 +1770,9 @@ async def test_a_past_time_record_query_under_postgres_drops_a_record_its_head_h
     monkeypatch.setattr(past_time_records, "_history_start", start)
     monkeypatch.setattr(past_time_records, "_coverage", lambda *a: present_read_coverage(0))
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
-    monkeypatch.setattr(past_time_records, "_build_record_query_at", lambda *a: ("SELECT 1", {}))
+    monkeypatch.setattr(
+        past_time_records, "_build_record_query_at", lambda *a, **k: ("SELECT 1", {})
+    )
     query = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="vendor")
     out = await past_time_records.query_at(
         query, cast(Any, SimpleNamespace(record_ns=5, world=None))

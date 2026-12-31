@@ -813,8 +813,9 @@ label](../architecture/labels.md#default-label) and every label and removal the 
 ([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
 decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
 or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
-its typed record ([typed records](../architecture/labels.md#typed-records)). The Python SDK reaches it through
-`agent.client`:
+its typed record ([typed records](../architecture/labels.md#typed-records)). So is a copy of any row not kept for one
+person whose label stores it apart to a `target_key` that holds such a row you read: copy it under another key, one
+that holds no such row. The Python SDK reaches it through `agent.client`:
 
 ```python
 from loom import Agent
@@ -2223,22 +2224,21 @@ The read walks the namespace's links in key order, in windows of 100,000 link ro
 any relation. Of each window's counted links it keeps the upstream keys whose rows
 changed after the first link into them (at most 2,000 a window), and judges the rows
 resting on those, inside the reader's scope on both sides. Where a memory may be hidden
-from the reader (the org has ever stored a label set or holds a removal entry, or the
-token is bound below the namespace), it takes only the links out of a key that holds a
-live memory the reader can see, inside its scope, and a window ends after 100,000 of
-those: a link out of a memory the reader's labels or scope hide neither fills the 2,000
-nor dates a change, so the answer is the one the reader gets where that memory was never
-written. Each window is then one statement, which also finds where the window ends, so
-the read sends as many statements as where those memories were never written. Finding
-those keys reads the namespace's memories, about one scan of them for the first
-statement and one for each window. Elsewhere no memory is hidden from the reader, and
-every counted link counts, one out of a deleted memory's key too. A namespace with no
-link the read takes answers after one statement, which runs for what
-is left of the call's 3-second budget less 0.3 seconds; one cut short leaves the kind
-unavailable. The read then stops at the namespace's end, after 2.5 seconds, or what is
-left of the budget less 0.3 seconds if that is shorter, which it keeps for the kinds
-read after it, and, when it only counts the kind (the all-kinds page, or a listing of
-another kind), at 1,000 notes. One that stopped early, or whose 2,000 filled, is
+from the reader (the org has ever stored a label set or holds a removal entry), it takes
+only the links out of a key that holds a live memory the reader can see, and a window
+ends after 100,000 of those: a link out of a memory the reader's labels hide neither
+fills the 2,000 nor dates a change, so the answer is the one the reader gets where that
+memory was never written. Each window is then one statement, which also finds where the
+window ends, so the read sends as many statements as where those memories were never
+written. Finding those keys reads the namespace's memories, about one scan of them for
+the first statement and one for each window. Elsewhere no memory is hidden from the
+reader, and every counted link counts, one out of a deleted memory's key too. A
+namespace with no link the read takes answers after one statement, which runs
+for what is left of the call's 3-second budget less 0.3 seconds; one cut short leaves
+the kind unavailable. The read then stops at the namespace's end, after 2.5 seconds, or
+what is left of the budget less 0.3 seconds if that is shorter, which it keeps for the
+kinds read after it, and, when it only counts the kind (the all-kinds page, or a listing
+of another kind), at 1,000 notes. One that stopped early, or whose 2,000 filled, is
 `capped`, and its `total` and `groups_total` are floors, so a count can be lower than a
 listing's. A row whose history cannot be read whole is neither listed nor counted, and
 `degraded` names `upstream_unavailable`. Under the Postgres memory authority the read
@@ -2262,17 +2262,20 @@ moves the link. Revising the resting memory (`memory.update_by_id`) or verifying
 `memory.health` counts the notes in `staleness.upstream_flagged`. It first reads whether
 the namespace holds a link the read above takes (`staleness.upstream_edges`), for what
 is left of the op's budget less 20 milliseconds: where a memory may be hidden from the
-reader, a counted link out of a key that holds a live memory the reader can see, inside
-its scope, so a link out of a memory the reader's labels or scope hide counts as none;
-elsewhere any counted link. With none the count is 0 after that one statement. Otherwise
-it counts plainly for what is left of the op's budget less 20 milliseconds, at most 120
-milliseconds, and a count cut short is a floor (`upstream_flagged_lower_bound`): out of
-time, at 1,000 notes, or at 2,000 changed upstream keys in one window. When that first
-statement took the count's whole time, the count is a floor of 0 and reads no further:
-each window would read at least what that statement read. A count that failed is null,
-and so is `upstream_edges` when its read failed or was cut short. `memory.backlinks`
-answers `dependents_total`: the counted links into its key whose source key holds a live
-memory the reader can see, one per resting key and relation.
+reader, a counted link out of a key that holds a live memory the reader can see, so a
+link out of a memory the reader's labels hide counts as none; elsewhere any counted
+link. With none the count is 0 after that one statement. Otherwise it counts plainly for
+what is left of the op's budget less 20 milliseconds, at most 120 milliseconds, and a
+count cut short is a floor (`upstream_flagged_lower_bound`): out of time, at 1,000
+notes, or at 2,000 changed upstream keys in one window. When that first statement took
+the count's whole time, the count is a floor of 0 and reads no further. Where a memory
+may be hidden, the first window reads the namespace's memories again as that statement
+did; elsewhere that statement is one short read of the links, usually 10 to 17
+milliseconds, so one that slow means the window's statements, sent one after another,
+would not answer in time either. A count that failed is null, and so is `upstream_edges`
+when its read failed or was cut short. `memory.backlinks` answers `dependents_total`:
+the counted links into its key whose source key holds a live memory the reader can see,
+one per resting key and relation.
 
 #### Names of a replaced decision in the worklist
 
@@ -3607,7 +3610,9 @@ the rows that carry entities, its documents and records (the `available` of `con
 `graph`, `documents` and `records`), the rows this agent wrote that are documents or
 checkpoints, its writes marked duplicates after their answer, the credited keys no live row
 answers, and the length of the most read key's value. A reader from whom a teammate's
-private notes are hidden is told the counts of a namespace without them. These counts and
+private notes are hidden is told the counts of a namespace without them. A record counts
+only while the caller reads its writer's memory row: one whose writer's row took a removal
+the caller does not hold after the record was written is not counted. These counts and
 the repository count are the token's for one audience: its audience claim on every call
 when it holds one, else the audience its request reads for (the `audience` it sends or the
 person a bot reads for), so one token is told each audience's counts apart. When a claim
