@@ -29515,9 +29515,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version or list by score, read of the ended scoped lines
       (`scope_ended.scoped_lines`), read of the caller's own session and branch rows for a
       startup pack's ended count (`scope_ended.own_scoped_rows`), profile render
-      (`profile.render`, a pack's `profile` section included), runs manifest
-      (`runs_manifest.fetch_manifest_rows`), search vector leg
-      (`retrieval.label.labelled`), spelling read of a search's names
+      (`profile.render`, which a pack's `profile` section, `memory.stack` and the MCP
+      primer's profile call), stack's pinned or recent section (`stack._stack_pinned`,
+      `_stack_recent`), runs manifest (`runs_manifest.fetch_manifest_rows`), search vector
+      leg (`retrieval.label.labelled`), spelling read of a search's names
       (`entities.held_entity_spellings`), audience read of user rows
       (`audience_count._reads`) or search leg that loads its own scope (the anchor pool,
       the key match, the digest descent, the spelling lookup, the summaries, the derived
@@ -29531,12 +29532,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       label condition, or a profile render reads the label sets of the shadow's profile
       rows before its scope loads (`profile._section_sets`): `memory.list`,
       `memory.search`, `memory.search_trace`, `namespace.inventory`, `context.pack`,
-      `profile.render` and `memory.ask` among them, under either memory authority. Its
-      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
-      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
-      while both builds serve, the figures N-1 reports for such a request still grow with
-      a row of the namespace that the caller is not served. Both builds answer the same
-      body and write the same rows. A rollback needs no step.
+      `profile.render`, `memory.stack` and `memory.ask` among them, under either memory
+      authority. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts
+      them, so while both builds serve, the figures N-1 reports for such a request still
+      grow with a row of the namespace that the caller is not served. Both builds answer
+      the same body and write the same rows. A rollback needs no step.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 

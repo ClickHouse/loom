@@ -51,6 +51,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryListInput
+from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import (
@@ -76,6 +77,7 @@ from server.memory.app.search import (
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
+from server.memory.app.stack import handle_memory_stack
 from server.memory.domain.provenance import pipeline_session_owner_var
 from server.memory.domain.search_types import Looked, SearchQuery
 from server.memory.store import pg_memory, reads
@@ -128,16 +130,19 @@ class WorldCH:
     each statement reads every row whose namespace it binds, whatever the label condition
     then keeps, and answers no row (a count of 0), but `version` to a read of the newest
     version (0: none). Each statement's summary is folded into the request as the client
-    folds it."""
+    folds it, and whether the request held its figures back when the statement was sent is
+    kept in `held`."""
 
     def __init__(self, rows: list[Row]) -> None:
         self.rows = rows
         self.version = 0
+        self.held: list[bool] = []
 
     def _answer(self, sql: str) -> dict[str, Any] | None:
         return {"v": self.version} if self.version and "max(version)" in sql else None
 
     def _read(self, params: dict[str, Any] | None) -> None:
+        self.held.append(request_work.store_parts_withheld())
         names = {t for v in (params or {}).values() for t in _bound(v)}
         n = sum(1 for ns, _set, _removed in self.rows if ns in names)
         request_work.note_ch_summary(
@@ -462,7 +467,7 @@ async def test_a_scan_under_the_plain_filter_keeps_its_figures_in_an_org_with_no
 async def test_a_scan_under_the_plain_filter_holds_its_figures_where_labels_may_be(
     name: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Once a namespace's parts merge, the granule that holds its last rows holds its
+    """Once a namespace's parts merge, the granule that holds its last rows can hold its
     derived shadow's first rows, which the plain filter's scan reads too: in an org that may
     hold a labelled row, the request holds its figures back."""
     scope_of(PLAIN)
@@ -520,14 +525,62 @@ async def test_the_profile_sets_read_holds_its_figures_before_the_scope_loads(
 
     monkeypatch.setattr(profile, "_shadow_carries_items", carries)
     monkeypatch.setattr(label_scope, "_loader", unreadable)
-    monkeypatch.setattr(ch_mod, "_ch", WorldCH([*SERVED, HIDDEN["plain"]]))
+    world = WorldCH([*SERVED, HIDDEN["plain"]])
+    monkeypatch.setattr(ch_mod, "_ch", world)
     counted = PerItemScope(Items.NONE, Rows.OWN, counts=True)
     render = ProfileRenderInput(org=ORG, namespace=NS, agent="a")
     with _request() as work, per_item_scope.bound(counted):
         with pytest.raises(RuntimeError):
             await profile.handle_profile_render(render)
-    assert work.ch_statements == 1  # the sets' read
+    # The sets' read, the render's one statement, was sent once the figures were held.
+    assert world.held == [True]
     assert work.store_parts_withheld
+
+
+@pytest.mark.parametrize(
+    ("scope", "possible", "held"),
+    [
+        ("reads a set", False, True),
+        ("leaves removed rows out", False, True),
+        ("plain", True, True),
+        ("plain", False, False),
+    ],
+)
+async def test_memory_stack_holds_its_figures_when_its_profile_render_fails(
+    scope: str,
+    possible: bool,
+    held: bool,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.stack` renders the profile first, whose hold covers the request once the
+    render loads its scope. A render whose scope load fails reads nothing and holds nothing,
+    and the stack goes on: its pinned and recent scans decide for themselves, by the scope
+    whatever the org check answers, and under the plain filter by the org. Each statement
+    is sent once that is decided, and the figures read alike with and without a hidden
+    row."""
+    scope_of(SCOPES[scope])
+    _labels(monkeypatch, possible)
+    failed: list[str] = []
+
+    async def unreadable(*_: Any) -> LabelScope:
+        failed.append("profile")
+        raise RuntimeError("label state unreadable")
+
+    monkeypatch.setattr(profile, "_checked_scope", unreadable)
+    stack = MemoryStackInput(org=ORG, namespace=NS, agent="a")
+    worlds: list[WorldCH] = []
+
+    async def read(ch: WorldCH) -> Any:
+        worlds.append(ch)
+        return await handle_memory_stack(stack)
+
+    alone = await _figures(read, SERVED, monkeypatch)
+    beside = await _figures(read, [*SERVED, HIDDEN[scope]], monkeypatch)
+    assert failed == ["profile", "profile"]
+    assert alone == beside
+    assert ("ch;dur=" not in beside[0]) is held, beside
+    assert all(world.held == [held] * len(world.held) != [] for world in worlds), worlds
 
 
 async def test_a_kept_count_holds_its_figures_back(

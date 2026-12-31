@@ -494,8 +494,8 @@ async def _checked_scope(
         or not await _shadow_carries_items(org, namespace)
     ):
         return await label_scope.scope(org, [namespace])
-    # The sets' read takes the shadow's rows whatever the caller reads, before the scope
-    # loads: loading it first would count the documents this path leaves uncounted.
+    # The sets' read takes every set of the shadow whatever the caller reads, and the scope
+    # below is loaded for the sets it finds, so the org check decides the hold.
     await request_work.withhold_store_parts_in(org)
     sets = await _section_sets(ch, org, namespace, filters, params)
     if sets is not None and not sets:

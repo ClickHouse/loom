@@ -166,8 +166,7 @@ async def fetch_manifest_rows(
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     # The episodic rows under the request's label condition (after FINAL); the digests,
     # which hold no label column, by the namespace's names alone and the condition of the
-    # rows they repeat. Both scan the namespace by name, so the request's store figures
-    # are held back by the scope and the org before either reads.
+    # rows they repeat.
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     await request_work.withhold_store_parts_under(org, label)
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
