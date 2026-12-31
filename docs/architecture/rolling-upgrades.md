@@ -32646,7 +32646,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_namespace_list.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1239. **A read of a document's marks at its address holds the request's store figures back
+1242. **A read of a document's marks at its address holds the request's store figures back
       under a scope whose condition reads a label column, and under the plain filter where
       the org may hold a labelled row** (no migration, no setting, no stored form, no wire
       field; `document_marks.open_reads` and `history_reads` call
