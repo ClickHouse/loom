@@ -113,7 +113,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
-from tests.unit.memory_store import MemoryStore, wire_memory_store
+from tests.unit.memory_store import MemoryStore, read_both_names, wire_memory_store
 
 ORG, NS, SHADOW = "acme", "c", "c~derived"
 OLD, NEW, UP = "deploy/old", "deploy/new", "assumption/freeze"
@@ -268,19 +268,6 @@ def store(monkeypatch: pytest.MonkeyPatch, recorded: Recorded) -> MemoryStore:
         request_work.note_admitted(shadows, {})
         return label_scope.LabelScope(targets=targets, shadows=shadows, kept={SHADOW: KEPT_SETS})
 
-    async def get_by_key(identity: mr.Identity, memory_key: str, **kw: Any) -> Any:
-        # The key read over the target and the shadow rows the request may read.
-        held = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
-        found = [
-            row
-            for name in naming.key_names(identity.namespace)
-            if (
-                row := await read(identity.model_copy(update={"namespace": name}), memory_key, **kw)
-            )
-            and label_scope.admits(row, held)
-        ]
-        return max(found, key=lambda r: (r.tombstoned_at is None, r.version), default=None)
-
     async def ready() -> bool:
         return True
 
@@ -310,10 +297,9 @@ def store(monkeypatch: pytest.MonkeyPatch, recorded: Recorded) -> MemoryStore:
         ]
         return sorted(rows, key=lambda r: -int(r["version"]))
 
-    read = store.get_by_key
     monkeypatch.setattr(labels, "items_of_set", items_of_set)
     monkeypatch.setattr(label_scope, "_loader", loader)
-    monkeypatch.setattr(mr, "get_by_key", get_by_key)
+    read_both_names(monkeypatch, store)
     monkeypatch.setattr(labels, "per_item_ready", ready)
     monkeypatch.setattr(labels, "item_set_for", item_set)
     monkeypatch.setattr(namespace_labels, "label_person_writes", no)

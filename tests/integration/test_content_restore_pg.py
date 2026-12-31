@@ -9,7 +9,8 @@ where its `placement` table does not read; a read of the logs ends at its bytes 
 only the payloads it returns, and a run stopped midway comes back the same when started
 again; one org's namespaces come back in place, its usage rows since the backup kept and its
 count of live documents exact, while another org's rows on the shard stay as they were;
-either run gives the permission feeds of the namespaces it restored a gap, and no other; a
+either run gives the permission feeds of the namespaces it restored a gap, and no other, and
+leaves no org list row of an org it restored on the shard it restored, but another's; a
 batch whose outcome no record names is replayed, and a user erasure that may have missed it
 ends its versions again; the queue rows the drain settled after the backup stay settled, and
 its next pass sends nothing and leaves the replaced shard out; a queue row the replay puts
@@ -38,6 +39,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import numpy as np
 import pytest
 from clickhouse_connect.driver.binding import quote_identifier
 
@@ -296,6 +298,26 @@ async def _epochs(c: ch.ContentShardClient, p: content_placement.Placed) -> int:
     return 0 if row is None else int(row["n"])
 
 
+async def _code_org_row(c: ch.ContentShardClient, entry: content_directory.Entry) -> None:
+    """A `vector_codes_org` row of `entry` under a generation-1 list, on the shard behind
+    `c`."""
+    first, _ = org_lists_store.generation_range(1)
+    key = (doc_address(FIRST), 1, 0)
+    row = org_lists_store.code_row(
+        entry.org_id, entry.ns_id, "m", key, np.ones(4, dtype=np.int8), list_=first, group_index=0
+    )
+    await shard_writes.insert(c, "vector_codes_org", [row])
+
+
+async def _org_rows(c: ch.ContentShardClient, org_id: int) -> int:
+    """The org's `vector_codes_org` rows on the shard behind `c`."""
+    row = await c.query_one(
+        "SELECT count() AS n FROM vector_codes_org WHERE org_id = {org_id:UInt64}",
+        {"org_id": org_id},
+    )
+    return 0 if row is None else int(row["n"])
+
+
 async def _drop(shard_id: int) -> None:
     shard = await content_directory.get_shard(shard_id)
     admin = await content_directory.warehouse_client(shard.warehouse)
@@ -322,6 +344,9 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
     hour = metering_store.this_hour()
     markers = [metering_store.marker_row(m, hour) for m in measures]
     await metering_store.insert(old, markers, f"it-markers-{org}")
+    # An org list row of the org, which no set holds: the restore deletes it on the copy.
+    await _code_org_row(old, entry)
+    assert await _org_rows(old, entry.org_id) == 1
     await _backed_up(monkeypatch, lost)
     # It leaves the lost shard after the backup, so the run drops the lost database.
     await content_placement.insert(
@@ -397,6 +422,8 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
         assert await _logged(moved) != [] and await _leases(moved) > 0
         # The hour markers stay: the stored-bytes quota reads its hour by them.
         assert set(await metering_store.markers(new)) == measures
+        # The org's org list rows the backup held are gone from the copy.
+        assert await _org_rows(new, entry.org_id) == 0
         # Another cell's namespace leaves the restored copy, its row `dropped` for its cell.
         assert await _epochs(new, theirs) == 0
         placed = (await content_placement.rows(new, theirs.org_id, [theirs.ns_id]))[theirs.ns_id]
@@ -491,8 +518,10 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
             for e in (a, b)
         ]
     )
+    c = await content_directory.writer_client(shard_id)
     for e in (a, b):
         assert await cw.submit(e, [_write(e, FIRST, "first notes")]) == [None]
+        await _code_org_row(c, e)
     listed_at = datetime.now(UTC)
     feeds = {e.org: FeedKey(e.org, e.namespace, str(uuid.uuid4())) for e in (a, b)}
     for key in feeds.values():
@@ -500,7 +529,6 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     await _backed_up(monkeypatch, shard_id)
     for e in (a, b):
         assert await cw.submit(e, [_write(e, SECOND, "second notes")]) == [None]
-    c = await content_directory.writer_client(shard_id)
     tables = ("heads", "segments", "chunk_terms", "postings", "term_df", "vectors")
     a_served, b_served = await _rows(c, a, tables), await _rows(c, b, tables)
     assert a_served["postings"] and a_served["term_df"]
@@ -533,8 +561,10 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     assert await _usage(c, a) == a_usage
     assert await content_postings.documents(c, a.org_id, a.ns_id) == (2, 2)
     assert await _placed(c, a) == ("active", a.generation + 2)
-    # A's set went, since its sums may count members the restored rows lack; B's stays.
+    # A's set went, since its sums may count members the restored rows lack, and so did
+    # A's org list rows on the shard; B's set and rows stay.
     assert await org_lists_store.holders([a.org_id, b.org_id]) == {b.org_id}
+    assert (await _org_rows(c, a.org_id), await _org_rows(c, b.org_id)) == (0, 1)
     content_directory.clear()
     back = await content_directory.read_for_write(a.org, "docs")
     assert (back.state, back.generation, back.shards) == ("active", a.generation + 2, a.shards)
