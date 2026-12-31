@@ -33572,80 +33572,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_reads_for_audience.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1277. **A read at a past time leaves out another person's kept version of a key** (no
-      migration, no setting, no wire field, no stored form; `label_scope.unkept_and`). N's
-      statements behind `memory.get`, `memory.list`, `memory.history`, `memory.search`,
-      `memory.changes`, `namespace.history_coverage` and the ladder a run's items are read
-      as served by leave out the rows of the shadow's kept sets the request does not read
-      before they group a key's versions, the erasure fence's subquery among them, and
-      send that term whenever the request reads a set of the shadow. N-1 groups such a
-      version with the key's other versions, so for a reader who does not read its set it
-      can hide the key, delete it, label it `high`, take a change, a holder or a ladder
-      rung, start the history or drop the key under a fence. While both serve, one request
-      can get either answer: N serves the shared version where N-1 answers the key as
-      missing, deleted or dropped. Neither build serves a version the reader does not read,
-      both read the rows of the baseline schema with their own statements, and nothing is
-      stored, so a rollback restores N-1's answers and needs no step.
-      `tests/unit/test_past_time_kept_versions.py` checks N's side; the mixed-version gate
-      does not check this rule. N also reads a key's versions under the namespace and
-      under a shadow the request reads as two lines, and a delete ends only its own
-      (`domain.past_time.standing_lines`), where N-1 takes the newest version under either
-      name. So at a past time N serves a holder the shared version after their delete of
-      their kept version, and the version a delete under one name leaves beside it, where
-      N-1 answers the key as deleted; serves a reader of a labelled write's moved version
-      that version, where N-1 answers `no_recorded_assertion`; and says `since` and
-      `superseded_at` of the served version's line. `memory.changes` on N lists such a key
-      `revised` or `retired` where N-1 lists it `deleted` or, after the delete, `restored`,
-      and dates a change to a version under the other name by when that version's line
-      began to stand in place of a version of the other line the reader reads that is no
-      delete, by the row that began it whatever its label, so `changed_at` can move to a
-      later version than N-1's. For a reader of another set of the shadow, N-1 answers a
-      key whose newest version under either name the reader does not read as missing and
-      lists no change of it, where N answers it deleted by key and lists its `deleted`
-      and `restored` entries, as for a reader of no shadow. A search at a past time ranks
-      the key at the version that stands. N dates a judged retirement from its
-      `invalid_at` in the `superseded_at` of the version it supersedes, under one name too
-      and in a read of that version itself, where N-1 gives its stamp. In a read of one
-      exact version of a key under two names, N dates `superseded_at` by the first place
-      where the version the lines decide moves off it, and gives none while it stands,
-      from its own write or from a later row, where N-1 gives the first change above it;
-      a version that stands again keeps the first place it was moved off, and a version
-      that never stands is superseded when a version above it first stands. A run's
-      revision in `run.reliance` with content gives on N the `superseded_at` a read by
-      key of its version gives, where N-1 gives the next version the key holds under
-      either name, one the reader does not read included. N reads today's row of a key,
-      for a revision's `deleted`, an item's `now` and the replaced-names worklist, as the
-      first head in the namespace and the shadows the request reads, in the order a read
-      with no time field takes, under the history's label condition, deleted heads left
-      out first, under the Postgres memory authority too, where N-1 judges a
-      revision and an item by the head the head check reads, a delete included, and
-      under the Postgres memory authority reads the namespace's head alone. N probes a
-      served version with the erasure-only refusal scope where a delete under the
-      version's own name is at or above it (`KeyBounds.retains`), where N-1 does where
-      the key was deleted since, so where a point deletion's refusal matches the
-      version's text one build can withhold it as `refused` while the other serves it. N
-      reads up to 256 versions of a key under each name, where N-1 reads 256 under both
-      names together: a key past 256 can answer whole on N and `cut` on N-1, and N
-      answers `cut` where a name's full page holds no version at the bound beside a name
-      that does (`lines_unread`). Neither build stores anything for this, so a rollback
-      restores N-1's answers and needs no step;
-      `tests/unit/test_past_time_name_lines.py` checks N's side.
-
-1278. **A version a call names is fenced as a read by key of that version** (no migration,
-      no setting, no wire field, no stored form; `app.past_time.read_versions`). N reads
-      each version a call names, a run's revision in `run.reliance` with content and a
-      version the marks of a replaced decision compare, at itself: its key's versions at
-      or below it, up to 256 under each name, and its bounds, as `memory.get` with
-      `version` reads them. N-1 reads every key once at the highest version the call
-      names, reads a key again at a lower version named where that first page is full, and
-      judges the higher version over both pages. Where a call names a version above a full
-      page of a key and a lower version whose page reaches a version a consolidation
-      wrote, under a user's unfinished erasure N-1 drops the higher version and N serves
-      it, as `memory.get` of that version does on either build. Only this direction
-      occurs: the versions N judges a version by are among those N-1 judges it by. Neither
-      build stores anything for this, so a rollback restores N-1's answers and needs no
-      step; `tests/unit/test_past_time_guard.py` checks N's side; the mixed-version gate
-      does not check this rule.
+1277. **A version a call names is fenced as a read by key of that version** (no migration,
+      no setting, no wire field, no stored form; `app.past_time.read_versions`,
+      `past_time.versions_naming`). N reads each version a call names, a run's revision in
+      `run.reliance` with content and a version the marks of a replaced decision compare,
+      at itself: its key's versions at or below it, up to 256 under each name, as
+      `memory.get` with `version` reads them, in statements that depend on the versions
+      named alone. N-1 reads every key once at the highest version named, reads a key
+      again at a lower version named where that first page under a name whose head the
+      request may read is full, versions the request may not read counted, and judges
+      each version over what both reads hold at or below it; under a name whose head the
+      request may not read it judges a version over the first page alone. The erasure
+      fence judges a version over its key's versions under every name, so under a user's
+      unfinished erasure the builds can differ where a page reaches a version a
+      consolidation wrote: N-1 drops a version above a full page whose key it read again
+      at a lower version whose page reaches one, and serves a lower version whose page
+      under a name whose head the request may not read reaches one below that name's
+      first page. N serves the first and drops the second, as `memory.get` of each version
+      does on either build. Neither build stores anything for this, so a rollback restores
+      N-1's answers and needs no step; `tests/unit/test_past_time_guard.py` and
+      `tests/unit/test_past_time_name_lines.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
