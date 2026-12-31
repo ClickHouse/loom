@@ -99,11 +99,28 @@ def has_aliases_sql(column: str) -> str:
     return " AND ".join([f"{column} NOT IN ('', '*', '{EVERYONE}')", *one_spelling])
 
 
+def org_links_sql(*columns: str, where: str = "") -> str:
+    """The linked SSO links of `{org:String}`: each (org, namespace, email) at its newest
+    version, with the link's `columns` past those three, narrowed by `where` (conditions on
+    the key columns, each led by AND). `loom.sso_links` sorts by `email` first, so an `org`
+    filter on the table prunes nothing; this reads its `by_org` projection, sorted by
+    `(org, namespace, email)`, which no FINAL read takes. So it keeps each key's newest row
+    itself: the one of the highest version, and on a version tie an unlink while the two
+    rows are in separate parts (of two links, either one's columns); a merge keeps the row
+    written last, as FINAL answers."""
+    newest = ", ".join(("linked", *columns))
+    picked = "".join(f", newest.{i} AS {column}" for i, column in enumerate(columns, 2))
+    return (
+        f"SELECT org, namespace, email{picked} FROM ("
+        f"SELECT org, namespace, email, argMax(tuple({newest}), (version, linked = 0)) AS newest"
+        f" FROM loom.sso_links WHERE org = {{org:String}}{where}"
+        " GROUP BY org, namespace, email) WHERE newest.1 = 1"
+    )
+
+
 # Whether a `loom.namespaces` row's `contact_email` is verified, so another spelling of
-# its owner: an SSO account's (no password) or one linked in `loom.sso_links`. Binds
-# `{org:String}`.
+# its owner: an SSO account's (no password) or one linked in `loom.sso_links`, read from
+# the org's links alone (`org_links_sql`). Binds `{org:String}`.
 VERIFIED_EMAIL_SQL = (
-    "(password_hash = '' OR (org, namespace, contact_email) IN ("
-    "SELECT org, namespace, email FROM loom.sso_links FINAL"
-    " WHERE org = {org:String} AND linked = 1))"
+    f"(password_hash = '' OR (org, namespace, contact_email) IN ({org_links_sql()}))"
 )

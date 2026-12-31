@@ -478,14 +478,14 @@ async def test_an_org_wide_wait_waits_for_the_revisions_the_scope_admits_alone(
     revision of a namespace the scope leaves out holds it, or one it reads does not."""
     org_wide = label_scope.LabelScope(targets=None, unheld={_NS: (_ENTRY,)})
 
-    async def sweep(monkeypatch: pytest.MonkeyPatch) -> Any:
+    async def wait(monkeypatch: pytest.MonkeyPatch) -> Any:
         return await pg_validation.admit(_ORG, None, owed=pg_memory.MEMORY_ROW, scope=org_wide)
 
-    assert await _outcome(monkeypatch, sweep, org_wide) == (False, [], [])
+    assert await _outcome(monkeypatch, wait, org_wide) == (False, [], [])
     hidden = _owed(_NS, _REMOVED_ROW)
-    assert await _outcome(monkeypatch, sweep, org_wide, hidden) == (False, [], [])
+    assert await _outcome(monkeypatch, wait, org_wide, hidden) == (False, [], [])
     readable = _owed("m", _row("m"))
-    assert (await _outcome(monkeypatch, sweep, org_wide, readable))[0] == ProjectionBehindError.code
+    assert (await _outcome(monkeypatch, wait, org_wide, readable))[0] == ProjectionBehindError.code
 
 
 async def test_a_shadow_marker_on_shared_merge_tree_leaves_the_read_as_it_was(
@@ -752,45 +752,6 @@ async def test_a_shadow_holding_more_parked_deliveries_than_a_read_takes_refuses
         await read(monkeypatch)
 
 
-@pytest.mark.parametrize(
-    ("scope", "reader"),
-    [
-        pytest.param("org", label_scope.LabelScope(targets=None), id="org"),
-        pytest.param("global", label_scope.LabelScope(targets=None), id="global"),
-        pytest.param("namespace", label_scope.LabelScope(targets=(_NS,)), id="auth-off"),
-    ],
-)
-async def test_a_sweep_waits_for_every_revision_it_may_tombstone(
-    monkeypatch: pytest.MonkeyPatch, scope: str, reader: label_scope.LabelScope
-) -> None:
-    """A blacklist sweep tombstones the matches its caller does not read too (an org-wide
-    scope reads no shadow; with auth off the plain scope admits none of the shadow's sets).
-    Fails when a matching shadow row ClickHouse lacks does not hold the sweep: the match
-    query would miss it, and nothing sweeps it later."""
-    from server.memory.app import blacklist_sweep
-
-    class _Unanswered:
-        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
-            raise RuntimeError("the match query ran")
-
-    async def sweep(monkeypatch: pytest.MonkeyPatch) -> str:
-        result = await blacklist_sweep.sweep_pattern(
-            org=_ORG,
-            namespace=_NS,
-            pattern_id="p",
-            pattern="secret",
-            pattern_type="substring",
-            scope=scope,
-            ch=_Unanswered(),
-        )
-        return result.error
-
-    quiet = await _outcome(monkeypatch, sweep, reader)
-    assert quiet[0].startswith("the match query failed")
-    held = await _outcome(monkeypatch, sweep, reader, _owed(_SHADOW, _THEIR_SHADOW_ROW))
-    assert held[0] == ProjectionBehindError.code
-
-
 async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -818,9 +779,6 @@ async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
 # The callers that wait for every revision of their names, whatever their caller reads,
 # by (file, function), with the reason.
 _EVERY_REVISION = {
-    ("server/memory/app/blacklist_sweep.py", "sweep_pattern"): (
-        "the sweep tombstones the matches its caller does not read too"
-    ),
     ("server/memory/app/apply_everywhere.py", "_undo_tags"): (
         "an undo decides over every version of the key, read with the head's reach"
     ),

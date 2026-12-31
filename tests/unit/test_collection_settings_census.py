@@ -44,6 +44,7 @@ SHARED_FIELDS: dict[str, str] = {
     "assistant_default_namespaces": "assistant_default_namespaces",
     "decision_categories": "decision_categories",
     "mine_uploads": "mine_uploads",
+    "embedding_route_host": "embedding_route_host",
     # read back at the top level too, and set by its own row
     "label_person_writes": "label_person_writes",
     **{f: f"label_settings.{f}" for f in LABEL_FIELDS if f != "label_person_writes"},
@@ -78,6 +79,8 @@ ADDRESS = frozenset({"org", "namespace"})
 NO_ROW: dict[str, str] = {
     "archived_down_rank_factor": "a search tuning factor set with `loom call`; the dialogs "
     "show the archive date and the replacements, as a source's archive does",
+    "embedding_route_host": "a consent the namespace's own admin gives with `loom call` to "
+    "the host of the org's embedding route, which the settings dialogs do not show",
 }
 # The `namespace.register` fields before the archive; never extended.
 EARLIER_FIELDS = frozenset(

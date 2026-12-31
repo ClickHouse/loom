@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -176,23 +177,19 @@ async def test_registry_roundtrip_preserves_sealing_and_clears_credential_on_rem
 async def test_registry_eraser_cannot_finish_during_an_admitted_insert(
     registry: Any, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    entered, resume = asyncio.Event(), asyncio.Event()
+    eraser_context = copy_context()
     insert = sources.repo.insert
 
     async def paused(row: Any, **kw: Any) -> None:
-        entered.set()
-        await resume.wait()
-        await insert(row)
+        # Start the eraser under its own context while the writer holds admission.
+        assert registry.fence.holders
+        with pytest.raises(BackendUnavailableError):
+            await asyncio.create_task(erase(registry), context=eraser_context)
+        await insert(row, **kw)
 
     monkeypatch.setattr(sources.repo, "insert", paused)
-    writer = asyncio.create_task(change(registry, kind))
-    try:
-        await asyncio.wait_for(entered.wait(), 1)
-        with pytest.raises(BackendUnavailableError):
-            await erase(registry)
-    finally:
-        resume.set()
-        await writer
+    await change(registry, kind)
+    assert registry.pending is not None
     await erase(registry)
     assert registry.rows == []
 

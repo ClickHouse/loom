@@ -2350,7 +2350,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   continues a run on the same stack, `--rig` and `--out`: a document already written is not
   drawn again, only its vectors that did not land are sent, and the rows the `--out` file
   holds are kept. It refuses an `--out` file that holds a run of another generator,
-  `--documents`, `--seed`, `--queries` or `--ingest-rate`.
+  `--documents`, `--seed`, `--queries` or `--ingest-rate`. The saved `lexical_weight` must
+  match the default of `knowledge.search`. A missing or different weight prevents a resume
+  so the report cannot mix search results from different rankings.
 - One document in 2,000 is namespace-wide: every reader reads it, and the term statistics
   count it, as they count namespace-wide documents alone. The others are access-listed.
   The first namespace holds 3 documents in 10, so at 10^6 documents its slice passes the

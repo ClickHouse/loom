@@ -16,7 +16,10 @@ statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`).
+shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
+run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
+version, bounds and reduction statements leave out the other's rows
+(`label.kept.memory_repo.past_time`).
 """
 
 from __future__ import annotations
@@ -118,6 +121,9 @@ _BASES = (
     "undecided_pr_decisions",
     "deep_evidence",
     "source_bodies",
+    "evidence_support",
+    # the namespace's event refs, read beside the heads that hide them
+    "event_refs.reads",
 )
 
 
@@ -189,7 +195,7 @@ async def _duplicate_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.canonical_rows_by_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
     await M.superseded_successors(ORG, rows[:1], scope=WHOLE_NAMESPACE, ch=ch)
     await M.successor_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
-    await M.live_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
+    await M.read_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
 
 
 def _under_forms(drive: Drive) -> Drive:
@@ -269,6 +275,18 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     label = await label_scope.scope(ORG, [NS])
     await record_query.record_history_start(ORG, NS, label, ch=ch)
+
+
+async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The decision reads that judge an active record by its writer's memory row too, a
+    term rendered only under a scope that leaves rows out, which no handler case drives
+    them under: the active records of a key, of the namespace's own rows too, and a
+    version read by key and id."""
+    from server.memory.store import records as record_store
+
+    await record_store.active_decision_records(ORG, NS, ["decision:k"], ch=ch)
+    await record_store.active_decision_records(ORG, NS, ["decision:k"], own_rows=True, ch=ch)
+    await record_store.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
@@ -446,6 +464,14 @@ def cases() -> list[Case]:
             _RECORD_WRITERS,
         )
     )
+    out.append(
+        Case(
+            "label.decision_records",
+            "server.memory.store.records",
+            _under_forms(_decision_records),
+            {"label": FORMS},
+        )
+    )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
@@ -494,4 +520,14 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("label.record_audience", "server.memory.app.records", _record_audience, {}))
+    past = by_name["memory_repo.past_time"]
+    out.append(
+        Case(
+            "label.kept.memory_repo.past_time",
+            past.module,
+            _under_forms(past.drive),
+            {**past.axes, "label": ("kept",)},
+            past.rows,
+        )
+    )
     return out

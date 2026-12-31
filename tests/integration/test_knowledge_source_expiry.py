@@ -370,6 +370,7 @@ async def _recorded_pass(entry: Any, label: str) -> dict[str, int]:
                     success=True,
                     partial=ctx,
                     state=supervisor.LoopState(trigger=TRIGGER),
+                    next_wait=60.0,
                 )
     await status_store.drain()
     return dict(ctx.public_counts)

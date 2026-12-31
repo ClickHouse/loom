@@ -17,14 +17,14 @@ import asyncio
 import functools
 import logging
 import math
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 from concurrent.futures import Executor
 from contextlib import suppress
 from contextvars import copy_context
 from datetime import datetime
 from typing import Any, Final, NamedTuple, Protocol
 
-from server.core import jobs, pg, pg_lease
+from server.core import jobs, pg, pg_lease, request_work
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
@@ -361,14 +361,16 @@ async def write_versions_by_ids(
             if on_unconfirmed is not None
             else [r for r in rows if heads.get(_key_in_org(r), -1) <= int(r["version"])]
         )
+    revived = {str(s.memory_id) for s in sources if s.status != "active"}
     await _mirror_statuses(
-        rows, ch=ch, judged=judged, strict=strict, sequential=strong, carry=carry
+        rows, revived, ch=ch, judged=judged, strict=strict, sequential=strong, carry=carry
     )
     return len(confirmed)
 
 
 async def _mirror_statuses(
     rows: list[dict[str, Any]],
+    revived: Collection[str],
     *,
     ch: Any,
     judged: bool,
@@ -378,11 +380,15 @@ async def _mirror_statuses(
 ) -> None:
     """A status change on loom.memory mirrored onto the row memory.search reads: the pool
     filters and penalises on memory_embeddings.status, so without it search would keep
-    admitting superseded and unpenalised conflicted rows. With `carry`, every row is
-    mirrored with those columns too, since a search reads them from the vector row."""
-    mirrored = (
-        rows if carry else [r for r in rows if r.get("status") and r.get("status") != "active"]
-    )
+    admitting superseded and unpenalised conflicted rows, and keep leaving out a row made
+    active again (`revived`: the ids whose replaced version was not). With `carry`, every row
+    is mirrored with those columns too, since a search reads them from the vector row."""
+    mirrored = [
+        r
+        for r in rows
+        if carry
+        or (r.get("status") and (r["status"] != "active" or str(r.get("memory_id")) in revived))
+    ]
     if mirrored:
         await mirror_status_to_embeddings(
             mirrored, ch=ch, judged=judged, strict=strict, sequential=sequential, carry=carry
@@ -1134,7 +1140,6 @@ async def reopen_by_id(
     ch = ch or _default_client()
     if pg.enabled():
         return await _reopen_heads(org, namespace, memory_id, ch=ch)
-    written: list[dict[str, Any]] = []
     n = await write_versions_by_ids(
         org,
         [memory_id],
@@ -1146,11 +1151,9 @@ async def reopen_by_id(
         strict=True,
         exact=True,
         whole=True,
-        on_written=written.extend,
+        # With a listener the count is of the rows confirmed at the head.
+        on_written=lambda _: None,
     )
-    if written:
-        # write_versions_by_ids mirrors only a status other than active.
-        await mirror_status_to_embeddings(written, ch=ch, strict=True, sequential=True)
     return n > 0
 
 
@@ -1453,8 +1456,13 @@ async def bulk_tombstone_scope(
     then retires its older vectors. A final scoped cleanup removes orphan vectors. A
     locked row and a protected one (`protection_gate.skipper`) stay, with their vectors.
 
+    Every live head of the filter is read whatever the caller is served, under either
+    authority, so the bytes and pages read follow a row the caller is not served: in an org
+    that may hold a labelled row the request's store figures are held back first.
+
     Returns {table_name: rows_tombstoned}, `locked_skipped` and `skipped_protected`.
     """
+    await request_work.withhold_store_parts_in(org)
     ch = ch or _default_client()
     at, written_by = naive_utc_now_seconds(), None
     if written_before is not None:

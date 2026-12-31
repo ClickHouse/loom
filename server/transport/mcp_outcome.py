@@ -525,6 +525,8 @@ async def _success_response(
     # A cut answer is not trimmed: each null of the cut stays where its array or object
     # was, so what the client reads of the value is what HTTP serves. Each continuation
     # names a tool this connection lists, or `loom_op`.
+    from server.code.api.models_search import CodeSearchOutput
+
     lean_dict = mcp_op_result(
         op.name,
         result_dict,
@@ -534,6 +536,9 @@ async def _success_response(
         schema_profile=call.schema_profile,
         trim=result is handled,
         reads_by_address=call.reads_by_address(),
+        public_import=result._public_import
+        if isinstance(result, CodeSearchOutput) and result is handled
+        else None,
     )
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)

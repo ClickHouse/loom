@@ -147,6 +147,13 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/decision_moves.py": "a decision's move stops while the journal holds a "
     "version ClickHouse does not hold yet; the versions it copies are read from ClickHouse",
+    "server/memory/app/decision_narrowing.py": "the mirror's heads at the keys a narrowing "
+    "copies or moves a decision to, and the keys that hold a head of its ids, decide which keys "
+    "a decision purge clears first, the ids it leases and deletes by, and the key a move takes; "
+    "the purge reads each key's head again and deletes in Postgres before ClickHouse, and a "
+    "move's versions are read from ClickHouse; a head a failover loses may leave the decision "
+    "for a later run, send its move beside its key or to the lost head's key, or have a purge "
+    "take the mirror's copy of a decision the collection still holds or leftovers no head holds",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
     "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "
@@ -162,8 +169,6 @@ _CALLERS = {
     "server/memory/app/projection_failures.py": "a live head keeps a belief-source failure, "
     "and a vector a delivery still owes a search mirror's repair, open for a later pass; "
     "sends nothing",
-    "server/memory/app/dedup.py": "the barrier only withholds a duplicate group's bulk "
-    "review while ClickHouse trails the heads; a preview to the caller, sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
@@ -198,7 +203,8 @@ _CALLERS = {
     "stores nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; "
     "`admit_review_rows` only holds a read until ClickHouse has the namespaces' memory rows, "
-    "and refuses it while a delivery is parked; sends nothing",
+    "and refuses it while a delivery is parked; `unsettled` only withholds a duplicate "
+    "group's bulk review while ClickHouse trails the heads; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
