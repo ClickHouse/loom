@@ -1674,9 +1674,11 @@ refused: a field row that holds it is written again as stored, and with no field
 value is written `absent` and null in the record's JSON, so one such value never leaves a
 key's records unwritten. A field the record stores `unknown` or `rejected` is written
 again in that state, with its evidence id, while its value is empty or the stored one; a
-value the change brings to it is written as a value. The JSON a record write or a rewrite
-stores holds an infinity or a NaN as its text, which keeps it text ClickHouse's JSON
-functions read.
+value the change brings to it is written as a value. A field the record stores `absent`
+beside a value is written as that value: such a row is what a rewrite leaves when its
+record row is written and its field rows are not, and the next rewrite repairs it. The
+JSON a record write or a rewrite stores holds an infinity or a NaN as its text, which
+keeps it text ClickHouse's JSON functions read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
 quote naming no version supports its edge's versions, or the key's active record on an edge
 that names none) and, on an edge left with no quote or supporting no other version, the
