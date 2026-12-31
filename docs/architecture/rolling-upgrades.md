@@ -32929,50 +32929,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_document_reads_work.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1252. **A folded usage count boosts only the memory it was folded for, and no row of the
-      derived shadow; a curator count counts only the rows its reader reads** (no
-      migration, setting or wire field). The statements that change: the search's holds
-      read (`reads.fetch_holds`) also selects the memory each row holds, and is sent
-      beside the fold read, which names no shadow and is not sent for a pool stored in the
-      shadow alone, only while the pool has a free slot for each read sent and with the
-      holds read under its 0.25 s bound: a failure of either, or a holds read past the
-      bound, leaves every row its write-time base, where N-1 sent the fold read under
-      every row's stored name with no slot check and re-scored the rows without the holds
-      it did not get; `usage_counters.folded_join` joins a folded row by its namespace and
-      memory id; `include_usage` reads no folded row under a shadow's name; and the
-      curator's `flagged`, `pin` and `unpin` reads bind each total, label and served day
-      to the live rows the reader reads, under the name each is stored in
-      (`curator._read_rows`, `curator.usage_labelled`, `curator.used_since`,
-      `curator.served_days_of`). Two readers of N's search take a row of
-      `loom.memory_reinforcement`: the fact leg's rank (`reinforcement.takes_fold`) and a
-      hit's `reinforcement_count` under `include_usage`. N takes a row only for a row of
-      the namespace that holds the memory it names: in the fact leg the memory the ranked
-      row holds, and under `include_usage` a copy of the key the read serves. A row that
-      names no memory, which a build before migration 164 wrote and the refold of rule 711
-      did not reach, boosts no memory on N, and a row of the derived shadow takes none and
-      ranks and is served by its write-time base. N-1's fact leg takes a row by its own
-      name and identity, stamped or not, for a row of either name, and its `include_usage`
-      takes a row written for a served copy, a shadow hit's included. N-1's score orders
-      of `memory.list` and the stack join the namespace's folded rows to a kept version by
-      the shared row's id, and its instructions plan gives a rule of the shadow the folded
-      row stamped with its memory; N gives a row of the shadow none in either. N-1's
-      `flagged` and `unpin` sections count the harm reports and `used` labels of an id
-      under both names, the rows its reader does not read included, and its `unpin`
-      section probes the totals for a label of any such row. N-1's `pin` section counts
-      served days under the namespace's name alone, by id, a hidden row's included: it
-      counts toward the section's bound a row of the namespace its reader does not read,
-      which can make the section `too_large`, and that row's days count for a readable
-      kept version of its id. N-1's `unpin` keeps one count for two pins of one id. N
-      counts and probes only the rows the reader reads, each under the name it is stored
-      in. While both builds serve, a memory whose identity's folded row was written for
-      another copy or names no memory ranks by its write-time base on N and by that row's
-      count on N-1, a row of the shadow ranks by its base on N, and on N-1 can move with a
-      copy its reader is not served, and `curator.status` and the scheduled pass can list
-      and count a fact on either build that the other leaves out. Rows of the shadow exist
-      only with labels. Rollback: nothing is stored, and N-1 ranks and counts as before.
-      `tests/unit/test_reinforcement_own_memory.py`,
-      `tests/unit/test_personalization_arm.py`, `tests/unit/test_search_usage_copies.py`,
-      `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_instructions_plan.py` and
+1252. **A curator count counts only the rows its reader reads, and the search reads the
+      rows' holds with the fold, within a bound and a free slot** (no migration, setting
+      or wire field). The statements that change: the search's holds read
+      (`reads.fetch_holds`) also selects the memory each row holds, and is sent beside the
+      fold read, as one read, only while the pool has a free slot for each read sent and
+      with the holds read under its 0.25 s bound. The fold read is sent for every row that
+      names its namespace and key, so a pool stored in the shadow alone sends it too and
+      asks two slots. A failure of either read, a holds read past the bound or no free
+      slot leaves every row its write-time base, where N-1 sent the fold read under every
+      row's stored name with no slot check and re-scored the rows without the holds it did
+      not get. The curator's `flagged`, `pin`, `unpin` and `primer` reads bind each total,
+      label, served day and pin to the live rows the reader reads, under the name each is
+      stored in (`curator._read_rows`, `curator.usage_labelled`, `curator.used_since`,
+      `curator.served_days_of`, `curator.shown_chars`). Which folded row each read of a
+      folded count takes, on N and on N-1, is rule 1274. N-1's `flagged` and `unpin`
+      sections count the harm reports and `used` labels of an id under both names, the
+      rows its reader does not read included, and its `unpin` section probes the totals
+      for a label of any such row. N-1's `pin` section counts served days under the
+      namespace's name alone, by id, a hidden row's included: it counts toward the
+      section's bound a row of the namespace its reader does not read, which can make the
+      section `too_large`, and that row's days count for a readable kept version of its
+      id. N-1's `primer` and `unpin` measure one length for two pins of one id at one
+      version, and its `unpin` keeps one count for both. N counts, probes and measures
+      only the rows the reader reads, each under the name it is stored in. The other way,
+      N's pins, candidates and rows under a key include the request's own rows of a set it
+      reads on those alone, which N-1 leaves out; neither build's include a version only
+      an open publication request lets in. While both builds serve, `curator.status` and
+      the scheduled pass can list and count a fact on either build that the other leaves
+      out. Rows of the shadow exist only with labels. Rollback: nothing is stored, and N-1
+      ranks and counts as before. `tests/unit/test_personalization_arm.py`,
+      `tests/unit/test_reinforcement_side_table.py`,
+      `tests/unit/test_reinforcement_own_memory.py` and
       `tests/unit/test_curator_usage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
 
@@ -33503,36 +33491,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1274. **A curator count counts only the rows its reader reads, and the search reads the
-      rows' holds with the fold** (no migration, setting or wire field). The statements
-      that change: the search's holds read (`reads.fetch_holds`) also selects the memory
-      each row holds, and runs with the fold read whenever that runs, as one read, with no
-      wait bound and no free-slot check; and the curator's `flagged`, `pin`, `unpin` and
-      `primer` reads bind each total, label, served day and pin to the live rows the reader
-      reads, under the name each is stored in (`curator._read_rows`,
-      `curator.usage_labelled`, `curator.used_since`, `curator.served_days_of`,
-      `curator.shown_chars`). Which folded row each read of a folded count takes, on N and
-      on N-1, is rule 1275. N-1's `flagged` and `unpin` sections count the harm reports and
-      `used` labels of an id under both names, the rows its reader does not read included,
-      and its `unpin` section probes the totals for a label of any such row. N-1's `pin`
-      section counts served days under the namespace's name alone, by id, a hidden row's
-      included: it counts toward the section's bound a row of the namespace its reader does
-      not read, which can make the section `too_large`, and that row's days count for a
-      readable kept version of its id. N-1's `primer` and `unpin` measure one length for
-      two pins of one id at one version, and its `unpin` keeps one count for both. N
-      counts, probes and measures only the rows the reader reads, each under the name it is
-      stored in. The other way, N's pins, candidates and rows under a key include the
-      request's own rows of a set it reads on those alone, which N-1 leaves out; neither
-      build's include a version only an open publication request lets in. While both builds
-      serve, `curator.status` and the scheduled pass can list and count a fact on either
-      build that the other leaves out. Rows of the shadow exist only with labels. Rollback:
-      nothing is stored, and N-1 counts as before.
-      `tests/unit/test_personalization_arm.py`,
-      `tests/unit/test_reinforcement_own_memory.py` and
-      `tests/unit/test_curator_usage_rows.py` check N's side; the mixed-version gate does
-      not check this rule.
-
-1275. **A memory's folded count is a row of its own, under the name the memory is stored
+1274. **A memory's folded count is a row of its own, under the name the memory is stored
       in** (`548_memory_folds.sql`, a new table `loom.memory_folds` filled from
       `loom.memory_reinforcement`): N's usage fold writes one row per memory, keyed by
       `(org, namespace, agent, user_id, memory_key, memory_id)`, into `loom.memory_folds`,

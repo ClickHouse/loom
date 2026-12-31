@@ -148,7 +148,7 @@ async def delete_source_links_by_user(
 ROW_LINK_TABLES = ("loom.entity_triple_rows", "loom.entity_edge_rows", "loom.entity_type_rows")
 # What the re-verify checks: the row links, the PR and issue refs a build without
 # loom.memory_event_refs left (rolling-upgrades rule 208), and the folded rows a build
-# without loom.memory_folds left (rule 1275). The saga's own graph steps delete from
+# without loom.memory_folds left (rule 1274). The saga's own graph steps delete from
 # ROW_LINK_TABLES alone; `code_links.delete` owns the refs and `memory_folds.delete` the
 # folded rows.
 ORPHAN_LINK_TABLES = (*ROW_LINK_TABLES, "loom.memory_event_refs", "loom.memory_folds")
