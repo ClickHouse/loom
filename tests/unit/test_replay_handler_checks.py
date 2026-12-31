@@ -1926,6 +1926,7 @@ _UNNOTED_CALLERS = {
         "named, whom `owner_completes` admits by the row and the grants of others, records "
         "nothing, so a retry of their completion is served the answer of the call that landed"
     ),
+    ("server/identity/app/embedding_endpoint.py", "_require_reach"): _OWN_ROLE,
     ("server/identity/app/org_admin.py", "own_authority"): _OWN_ROLE,
     ("server/memory/app/blacklist.py", "_require_scope_authority"): _OWN_ROLE,
     ("server/identity/app/scim_groups.py", "_caller"): (
