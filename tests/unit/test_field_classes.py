@@ -1109,7 +1109,7 @@ async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_c
         pytest.param("<5 days", ["5 days"], id="bracket first"),
         pytest.param("x -> y", ["x - y"], id="arrow"),
         pytest.param("C# guide", [], id="no bracket"),
-        pytest.param("i > 0 check", ["i 0 check", "0 check", "0 check>"], id="tag name first"),
+        pytest.param("i > 0 check", ["i 0 check", "0 check"], id="tag name first"),
         pytest.param(
             "Jane Doe <jane@acme.example>", ["Jane Doe jane@acme.example"], id="both brackets"
         ),
@@ -1121,6 +1121,40 @@ def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_read
     """Fails when a value that holds a bracket no heading is cleaned of gains a form
     with a bracket put before or after it that the cleaner does not read, or loses the
     form without its brackets."""
+    assert list(field_masking._forms([stored])) == forms
+
+
+@pytest.mark.parametrize(
+    ("stored", "forms"),
+    [
+        pytest.param("**ACME** Corp", ["ACME Corp"], id="emphasis"),
+        pytest.param("`ACME` Corp", ["ACME Corp"], id="code span"),
+        pytest.param("<b>ACME</b> Corp", ["ACME Corp"], id="paired tag"),
+        pytest.param("ACME <br> Corp", ["ACME Corp"], id="lone tag"),
+        pytest.param("ACME\x00 Corp", ["ACME Corp"], id="NUL"),
+        pytest.param("*ACME Corp* {#acme}", ["ACME Corp"], id="heading id"),
+        pytest.param("## *ACME* Corp ##", ["## ACME Corp", "ACME Corp"], id="ATX line"),
+        pytest.param("ACME Corp<sup", ["ACME Corpsup", "ACME Corp"], id="start of a tag"),
+        pytest.param("b>ACME Corp", ["bACME Corp", "ACME Corp"], id="end of a tag"),
+        pytest.param(
+            "b>**ACME** Corp",
+            ["b>ACME Corp", "bACME Corp", "ACME Corp"],
+            id="end of a tag before emphasis",
+        ),
+        pytest.param(
+            "**ACME** Corp</b",
+            ["ACME Corp</b", "ACME Corp/b", "ACME Corp"],
+            id="emphasis before the start of a tag",
+        ),
+    ],
+)
+def test_markup_a_value_holds_adds_no_form_with_a_bracket_the_cleaner_leaves(
+    stored: str, forms: list[str]
+) -> None:
+    """A bracket is put before or after a spelling to read one the spelling leaves open.
+    Fails when a value whose spelling is cleaned of other markup, or of the one bracket
+    it holds, gains a form that keeps a bracket put there, or loses a form the cleaner
+    reads."""
     assert list(field_masking._forms([stored])) == forms
 
 

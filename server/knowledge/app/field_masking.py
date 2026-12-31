@@ -145,6 +145,10 @@ _HEADING_MARKUP: Final = frozenset("<>`*#\x00")
 _MARKS_OUT: Final = str.maketrans("", "", "*`<>")
 # The one `<hN>` tag a spelling that is no whole heading line begins or ends with.
 _HEADING_TAG: Final = re.compile(r"^\s*<h[1-6][^>]*>|</h[1-6]>\s*$", re.IGNORECASE)
+# Stands where a bracket is put beside a spelling (`_closed`): no blank, and a character
+# no pattern of the heading cleaner reads, so the text around it is cleaned as it is
+# around a bracket the cleaner leaves.
+_UNREAD: Final = "\x01"
 # Texts cut out of a longer one, which may begin or end inside a value (`Terms.mask`).
 _WINDOWS: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     DocumentPassage: frozenset({"content"}),
@@ -608,12 +612,14 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
 def _closed(text: str) -> Iterator[str]:
     """`text` as a heading is cleaned with a `<` before it, a `>` after it and both: the
     forms of a spelling that holds one bracket of a tag or of an autolink, or one of each
-    tag of a pair, whose heading holds the other. Each only where the cleaner reads the
-    added bracket: where it does not, the cleaned text is the bracketed one with every
-    run of whitespace one space."""
-    for bracketed in (f"<{text}", f"{text}>", f"<{text}>"):
-        cleaned = _clean_title(bracketed)
-        if cleaned != " ".join(bracketed.split()):
+    tag of a pair, whose heading holds the other. Each only where the cleaner reads every
+    bracket put there, whatever other markup it cleans the text of: a bracket it leaves
+    stands where `_UNREAD` does in the text cleaned with that character in its place."""
+    for before, after in (("<", ""), ("", ">"), ("<", ">")):
+        cleaned = _clean_title(f"{before}{text}{after}")
+        kept_before = before and "<" + _clean_title(f"{_UNREAD}{text}{after}")[1:]
+        kept_after = after and _clean_title(f"{before}{text}{_UNREAD}")[:-1] + ">"
+        if cleaned not in (kept_before, kept_after):
             yield cleaned
 
 
