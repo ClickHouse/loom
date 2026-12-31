@@ -32012,7 +32012,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       those records, which N-1 reads so. `tests/unit/test_restore_under_shadow.py` checks
       N's side; the mixed-version gate does not check this rule.
 
-1217. **A list of deleted documents lists an address once, by the row its address is
+1218. **A list of deleted documents lists an address once, by the row its address is
       judged by, and holds the request's store figures back where a label may hide a row**
       (no migration, no setting, no stored form, no wire field; `documents.list_deleted`).
       N's statement for `knowledge.list` `deleted_only` judges each address the derived
