@@ -251,7 +251,10 @@ a delete aside, only where a read of that version would serve it or answer with 
 marker. A key can hold a row today in the namespace and one in its derived shadow
 ([reading a shadow](../../architecture/labels.md#reading-a-shadow)): the rules judge the
 row a read with no time field serves, a live row before one deleted or past its expiry
-and a served row before a newer one, under either memory authority. The key is one row
+and a served row before a newer one, under either memory authority. Where the history
+lacks the row of the other name, and that row was first written by the end of the
+[settle window](#consistency) after the time asked, the answer adds `pending` to the
+version it serves: the missing row may be the one a read then served. The key is one row
 across the two names: a `high` version and an expiry that anonymized the key count under
 both names where the caller may read the row of the name that holds them, and a row it
 may not read under one name, such as another writer's own row, changes no answer. One
@@ -356,9 +359,14 @@ a version of it under the other name: the keys are named from the history. One m
 statement reads the rows of the keys the page covers that the history holds no version of
 the caller may read under the row's name, at most 1,000 of them, and the page lists
 `pending` with their number, so `complete` is false. A read of such a key by its key
-answers `pending`. The statement reads the rows and the version rows between the page's
-cursor and its last key, and from the cursor to the end of the scope on the page that ends
-the list. Its rows and its version rows count together against the limit on a
+answers `pending`. A key the page named from the other name's history, and one it named
+and dropped, is not counted there again: it answers as a read of it by its key does.
+Where the row the history lacks is the one served today, the key answers `pending`;
+where the other name's row is, the page lists that name's version, and counts it
+`pending` too when the row the history lacks was first written by the end of the settle
+window after the time asked. The statement reads the rows and the version rows between the
+page's cursor and its last key, and from the cursor to the end of the scope on the page
+that ends the list. Its rows and its version rows count together against the limit on a
 caller-shaped read, so the page that ends a list is refused with the same 422 when the two
 together pass the limit. Its cost is measured below.
 
@@ -523,8 +531,11 @@ The search reads the version history of the addressed namespace and nothing else
    versions of the history the caller may read. One statement reads the rows in the
    request's scope that the history holds no version of the caller may read under the
    row's name, at most 1,000 of them, and the coverage lists `pending` with their number.
-   Under the Postgres memory authority it reads ClickHouse's copy of the rows, so a key
-   whose first write is a parked delivery is not counted.
+   A candidate among them that the guards judged is not counted again, since it answers
+   as a read of it by its key does, except one they kept that the search did not reach,
+   past `top_k` or the per-key cap: that one counts as a key the search never ranked.
+   Under the Postgres memory authority the statement reads ClickHouse's copy of the rows,
+   so a key whose first write is a parked delivery is not counted.
 
 Each hit carries, beside the fields of a hit of today's search:
 
