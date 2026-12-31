@@ -478,11 +478,12 @@ async def test_a_decision_whose_grant_went_unread_marks_a_page_read_in_private_w
 ) -> None:
     """A page's marks read runs as private work under a plan that binds a mirror
     (`knowledge.list` from its row reads on, `knowledge.synthesize`, a parked page, a
-    search's page), and the reader's check of a decision's namespace (`row_in_scope`)
-    marks the answer when the caller's grant there could not be read. Fails when that
-    private work drops the mark: the decision a part names (`reader_view`) reads as
-    unreadable, and a departed one (`reader_states`) reads no state, so the answer is the
-    server's."""
+    search's page, `knowledge.inspect`), and the reader's check of a decision's namespace
+    (`row_in_scope`) marks the answer when the caller's grant there could not be read.
+    Fails when that private work drops the mark: the decision a mark's part names
+    (`reader_view`) reads as unreadable, so the answer is the server's. The departed case
+    is a mechanism test of `reader_states`, the same check: only a get passes departed
+    Rests on keys, and a get's marks read runs outside private work."""
 
     async def unread(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
         return None
@@ -493,7 +494,8 @@ async def test_a_decision_whose_grant_went_unread_marks_a_page_read_in_private_w
     bag = request_work.RequestWork()
     with request_work.bind(bag), private_work():
         if named == "part":
-            page = await decision_mark_reads.page_decisions("o", [], [ref])
+            m = doc_mark(decision_change(join_address(*ref), change_kind="revised", successor=""))
+            page = await decision_mark_reads.page_decisions("o", [m])
         else:
             page = await decision_mark_reads.page_decisions("o", [], departed=[ref])
     assert page.read and not page.decision(ref, DOC_NS).readable and ref not in page.states

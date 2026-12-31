@@ -33485,15 +33485,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_compliance_window.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1265. **A check of a page's reads that could not verify inside private work marks the
+1273. **A check of a page's reads that could not verify inside private work marks the
       answer the server's** (no migration, no setting, no stored form, no wire field;
       `decision_targets.reader_view`, `reader_states`, `profile._refused_sets`,
       `id_namespace._live_holders`). On N, the reader's check of a decision's namespace
       in a page's marks read, a profile render's failed read of the collection limits and
       a read by id's failed read of the soft-deleted namespaces keep their mark through
       the private work around them (`fail_closed.keeping_unverified`). So
-      `knowledge.list`, `knowledge.synthesize`, a parked page and a search's page whose
-      plan binds a mirror, `memory.stack` and `context.pack` whose plan marks the request,
+      `knowledge.list`, `knowledge.synthesize`, `knowledge.inspect`, a parked page and a
+      search's page whose plan binds a mirror, `memory.stack` and `context.pack` whose
+      plan marks the request,
       and `decision_mirror.collection_of_id`, which runs as private work in a read by id
       of a per-item decision, count such a request as the server's failure in its ledger
       row's `status_class` (the deployment's event views), where N-1 drops the mark and

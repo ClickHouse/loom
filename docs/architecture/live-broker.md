@@ -715,9 +715,10 @@ each decision a page's marks name or a get's Rests on list lists
 (`decision_targets.reader_view`, `reader_states`), a profile render's read of the
 collection limits that clamp it (`profile._refused_sets`), and a read by id's check of a
 collection against the soft-deleted namespaces (`id_namespace._live_holders`, in
-`decision_mirror.collection_of_id`). So `knowledge.list`, `knowledge.synthesize`, a parked
-page, a search's page, `memory.stack` and `context.pack` under a plan that binds a mirror,
-and a read by id of a per-item decision, count such a read as the server's failure too. A
+`decision_mirror.collection_of_id`). So `knowledge.list`, `knowledge.synthesize`,
+`knowledge.inspect`, a parked page, a search's page, `memory.stack` and `context.pack`
+under a plan that binds a mirror, and a read by id of a per-item decision, count such a
+read as the server's failure too. A
 check whose answer is whole without its namespace marks nothing of its own and keeps
 nothing: the guidance's check of a cited document's namespace (`use_guidance`) and the
 namespace hint's (`decision_mark_reads.reads_namespace`) count a grant they could not read
