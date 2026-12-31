@@ -33118,7 +33118,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1253. **The link read of the hits a search annotates, a session start lists and
+1259. **The link read of the hits a search annotates, a session start lists and
       `memory.ask` grounds holds the request's store figures back where a link it reads may
       be one the answer leaves out** (no migration, no setting, no stored form, no wire
       field; `code_links.live_links` calls `request_work.withhold_store_parts_under` with
