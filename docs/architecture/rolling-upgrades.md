@@ -30334,6 +30334,86 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       A rollback needs no step. `tests/unit/test_erasure_hold_counts_served.py` checks
       N's side; the mixed-version gate does not check this rule.
 
+1144. **The conversation reads hold the request's store figures back, a session delete
+      answers no counts where a row the caller is not served can count, and a clear none
+      where the caller's label scope leaves out a row of its namespace** (no migration, no
+      setting, no stored form, no wire field; `request_work.decided_scope`,
+      `request_work.decided_terms`, `request_work.withhold_store_parts_in`,
+      `label_scope.may_hold_labelled_rows`, `LabelScope.leaves_out`). N holds back the
+      statement count, rows and bytes read of a request that reads turns or threads under
+      a scope whose condition reads a label column, and, in an org that may hold a
+      labelled row, under any scope or at a thread's or a turn's key: `conversation.get`,
+      `conversation.list`, `conversation.threads`, `conversation.search`,
+      `conversation.search_saved_messages`, `conversation.list_saved_messages`,
+      `conversation.saved_status`, `conversation.compact`, `conversation.update` under
+      ClickHouse, the writes that look a turn up by its msg_id (`conversation.append`,
+      `conversation.import`, `conversation.save_message`, `conversation.unsave_message`)
+      and the reads of turns other ops make, such as a search's or a context pack's
+      conversation leg, among them. Its `Server-Timing` carries no `ch` or `pg` part and
+      its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. In an org that may hold a labelled row, N answers
+      `conversation.delete` with `rows_affected` `{}` and with `total` 0. Where the
+      caller's label scope leaves out a row of the namespace (a removal the caller does
+      not hold, removals that could not be read, or an org with more than
+      `label_removals_max` removal entries, where every caller's scope treats the removals
+      as unread), N answers `memory.clear` with `rows_affected` `{}` and `total`,
+      `locked_skipped` and `skipped_protected` 0; the dashboard then says the memories
+      were forgotten without a count. While both builds serve, what N-1 reports and
+      answers for such a request still counts a turn or a row the caller is not served,
+      and a dashboard N-1 served toasts 0 memories forgotten for such an answer of N. A
+      rollback needs no step. `tests/unit/test_conversation_reads_store_figures.py`,
+      `tests/unit/test_conversation_delete.py` and `tests/unit/test_memory_clear.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1145. **A session erasure's receipt and audit rows hold no count, and a session delete
+      never counts the org's transfer bundles** (no migration, no setting, no wire field;
+      `receipts.uncounted`, `failure_reason.uncounted_reason`). N answers a session
+      erasure in `erasure.status`, `erasure.list` and `erasure.request` with
+      `residue_count` 0, `residue` `{}`, `census` and `copies_reached` null, each step's
+      `rows_affected` 0 and a residue failure as `verify.residue: ErasureResidueError`,
+      and writes its `erasure.completed`, `erasure.failed` and `erasure.abandoned` audit
+      rows without its steps' rows, census, residue count or residue failure counts. N
+      leaves `instance_transfers.drop` out of `conversation.delete`'s `rows_affected` and
+      `total`. N cuts a receipt as it reads the ledger row, so a session erasure either
+      build ran answers no count from N. While both builds serve, N-1 still answers those
+      counts, the audit rows it writes keep them, and a dashboard N-1 served reads a failed
+      session erasure N answered as having left nothing. A rollback needs no step.
+      `tests/unit/test_session_erasure_counts.py` and
+      `tests/unit/test_conversation_delete.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1146. **A namespace, namespace-list or user erasure's receipt holds no count for a caller
+      with a principal, and its audit rows are cut as such a caller reads them** (no
+      migration, no setting; `receipts.counts_withheld`, `receipts.uncounted`,
+      `receipts.audit_subject`, `failure_reason.caller_audit_subject`; the field
+      `counts_withheld` on `erasure.request`, `erasure.status` and each `erasure.list` row).
+      N answers such a receipt to a caller with a principal with `residue_count` 0,
+      `residue` `{}`, `census`, `derived_outside_scope` and `held_skipped` null, each
+      `copies_reached` record's `residue` and `rows` null, each step's `rows_affected` 0,
+      each owner notice's `documents` null, each `waiting_on_holds` entry's `documents` 0
+      with its hold named, `reversals_count` 0, a residue failure as
+      `verify.residue: ErasureResidueError` and `counts_withheld` true, a session erasure's
+      and a mirror's with `counts_withheld` true for every reader, and holds back the store
+      figures of `erasure.request`, `collection.delete`, `person.remove` and
+      `conversation.delete`. With auth off it answers the counts. N writes the
+      `erasure.completed`, `erasure.failed` and `erasure.abandoned` audit rows whole, a
+      session erasure's and a mirror's apart, and `audit.list` and `erasure.export` on N
+      serve a caller with a principal any such row without its steps' rows, census, the rows
+      and residue of `reach_extra`, residue count or residue failure counts, rows N-1 or an
+      older build wrote included; `namespace.snapshot` on N writes them without those counts
+      into its audit tail for every caller, auth off included. N cuts a receipt as it reads
+      the ledger row, so an erasure either build ran answers no count from N. While both
+      builds serve, N-1 still answers those counts to every caller without
+      `counts_withheld`, serves the stored audit rows whole, as it serves its own answers,
+      and writes them whole into a snapshot's audit tail. A dashboard N-1 served reads a
+      failed erasure N answered without counts as having left nothing; for a hold wait N
+      answered without its count it shows the badge `0 finishing`, whose tip says 0
+      documents whose holds were released are erased on the release leg's next pass, though
+      the hold is still active, and its "Left behind" row says 0 documents wait on the hold.
+      An older `loom` CLI shows such a wait as 0 documents. A rollback needs no step.
+      `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

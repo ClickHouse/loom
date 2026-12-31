@@ -25,6 +25,7 @@ import httpx
 import pytest
 
 from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._authority_reports import (
     ANSWER_WITHIN_S,
     REPORTS,
@@ -1922,7 +1923,10 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
     if resumed == "during_the_fence":
         # The event job entered the scope during the step's wait, after its fence: the
         # census finds it, and the resume the recovery worker runs deletes it.
-        assert (body["status"], body["residue"]) == ("failed", {"pg:loom.jobs": 1}), body
+        assert body["status"] == "failed", body
+        erasure_counts.withheld(body)
+        census = erasure_counts.ledger_census(ch_client, body["erasure_id"])
+        assert {key: n for key, n in census.items() if n} == {"pg:loom.jobs": 1}, census
         assert await _resume_erasure(org, body["erasure_id"]) == 0
     else:
         assert body["status"] == "completed", body
@@ -2539,7 +2543,8 @@ async def test_a_namespace_erasure_leaves_no_postgres_rows(
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] == "completed", out
-    steps = {s["step"]: s for s in out["steps"]}
+    erasure_counts.withheld(out)
+    steps, _ = await asyncio.to_thread(erasure_counts.kept, None, out["erasure_id"])
     assert steps["pg_memory.delete"]["rows_affected"] >= 6  # 3 heads + 3 journal rows
     for table in (
         "loom.memory_current",
@@ -2656,7 +2661,8 @@ async def test_a_namespace_erasure_deletes_its_journal_staged_and_redaction_rows
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] == "completed", out
-    steps = {s["step"]: s for s in out["steps"]}
+    erasure_counts.withheld(out)
+    steps, _ = await asyncio.to_thread(erasure_counts.kept, None, out["erasure_id"])
     # 2 heads and each revision's journal row, staged vectors and redaction row
     assert steps["pg_memory.delete"]["rows_affected"] >= 8
     assert await _residue(org, "namespace", ns) == dict.fromkeys(_FOLLOWERS, 0)
