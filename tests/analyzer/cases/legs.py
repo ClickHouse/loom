@@ -872,6 +872,23 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             world=world,
             ch=ch,
         )
+    # the first page again under a tag filter that names a people tag, which names no key
+    # that is `high` in any version
+    people = past_time.HeadFilters(
+        served=("active", "conflicted"),
+        tag_filter=TagFilter(("kind:lesson", "decision:owner:k1"), "folded_any"),
+    )
+    await past_time.keys_at(
+        past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=people),
+        record_ns,
+        scope=scope,
+        after=None,
+        limit=101,
+        since_s=1_700_000_000,
+        margin_s=60,
+        world=None,
+        ch=ch,
+    )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:

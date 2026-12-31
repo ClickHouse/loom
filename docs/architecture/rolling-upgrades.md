@@ -33659,6 +33659,79 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_count_readers.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1280. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
+      without its people tags, and the filters, tag counts and reports named here keep it
+      under no person** (`549_sql_views_high_row_tags.sql`, which replaces two views and
+      stores nothing; no setting; no wire field added or removed; no stored row changes
+      shape). A decision's row carries one people tag per person key of its owner and of
+      its decision maker (`decision:owner:<key>`, `decision:maker:<key>`), whatever its
+      sensitivity. N serves the `tags` of a `high` row without them in `memory.list` (by
+      recency, by score and at another time) and in `memory.proposals` (`tags` and
+      `kept_tags`), and in `memory.history` on a version returned without its text of a
+      key with a `high` version. The migration replaces `sql_v1_memories` and
+      `sql_v1_memory_history` with the same columns, sources, scope and filters, their
+      `tags` selected without the people tags of a row the view serves as `high`, in the
+      history view on every version of a key with a `high` version. Every SQL user reads
+      the replaced views from the moment the migration applies, whichever build serves,
+      and a grant on a view stays. On N the `owner` and `decision_maker` filters of
+      `memory.list`, of its counts and of `decision.precedents` keep no `high` decision,
+      and neither does a `tags` filter of `memory.list`, today or at another time, or of
+      `memory.proposals` that names a people tag, a `memory.apply` filter whose `tags_any`
+      or `tags_all` names one, a copy rule whose conditions name one, or a
+      `governance.declassify` filter whose `tags` name one, on its dry run and on its
+      confirm; `memory.inspect`'s `top_tags`, `namespace.taxonomy`'s tags and an
+      `insights.query` report that reads the `tags` of `memory` count a `high` row under
+      no people tag; the worklist kind `decision_owner_inactive` counts and names no
+      `high` decision, and the review kind `owner_inactive` lists and counts none and is
+      named in no `high` decision's `kinds` or `review_kinds`, and the review kind
+      `owner_unadmitted` judges the owner of a `high` decision by its item's list at each
+      read, whether or not the owner left; and a memory webhook whose `require_tag` is a
+      people tag takes a write or a revision only when the change states a sensitivity
+      other than `high`. N-1 does not apply this rule, so until every replica runs N an
+      answer can differ by the replica that serves it. Both builds read the same stored
+      rows. Nothing is stored but the `namespace.taxonomy` answer the processes share,
+      which N keeps under a key of its own (`taxonomy.v4`, where N-1's is `taxonomy.v3`),
+      so neither build serves the other's. Rows a `memory.apply` preview of either build
+      listed are applied by key (`target.rows`) on both. A `governance.declassify` confirm
+      hashes the rows the build that serves it selects, so a confirm of a dry run the
+      other build answered can be refused with `preview_changed`, and the caller repeats
+      the dry run, as for a selection that changed. On N an accepted copy of a `high`
+      decision that a condition naming a people tag once matched counts among the copies
+      whose source stopped matching (`stopped_matching`). The process that makes a change
+      announces it to the webhooks, so a delivery follows the rule of the build that made
+      the change, and an event already queued is delivered by either build. On N a call
+      that names a person in one of the filters above reports no store figures (its
+      `Server-Timing` holds no statement count and no bytes read), and
+      [tasks and decisions](../features/tasks-and-decisions.md#who-decided-who-owns-it)
+      lists the other reads that report none. A pager that crosses builds follows, page by
+      page, the rule of the build that serves the page. A `cut.next` of a reply names the
+      digest of its rows (`reply_set`), which holds their tags, so a continuation of a
+      page one build cut may be served by the other with `set_changed: true` though no row
+      changed. A reader that needs the tags reads the decision by key (`memory.get`), an
+      audited read that serves them on both builds. The gauge
+      `loom.decision.owners_inactive` counts `high` decisions on both builds, and on both
+      the review queue lists them under its kinds `proposed_revision`, `returned`,
+      `unconfirmed` and `people_lead`, and its `participant_mine` and `participant_items`
+      take a `high` decision whose people tags hold a person key of the caller's own
+      identity, which no field of the call sets. A rollback needs no step: the replaced
+      views stay in place. The upgrade needs no operator step.
+      `tests/unit/test_decision_filters.py`,
+      `tests/unit/test_high_decision_people_local_ch.py`,
+      `tests/unit/test_high_decision_served_tags.py`, `tests/unit/test_past_time_read.py`,
+      `tests/unit/test_sql_views_high_row_tags.py`, `tests/unit/test_memory_webhooks.py`,
+      `tests/unit/test_decision_owners.py`, `tests/unit/test_proposals_listing.py`,
+      `tests/unit/test_memory_inspect.py`, `tests/unit/test_memory_apply.py`,
+      `tests/unit/test_copy_rule_conditions.py`, `tests/unit/test_insights_reports.py`,
+      `tests/unit/test_memory_for_file.py`, `tests/unit/test_bridge_rows_sql.py`,
+      `tests/unit/test_search_tiers_and_cited_entities.py`,
+      `tests/unit/test_declassify_select.py`, `tests/unit/test_review_queue.py`,
+      `tests/unit/test_review_queue_sql.py`, `tests/unit/test_review_queue_kinds.py`,
+      `tests/unit/test_review_queue_per_item.py`,
+      `tests/unit/test_decision_review_rights.py`,
+      `tests/unit/test_decision_trust_reviews.py` and
+      `tests/unit/test_tag_selector_census.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 1280. **The link read of the hits a search annotates, a session start lists and
       `memory.ask` grounds reads the links of the memories served at the hits' identities
       by their ids** (no migration, no setting, no stored form, no wire field;
