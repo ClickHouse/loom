@@ -1831,7 +1831,8 @@ The other labelled tables follow the same placement:
   a newer version of its name, or the version at the bound, overtook before then is never
   its name's version. A name whose page of versions holds none that counts at the bound
   answers for the key as cut where a version below the page could be picked over the
-  version the other name serves (`app.past_time._cut_below`). So after a rollback that left a live head under each name, the
+  version the other name serves (`app.past_time._cut_below`). So after a rollback that
+  left a live head under each name, the
   older one answers `changed`, superseded at the newer one's write, whichever name's head a
   later write makes the one served today. Where the head check does not serve that head's
   name, the key answers as that name does, `pending`, `not_retained` or as a key that never
