@@ -31456,8 +31456,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       accepted answered as a repeat that changes nothing; and otherwise 404 with
       `the decision has no live record to correct; read it again`. An older one refuses it
       as rule 1137 says. So during the upgrade an N-1 replica refuses the same review with
-      one of its earlier checks or that 404, or answers it unchanged, an N replica refuses
-      it 422 `label_too_wide`, and neither writes: a client that reads any of these
+      one of its earlier checks or that 404 or answers it unchanged; an N replica refuses
+      it 422 `label_too_wide`; and neither writes: a client that reads any of these
       refusals confirms, marks or declines the decision instead, or writes its text again
       from a call that reads none of the label. A caller whose label scope leaves the row
       out is answered by both builds with the 404 of an id nobody holds
