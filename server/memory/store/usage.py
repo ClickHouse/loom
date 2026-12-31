@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
@@ -575,12 +575,15 @@ async def live_memories_by_key(
     copy: memory_id, the namespace it is stored in, memory_type, agent, user_id, session_id
     and `kept`, whether it is a kept version (`label_scope.holds_kept`). A key is shared by
     every session's copy of the fact, and a run's credit is one use. Only rows the
-    request's label condition admits take credit."""
+    request's label condition admits take credit. A key without its writer is no prefix
+    of the sort key past the namespace, so the read scans the namespace by its names and
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "keys": keys}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(
-        params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""

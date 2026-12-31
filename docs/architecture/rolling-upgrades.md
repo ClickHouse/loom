@@ -29542,30 +29542,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1136. **The scans by namespace name of documents, conversations and records, and the scans
-      of `loom.memory` `labels.md` names beside them, hold the request's store figures
-      back** (no migration, no setting, no stored form, no wire field;
-      `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
-      N holds back the statement count, rows and bytes read of a request whose scan by
-      namespace name of the documents, chunks, document copies, parses, marks or links,
-      conversation turns, evidence turns, records, record fields or record conflicts, or
-      whose namespace tuning read, run derivation, curator citing-row read, precedents'
-      evidence read or `namespace.summary` type count over `loom.memory`, reads under a
-      scope whose condition reads a label column, or under any scope in an org that may
-      hold a labelled row (the merged granule that holds a target's last rows can hold a
-      shadow's first rows): `knowledge.list`, `knowledge.search`, `knowledge.inspect`,
-      `knowledge.grep`, `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate
-      checks of `knowledge.add`, `conversation.search`, `conversation.threads`,
+      of `loom.memory`, `loom.working_memory` and `loom.memory_embeddings` `labels.md`
+      names beside them, hold the request's store figures back** (no migration, no
+      setting, no stored form, no wire field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a request whose scan by namespace name of the documents, chunks,
+      document copies, parses, marks or links, conversation turns, evidence turns,
+      records, record fields or record conflicts, or whose namespace tuning read, run
+      derivation or report key read, curator citing-row read, precedents' evidence read,
+      `namespace.summary` type count, conflict read, pending proposal read or duplicate
+      read over `loom.memory`, scratchpad block read over `loom.working_memory` or key
+      read over `loom.memory_embeddings`, reads under a scope whose condition reads a
+      label column, or under any scope in an org that may hold a labelled row (the merged
+      granule that holds a target's last rows can hold a shadow's first rows):
+      `knowledge.list`, `knowledge.search`, `knowledge.inspect`, `knowledge.grep`,
+      `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate checks of
+      `knowledge.add`, `conversation.search`, `conversation.threads`,
       `conversation.list_saved_messages`, `conversation.undo_import`,
       `memory.record.query`, `memory.record.history`, `memory.record.conflicts`,
       `memory.ask`, `curator.status`, `curator.opinions_request`, `namespace.taxonomy`,
-      `namespace.summary`, `namespace.tune`, `run.complete` and `run.get` among them,
-      under either memory authority. Its `Server-Timing` carries no `ch` or `pg` part and
+      `namespace.summary`, `namespace.tune`, `run.complete`, `run.get`, `conflicts.list`,
+      `conflicts.propose_revision`, `memory.proposals`, `memory.dedup_list`,
+      `memory.dedup_collapse`, `memory.health` and `procedure.match` among them, under
+      either memory authority. Its `Server-Timing` carries no `ch` or `pg` part and
       its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
       `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
       reports for such a request still grow with a row the caller is not served. Both
       builds answer the same body and write the same rows. A rollback needs no step.
-      `tests/unit/test_shadow_granule_scans.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      `tests/unit/test_shadow_granule_scans.py` and
+      `tests/unit/test_memory_scan_store_figures.py` check N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

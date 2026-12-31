@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
@@ -127,7 +127,9 @@ async def _review_counts_cached(
     proposals and open conflicts (`count_review`), with the row backlog split when
     `backlog` asks for it (`conflicts.list count_only`); a decision's count reads no
     split. Whose captures the caller sees is read on a miss only, so a cached count costs
-    no read."""
+    no read. The counts scan the namespace by its names, so a miss holds the request's
+    store figures back by its scope (`request_work.withhold_store_parts_under`) before its
+    first read, as `count_review` holds them."""
     from server.auth.context import current_auth, principal_of
 
     key = (
@@ -143,6 +145,7 @@ async def _review_counts_cached(
     if not fresh and hit is not None and now - hit[0] < settings.memory_conflicts_count_ttl_s:
         return hit[2]
     ticket = next(_count_tickets)
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     visible_to = await capture_review.visible_to(org, namespace)
     with sequential_reads() if fresh else nullcontext():
         conflicted, proposed, open_conflicts = await repo.count_review(

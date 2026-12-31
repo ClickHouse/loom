@@ -1157,10 +1157,24 @@ scope (`request_work.withhold_store_parts_in`). A scope over the targets alone
 (`label_scope.without_shadows`) reads no label set, so it holds by the org check. These
 scans of `loom.memory` decide the same way: the namespace tuning reads
 (`namespace_tune._label`, `row_identities`), a run's derivations (`runs.written_keys`,
-`observation_count`), the curator's citing rows (`curator.citing_rows`), the precedents'
-evidence (`ask_precedents.evidence_for`) and `namespace.summary`'s type counts. In
-knowledge: the listings and the condition the filtered reads share
-(`documents.list_with_chunk_counts`, `directory_entries`, `list_deleted`,
+`observation_count`) and the keys its report names (`usage.live_memories_by_key`), the
+curator's citing rows (`curator.citing_rows`), the precedents' evidence
+(`ask_precedents.evidence_for`), `namespace.summary`'s type counts, the conflicts of
+`conflicts.list` (`conflicts.conflicted_keys`, `count_review`, `list_conflicted`,
+`ids_in_scope`, `count_conflict_backlog`, and `conflicts_ops._review_counts_cached` on a
+miss, before it reads whose captures the caller sees), the target and peers of
+`conflicts.propose_revision` (`conflicts.lookup_target`, `revision_rows`), the pending
+proposals of `memory.proposals` (`proposals._pending`, `count_deleted_captures`) and the
+duplicates of `memory.dedup_list` and `memory.dedup_collapse`
+(`dedup.find_duplicate_clusters`, `find_duplicate_pairs`). A status, an id, a run id or a
+key without its writer is no prefix of the sort key past the namespace, so each of these
+reads the namespace by its names. The scratchpad's block reads of `loom.working_memory`
+(`scratchpad.run_rows`, `_session_rows`) and the key reads of `loom.memory_embeddings`
+(`entities.row_entities`, `procedure._load_key_embeddings`) decide the same way. Under
+Postgres, `memory.proposals` (`proposals_ops._admit_proposals`) and `memory.dedup_list`
+decide before the wait for owed deliveries that precedes their scans, which reads every
+name the scope reads. In knowledge: the listings and the condition the filtered reads
+share (`documents.list_with_chunk_counts`, `directory_entries`, `list_deleted`,
 `documents_term`), the counts (`own_document_counts`, `shared_document_exists`,
 `shared_document_count`, `current_document_counts`, `_current_where`), the duplicate checks
 of `knowledge.add` and `knowledge.dedup_list` (`chunks.find_doc_by_content_sha256`,
