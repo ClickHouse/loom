@@ -1142,6 +1142,9 @@ async def test_a_bound_request_finds_the_rows_its_declined_list_names(
     checks: list[bool] = []
 
     async def scope(org: str, targets: Any) -> LabelScope:
+        if targets is None:
+            # The org-wide scope an id's holder lookup reads the heads under.
+            return LabelScope(targets=None)
         checks.append(per_item_scope.current().checks_rows)
         return LabelScope(targets=tuple(targets), shadows={"t~derived": (7,)})
 
