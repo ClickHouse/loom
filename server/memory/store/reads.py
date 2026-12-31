@@ -4711,9 +4711,10 @@ def _cite_rows(
     noted: bool,
     ids_only: bool,
 ) -> None:
-    """Turn `live_revisions`' rows into citations in place: the served hash, the id as
-    `memory_id`, the stored namespace of an id-only row found in another, and with `noted`
-    the served head's label noted for the audit; the columns a citation does not carry go."""
+    """Turn `live_revisions`' rows into citations in place: set the served hash, rename `id`
+    to `memory_id`, set `stored_namespace` on an id-only row from another namespace, with
+    `noted` note the served head's label for the audit, and drop the columns a citation
+    does not carry."""
     for r in rows:
         r["content_sha256"] = hashes.get(_revision_key(r), "")
         r["memory_id"] = r.pop("id")
