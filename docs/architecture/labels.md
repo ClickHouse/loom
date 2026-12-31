@@ -1057,14 +1057,16 @@ not be verified, `items_past_bound`, `items_unchecked`), a label the write compu
 read when the request's own settlement of its items found every item's list admitting the
 caller (`Resolved.names_items`) and the caller holds every entry it names; a share's label
 is read so by the share's own settlement of the items its row carries
-(`share.Share.items_read`). An update or a restore keeps its row's label, whose items no
-check of the request answers: where the check of item sets could not be verified
-(`items_unchecked`), such a write is refused, as for unread label sets below, with no
-statement added; after a bound or under a `none` ceiling it reads no pin of that set, so a
-caller whose access to an item was revoked learns nothing of the set's pins, and such a pin
-does not hold the key against the write. A copy computes its label (`labels.label_for_copy`)
-and carries no items. The caller holds an entry as the loader judged what the request holds
-(`LabelScope.held`, a person by whom the request reads as), on either backend, and an entry
+(`share.Share.items_read`), and a caller's revision's label, the writer's joined with the
+head's, by the writer's settlement of its reads (`update._revision_label`). A restore, and
+an update that keeps its row's label, store a label whose items no check of the request
+answers: where the check of item sets could not be verified (`items_unchecked`), such a
+write is refused, as for unread label sets below, with no statement added; after a bound
+or under a `none` ceiling it reads no pin of that set, so a caller whose access to an item
+was revoked learns nothing of the set's pins, and such a pin does not hold the key against
+the write. A copy computes its label (`labels.label_for_copy`) and carries no items. The
+caller holds an entry as the loader judged what the request holds (`LabelScope.held`, a
+person by whom the request reads as), on either backend, and an entry
 the loader did not find held as the gate judges it now (`namespace_labels.entries_held`,
 through `pin_guard.entries_held`), at its current incarnation, and where the gate cannot
 answer, or its check fails, the write is refused as for unread label sets below: the loader

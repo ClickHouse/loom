@@ -1867,34 +1867,32 @@ async def _standing_behind(existing: MemoryRow, new_sha: str, *, pipeline: bool)
     return _Standing(columns, attested, held)
 
 
-async def _stored_label(
-    input: MemoryUpdateInput | MemoryUpdateByIdInput, existing: MemoryRow
-) -> LabelSet | None:
-    """The label a caller's revision of `existing`, the head it is written over, stores in
-    place of the row's: the writer's (`_label`) joined with the head's
-    (`write.revised_label`, which refuses one the row cannot carry where it is, a kind row
-    by the revision's tags too); None for a revision that computed none, or whose writer's
-    label adds nothing to the head's."""
-    label = input._label
-    if label is None:
-        return None
-    return await revised_label(input.org, label, existing, tags=_revised_tags(input, existing))
-
-
 async def _revision_label(
     input: Any, existing: MemoryRow, shared: share.Share | None
-) -> tuple[LabelSet | None, Mapping[str, Any]]:
-    """The label a revision of `existing` stores in place of the head's, and its columns in
-    the row: a share's (`share.Share.label` and `columns`; none for a row shared already,
-    which keeps its own), else a caller's joined with the head's (`_stored_label`); none
-    for a revision that keeps the head's label. Its set is stored right before the row,
-    once every refusal of `_write_revision` has passed (`_land_revision`), so a revision
-    refused before then stores none; a head moved since the read (503
-    `ADMISSION_CONTENDED`) leaves the set stored, serving no row."""
+) -> tuple[LabelSet | None, Mapping[str, Any], bool | None]:
+    """The label a revision of `existing` stores in place of the head's, its columns in the
+    row, and whether every item it carries admits the caller, as the request's settlement
+    of them found, for the pin guard (`pin_guard.refuse_beside_pin`'s `items_read`). A
+    share's: `share.Share.label`, `columns` and `items_read`, with none for a row shared
+    already, which keeps its own. A caller's: the writer's (`_label`) joined with the
+    head's (`write.revised_label`, which refuses one the row cannot carry where it is, a
+    kind row by the revision's tags too), settled by the writer's check
+    (`pin_guard.written_label`). None for a revision that keeps the head's label: one that
+    computed none, or whose writer's label adds nothing to the head's. Its set is stored
+    right before the row, once every refusal of `_write_revision` has passed
+    (`_land_revision`), so a revision refused before then stores none; a head moved since
+    the read (503 `ADMISSION_CONTENDED`) leaves the set stored, serving no row."""
     if shared is not None:
-        return (None, {}) if shared.columns is None else (shared.label, shared.columns)
-    stored = await _stored_label(input, existing)
-    return stored, ({} if stored is None else labels.label_columns(stored))
+        if shared.columns is None:
+            return None, {}, None
+        return shared.label, shared.columns, shared.items_read
+    if input._label is None:
+        return None, {}, None
+    tags = _revised_tags(input, existing)
+    stored = await revised_label(input.org, input._label, existing, tags=tags)
+    if stored is None:
+        return None, {}, None
+    return stored, labels.label_columns(stored), pin_guard.written_label(stored).items_read
 
 
 async def _write_revision(
@@ -1915,14 +1913,14 @@ async def _write_revision(
     (and, for memory.update, confidence). `pipeline`: the revision is one nobody asked for
     (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
     `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark.
-    `shared`: a share's (`share.prepare`), whose pin guard takes whether every item of its
-    label admits the caller (`share.Share.items_read`). The row stores the label
-    `_revision_label` gives, a share's or a caller's joined with the head's, and a new text
-    meets the pinned rows of that label's set."""
+    `shared`: a share's (`share.prepare`). The row stores the label `_revision_label`
+    gives, a share's or a caller's joined with the head's, and a new text meets the pinned
+    rows of that label's set, judged by whether every item of it admits the caller as the
+    request's settlement found (a share's, or the writer's check of its reads)."""
     import server.memory.store as memory_repo
 
     _refuse_unrevisable(input, existing, op=op)
-    stored, relabel = await _revision_label(input, existing, shared)
+    stored, relabel, items_read = await _revision_label(input, existing, shared)
 
     # Above the head it revises: one written on a replica whose clock is ahead included.
     new_version = version_over(existing)
@@ -1933,8 +1931,9 @@ async def _write_revision(
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
     behind = await _standing_behind(existing, new_sha, pipeline=pipeline)
+    text_columns = {**behind.columns, **relabel}
     pin_asked = await pin_guard.refuse_new_text(
-        existing, new_value, new_sha, new_tags, behind.columns, ch=ch, label_columns=relabel
+        existing, new_value, new_sha, new_tags, text_columns, ch=ch, items_read=items_read
     )
 
     # The new value meets memory.set's conflict check BEFORE the version is written, so a pinned
@@ -1997,11 +1996,9 @@ async def _write_revision(
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
         **_said_of_old_value(input),
         **status_cols,
-        **behind.columns,
-        **relabel,
+        **text_columns,
     )
     if not pin_asked:
-        items_read = None if shared is None else shared.items_read
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing, items_read=items_read)
     if not pipeline:
         await refuse_hidden_text(existing, memory_row, ch=ch)

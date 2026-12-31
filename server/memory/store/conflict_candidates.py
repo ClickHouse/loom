@@ -330,8 +330,9 @@ class WrittenLabel(NamedTuple):
     row's `input_namespaces`), and whether the write has no caller (`unattended`: a
     worker's, or one with auth off), whose request scope reads no shadow. `items_read`
     says whether every item of a set that carries items admits the caller, as the request
-    that computed or shared the label checked them (`Resolved.names_items`); None where no
-    check of the request answers it: an update or a restore keeps its row's label."""
+    that computed or shared the label checked them (`Resolved.names_items`; a caller's
+    revision's joined label, by the writer's check of its reads); None where no check of
+    the request answers it: a restore, or an update that keeps its row's label."""
 
     label_set_id: int = 0
     entries: tuple[str, ...] = ()
@@ -383,7 +384,7 @@ async def pinned_key_holders(
     capped shadow keeps from its own set's rows is refused beside one rather than let
     stand beside it, and no refusal names it. A write with no caller hides no row. Where
     the request's label sets could not be read whole (`shadows_unread`) and its scope does
-    not read a labelled write's set, or a revision keeps a set that carries items whose
+    not read a labelled write's set, or a write keeps its row's set that carries items whose
     check could not be verified, or the gate could not answer for an entry of the set
     (`_reads_unseen`), whether the caller reads that set is unknown: the write is refused,
     `BackendUnavailableError` 503 `label_state_unavailable`, before any row is read, so the
@@ -479,11 +480,11 @@ async def _reads_unseen(
     request that computed or shared the label found every one of admitting the caller
     (`items_read`). Either is read only when the caller holds every entry of the set now
     (`_holds`). A set whose items the loader checked and refused is never read, nor one
-    whose items no check of this request answers (an update's or a restore's): where the
-    loader's check of item sets could not be verified (`items_unchecked`), such a write is
-    refused, 503, as for unread label sets, and otherwise it meets no pin of that set. So
-    no answer tells the caller whether another identity pinned a key among rows it does
-    not read."""
+    whose items no check of this request answers (a restore's, or an update's that keeps
+    its row's label): where the loader's check of item sets could not be verified
+    (`items_unchecked`), such a write is refused, 503, as for unread label sets, and
+    otherwise it meets no pin of that set. So no answer tells the caller whether another
+    identity pinned a key among rows it does not read."""
     if written.carries_items:
         if written.label_set_id in label.items_judged.get(shadow, ()):
             return False

@@ -960,29 +960,113 @@ async def test_a_labelled_write_is_held_by_the_pins_of_its_own_label_set_alone(
     assert [h.memory_id[-1] for h in found[(_KEY, "everywhere")].each_name] == ["6", "3"]
 
 
+class _PastTheGuard(Exception):
+    """Raised by the step a revision takes once its pin guard let it pass."""
+
+
+def _updating(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, head: MemoryRow, read: LabelSet
+) -> MemoryUpdateByIdInput:
+    """memory.update_by_id of `head`, fetched by its id, to `_OTHER` by a caller whose
+    run's reads give the revision the label `read` (`update._label_revision`), which it
+    stores joined with the head's (`write.revised_label`, over a head whose set carries no
+    item): the call, which raises `_PastTheGuard` once its pin guard let it pass."""
+    import server.memory.store as memory_repo
+    from server.memory.app import id_namespace
+
+    async def namespace_for_id(*_: Any, **__: Any) -> str:
+        return "n"
+
+    async def get_by_id(*_: Any, **__: Any) -> MemoryRow:
+        return head
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def reads(*_: Any) -> LabelSet:
+        return read
+
+    async def no_items(*_: Any) -> tuple[int, tuple[ItemRef, ...]]:
+        return 0, ()
+
+    async def past(*_: Any, **__: Any) -> Any:
+        raise _PastTheGuard
+
+    monkeypatch.setattr(update_mod, "get_client", lambda: pins.ch)
+    monkeypatch.setattr(update_mod, "gate_row", nothing)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(update_mod, "revision_label", reads)
+    monkeypatch.setattr(labels, "items_of_set", no_items)
+    monkeypatch.setattr(update_mod, "refuse_blacklisted", nothing)
+    monkeypatch.setattr(update_mod, "update_sensitivity", past)
+    return MemoryUpdateByIdInput(org="o", memory_id=head.memory_id, value=_OTHER)
+
+
 @pytest.mark.pinned_holders
+@pytest.mark.parametrize("read", [_READ, _HELD], ids=["joined", "head-label"])
 async def test_an_updates_new_text_meets_the_pins_of_the_label_set_its_row_stores(
-    pins: Any, monkeypatch: pytest.MonkeyPatch
+    pins: Any, monkeypatch: pytest.MonkeyPatch, read: tuple[str, ...]
 ) -> None:
-    """Fails when an update's new text whose row stores a label other than its head's, the
-    caller's label joined with the head's (`update._revision_label`), is judged beside the
+    """Fails when memory.update_by_id's new text, whose row stores the label its writer's
+    reads give it joined with the head's (`update._revision_label`), is judged beside the
     pinned rows of the head's set: another identity's pin of another text in the set the
-    row stores refuses it 409, named, though no pin of the head's set holds the key."""
+    row stores refuses it 409, named, though no pin of the head's set holds the key. A
+    revision whose reads add nothing to the head's label keeps the head's set, beside no
+    pin."""
     joined = (*_HELD, *_READ)
     monkeypatch.setattr(
         label_scope, "_loader", _reading(_HELD_SET, label_scope.label_identity(joined, 0))
     )
-    head = _labelled_head()
     await _hold(pins, _pin_of(joined))
-    sha = sha256_value(_OTHER)
-    # Judged beside the head's set, the new text meets no pin.
-    assert await pin_guard.refuse_new_text(head, _OTHER, sha, [], {}, ch=pins.ch)
+    call = _updating(pins, monkeypatch, _labelled_head(), _computed(read))
+    if read == _HELD:
+        with pytest.raises(_PastTheGuard):
+            await update_mod.handle_memory_update_by_id(call)
+        return
     with pytest.raises(HTTPException) as refused:
-        await pin_guard.refuse_new_text(
-            head, _OTHER, sha, [], {}, ch=pins.ch, label_columns=_set_columns(joined)
-        )
+        await update_mod.handle_memory_update_by_id(call)
     assert refused.value.status_code == 409
     assert refused.value.detail["pinned_blocker_id"] == _PIN
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize(
+    ("unchecked", "admits"),
+    [("none", True), ("past-bound", True), ("unverified", True), ("past-bound", False)],
+    ids=["none", "past-bound", "unverified", "past-bound-not-admitted"],
+)
+async def test_an_updates_joined_label_of_items_meets_the_pins_its_writers_check_reads(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, unchecked: str, admits: bool
+) -> None:
+    """Fails when memory.update_by_id judges the label it stores, its writer's label of
+    items joined with the head's, as a label no check of the request answers: the
+    request's scope left that set out unchecked (a `none` ceiling, a check of item sets
+    that stopped at a bound, or one that could not be verified), so only the writer's own
+    settlement of its items reads the set's pins, as memory.set's does. Where every item
+    admits the caller, another identity's pin of another text there refuses the update
+    409, unnamed, and no 503 answers for the unverified check; where an item refuses the
+    caller, no pin of that set is read and the update passes its guard."""
+    per_item, fields = _UNCHECKED[unchecked]
+    joined = (*_HELD, *_READ)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        held = _holding(pins, *joined)
+        return LabelScope(targets=targets, org=org, **held, **fields)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    await _hold(pins, _pin_of(joined, items=_ITEMS))
+    read = _computed(_READ, _ITEMS, names_items=admits)
+    call = _updating(pins, monkeypatch, _labelled_head(), read)
+    with per_item_scope.bound(per_item):
+        if not admits:
+            with pytest.raises(_PastTheGuard):
+                await update_mod.handle_memory_update_by_id(call)
+            return
+        with pytest.raises(HTTPException) as refused:
+            await update_mod.handle_memory_update_by_id(call)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["pinned_blocker_id"] == ""
 
 
 @pytest.mark.pinned_holders
@@ -2474,7 +2558,7 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
     revised = RevisedRow(
         items=(ItemRef("kb", "https://wiki.example.com/p"),), kept=True, person="alice", home="n"
     )
-    recorded: list[LabelSet] = []
+    recorded: list[tuple[str, LabelSet]] = []
     # The versions of the key stored when each set is: the kept row's alone, for a set
     # stored before the share's version.
     beside: list[list[int]] = []
@@ -2491,8 +2575,8 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
     async def shared_outcome(_org: str, _home: str, items: Any, person: str) -> Resolved:
         return Resolved("labelled", tuple(items), person, "derived_from_mirror", names_items=True)
 
-    async def record_write(_org: str, _target: str, label: LabelSet, *, actor: str) -> None:
-        recorded.append(label)
+    async def record_write(_org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        recorded.append((target, label))
         beside.append([r["version"] for r in _key_rows(written.store)])
 
     async def nothing(*_: Any, **__: Any) -> None:
@@ -2536,8 +2620,9 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
             )
             assert (shared["memory_id"], shared["input_namespaces"]) == (row["memory_id"], ["r1#0"])
             assert shared["version"] > row["version"]
-            assert [(label.entries, label.item_set_id) for label in recorded] == [
-                (_S.entries, _ITEMS)
+            # The set is stored at the row's target, which its shadow serves.
+            assert [(t, label.entries, label.item_set_id) for t, label in recorded] == [
+                ("n", _S.entries, _ITEMS)
             ]
             assert beside == [[row["version"]]]
             return

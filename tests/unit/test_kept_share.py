@@ -142,13 +142,10 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
     assert prepared is not None
     assert prepared.label.entries == ("r1#0",) and prepared.label.items == (ITEM,)
     assert prepared.label.reach_removed == ("r9#1:bot",) and prepared.label.item_set_id == 70
-    # The checks store nothing; the write stores the label set right before the row
-    # (`update._land_revision`), which takes its columns.
+    # The checks store nothing; the write stores the label set at the row's target right
+    # before the row, which takes its columns (`test_pin_guard`'s share of a pinned kept row
+    # checks both).
     assert world.recorded == []
-    from server.memory.app import update
-
-    stored = await update._revision_label(body, _row(), prepared)
-    assert stored == (prepared.label, prepared.columns)
     assert prepared.columns == {
         "input_namespaces": ["r1#0"],
         "label_set_id": prepared.label.label_set_id,

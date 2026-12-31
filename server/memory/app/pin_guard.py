@@ -97,9 +97,10 @@ def _written(
 ) -> WrittenLabel:
     """The label set `label_set_id` naming `entries` as the pin guard of a row stored with
     it judges it (`conflict_candidates.pinned_key_holders`): `unattended` for a write with
-    no caller. A row an update or a restore writes keeps its label, whose items no check
-    of this request answers (`items_read` None); a share's settles them
-    (`share.Share.items_read`)."""
+    no caller. `items_read`: whether every item it carries admits the caller, as the
+    request's settlement of them found (`written_label`; a share's,
+    `share.Share.items_read`); None for a label no check of this request answers, the one
+    a restore or an update that keeps its row's label writes."""
     return WrittenLabel(
         label_set_id, tuple(entries), unattended=current_auth() is None, items_read=items_read
     )
@@ -261,7 +262,8 @@ async def refuse_beside_pin(
     (`conflict_candidates.pinned_key_holders`): the target's, and for a labelled row the
     pinned rows of its own set in the shadow. `items_read`: whether every item of `row`'s
     label admits the caller, as the request's settlement of them found (a share's,
-    `share.Share.items_read`); None for a label no check of the request answers."""
+    `share.Share.items_read`, or a caller's revision's joined label, by the writer's
+    check); None for a label no check of the request answers."""
     sha, scope_id = str(row["content_sha256"]), fact_scope.scope_id(row["tags"], row["session_id"])
     pins = bool(row["pinned"])
     if pins and not (row["pinned_by"] == AGENT and protection_gate.judges()):
@@ -319,23 +321,22 @@ async def refuse_new_text(
     value: Any,
     sha: str,
     tags: Sequence[str],
-    standing_columns: Mapping[str, Any],
+    columns: Mapping[str, Any],
     *,
     ch: Any,
-    label_columns: Mapping[str, Any] | None = None,
+    items_read: bool | None = None,
 ) -> bool:
-    """Refuse, as `refuse_beside_pin` does, a new text `value`, of the hash `sha`, with `tags` and
-    with who stands behind it (`standing_columns`), for the live row `head` beside a pinned
-    row, before it is embedded: no status its conflict check gives it changes the answer.
-    `label_columns`: the label the revision stores in place of the head's, beside whose
-    set's pinned rows it is judged (None: the head's). False for a revision not asked
-    about: one that keeps the text or is over a row that is not live is for
-    `refuse_beside_pin`, once it has its status."""
+    """Refuse, as `refuse_beside_pin` does, a new text `value`, of the hash `sha`, with `tags`, for
+    the live row `head` beside a pinned row, before it is embedded: no status its conflict
+    check gives it changes the answer. `columns`: what the revision stores beside the text
+    in place of the head's, who stands behind it and the label beside whose set's pinned
+    rows it is judged (none: the head's), with `items_read` as `refuse_beside_pin` takes
+    it. False for a revision not asked about: one that keeps the text or is over a row that
+    is not live is for `refuse_beside_pin`, once it has its status."""
     if sha == head.content_sha256 or head.status not in LIVE_STATUSES:
         return False
-    row = dict(head) | {"content_sha256": sha, "tags": tags, **standing_columns}
-    row |= label_columns or {}
-    await refuse_beside_pin(row, ch=ch, head=head, value=value)
+    row = dict(head) | {"content_sha256": sha, "tags": tags, **columns}
+    await refuse_beside_pin(row, ch=ch, head=head, value=value, items_read=items_read)
     return True
 
 
