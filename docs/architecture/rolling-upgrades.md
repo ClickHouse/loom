@@ -29972,6 +29972,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1148. **A read addressed by a report's id counts the report's read only for a maintainer,
+      and asks the caller's role before it** (no migration, no setting, no stored form, no
+      wire field; `reports.report_for_reader`, `reports._own_report`,
+      `reports.readable_by_caller`, `report_refs.readable_reports` and
+      `report_refs._read_report`). N asks whether the caller administers the namespace
+      before it reads the report, and for a caller who is no maintainer runs that read as
+      private work, which no `ch` or `pg` part of `Server-Timing` and no statement figure
+      of the ledger row counts: `knowledge.reports.get`, `run.revision_runs` with a
+      report, the related reports of a get, `knowledge.reports.evidence` (whose read is
+      private for every caller), a correction's `report:` reference and a suite case's
+      report origin. N-1 counts that read, asks the role after it and only when another
+      person's report is there, so while both builds serve, the figures and statements
+      N-1 reports for such a request still tell another person's report from no report.
+      On N a reporter's own read also asks the role and leaves the report's read out of
+      the figures. Both builds answer the same body and write the same rows. A rollback
+      needs no step. `tests/unit/test_report_reads_work.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

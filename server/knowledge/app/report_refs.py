@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 
 from server.core import label_scope
 from server.core.background import gather_or_cancel
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, uncounted_in_request
 from server.knowledge.app import copy_freshness, gaps
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.store import documents as documents_store
@@ -267,17 +267,22 @@ async def readable_reports(
     org: str, namespace: str, report_ids: list[str], *, admin: bool, person: str | None
 ) -> dict[str, dict[str, Any]]:
     """The reports among `report_ids` the caller reads, each as it is stored, by id, from
-    one statement; one that is absent and one the caller may not read are both left out."""
-    rows = await reports_store.latest_many(org, namespace, report_ids)
+    one statement; one that is absent and one the caller may not read are both left out.
+    For a caller who is no admin the statement is private work (`ch.uncounted_in_request`):
+    it reads the reports of other people, which no figure of the request may count."""
+    with uncounted_in_request(not admin):
+        rows = await reports_store.latest_many(org, namespace, report_ids)
     return {str(r["report_id"]): r for r in rows if _reads_report(r, admin=admin, person=person)}
 
 
 async def served_report(org: str, namespace: str, report_id: str) -> dict[str, Any] | None:
     """The latest version of one report for a read that serves it: None when it does not
     exist or the request's label scope leaves it out. `reports_store.latest` reads every
-    report, as the writes that share it must."""
+    report, as the writes that share it must. The scope is taken before the read, so
+    taking it never depends on whether the report exists."""
+    scope = await label_scope.scope(org, [namespace])
     row = await reports_store.latest(org, namespace, report_id)
-    if row is None or not label_scope.admits(row, await label_scope.scope(org, [namespace])):
+    if row is None or not label_scope.admits(row, scope):
         return None
     return row
 
@@ -285,8 +290,10 @@ async def served_report(org: str, namespace: str, report_id: str) -> dict[str, A
 async def _read_report(
     org: str, namespace: str, report_id: str, *, admin: bool, person: str | None
 ) -> RefRead | None:
-    """A report as its filer or an admin reads it."""
-    row = await served_report(org, namespace, report_id)
+    """A report as its filer or an admin reads it. For a caller who is no admin the read
+    is private work, as in `readable_reports`."""
+    with uncounted_in_request(not admin):
+        row = await served_report(org, namespace, report_id)
     if row is None or not _reads_report(row, admin=admin, person=person):
         return None
     return RefRead(int(row["version"]), "", row["reporter"])
