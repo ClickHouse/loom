@@ -1150,6 +1150,11 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   assignment or return. A separate option or comment can bring its neighbors too.
   The lines keep their indentation and source order. A jump in numbers means
   lines were omitted. Use `code.read` for the surrounding code.
+- In a question such as `What does Cache.load("config.json") return on a miss?`,
+  the quoted path can be a method input. A request to find the file keeps the
+  ordinary matches. If a Python function sets a default from another argument
+  and later rejects a combination of the two, naming both arguments can put
+  the default and the exception in the same excerpt. Both must fit.
 - When a Python docstring leaves a branch cut off, the excerpt can instead
   show all nonblank lines after the docstring in the indexed span. It keeps
   matching documentation. A signature match with default values stays

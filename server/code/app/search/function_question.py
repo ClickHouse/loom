@@ -18,12 +18,27 @@ _LOOKUP = re.compile(
     re.I,
 )
 _QUALIFIED_CALL = re.compile(r"(?<![\w.:])(?:\w+(?:\.|::))+(\w+)\s*\(")
+_PATH_ARGUMENT = re.compile(r"""\s*(['"])([\w./-]+\.\w+)\1\s*\)""")
 _TEST_CONTEXT = re.compile(r"\b(?:test|testing)\b", re.I)
 _TEST_REQUEST = re.compile(
     r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate)\s+"
     r"(?:\w+\s+){0,3}tests?\b",
     re.I,
 )
+
+
+def _path_input(query: str) -> tuple[str, str] | None:
+    """A path inside a method call can describe the input to a behavior question."""
+    call = _QUALIFIED_CALL.search(query)
+    if not call or not (argument := _PATH_ARGUMENT.match(query, call.end())):
+        return None
+    if _QUALIFIED_CALL.search(query, argument.end()):
+        return None
+    # Keep file and test requests outside the argument visible to the intent checks.
+    rest = query[: argument.start(2)] + query[argument.end(2) :]
+    if _LOOKUP.search(rest) or not asks_for_implementation(rest):
+        return None
+    return rest, call[1]
 
 
 def _asks_for_its_callers(text: str) -> bool:
@@ -73,7 +88,7 @@ def named_function(symbols: list[str], query: str) -> int | None:
         return None
     question, tested = query, ""
     if not asks_for_implementation(query):
-        if not (scenario := _test_scenario(query)):
+        if not (scenario := _test_scenario(query) or _path_input(query)):
             return None
         question, tested = scenario
     if not asks_about_behavior(question) and (

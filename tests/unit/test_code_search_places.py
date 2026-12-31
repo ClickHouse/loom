@@ -819,6 +819,110 @@ def test_a_clipped_match_keeps_its_indentation_inside_a_branch() -> None:
     assert "13:     return True" in lines
 
 
+@pytest.mark.parametrize("literal", ["'/static/logo.png'", '"rules.py"'])
+def test_a_quoted_path_can_supply_an_input_to_a_method(literal: str) -> None:
+    rows = _quota_places(
+        "def apply_quota(self, path):\n    if not path:\n        return False\n    return True\n"
+    )
+    rows[0]["symbol"] = "rate::Bucket::apply_quota"
+    query = f"What does Bucket.apply_quota({literal}) return when the quota is empty?"
+    old = _served({"query": query, "token_budget": 0}, rows)["results"]
+    new = _served({"query": query}, rows)["results"]
+    assert new[0]["body"] == rows[0]["body"] and "body" not in old[0]
+    assert estimate_json_tokens(new) <= estimate_json_tokens(old)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does Bucket.apply_quota('notes.txt') read its quota?",
+        "Which file handles Bucket.apply_quota('/dir/a.txt')?",
+        "Which functions call Bucket.apply_quota('notes.txt')?",
+        "How does Bucket.apply_quota('notes.txt') handle the quota in quota.py?",
+        "What does Bucket.apply_quota(path) return for a quota in 'rules.py'?",
+        "Which tests cover Bucket.apply_quota('notes.txt') and its quota?",
+    ],
+)
+def test_a_file_request_keeps_ordinary_places_even_with_a_literal_argument(query: str) -> None:
+    rows = _quota_places("def apply_quota(self, path):\n    return bool(path)\n")
+    rows[0]["symbol"] = "rate::Bucket::apply_quota"
+    assert (
+        _served({"query": query}, rows)["results"]
+        == _served({"query": query, "token_budget": 0}, rows)["results"]
+    )
+
+
+_ARGUMENT_QUERY = (
+    "What happens if I set _enabled to false in apply_quota when _policy is present? "
+    "How does the request get the default quota?"
+)
+
+
+def _quota_guard(guard: str) -> list[dict[str, Any]]:
+    return _quota_places(
+        "def apply_quota(_enabled=None, _policy=None):\n"
+        "    if _enabled is None:\n"
+        "        _enabled = _policy is not None\n"
+        + "    recalculate()\n" * 31
+        + guard
+        + "    return result\n"
+    )
+
+
+_QUOTA_ERROR = '    if _policy is not None and not _enabled:\n        raise ValueError("policy")\n'
+
+
+def test_a_default_and_the_later_guard_on_its_inputs_share_the_excerpt() -> None:
+    rows = _quota_guard(_QUOTA_ERROR)
+    args = {"query": _ARGUMENT_QUERY}
+    ordinary = _served({**args, "token_budget": 0}, rows)["results"]
+    places = _served(args, rows)["results"]
+    lines = places[0]["lines"]
+    assert "11:     if _enabled is None:" in lines
+    assert "12:         _enabled = _policy is not None" in lines
+    assert "44:     if _policy is not None and not _enabled:" in lines
+    assert '45:         raise ValueError("policy")' in lines
+    assert estimate_json_tokens(places) <= estimate_json_tokens(ordinary)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        _QUOTA_ERROR.replace("_policy", "_other"),
+        _QUOTA_ERROR.replace("ValueError(", "ValueError(\n            "),
+        _QUOTA_ERROR.replace('ValueError("policy")', 'ValueError("' + "policy" * 40 + '")'),
+        _QUOTA_ERROR + _QUOTA_ERROR,
+        '    """\n' + _QUOTA_ERROR + '    """\n',
+    ],
+)
+def test_a_partial_ambiguous_or_unrelated_guard_cannot_take_the_window(guard: str) -> None:
+    lines = _served({"query": _ARGUMENT_QUERY}, _quota_guard(guard))["results"][0]["lines"]
+    assert "12:         _enabled = _policy is not None" in lines
+    assert all("raise " not in s for s in lines)
+
+
+def test_a_tight_line_limit_keeps_the_ordinary_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_search_places_source_max_lines", 3)
+    lines = _served({"query": _ARGUMENT_QUERY}, _quota_guard(_QUOTA_ERROR))["results"][0]["lines"]
+    assert len(lines) <= 3
+    assert all("raise " not in s and not s.startswith("44:") for s in lines)
+
+
+def test_an_inner_default_cannot_claim_the_outer_functions_guard() -> None:
+    rows = _quota_places(
+        "def apply_quota(_enabled=None, _policy=None):\n"
+        "    def retry(_enabled=None, _policy=None):\n"
+        "        if _enabled is None:\n"
+        "            _enabled = _policy is not None\n"
+        + "    recalculate()\n" * 31
+        + _QUOTA_ERROR
+        + "    return result\n"
+    )
+    lines = _served({"query": _ARGUMENT_QUERY}, rows)["results"][0]["lines"]
+    assert "13:             _enabled = _policy is not None" in lines
+    assert all("raise " not in s for s in lines)
+
+
 def test_a_statement_in_a_docstring_cannot_center_the_excerpt() -> None:
     rows = _quota_places(
         "def apply_quota(request):\n"
