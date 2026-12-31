@@ -112,9 +112,9 @@ reports a `get` lists, the related reports a submit or an update names,
 ([corrections](corrections.md)) and a report a suite case's origin names ([regression
 suites](regression-suites.md)). A maintainer reads every report, so their reads stay
 counted, with two exceptions. `knowledge.reports.evidence` answers the reporter alone, so
-its read of the report is private work for every caller. The read of the reports a suite
-case's origins name is one statement over all their namespaces, and is private work unless
-the caller administers every one of them. A reporter who is no maintainer loses the
+its read of the report is private work for every caller. The reports the cases of a
+`knowledge.suites.get` answer name are read in one statement, private work unless the
+caller administers every namespace it reads. A reporter who is no maintainer loses the
 figures of the reads of reports alone: their own report's and those of the reports it
 relates. The role check does not depend on any report and stays counted, as does the rest
 of the request. A read that serves one report (`served_report`) takes the label scope
