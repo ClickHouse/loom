@@ -756,8 +756,8 @@ async def label_split(
     rows it keeps (`audit_label.note`): a row the condition keeps for this reader may carry
     a label another reader of the namespace does not read. `own_write` is as in
     `get_many_by_uris`. The shadow's rows are read uncounted in a request (`_newest`), the
-    target's counted, and the request's store figures are held back by the target's scope
-    first (`judged_scope`)."""
+    target's counted but for its confirm reads (`_confirm`), and the request's store
+    figures are held back by the target's scope first (`judged_scope`)."""
     scope = await judged_scope(org, namespace)
     if not source_uris:
         return {}, set()
