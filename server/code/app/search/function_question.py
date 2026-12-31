@@ -66,6 +66,10 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
 
 
 def named_function(symbols: list[str], query: str) -> int | None:
+    # A selector after a parenthesized Go pointer type can name another
+    # target, e.g. (*Queue).Reset(q). The name scanner skips that selector.
+    if re.search(r"\(\s*\*\s*(?:\w+\.)?\w+\s*\)\s*\.", query):
+        return None
     question, tested = query, ""
     if not asks_for_implementation(query):
         if not (scenario := _test_scenario(query)):

@@ -58,8 +58,11 @@ class _Queue(ChunkRepo):
         return [dict(row) for row in self.chunks]
 
 
+@pytest.mark.parametrize("first, later", [("auto", "auto"), ("auto", "none"), ("none", "auto")])
 async def test_the_helper_uses_a_second_slot_from_its_own_file(
     monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    later: str,
 ) -> None:
     monkeypatch.setattr(settings, "code_fusion_signals", True)
     result = await search(
@@ -68,6 +71,7 @@ async def test_the_helper_uses_a_second_slot_from_its_own_file(
         "code-q",
         query=_QUERY,
         top_k=5,
+        bodies=first,
         embedding_model="q",
         embedder=Embedder(),
         rerank_endpoint="none",
@@ -82,6 +86,8 @@ async def test_the_helper_uses_a_second_slot_from_its_own_file(
         "Reset",
     ]
     assert "forwarded" in result.score_explanation
+    if first == "none":
+        assert all(not unit.body for unit in result.units)
     rebuilt = await search(
         cast(Any, _Queue()),
         "acme",
@@ -89,11 +95,15 @@ async def test_the_helper_uses_a_second_slot_from_its_own_file(
         query=_QUERY,
         top_k=6,
         page_offset=5,
+        bodies=later,
         embedding_model="q",
         embedder=Embedder(),
         rerank_endpoint="none",
     )
     assert [u.unit_id for u in rebuilt.pool] == [u.unit_id for u in result.pool]
+    assert [u.unit_id for u in rebuilt.units] == ["Reset"]
+    if later == "none":
+        assert not rebuilt.units[0].body
 
 
 def _units() -> list[CodeUnit]:
@@ -219,12 +229,40 @@ def test_only_an_unambiguous_direct_call_can_move_or_explain_a_helper(
     [
         "What do Queue.Writer() and Queue.Reset() do?",
         "Which methods call Queue.Writer()?",
+        "Which methods call the Queue.Writer() method?",
+        "Which functions call into Queue.Writer()?",
+        "What are the direct calls to Queue.Writer() after a reset?",
+        "What methods have a call to Queue.Writer()?",
+        "What does Queue.Writer() return after (*Queue).Reset(q)?",
         "Where is Queue.Writer defined?",
     ],
 )
 def test_other_questions_keep_the_order(query: str) -> None:
     pool = _pool()
+    pool[2].body = "func (q *Queue) Reset() { q.writer = q.Writer() }\n"
     assert place_forwarded(_state(), pool, query) is pool
+    assert "called by" not in _places(pool, query=query)[-1].get("reason", "")
+
+
+@pytest.mark.parametrize("callback", [False, True])
+def test_do_not_trade_a_dependency_for_the_method_that_uses_it(callback: bool) -> None:
+    pool = _pool()
+    pool[2].symbol = _OWNER + "FallbackWriter"
+    pool[2].body = "func (q *Queue) FallbackWriter() io.Writer { return os.Stdout }\n"
+    if callback:
+        pool[0].body = _WRAPPER.replace("os.Stderr", "q.FallbackWriter")
+        pool[-1].body = _HELPER.replace("writer io.Writer", "fallback func() io.Writer").replace(
+            "return writer", "return fallback()"
+        )
+    else:
+        pool[-1].body = _HELPER.replace("return writer", "return s.FallbackWriter()")
+    assert place_forwarded(_state(), pool, _QUERY) is pool
+
+
+def test_a_first_person_call_still_sets_up_a_question() -> None:
+    pool = _pool()
+    question = "What do I get if I call the Queue.Writer() method?"
+    assert place_forwarded(_state(), pool, question)[2].unit_id == "lookup"
 
 
 @pytest.mark.parametrize(

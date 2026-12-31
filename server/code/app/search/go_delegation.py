@@ -7,7 +7,7 @@ import re
 from server.code.api.models_search import CodeSearchInput
 from server.code.app.search.priors import _noise_path
 from server.code.app.search.state import _POOL_KEEP, _SearchState
-from server.code.domain.anchor import unnumbered
+from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 from server.settings import settings
@@ -17,7 +17,7 @@ from server.settings import settings
 _FIRST_PAGE = int(CodeSearchInput.model_fields["top_k"].default)
 
 # Only a single return on the declared receiver. Exclude nested calls, comments,
-# literals and function values. A field access in an argument is common.
+# quoted literals and closures. A selector in an argument is common.
 _FORWARD = re.compile(
     r"func \((?P<receiver>[^\W\d]\w*) \*?(?P<owner>[^\W\d]\w*)\) (?P<name>[^\W\d]\w*)"
     r"\([\w., *\[\]]*\) \*?[\w.]+ \{\r?\n"
@@ -87,27 +87,33 @@ def place_forwarded(st: _SearchState, ranked: list[CodeUnit], query: str) -> lis
     ):
         return ranked
     symbols = [u.symbol for u in ranked]
-    j = helper_index(symbols, first.symbol, _source(first))
+    wrapper = _source(first)
+    j = helper_index(symbols, first.symbol, wrapper)
     if j is None or not _FIRST_PAGE <= j < _POOL_KEEP:
         return ranked
     # The shared question parser uses the answer helpers, which import search.
     from server.code.app.search.function_question import named_function
 
     impl = ranked[j]
+    body = _source(impl)
     if (
         impl.path != first.path
         or (impl.start_line <= first.end_line and impl.end_line >= first.start_line)
-        or not declares_method(impl.symbol, _source(impl))
+        or not declares_method(impl.symbol, body)
         or named_function(symbols, query) != 0
     ):
         return ranked
     owner = first.symbol.rpartition("::")[0]
+    # A method passed as a callback or used by the helper can supply the
+    # value the question asks about. Keep it on the page.
+    mentioned = set(re.findall(r"\w+", f"{wrapper}\n{body}"))
     for i in range(_FIRST_PAGE - 1, 0, -1):
         other = ranked[i]
         if (
             other.path == first.path
             and other.kind == "function"
             and other.symbol.rpartition("::")[0] == owner
+            and bare_name(unnumbered(other.symbol)) not in mentioned
         ):
             # Keep each file in its original position. Both methods retain their
             # identifiers, source spans and retrieval ranks in the cursor pool.
