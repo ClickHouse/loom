@@ -1752,8 +1752,8 @@ class KnowledgeSourceRevocation(BaseModel):
     hold_ids: list[str] | None = Field(
         default=None,
         description='The legal holds that defer copies ("H-7"), to an admin of the '
-        "namespace whose read is not narrowed to an audience; null for anyone else, and to "
-        "anyone whose labels may hide a row of the namespace, or could not be read.",
+        "namespace whose read is not narrowed to an audience; null for anyone else, and for an "
+        "admin whose labels may hide a row of the namespace or could not be read.",
     )
 
 

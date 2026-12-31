@@ -15601,7 +15601,7 @@ export interface KnowledgeSourceRevocation {
   purged?: number;
   /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, to anyone but an admin of the namespace for a source… */
   deferred?: number;
-  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else, and to anyone whose… */
+  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else, and for an admin whose… */
   hold_ids?: string[] | null;
 }
 

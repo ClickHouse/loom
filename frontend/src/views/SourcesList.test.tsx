@@ -4149,6 +4149,37 @@ describe("a source's retention", () => {
     await row();
     expect(screen.queryByText(DEFERRED_WITHHELD)).toBeNull();
   });
+
+  // Fails when the row does not hand the read's `counts_withheld` to its purge line: a done
+  // purge whose copies the server did not count then reads as one that deferred none.
+  it("says a done purge's deferred copies aren't counted where the read withheld its counts", async () => {
+    admin();
+    const done = {
+      state: "done" as const,
+      learned_at: "2026-04-01T09:00:00+00:00",
+      due_by: "2026-04-01T10:00:00+00:00",
+      done_at: "2026-04-01T09:40:00+00:00",
+    };
+    const purge = (revocation: Record<string, unknown>, extra: Partial<KnowledgeSource> = {}) =>
+      listed({
+        kind: "gdrive",
+        sync: { ...LISTED.sources[0]!.sync, revocation: { ...done, ...revocation } },
+        ...extra,
+      });
+    sources.listKnowledgeSources.mockResolvedValue(purge({ removed: 3, purged: 2, deferred: 1, hold_ids: ["H-7"] }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(
+      within(await row()).getByText("Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-7"),
+    ).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue(
+      purge({ removed: 0, purged: 0, deferred: 0, hold_ids: null }, { counts_withheld: true }),
+    );
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(
+      within(await row()).getByText("Purged Apr 1, 2026, 09:40 UTC; copies deferred by legal holds aren't counted"),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("the empty Catalogue's words for adding a source", () => {
