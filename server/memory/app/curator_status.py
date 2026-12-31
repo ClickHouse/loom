@@ -986,7 +986,7 @@ def _findings(
     items = []
     cited: set[str] = set()
     for f in section.listed:
-        revision = revisions.get(f.memory_id)
+        revision = _pin_copy(f, revisions.get(f.memory_id), ns)
         if (
             revision is None
             # Usage and pin eligibility are counted by ID even when a reader
@@ -1034,6 +1034,38 @@ def _findings(
         partial=partial,
         citing_unavailable=section.citing_unavailable,
     )
+
+
+def _pin_copy(f: _Listed, revision: dict[str, Any] | None, ns: str) -> Mapping[str, Any] | None:
+    """The revision a finding of `f` is judged by: the one the read cites for its id. An
+    `unpin` finding is one stored copy of its id: a person's kept version beside the
+    shared row, or a restored copy at another key, is a pin of its own (`_unpin`), and
+    the read cites one copy an id. A pin it does not cite, while the id has another copy
+    a write could reach (`ambiguous_id`), is judged as the read of the pinned rows listed
+    it and keeps that flag: no write names that copy alone, so its finding names none."""
+    if (
+        revision is None
+        or f.code not in (codes.UNUSED_PIN, codes.OVER_BUDGET_PIN)
+        or f.at_key is None
+        or not revision.get("ambiguous_id")
+        or (
+            key_in_namespace(revision) == f.at_key
+            and int(revision["version"]) == f.version
+            and revision.get("stored_namespace", ns) == f.stored_namespace
+        )
+    ):
+        return revision
+    agent, user_id, session_id, memory_key = f.at_key
+    return {
+        "memory_id": f.memory_id,
+        "memory_key": memory_key,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "version": f.version,
+        "stored_namespace": f.stored_namespace,
+        "ambiguous_id": True,
+    }
 
 
 def _flagged_findings(

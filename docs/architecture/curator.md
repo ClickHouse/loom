@@ -289,6 +289,8 @@ Pinned facts, read as for the `primer`.
 
 The list holds the pins with no label in those 30 days, in key order. Then, while the tokens of the pins left are more than `pinned_budget_tokens`, it holds the least used of them first, until the rest fit. It is cut at `limit`. A namespace with no pinned fact answers an empty list and asks nothing about its labels.
 
+Each item is one pinned row, under the name it is stored in and at its key. A person's kept version and the shared row of its id are two items, and so are two copies of an id at two keys, such as a restored copy: each has its own count, and a scheduled pass counts each. The read that cites the facts the lists show cites one row an id, so a pin it does not cite, while the id has another copy a write could reach, is listed as the read of the pinned rows found it, with `apply: null` ([the write a finding names](#the-write-a-finding-names)). A pin the caller does not read is neither listed nor counted.
+
 ### `stewardship`
 
 The namespace's [items under stewardship](stewardship.md) in counts, and where its [weekly reminder](stewardship.md#reminders) goes.
@@ -386,7 +388,7 @@ A fact can be listed under more than one code.
 
 The hash is the `content_sha256` that `memory.get` serves for the fact, which is the one `memory.update_by_id` and `memory.pin` compare. The stored `content_sha256` column can differ from it: a read serves an object without its null fields, and hashes what it serves. After the sections are read, one read fetches the live revision and this hash of every fact the lists show. It is the read that [`namespace.audit`](../features/namespaces-and-sharing.md#reading-a-namespaces-health) cites its rows with.
 
-That read cites no hash for a high-sensitivity fact, for a value larger than `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` (0 cites none), or for a fact revised while it ran. Such a fact is listed with `apply: null` under a `flagged`, `stale` or `pin` finding: an empty `if_match_sha256` is no precondition, so the write it would name could overwrite a change made since the report. An `unpin` finding compares no hash and always names its write.
+That read cites no hash for a high-sensitivity fact, for a value larger than `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` (0 cites none), or for a fact revised while it ran. Such a fact is listed with `apply: null` under a `flagged`, `stale` or `pin` finding: an empty `if_match_sha256` is no precondition, so the write it would name could overwrite a change made since the report. An `unpin` finding compares no hash. It names no write when the fact's id has another live copy a write could reach, such as a person's kept version beside the shared row: `memory.unpin` addresses a key and lifts the copy its writer is served there, which can be another than the one listed.
 
 A fact that is no longer live when its revision is read is left out, so a list can hold fewer than `limit` findings while a fact is being deleted. Under the [Postgres memory authority](storage-authority.md) a fact is listed only while the ClickHouse row the report read is the live head of its key there. The report's reads start once ClickHouse holds every revision the namespace committed, at the barrier: past that wait the call answers 503 `PROJECTION_BEHIND`, and 503 `POSTGRES_UNAVAILABLE` when Postgres does not answer.
 
