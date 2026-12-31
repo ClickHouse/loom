@@ -1689,8 +1689,10 @@ def _hidden_count(marks: hidden_text.HiddenMarks | None, prior: DocumentRow | No
 @dataclass(frozen=True)
 class DraftPublish:
     """A person's publish of an agent's draft: who publishes it, the draft and the version
-    of it the write holds, the client it was decided through, and what the draft's dry run
-    anchored each code namespace at and closed."""
+    of it the write holds, the client it was decided through, what the draft's dry run
+    anchored each code namespace at and closed, and what its author's write decided about
+    the address (`DraftRow.over_unserved`, `DraftRow.beside_version`), which the publish
+    decides over in the place of a label scope (`_publish_under_claim`)."""
 
     published_by: str
     draft_id: str
@@ -1698,6 +1700,24 @@ class DraftPublish:
     channel: str
     anchor_at: Mapping[str, str]
     draft_clears: frozenset[tuple[str, str]]
+    over_unserved: bool
+    beside_version: int
+
+
+def _publish_over_none(publish: DraftPublish | None, row: DocumentRow | None) -> bool:
+    """Whether a draft's publish decides over `row`, the address's row under the name it
+    lands in, as over none: its author was not served the row there (`over_unserved`),
+    and `row` is deleted, by the author's write or since. A live row there outdates the
+    draft (`drafts.effective_state`), and one a writer without the claim stored since is
+    decided over as stored."""
+    return publish is not None and publish.over_unserved and row is not None and not _live_id(row)
+
+
+def _publish_judges(publish: DraftPublish | None) -> bool:
+    """Whether a draft's publish decides over the address from what its author's write
+    recorded (`_publish_under_claim`); a draft that recorded nothing is published over the
+    address as stored."""
+    return publish is not None and (publish.over_unserved or publish.beside_version > 0)
 
 
 @dataclass(frozen=True)
@@ -1846,7 +1866,7 @@ async def prepare_text(
         read = await documents_repo.get_one(
             body.org, body.namespace, body.source_uri, include_superseded=True
         )
-    prior = await _seen(read, scope)
+    prior = None if _publish_over_none(publish, read) else await _seen(read, scope)
     review_route = review_route or route
     dropped = screened is not None and screened.drop_original
     fresh = _fresh_original(body, None if dropped else stored_original)
@@ -2197,6 +2217,35 @@ async def _claim_rows(
     return rows if found is None else [*rows, found]
 
 
+async def _publish_under_claim(
+    body: KnowledgeAddInput, head: DocumentRow | None, publish: DraftPublish | None, held: HeldSet
+) -> _UnderClaim:
+    """What the publish of a draft decides over under its claim, from what its author's
+    write decided about the address (`_publish_judges`) and not from the label scope of
+    the person who publishes it, so every person's publish of the draft does alike:
+    `head`, the address's row under the name it lands in, as none when the author was not
+    served the row there and it is deleted (`_publish_over_none`), and the live document
+    under the other name that the author's write would have removed with its row
+    (`beside_version`), removed before the row lands while that version is still the live
+    one there, as a document the request is not served (`_head_after_removing_unserved`):
+    unannounced, 422 `row_key_held` under a hold in `held`, 409 for one moved since. A
+    version stored there since the draft was written stays, as reads resolve the two names
+    by the served one. A hold in `held` on a source tag the publish drops refuses it as
+    for `_seen_under_claim` (`_holds_kept`)."""
+    assert publish is not None  # `_publish_judges` holds
+    seen = None if _publish_over_none(publish, head) else head
+    await _holds_kept(body, head, seen, held=held)
+    if not publish.beside_version:
+        return _UnderClaim(seen)
+    target, shadow = naming.key_names(body.namespace)
+    other = target if body.namespace == shadow else shadow
+    # not served: the version the author's write would have removed with its row
+    found = await documents_repo.get_one(body.org, other, body.source_uri, own_write=True)
+    if found is None or not _live_id(found) or found.version != publish.beside_version:
+        return _UnderClaim(seen)
+    return _UnderClaim(seen, (found,))
+
+
 async def _head_after_removing_unserved(
     org: str,
     ns: str,
@@ -2361,17 +2410,28 @@ async def commit_text(
     (`PublicationPending.unapplied`), which its caller raises in the refusal's place."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
+    seen_before = None if _publish_over_none(p.publish, p.prior) else await _seen(p.prior, p.scope)
     heads = await source_claims.heads_under_claim(
-        org, ns, {uri: p.prior}, unserved=() if await _seen(p.prior, p.scope) is p.prior else (uri,)
+        org, ns, {uri: p.prior}, unserved=() if seen_before is p.prior else (uri,)
     )
     # `head` is the address's row, which the version goes above; `seen` the one the
     # write decides over (`_seen_under_claim`).
     head = heads.rows[uri]
     # A hold placed since the write's read refuses it here: a write the label scope decides
     # reads the holds again whatever the address holds, and the removals decide from them.
-    # Without a scope none is read, and the write finds no document to remove.
-    holds = EMPTY if p.scope is None else await _holds_under_claim(org, naming.target_of(ns))
-    seen, unserved, served = await _seen_under_claim(body, head, p.scope, held=holds)
+    # Without a scope none is read, and the write finds no document to remove, but for the
+    # publish of a draft whose author's write decided over the address (`_publish_judges`).
+    judged = _publish_judges(p.publish)
+    holds = (
+        EMPTY
+        if p.scope is None and not judged
+        else await _holds_under_claim(org, naming.target_of(ns))
+    )
+    seen, unserved, served = (
+        await _publish_under_claim(body, head, p.publish, holds)
+        if judged
+        else await _seen_under_claim(body, head, p.scope, held=holds)
+    )
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
@@ -2390,7 +2450,11 @@ async def commit_text(
             )
     if verdict == "draft":
         return await _draft_under_claim(
-            p, head, seen, unserved, holds, source_class=plan.author["source_class"]
+            p,
+            head,
+            _UnderClaim(seen, unserved, served),
+            holds,
+            source_class=plan.author["source_class"],
         )
     if p.text is None or p.admission is None:
         raise _rules_changed(ns)
@@ -2491,14 +2555,13 @@ async def commit_text(
 async def _draft_under_claim(
     p: PreparedText,
     head: DocumentRow | None,
-    seen: DocumentRow | None,
-    unserved: Sequence[DocumentRow],
+    over: _UnderClaim,
     holds: HeldSet,
     *,
     source_class: str,
 ) -> write_outcome.Settled | drafts.DraftStored:
-    """A text write judged a draft, held for a person under its claim over `seen`, the
-    head it decides over (`drafts.DraftBatch`). Over a head the request is not served,
+    """A text write judged a draft, held for a person under its claim over `over.seen`,
+    the head it decides over (`drafts.DraftBatch`). Over a head the request is not served,
     live or deleted before, the draft is decided as at an address that holds nothing
     (`hidden`): no other author's draft there is stored outdated, and the dry run reads no
     parse record or open mark there. While an unfinished erasure holds back a document
@@ -2512,19 +2575,23 @@ async def _draft_under_claim(
     written: a draft of a new address over a live document reads outdated to every
     reader, and no publish could land it. A refused removal writes no draft, and a draft
     refused (a limit, a conflict) removes nothing. A document under the other name stays,
-    since a draft stores no row beside it."""
+    since a draft stores no row beside it; the draft records the version of the one that
+    goes with its row, served or not (`over.unserved`, `over.served`), which its publish
+    removes in the author's place (`_publish_under_claim`), as it records a head here
+    that the request is not served."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     await _refuse_draft_held(org, ns, p.scope)
     batch = drafts.DraftBatch(org, ns, [uri], stamp=p.stamp, at=naive_utc_now_ms())
     stored = await batch.store(
         uri,
-        seen,
+        over.seen,
         proposal_of(body, p.screened, kind=p.writer_kind, source_class=source_class),
-        hidden=seen is None and head is not None,
+        hidden=over.seen is None and head is not None,
+        beside=next((d.version for d in (*over.unserved, *over.served) if d is not head), 0),
     )
     answered = isinstance(stored, drafts.DraftStored) and stored.outcome == "draft"
-    if answered and head is not None and any(d is head for d in unserved):
+    if answered and head is not None and any(d is head for d in over.unserved):
         try:
             await _head_after_removing_unserved(org, ns, uri, head, [head], holds, scope=p.scope)
         except HeadMoved:  # no draft written: answered as a write that stores its row

@@ -252,6 +252,7 @@ class DraftBatch:
         proposal: Proposal,
         *,
         hidden: bool = False,
+        beside: int = 0,
     ) -> DraftStored | write_outcome.Settled:
         """Hold `proposal`, written over `prior` (the head read under the claim), as the
         author's draft of the document. A proposal the live document already holds is
@@ -264,7 +265,11 @@ class DraftBatch:
         stored `outdated` on the way. `hidden`: the address holds a document the author is
         not served (`prior` None), and the other authors' drafts there are that document's,
         which its delete outdates: only the author's own drafts are judged, and the dry run
-        plans as at an address that holds nothing (`_dry_run`)."""
+        plans as at an address that holds nothing (`_dry_run`). `hidden` and `beside`, the
+        version of the live document under the other name of the address that the write
+        would remove with its row (0 for none), are stored on the draft for its publish
+        (`DraftRow.over_unserved`, `DraftRow.beside_version`), and a retry whose address
+        reads otherwise stores a new version of the draft."""
         head = write_outcome.live_of(prior)
         if not proposal.sends_links() and holds(prior, proposal):
             return write_outcome.Settled("unchanged", head, None)
@@ -275,7 +280,11 @@ class DraftBatch:
         last = drafts.last_decision(rows, actor=actor, live=live, now=self.at)
         sha = sha256_document_text(f"{proposal.title}\n{proposal.content}")
         replaces = await _stored_replaces(proposal, live)
-        if own is not None and _same(own, sha, proposal, replaces):
+        if (
+            own is not None
+            and _same(own, sha, proposal, replaces)
+            and _over(own) == (hidden, beside)
+        ):
             source = _source_name(prior, source_uri)
             return DraftStored("draft", own, head, last, source_name=source)
         if not write_outcome.draft_guard(expected, own.content_sha256 if own is not None else None):
@@ -298,7 +307,12 @@ class DraftBatch:
             dry,
             self.at,
         )
-        row = replace(row, token_creator=await self._token_creator())
+        row = replace(
+            row,
+            token_creator=await self._token_creator(),
+            over_unserved=hidden,
+            beside_version=beside,
+        )
         self._new.append(row)
         note = drafts.outdated_note(live)
         # Over a hidden document the other authors' drafts are its: its delete outdates them.
@@ -473,6 +487,11 @@ async def _stored_replaces(p: Proposal, live: Live) -> tuple[str, ...]:
         return drafts.stored_replaces(p.replaces, (), live)
     declared = [raw for _, raw in (await frontmatter_reads.read(p.content)).links]
     return drafts.stored_replaces(p.replaces, declared, live)
+
+
+def _over(row: DraftRow) -> tuple[bool, int]:
+    """What the author's write of `row` decided about its address (`DraftBatch.store`)."""
+    return row.over_unserved, row.beside_version
 
 
 def _same(own: DraftRow, sha: str, p: Proposal, replaces: Sequence[str]) -> bool:
@@ -1585,12 +1604,21 @@ async def _publish(
 
 
 def _publish_of(draft: DraftRow, publisher: str, channel: str) -> DraftPublish:
-    """The person's publish of this version of the draft, as its write carries it."""
+    """The person's publish of this version of the draft, as its write carries it, with
+    what the author's write decided about the address, which the publish decides over in
+    the place of the person's label scope (`writes._publish_under_claim`)."""
     from server.knowledge.app import writes  # writes stores drafts through this module
 
     anchor_at, draft_clears = drafts.publish_inputs(draft)
     return writes.DraftPublish(
-        publisher, draft.draft_id, draft.version, channel, anchor_at, draft_clears
+        publisher,
+        draft.draft_id,
+        draft.version,
+        channel,
+        anchor_at,
+        draft_clears,
+        over_unserved=draft.over_unserved,
+        beside_version=draft.beside_version,
     )
 
 
