@@ -6,6 +6,12 @@ A request is stored apart from the memory, which keeps its text, its pin and its
 protection until a person decides. An accept writes the suggested text as that person's
 own revision; nothing here writes a memory for an agent.
 
+Each ask records the label of what its asker read: the label its own revision of the
+memory would take (`_asker_label`). An accept joins the label of the ask whose text it
+writes with the person's (`_accept`), and a reader is shown a change, its counts and its
+history only when it is served every ask's label (`_served`); a decision on any other
+answers as one on a change nobody asked for.
+
 The list and the count read the open changes and the memories' current heads. A change the
 memory itself settled (`is_settled`) is left out and closed after the response, so the
 read that found it pays for it once; a memory the caller may not read is left out and
@@ -15,7 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date
@@ -25,7 +31,7 @@ from server.auth.authz import row_reach
 from server.auth.machines import require_fleet_cached
 from server.auth.single_user import single_user_person
 from server.code.app.member_writes import admitted_as_code_member
-from server.core import label_scope, leases
+from server.core import audit_label, label_scope, leases
 from server.core.background import create_deferred_task
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
@@ -67,10 +73,16 @@ from server.memory.domain import protection
 from server.memory.domain.change_requests import (
     CARD_SUGGESTIONS,
     CHANGE_REQUESTS_MIGRATION,
+    DECISION,
+    LABEL_MIGRATION,
     LABELS,
     MAX_NEXT_VALUE,
     MAX_OPEN,
     NEEDS_BASE,
+    NOT_ASKED,
+    UNRECORDED_TEXT,
+    Asked,
+    AskLabel,
     Card,
     Group,
     History,
@@ -83,6 +95,7 @@ from server.memory.domain.change_requests import (
     requester,
 )
 from server.memory.domain.conflicts import refused_advice
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.protection import MemoryProtectedError, RefusedChange
 from server.memory.domain.provenance import fenced_class
@@ -144,9 +157,7 @@ async def offer(change: RefusedChange | None) -> tuple[str, dict[str, Any]]:
         if change is None or not await _sendable(change):
             return "", {}
         fp = fingerprint(change.action, change.value)
-        past = History.of(
-            await store.for_change(change.org, change.namespace, change.memory_id, fp)
-        )
+        past = await _history(change.org, change.namespace, change.memory_id, fp)
         if past.rejected_on is not None:
             advice = refused_advice(change.action, rejected=_day(past.rejected_on))
             return advice, {"rejected_on": past.rejected_on.isoformat()}
@@ -237,6 +248,34 @@ async def _readable(org: str, namespace: str) -> Callable[[Any], bool]:
         )
 
     return readable
+
+
+async def _served(org: str, namespace: str, asks: Iterable[AskLabel]) -> bool:
+    """Whether the caller is served every ask of `asks`, of a memory of `namespace`: its
+    label scope admits each ask's label as it admits a row that carries it (`_ask_entry`).
+    An ask whose label names nothing, as one a build that records none filed, is served to
+    every reader of the memory, which `_readable` decides."""
+    entries = [e for a in asks if (e := _ask_entry(namespace, a)) is not None]
+    if not entries:
+        return True
+    scope = await label_scope.scope(org, [target_of(namespace)])
+    return all(label_scope.admits(e, scope) for e in entries)
+
+
+def _ask_entry(namespace: str, label: AskLabel) -> dict[str, Any] | None:
+    """The label entry of an ask of a memory of `namespace` (`audit_label.label_of`): its
+    label columns under the name a row of them is stored under, the derived shadow for one
+    with a label set; None for an ask every reader of the memory reads."""
+    return audit_label.label_of({"namespace": namespace, **label.columns})
+
+
+def _note(org: str, namespace: str, memory_id: str, asks: Iterable[AskLabel]) -> None:
+    """Note each ask's label for the request's audit rows that name the memory
+    (`audit_label.note`), so a reader its label leaves out is not served them."""
+    for label in asks:
+        audit_label.note(
+            {"org": org, "namespace": namespace, "memory_id": memory_id, **label.columns}
+        )
 
 
 async def _head(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
@@ -355,10 +394,21 @@ async def open_total(org: str, namespace: str) -> int:
 
 
 async def _cards(org: str, namespace: str) -> list[Card]:
-    """The cards of the memories the caller may read, the one asked about last first."""
+    """The cards of the memories the caller may read, the one asked about last first, each
+    of the changes the caller is served every ask of (`_served`)."""
     waiting, heads = await _open_changes(org, namespace)
     readable = await _readable(org, namespace)
-    return cards(waiting, {mid: head for mid, head in heads.items() if readable(head)})
+    served = [g for g in waiting if await _served(org, namespace, g.labels)]
+    return cards(served, {mid: head for mid, head in heads.items() if readable(head)})
+
+
+async def _history(org: str, namespace: str, memory_id: str, fingerprint: str) -> History:
+    """What was asked and decided of one change, as the caller may know it: none of it when
+    the caller is not served every ask (`_served`), so a change asked by a reader of what
+    the caller may not read answers as one nobody asked for."""
+    rows = await store.for_change(org, namespace, memory_id, fingerprint)
+    asks = [AskLabel.of(r) for r in rows if r["requester"] != DECISION]
+    return History.of(rows if await _served(org, namespace, asks) else [])
 
 
 # ---------------------------------------------------------------- memory.suggest_change
@@ -383,15 +433,14 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
 
     fp = fingerprint(input.action, input.value)
     with sequential_reads():
-        past = History.of(
-            await store.for_change(input.org, input.namespace, str(head.memory_id), fp)
-        )
+        past = await _history(input.org, input.namespace, str(head.memory_id), fp)
         if past.rejected_on is not None:
             return SuggestChangeOutput(recorded=False, rejected_on=past.rejected_on)
         # Requests under way at once do not count each other and may pass the limit together.
         if not past.open and await open_total(input.org, input.namespace) >= MAX_OPEN:
             raise ChangeRequestLimitError(f"{MAX_OPEN} changes wait for a person already.")
     actor, agent = writer_actor(), named(input.agent) or ""
+    label = await _asker_label(input.org, head, actor)
     asker = requester(actor, input.session_id, input.run_id, request_id_var.get() or "")
     await store.put(
         [
@@ -419,11 +468,34 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
                 asked_agent=agent,
                 asked_session=named(input.session_id) or "",
                 now=naive_utc_now(),
+                label=label,
             )
         ]
     )
+    _note(
+        input.org, input.namespace, str(head.memory_id), [AskLabel.of(store.label_columns(label))]
+    )
     askers = {**past.askers, asker: agent}
     return SuggestChangeOutput(recorded=True, asked=len(askers), agents=len(set(askers.values())))
+
+
+async def _asker_label(org: str, head: MemoryRow, actor: str) -> LabelSet:
+    """The label the caller's own revision of `head` would take from what its runs read
+    (`write.revision_label`), refused as that label is: 503 `derivation_pending` when a run
+    record or the label state cannot be read, 422 `label_too_wide` or
+    `per_item_label_over_limit`. One that names a namespace, a removal or an item waits
+    for every live build to record labels (`LABEL_MIGRATION`, 503 `rollout_incomplete`),
+    and is stored before the request as memory.set stores a label before its row
+    (`labels.record_write`), so a reader's label scope holds its set and an accept reads
+    its items."""
+    from server.memory.app import labels
+    from server.memory.app.write import revision_label
+
+    label = await revision_label(org, head)
+    if label.stored_apart or label.reach_removed:
+        await require_fleet_cached(LABEL_MIGRATION)
+        await labels.record_write(org, target_of(head.namespace), label, actor=actor)
+    return label
 
 
 async def _base_read(input: SuggestChangeInput, head: MemoryRow) -> MemoryRow | None:
@@ -475,7 +547,12 @@ async def list_cards(input: ChangeRequestsInput) -> ChangeRequestsOutput:
         ]
         page = rest[: input.limit]
         shown = {(g.memory_id, g.fingerprint) for c in page for g in c.groups[:CARD_SUGGESTIONS]}
-        texts = await store.texts(org, namespace, shown)
+        # An ask filed since the page was read is shown only when it is served too.
+        texts = {
+            pair: asked
+            for pair, asked in (await store.texts(org, namespace, shown)).items()
+            if await _served(org, namespace, [asked.label])
+        }
     may_decide = bool(page) and _decides() and await row_reach(org, namespace, Role.WRITER) is True
     last = page[-1] if len(rest) > len(page) else None
     return ChangeRequestsOutput(
@@ -488,13 +565,13 @@ async def list_cards(input: ChangeRequestsInput) -> ChangeRequestsOutput:
 
 
 def _card(
-    card: Card, texts: Mapping[tuple[str, str], tuple[str, str]], *, may_decide: bool
+    card: Card, texts: Mapping[tuple[str, str], Asked], *, may_decide: bool
 ) -> ChangeRequestCard:
     head = card.head
     current = _current(head)
     suggestions = []
     for g in card.groups[:CARD_SUGGESTIONS]:
-        text, reason = texts.get((g.memory_id, g.fingerprint), ("", ""))
+        text, reason, _ = texts.get((g.memory_id, g.fingerprint), NOT_ASKED)
         if current.withheld:  # labelled `high` after the ask, whose words are about its text
             text = reason = ""
         moved = moved_since(g, head)
@@ -584,7 +661,7 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
         head = await _head(org, namespace, input.memory_id)
         if head is None:
             raise NotFoundError("no live memory has that id in the namespace")
-        group, text = await _asked_change(input)
+        group, asked = await _asked_change(input)
         if group is None:
             return await _not_waiting(input)
         if int(head.version) != input.if_version:
@@ -603,12 +680,13 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
                     return await _not_waiting(input)
             await _record(input, group, "rejected")
     else:
-        await _accept(input, group, head, text)
+        await _accept(input, group, head, asked)
         try:
             await _record(input, group, "accepted")
         except Exception as e:  # noqa: BLE001 — the text is written, which settles the change
             log.warning("an accepted change request was not recorded: %s", type(e).__name__)
     _TOTALS.pop((org, namespace))
+    _note(org, namespace, group.memory_id, group.labels)
     await audit.emit(
         "memory.change_request",
         org=org,
@@ -643,22 +721,28 @@ def _reject_claim(input: ChangeRequestDecideInput, group: Group) -> str:
 async def _not_waiting(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
     """The answer for a change that does not wait: the state its decision left, or `closed`
     for an open one the memory settled, which `_close` has yet to record."""
-    past = History.of(
-        await store.for_change(input.org, input.namespace, input.memory_id, input.fingerprint)
-    )
+    past = await _history(input.org, input.namespace, input.memory_id, input.fingerprint)
     return ChangeRequestDecideOutput(decided=False, state="closed" if past.open else past.state)
 
 
-async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, str]:
-    """The change a decision names, None when it does not wait, and the text (JSON) that an
-    accept of it writes, "" for a change of no text."""
-    waiting, _ = await _open_changes(input.org, input.namespace, memory_id=input.memory_id)
+async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, Asked]:
+    """The change a decision names, None when it does not wait or the caller is not served
+    every ask of it (`_served`), and for an accept of a new text its last ask, whose text
+    (JSON) and label the accept writes; `NOT_ASKED` for any other decision."""
+    org, namespace = input.org, input.namespace
+    waiting, _ = await _open_changes(org, namespace, memory_id=input.memory_id)
     group = next((g for g in waiting if g.fingerprint == input.fingerprint), None)
-    if group is None or input.decision == "reject" or group.action != "text":
-        return group, ""
+    if group is None or not await _served(org, namespace, group.labels):
+        return None, NOT_ASKED
+    if input.decision == "reject" or group.action != "text":
+        return group, NOT_ASKED
     pair = (group.memory_id, group.fingerprint)
-    text, _ = (await store.texts(input.org, input.namespace, [pair])).get(pair, ("", ""))
-    return (group if text else None), text  # none: the request was erased since it was listed
+    asked = (await store.texts(org, namespace, [pair])).get(pair, NOT_ASKED)
+    # None: the request was erased since it was listed, or asked again since by a caller
+    # whose label this one is not served.
+    if not asked.text or not await _served(org, namespace, [asked.label]):
+        return None, NOT_ASKED
+    return group, asked
 
 
 async def _record(input: ChangeRequestDecideInput, group: Group, state: State) -> None:
@@ -679,13 +763,14 @@ async def _record(input: ChangeRequestDecideInput, group: Group, state: State) -
 
 
 async def _accept(
-    input: ChangeRequestDecideInput, group: Group, head: MemoryRow, text: str
+    input: ChangeRequestDecideInput, group: Group, head: MemoryRow, asked: Asked
 ) -> None:
-    """Write the suggested `text` (JSON) over `head` as the person's own revision, which
-    keeps the pin and the protection and takes their label joined with the row's
-    (`update.revise_fetched_row`). A pin on another row of the key, a lock or a label the
-    row cannot carry refuses it as it refuses any edit of theirs, and the change keeps
-    waiting."""
+    """Write the text (JSON) of the change's last ask, `asked`, over `head` as the person's
+    own revision, which keeps the pin and the protection and takes their label joined with
+    the ask's and the row's (`update.revise_fetched_row`). A pin on another row of the key,
+    a lock or a label the row cannot carry refuses it as it refuses any edit of theirs, and
+    the change keeps waiting. An ask whose build recorded no label is refused, 422
+    `label_not_recorded`: its text may hold what the memory's readers may not read."""
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app.update import revise_fetched_row
 
@@ -700,17 +785,21 @@ async def _accept(
             "request, or edit the memory.",
             reason="high_sensitivity",
         )
+    if not asked.label.recorded:
+        raise ValidationError(UNRECORDED_TEXT, reason="label_not_recorded")
+    drawn = _ask_entry(input.namespace, asked.label)
     try:
         out = await revise_fetched_row(
             MemoryUpdateByIdInput(
                 org=input.org,
                 memory_id=group.memory_id,
-                value=json.loads(text),
+                value=json.loads(asked.text),
                 char_limit=head.char_limit,  # None would drop the row's cap
             ),
             head,
             op="memory.change_request_decide",
             labelled=True,
+            drawn_from=() if drawn is None else (drawn,),
         )
     except PreconditionFailedError as e:
         raise await _moved_now(input) from e

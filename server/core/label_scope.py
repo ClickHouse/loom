@@ -2608,6 +2608,13 @@ _CAPTURE_WAITING = (
     "whole; no search or fetch serves it, only its landing reads it"
 )
 
+_CHANGE_ASKS = (
+    "an agent's ask to change a memory, stored in the memory's namespace and served only "
+    "with that memory's head, under the label of what its asker read, kept in the label "
+    "columns, which a reader's label scope must admit for each ask of a change "
+    "(`change_requests._served`)"
+)
+
 _CONTENT_THROUGH_HEAD = (
     "a content shard's rows of a document, served only through a join with the document's "
     "head (`CONTENT_HEAD_TABLES`), which carries the label"
@@ -2809,7 +2816,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_pairs",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
-                "loom.memory_change_requests",
                 "loom.memory_doc_stats",
                 "loom.memory_record_conflicts",
                 "loom.memory_reinforcement",
@@ -2824,6 +2830,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _PIPELINE,
         ),
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
+        "loom.memory_change_requests": _CHANGE_ASKS,
         "loom.memory_evidence": _CAPTURE_TURNS,
         **dict.fromkeys(
             (

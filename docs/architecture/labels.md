@@ -1831,8 +1831,17 @@ accept is refused, and counted under its own op, as `memory.update_by_id` is. Ov
 of the target whose joined label only the derived shadow carries, it is `memory.set`'s
 write there under the row's memory id, held to the version the person read: a write or
 delete since, of the tags or the pin alone included, is refused 409 as a change before the
-key's lock is, and the accept answers `MEMORY_MOVED`. What the requesting agent's run
-read is not in the label. `memory.apply_everywhere`, its undo included, writes the row's
+key's lock is, and the accept answers `MEMORY_MOVED`. The text carries what the asking
+agent read too: `memory.suggest_change` stores with each ask the label the agent's own
+`memory.update_by_id` of the memory would take (`write.revision_label`), refused as that
+write is and stored before the ask as a write stores its label, and the accept joins the
+label of the last ask, whose text it writes, as a row the text was drawn from. An ask
+stored by a build that records no label is refused 422 `label_not_recorded`, and the agent
+asks again. A reader is shown a change, its count and its history, in
+`memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice, only
+when their label scope admits every ask's label as it admits a row of that label in the
+memory's namespace; any other answers as a change nobody asked for.
+`memory.apply_everywhere`, its undo included, writes the row's
 tags less or plus its scope and adds no text of its own: as `memory.lock` does, it keeps
 the row's label where the row is stored and reads no run. The decision miner's tag writes
 (a `source-changed` flag, the repository's tag, a rolling copy's window tag) are revisions
@@ -5102,7 +5111,10 @@ a copy in ClickHouse. It then deletes the admitted rows from every table that ca
 label columns (`steps_labels.REACH_TABLES`), and a key whose latest version is admitted
 goes whole, every version in its head, history and dependent tables
 (`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version alone
-would serve an older one again. A skill, whose reads fold every act and hide the skill
+would serve an older one again. A change request's ask goes as a row of its label
+(`steps_labels.requests_reached_where`): it is stored in its memory's namespace whatever
+its label, so a shadow's reach takes the target's asks whose label has a set, and a
+target's those whose label has none; a scoped plan counts those it leaves too. A skill, whose reads fold every act and hide the skill
 while one act is hidden, goes whole once the plan admits one of its acts and leaves none
 of those the erasure reaches. A key whose latest version the plan leaves keeps it: its
 admitted older versions go from ClickHouse, while a Postgres head keeps every revision,
@@ -5175,8 +5187,8 @@ outside it.
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
 bot's form, in any case, under any spelling the directory ties to the user that their
 account alone holds (an entry declared under an address too), in both stores; a run's
-read of a person entry names that person among its `subjects`, so the same erasure
-reaches it. A run's item reads go with their mirror's namespace erasure, the user erasure
+read of a person entry names that person among its `subjects`, and a change request's ask
+carries the label of what its agent read, so the same erasure reaches both. A run's item reads go with their mirror's namespace erasure, the user erasure
 of a person they were read as or for, their session's erasure, and the person erasure of
 their namespace or mirror when they name its person by an address or chat member id that
 is no Loom account and name no Loom user (`speaker.receipts` for the item rows of
@@ -5332,6 +5344,15 @@ in the derived shadow only once every live process runs it, and stores none of t
 ([outcomes](#outcomes)). `loom doctor --rollback-to` refuses a rollback below it while
 `loom.memory_evidence` holds a row in a derived shadow, or `loom.memory_chunks` a
 capture's raw-turn chunk there (`rollback_capture_turns`).
+
+A build before `change_requests.LABEL_MIGRATION` (migration 546) reads no change request
+ask's label, so it would show an ask's text to every reader of its memory and accept it
+under the deciding person's label alone: an ask whose label names a namespace, a removal
+or an item is refused 503 `OVERLOADED`, reason `rollout_incomplete`, until every live
+process runs it, and nothing is filed. An ask that build stored records no label, and its
+accept is refused 422 `label_not_recorded` ([revisions](#revisions)).
+`loom doctor --rollback-to` refuses a rollback below it while a change that waits holds
+an ask whose label names something (`rollback_change_request_labels`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

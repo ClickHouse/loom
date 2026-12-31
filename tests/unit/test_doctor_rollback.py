@@ -49,6 +49,7 @@ from server.core.label_scope import (
 from server.identity.app import account_admin
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION
+from server.memory.domain.change_requests import LABEL_MIGRATION as CHANGE_LABELS_MIGRATION
 from server.settings import settings
 from server.tasks.store import pg_task_outbox
 from tests.unit import clickhouse_local
@@ -83,6 +84,7 @@ class FakeCH:
         off_rows: list[dict[str, Any]] | None = None,
         turns: bool = False,
         capture_turns: bool = False,
+        change_asks: bool = False,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -97,6 +99,8 @@ class FakeCH:
         # Whether a conversation turn carries a label set, and a capture's evidence row or
         # chunk is stored in a shadow.
         self.turns, self.capture_turns = turns, capture_turns
+        # Whether a change that waits holds an ask whose label names something.
+        self.change_asks = change_asks
         self.line_reads: list[str] = []
         self.question_lines = question_lines
         self.check_removals = check_removals
@@ -120,6 +124,8 @@ class FakeCH:
             return [{"1": 1}] if self.turns else []
         if sql == doctor_rollback._SHADOW_TURNS:
             return [{"1": 1}] if self.capture_turns else []
+        if sql == doctor_rollback._LABELLED_ASKS:
+            return [{"1": 1}] if self.change_asks else []
         if "FROM loom.run_reads" in sql:
             return [{"1": 1}] if self.item_reads else []
         if "kind = 'question'" in sql:
@@ -203,7 +209,7 @@ def test_the_target_line_and_the_upgrade_guide_name_every_release_the_check_cove
         assert f"(migration {migration})" in intro
 
 
-def test_a_target_that_erases_a_captures_turns_apart_checks_nothing_more() -> None:
+def test_a_target_that_reads_an_asks_label_checks_nothing_more() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -216,11 +222,96 @@ def test_a_target_that_erases_a_captures_turns_apart_checks_nothing_more() -> No
         disclosure_off=1,
         turns=True,
         capture_turns=True,
+        change_asks=True,
     )
-    lines = _lines(CAPTURE_TURNS_MIGRATION, ch)
+    lines = _lines(CHANGE_LABELS_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
     assert ch.sent == []
+
+
+@pytest.mark.parametrize("target", [CAPTURE_TURNS_MIGRATION, CHANGE_LABELS_MIGRATION - 1])
+def test_below_the_ask_label_release_a_labelled_ask_that_waits_fails(target: int) -> None:
+    """A build that reads no ask's label would show the asked text to every reader of the
+    memory and accept it under the deciding person's label alone."""
+    ch = FakeCH(bots=[_bot("x")], per_item=1, turns=True, capture_turns=True, change_asks=True)
+    lines = _lines(target, ch)
+    assert list(lines) == ["rollback_target", "rollback_change_request_labels"]
+    grade, detail = lines["rollback_change_request_labels"]
+    assert grade == FAIL and f"below migration {CHANGE_LABELS_MIGRATION}" in detail
+    assert ch.sent == [doctor_rollback._LABELLED_ASKS]
+    assert _lines(target, FakeCH())["rollback_change_request_labels"] == (
+        PASS,
+        "no change that waits carries a label",
+    )
+    unread = _lines(target, FakeCH(broken="FROM loom.memory_change_requests"))
+    grade, detail = unread["rollback_change_request_labels"]
+    assert grade == FAIL and detail.startswith("could not read")
+
+
+def _ask(fingerprint: str, requester: str, **cols: Any) -> str:
+    """One row of a change of one memory, by its columns besides the key."""
+    names = ", ".join(cols)
+    values = ", ".join(repr(v) if not isinstance(v, list) else str(v) for v in cols.values())
+    return (
+        "INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint, "
+        f"requester, action, asked_at, version, {names}) VALUES ('acme', 'eng', "
+        f"'00000000-0000-0000-0000-000000000001', '{fingerprint * 64}', '{requester}', "
+        f"'text', '2026-01-02 00:00:00', 1, {values})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    ("rows", "found"),
+    [
+        ([_ask("a", "r1", label_set_id=7)], True),
+        ([_ask("a", "r1", reach_removed=["hr#3:everyone"])], True),
+        ([_ask("a", "r1", label_recorded=1)], False),
+        ([_ask("a", "r1", label_recorded=1), _ask("a", "r2", label_set_id=7)], True),
+        (
+            [
+                _ask("a", "r1", label_set_id=7),
+                _ask("a", "", state="rejected", decided_at="2026-01-03 00:00:00"),
+            ],
+            False,
+        ),
+        (
+            [
+                _ask("a", "r1", label_set_id=7),
+                _ask("a", "", state="accepted", decided_at="2026-01-03 00:00:00"),
+            ],
+            False,
+        ),
+        (
+            [
+                _ask("a", "r1", label_set_id=7),
+                _ask("a", "", state="accepted", decided_at="2026-01-01 00:00:00"),
+            ],
+            True,
+        ),
+        ([_ask("a", "r1", label_recorded=1), _ask("b", "r1", label_set_id=7)], True),
+    ],
+    ids=[
+        "set",
+        "removal",
+        "unlabelled",
+        "one-ask-of-two",
+        "rejected",
+        "accepted-since",
+        "asked-again",
+        "another-change",
+    ],
+)
+def test_the_change_asks_read_finds_a_labelled_ask_of_a_change_that_waits(
+    rows: list[str], found: bool
+) -> None:
+    """Fails when the read misses a change that waits with an ask whose label names a set
+    or a removal, or counts an unlabelled change or one a decision closed since."""
+    out = clickhouse_local.run(
+        [ddl("memory_change_requests"), *rows], doctor_rollback._LABELLED_ASKS, {}
+    )
+    assert len(out) == found
 
 
 @pytest.mark.parametrize("target", [TURN_PER_ITEM_MIGRATION, CAPTURE_TURNS_MIGRATION - 1])
@@ -230,10 +321,14 @@ def test_below_the_capture_turns_release_a_captures_turn_in_a_shadow_fails(targe
     fact it erases, would leave a capture's turns stored apart behind and pass its census."""
     ch = FakeCH(bots=[_bot("x")], per_item=1, turns=True, capture_turns=True)
     lines = _lines(target, ch)
-    assert list(lines) == ["rollback_target", "rollback_capture_turns"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_capture_turns",
+        "rollback_change_request_labels",
+    ]
     grade, detail = lines["rollback_capture_turns"]
     assert grade == FAIL and f"below migration {CAPTURE_TURNS_MIGRATION}" in detail
-    assert ch.sent == [doctor_rollback._SHADOW_TURNS]
+    assert ch.sent == [doctor_rollback._SHADOW_TURNS, doctor_rollback._LABELLED_ASKS]
     assert _lines(target, FakeCH())["rollback_capture_turns"] == (
         PASS,
         "no capture's turns are stored in a shadow",
@@ -293,6 +388,7 @@ def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_and_optio
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     assert lines["rollback_kept_sides"] == (PASS, "no kept version stands beside a shared one")
 
@@ -314,6 +410,7 @@ def test_a_target_that_serves_question_lines_checks_the_kept_versions_and_link_c
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     assert lines["rollback_link_check_labels"] == (PASS, "no link target check carries removals")
 
@@ -415,6 +512,7 @@ def test_below_the_turn_release_a_turn_that_carries_items_fails(target: int) -> 
         "rollback_target",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     grade, detail = lines["rollback_conversation_turns"]
     assert grade == FAIL and f"below migration {TURN_PER_ITEM_MIGRATION}" in detail
@@ -440,6 +538,7 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
     # The link ends are written from the links by their view: each link counted once.
@@ -462,6 +561,7 @@ def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() ->
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
@@ -605,6 +705,7 @@ def test_below_the_question_release_a_question_line_fails(target: int) -> None:
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     grade, detail = lines["rollback_question_lines"]
     assert grade == FAIL and f"below migration {QUESTION_READERS_MIGRATION}" in detail
@@ -662,6 +763,7 @@ def test_below_the_line_release_a_line_that_carries_items_fails(target: int, tab
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     grade, detail = lines["rollback_task_lines"]
     assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
@@ -718,6 +820,7 @@ def test_a_target_that_leaves_kept_versions_beside_checks_the_disclosure_option_
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     assert lines["rollback_disclosure_off"] == (PASS, "no source turned disclosure off")
 
@@ -811,6 +914,7 @@ def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int)
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     grade, detail = lines["rollback_per_item_rows"]
     assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
@@ -834,6 +938,7 @@ def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_f
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
@@ -854,6 +959,7 @@ def test_a_target_at_the_derived_release_checks_the_per_item_rows_reads_and_flag
         "rollback_disclosure_off",
         "rollback_conversation_turns",
         "rollback_capture_turns",
+        "rollback_change_request_labels",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 

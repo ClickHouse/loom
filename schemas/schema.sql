@@ -22,7 +22,7 @@ CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (373)
+-- Tables (374)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -5938,7 +5938,12 @@ CREATE TABLE IF NOT EXISTS loom.memory_change_requests
     `state` LowCardinality(String) DEFAULT 'open',
     `decided_by` String DEFAULT '',
     `decided_at` Nullable(DateTime64(3)) DEFAULT NULL,
-    `version` UInt64
+    `version` UInt64,
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `derived_from_run` String DEFAULT '',
+    `label_recorded` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, memory_id, fingerprint, requester)

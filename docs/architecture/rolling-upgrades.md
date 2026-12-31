@@ -28256,6 +28256,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       labelled rows they are, so a rollback needs no step and a row N stored keeps its
       label on N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py`
       checks N's side; the mixed-version gate does not check this rule.
+1102. **A change request's ask carries the label of what its agent read**
+      (`546_change_request_labels.sql`: `input_namespaces`, `label_set_id`,
+      `reach_removed`, `derived_from_run` and `label_recorded` on
+      `loom.memory_change_requests`; who is shown a change, the label an accept stores and
+      the refusals of `memory.suggest_change` and `memory.change_request_decide` differ by
+      build). On N `memory.suggest_change` stores with each ask the label the agent's own
+      `memory.update_by_id` of the memory would take, with `label_recorded` 1, refused as
+      that revision is (422 `label_too_wide`, 503 `derivation_pending`). A reader is
+      shown a change in `memory.change_requests`, `namespace.worklist`, a decision and a
+      refusal's advice only when every ask's label admits them, and an accept joins the
+      last ask's label with the person's and the row's. N-1 reads no ask's label: it would
+      show an ask's text to every reader of the memory and accept it under the person's
+      label alone. So N files an ask whose label names a namespace, a removal or an item
+      only once every live process runs migration 546 (503 `OVERLOADED`, reason
+      `rollout_incomplete`, nothing filed); an ask whose label names nothing is filed at
+      once, and both builds show and accept it alike. An ask N-1 files leaves the label
+      columns at their defaults, `label_recorded` 0: N lists it as N-1 does and refuses
+      its accept, 422 `label_not_recorded`, since its text may hold what the memory's
+      readers may not read, and its agent asks again; N-1 still accepts it under the
+      person's label. A user erasure on either build takes the asks of the user it names;
+      N's takes the asks whose label names the user too, and N's label erasure the asks
+      its reach takes. A rollback below migration 546 is refused by
+      `loom doctor --rollback-to` while a change that waits holds an ask whose label names
+      something (`rollback_change_request_labels`): reject those changes first, or roll
+      forward. `tests/unit/test_change_request_labels.py` and
+      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

@@ -3845,7 +3845,8 @@ async def _accepted(store: MemoryStore, memory_id: str) -> None:
     head = await _read_head(store, memory_id)
     decided = SimpleNamespace(org=ORG, namespace=NS, memory_id=memory_id)
     change = SimpleNamespace(action="text", memory_id=memory_id)
-    await change_requests._accept(decided, change, head, json.dumps(REWRITTEN))  # type: ignore[arg-type]
+    asked = change_domain.Asked(json.dumps(REWRITTEN), "", change_domain.AskLabel())
+    await change_requests._accept(decided, change, head, asked)  # type: ignore[arg-type]
 
 
 async def _applied(memory_id: str, *, undo: bool = False) -> Any:
@@ -3994,7 +3995,11 @@ def _asked(monkeypatch: pytest.MonkeyPatch, memory_id: str) -> tuple[list[str], 
         return ([] if decided else [change]), {}
 
     async def texts(*_a: Any, **_kw: Any) -> dict[Any, Any]:
-        return {(memory_id, ASKED): (json.dumps(REWRITTEN), "")}
+        return {
+            (memory_id, ASKED): change_domain.Asked(
+                json.dumps(REWRITTEN), "", change_domain.AskLabel()
+            )
+        }
 
     async def put(rows: list[dict[str, Any]]) -> None:
         decided.extend(r["state"] for r in rows)

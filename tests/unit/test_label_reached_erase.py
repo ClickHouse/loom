@@ -441,11 +441,16 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
     erased: dict[str, Any],
 ) -> None:
     n, detail = await _step("org")
-    per_ns = {p["ns"] for _t, _w, p in erased["deletes"]}
+    rows = [(t, w, p) for t, w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS]
+    per_ns = {p["ns"] for _t, _w, p in rows}
     assert per_ns == {"c~derived", "d"}
-    assert len(erased["deletes"]) == 2 * len(steps_labels.REACH_TABLES)
-    assert {t for t, _w, _p in erased["deletes"]} == set(steps_labels.REACH_TABLES)
+    assert len(rows) == 2 * len(steps_labels.REACH_TABLES)
+    assert {t for t, _w, _p in rows} == set(steps_labels.REACH_TABLES)
     assert not any("admitted" in w for _t, w, _p in erased["deletes"])
+    # The asks of the shadow's target that carry a set, and the target's that carry none.
+    asks = [(w, p["ns"]) for t, w, p in erased["deletes"] if t == steps_labels.CHANGE_REQUESTS]
+    assert [(("label_set_id != 0" in w), ns) for w, ns in asks] == [(True, "c"), (False, "d")]
+    assert "label_set_id = 0" in asks[1][0]
     assert erased["docs"] == [("c~derived", ["doc-1", "doc-held"])]
     # A document whose latest version stays loses its reached version alone.
     assert erased["versions"] == [("c~derived", {"doc-old": (1,)})]
@@ -463,7 +468,7 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
     assert sorted(erased["purged"]) == sorted(erased["chunks_purged"]) == ["c~derived", "d"]
     assert erased["outside"] == [("c~derived", None, {"doc-held": (4,)}), ("d", None, {})]
     # doc-1 and doc-old's version; a held document stays, so it is not counted erased.
-    assert n == 2 * len(steps_labels.REACH_TABLES) + 2
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2
     assert detail == {"label_reach": "org", "label_outside": 0}
     # The incarnation `namespace_incarnations.bump` wrote: no entry at or above it.
     assert erased["before"] == label_reach.incarnation_at(1767225600)
@@ -474,7 +479,10 @@ async def test_a_scoped_plan_erases_only_what_it_admits_and_counts_the_rest(
     erased: dict[str, Any], plan: dict[str, list[int]]
 ) -> None:
     _n, detail = await _step(plan)
-    assert {p["ns"] for _t, _w, p in erased["deletes"]} == {"c~derived"}
+    assert {(t == steps_labels.CHANGE_REQUESTS, p["ns"]) for t, _w, p in erased["deletes"]} == {
+        (False, "c~derived"),
+        (True, "c"),
+    }
     assert all(p["admitted"] == [7] for _t, _w, p in erased["deletes"])
     # `d` is outside the plan, or in it with no set the requester reads: nothing of it is
     # read or erased, and all of it is counted.
@@ -764,6 +772,7 @@ async def test_on_the_real_tables_a_document_goes_whole_or_by_its_taken_versions
     ch = clickhouse_local.KeptCH(
         tmp_path,
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory_change_requests"),
         # Less its vector codec, which refuses the empty vector: the view reads the width.
         re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", clickhouse_local.ddl("chunks")),
         clickhouse_local.ddl("chunk_terms"),
@@ -974,7 +983,7 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
     await _step({"c~derived": [7]})
     order = erased["order"]
     assert order[0] == "pg:c~derived" and order[-1] == "documents"
-    assert set(order[1:-1]) == set(steps_labels.REACH_TABLES)
+    assert set(order[1:-1]) == {*steps_labels.REACH_TABLES, steps_labels.CHANGE_REQUESTS}
 
 
 def _sort_keys() -> dict[str, list[str]]:
@@ -1540,6 +1549,7 @@ async def test_on_the_real_tables_originals_and_the_outside_count_follow_what_is
     )
     ch = clickhouse_local.SentCH(
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory_change_requests"),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
         f"ingested_at, label_set_id, blob_path, artifact_sha256) VALUES {rows}",
     )
@@ -1580,6 +1590,7 @@ async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
     ch = clickhouse_local.SentCH(
         clickhouse_local.ddl("documents"),
         clickhouse_local.ddl("skills"),
+        clickhouse_local.ddl("memory_change_requests"),
         # Each version its own unmerged part: sets 7 and 8 reached, 7 admitted, 9 not.
         _document_version("relabelled", 1, 1, 8),  # replaced by version 2 of its month
         _document_version("relabelled", 2, 1, 9),

@@ -21,8 +21,9 @@ erasure leaves it. The user predicate is the census's too
 An erasure of a label namespace reaches the rows of other namespaces labelled with it or
 carrying a removal entry naming it (`labels.label_reached_rows`): `erase_reached` deletes
 those its plan admits from every table that carries the label columns but the document
-tables, whose rows go with their documents (`reached_documents`), and `count_outside`
-counts the rest. A key whose latest version it takes goes whole, every version in its
+tables, whose rows go with their documents (`reached_documents`), and the change requests'
+asks, judged as rows of their label (`requests_reached_where`), and `count_outside` counts
+the rest. A key whose latest version it takes goes whole, every version in its
 head, history and dependent tables, and so does a skill, whose reads fold every act
 (`FAMILIES`), so no older version is served again. A thread keeps its row and loses its
 title (`_untitle_threads`). A document whose latest version it takes goes whole through
@@ -45,14 +46,14 @@ from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import DOC_FILTER_KINDS, delete_scoped
-from server.erasure.store.predicates import MIRROR_NS_EQ, NS_EQ
+from server.erasure.store.predicates import LABEL_SET_USER, MIRROR_NS_EQ, NS_EQ
 from server.erasure.store.steps_held import vector_rows_sql
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.item_links import ENDS_TABLE
@@ -71,18 +72,6 @@ REQUEST_HOLDER: Final = "hasAny(holders, {spellings:Array(String)})"
 REQUEST_REQUESTER: Final = "requester IN {spellings:Array(String)}"
 REQUEST_USER_BRANCHES: Final = (REQUEST_HOLDER, REQUEST_REQUESTER)
 REQUEST_USER: Final = f"({REQUEST_HOLDER} OR {REQUEST_REQUESTER})"
-# A label set that holds a person entry, plain, kept or in a bot's form, whose person
-# (`label_scope.person_of`: `<P>` of `user:<P>`, `user:<P>#kept` and `user:<P>/<bot>`,
-# lower-cased, without the `#0` an older build's write appends) is one of the user's
-# lower-cased spellings; a kept entry whose person is spelled like a writer identity is
-# that writer identity's, never a person's.
-LABEL_SET_USER: Final = (
-    "arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({spellings:Array(String)},"
-    " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#(0|kept)$', ''))[1])"
-    " AND NOT (endsWith(lowerUTF8(e), '#kept')"
-    f" AND match(substring(lowerUTF8(e), 6), '{label_scope.WRITER_IDENTITY_PATTERN}')),"
-    " input_namespaces)"
-)
 
 
 async def delete_label_state_by_namespace(
@@ -257,6 +246,27 @@ def reached_where(
     return f"{NS_EQ} AND {_hit(admitted)}", _reach_params(namespace, sets, entries, admitted)
 
 
+# A change request's ask carries the label of what its asker read, and is stored in its
+# memory's namespace whatever that label, while a reader judges it as a row of the label
+# is stored (`change_requests._ask_entry`): in the namespace's derived shadow when the label
+# has a set. So a shadow's reach takes its target's asks that carry a set, and a target's
+# those that carry none.
+CHANGE_REQUESTS: Final = "loom.memory_change_requests"
+
+
+def requests_reached_where(
+    namespace: str, sets: Sequence[int], entries: Sequence[str], admitted: Sequence[int] | None
+) -> tuple[str, dict[str, Any]]:
+    """The asks of `CHANGE_REQUESTS` judged as the namespace's rows that are reached ones the
+    plan admits (`admitted` None: every one), with its parameters."""
+    apart = "!=" if naming.is_shadow(namespace) else "="
+    params = {
+        **_reach_params(namespace, sets, entries, admitted),
+        "ns": naming.target_of(namespace),
+    }
+    return f"{NS_EQ} AND label_set_id {apart} 0 AND {_hit(admitted)}", params
+
+
 async def erase_reached(
     org: str,
     namespace: str,
@@ -268,13 +278,17 @@ async def erase_reached(
 ) -> int:
     """The namespace's reached rows the plan admits (`reached_where`) out of every table of
     `REACH_TABLES`, each version, every version of a key whose latest version is one
-    (`FAMILIES`), and a thread's title in place of its row (`_untitle_threads`). The rows
-    deleted."""
+    (`FAMILIES`), the change requests' asks judged as its rows (`requests_reached_where`),
+    and a thread's title in place of its row (`_untitle_threads`). The rows deleted."""
     client = ch or _default_client()
     where, params = reached_where(namespace, sets, entries, admitted)
     n = 0
     for table in APPENDED:
         n += await delete_scoped(table, org=org, scope_where=where, params=params, ch=client)
+    asked, asked_params = requests_reached_where(namespace, sets, entries, admitted)
+    n += await delete_scoped(
+        CHANGE_REQUESTS, org=org, scope_where=asked, params=asked_params, ch=client
+    )
     hit = _hit(admitted)
     for family in FAMILIES:
         keys = await _whole_keys(client, org, family, hit, params)
@@ -610,12 +624,13 @@ async def count_outside(
     ch: _CHClient | None = None,
 ) -> int:
     """The namespace's reached rows of the head and derived tables the step leaves under a
-    scoped plan, each version the table's merges keep counted (`_AS_MERGED`), so a rerun
-    counts the same rows whatever merged since: each one whose `label_set_id` is not in
-    `admitted`, less the versions a held document's wait row names (`waiting`: address ->
-    versions), which the release takes. Read after the erase, so a key or document it took
-    whole leaves none. Nothing under an `org` plan (`admitted` None), which takes every
-    reached row but a held document's, named by its wait row."""
+    scoped plan, and the change requests' asks judged as its rows
+    (`requests_reached_where`), each version the table's merges keep counted
+    (`_AS_MERGED`), so a rerun counts the same rows whatever merged since: each one whose
+    `label_set_id` is not in `admitted`, less the versions a held document's wait row names
+    (`waiting`: address -> versions), which the release takes. Read after the erase, so a
+    key or document it took whole leaves none. Nothing under an `org` plan (`admitted`
+    None), which takes every reached row but a held document's, named by its wait row."""
     if admitted is None:
         return 0
     client = ch or _default_client()
@@ -624,6 +639,13 @@ async def count_outside(
     n = 0
     for table in _OUTSIDE_TABLES:
         n += await _count(client, f"SELECT count() AS n FROM {table} WHERE {outside}", query)
+    asked, asked_params = requests_reached_where(namespace, sets, entries, None)
+    n += await _count(
+        client,
+        f"SELECT count() AS n FROM {CHANGE_REQUESTS} "
+        f"WHERE org = {{org:String}} AND {asked} AND NOT {_ADMITTED}",
+        {"org": org, **asked_params, "admitted": list(admitted)},
+    )
     for part in chunks(_version_pairs(waiting or {})):
         n -= await _count(
             client,

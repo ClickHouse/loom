@@ -46,7 +46,7 @@ from server.knowledge.domain.recording_scope import (
 from server.knowledge.store.catalog import INDEX_MIGRATION
 from server.live.domain.cards import CATALOG_LINES_MIGRATION
 from server.memory.app.private_notes import PRIVATE_NOTES_MIGRATION
-from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION
+from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION, LABEL_MIGRATION
 from server.memory.domain.decision_rederive import DECISION_REDERIVE_MIGRATION
 from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.memory.domain.entity_kinds import (
@@ -665,6 +665,7 @@ def test_the_journal_files() -> None:
         "530_org_owner_claim_opens_at.sql",
         "531_project_lesson_routing_gate.sql",
         "532_org_delete_schedule.sql",
+        "546_change_request_labels.sql",
     ]
 
 
@@ -675,6 +676,7 @@ def test_the_gate_constants_name_their_files() -> None:
     misses the constant would wait on another file."""
     assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
     assert (MIGRATIONS / f"{CHANGE_REQUESTS_MIGRATION}_memory_change_requests.sql").is_file()
+    assert (MIGRATIONS / f"{LABEL_MIGRATION}_change_request_labels.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_PAIRS_MIGRATION}_entity_pairs.sql").is_file()
