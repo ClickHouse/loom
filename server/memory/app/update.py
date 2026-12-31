@@ -1660,7 +1660,8 @@ async def _write_revision(
     own (`share.Share.columns`; None for a row shared already, which keeps its label), its
     pin guard takes whether every item of that label admits the caller, as the share's
     settlement found (`share.Share.items_read`), and its label set is stored right before
-    the row, after every refusal (`share.store_label`), so a refused share stores none."""
+    the row (`share.store_label`), so a share refused before then stores none; a head moved
+    since the read (503 `ADMISSION_CONTENDED`) leaves the set stored, serving no row."""
     import server.memory.store as memory_repo
 
     relabel, items_read = (None, None) if shared is None else (shared.columns, shared.items_read)

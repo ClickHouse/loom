@@ -31466,8 +31466,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version and its disclosure, a share (`memory.update_by_id` with `per_item_outcome` set
       to `labelled`, its dry run too), a labelled row's disclosure by id, its preview too,
       before the row is rewritten, and the preview of a person's disclosure of their kept
-      row to its own target, as its copy's `memory.set` judges it; N-1 lets each pass. N's
-      `memory.set` takes its
+      row to its own target while `memory.set` is served that row, as its copy's
+      `memory.set` judges it; N-1 lets each pass. N's `memory.set` takes its
       conflict peers by the set its row stores, the computed label with the served version's
       added; N-1 takes them by the computed label. N-1 reads no pinned row of the shadow for
       such a write, so the same write served by an N-1 replica stands beside that pin, lands

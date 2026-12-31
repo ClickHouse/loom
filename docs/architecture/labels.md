@@ -6833,8 +6833,9 @@ as the server's. A source's `disclosure` control, set by a namespace admin with
 `declassify_role` (the default) or `off`, which no holder overrides. No refusal names an
 item. The preview runs the checks too, so it counts a target's readers only for a caller
 who could confirm. A labelled row's disclosure, its preview included, and the preview of a
-person's disclosure of their kept row to its own target are then judged as the row they
-would store, without its items or its kept entry, beside the pinned rows of its key
+person's disclosure of their kept row to its own target, while `memory.set` is served that
+row (`disclose_row._confirm_serves_row`), are then judged as the row they would store,
+without its items or its kept entry, beside the pinned rows of its key
 (`disclose_row._refuse_beside_pin`): another identity's pin of another text among the
 rows that label is judged beside refuses it 409 `PINNED_CONFLICT` before anything is
 written, as for any text new to the readers it reaches ([reading labelled
@@ -6844,8 +6845,12 @@ read the set that label names, or the gate could not answer for an entry of that
 is refused 503 `label_state_unavailable`, with nothing stored. A kept row's confirm meets
 that guard on `memory.set`'s path, over the version it is served. At a holder's confirm of
 another person's kept row, and at a person's confirm to a target other than the row's own,
-`memory.set` is served another version of the key, or none, never the kept row: their
-previews are not judged beside pins, and can pass where the confirm is refused 409.
+`memory.set` is served another version of the key, or none, never the kept row; so is the
+person's confirm to its own target once a newer version of the key in another row of the
+same identity is served to them. Their previews are not judged beside pins, and can pass
+where the confirm is refused. An earlier disclosure's copy of the row carries the kept
+row's id above it, so a later disclosure by that id reads the copy wherever the person is
+served it, and the copy is no kept row.
 
 The confirm then writes:
 

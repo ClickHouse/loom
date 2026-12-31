@@ -1717,6 +1717,8 @@ async def test_a_kept_rows_disclosure_preview_meets_the_pin_its_copy_meets(
     _disclosing(pins, monkeypatch, row, kept=True)
     sent, call = _disclosure_call(row, dry_run=True)
     with per_item_scope.bound(per_item):
+        # memory.set's split of the key serves the kept row to its person.
+        assert _served_to(row, "alice", row) == row
         previewed = await _answer(disclose_row.handle_disclosure_by_id(call, sent))
         confirmed = await _answer(_copy_confirm(row, row, pins.ch))
     assert previewed == confirmed == ("landed" if pinned_text == _PINNED else f"409 {_PIN}")
@@ -1742,9 +1744,45 @@ async def test_a_pinned_kept_rows_disclosure_preview_meets_the_pins_as_its_confi
     _disclosing(pins, monkeypatch, row, kept=True)
     sent, call = _disclosure_call(row, dry_run=True)
     with per_item_scope.bound(per_item), review_policy.known(PEOPLE_ONLY):
+        assert _served_to(row, "alice", row) == row
         previewed = await _answer(disclose_row.handle_disclosure_by_id(call, sent))
         confirmed = await _answer(_copy_confirm(row, row, pins.ch))
     assert previewed == confirmed == (f"423 {_PIN}" if pinned_by == "agent" else "landed")
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("newer", ["another-row", "earlier-copy"])
+async def test_a_kept_rows_preview_is_not_judged_over_a_newer_version_its_confirm_is_served(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, newer: str
+) -> None:
+    """Fails when the preview of a person's disclosure of their agent-pinned kept row to
+    its own target is judged over the kept row while memory.set's split of the key serves
+    the person a newer version of the same identity: a row of the target under another id,
+    written by the person's agent while not served the kept row, or an earlier disclosure's
+    copy under the kept row's id, revised since. The confirm writes the copy unpinned over
+    that version, and a pin a person holds of the row's own text, which refuses the kept
+    row's agent pin 423, lets it land, so the preview lands too."""
+    per_item = _reading_both(pins, monkeypatch)
+    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
+    pin = {"pinned": True, "pinned_by": "agent"}
+    row = _labelled_head(label_scope.label_identity(_KEPT, _ITEMS), _KEPT)
+    row = row.model_copy(update=said | pin)
+    above = {"version": row.version + 1}
+    if newer == "another-row":
+        served = _head(_THIRD).model_copy(update={"memory_id": "own-2", **above})
+    else:
+        held = {"namespace": _SHADOW, "label_set_id": _HELD_SET, "input_namespaces": _HELD}
+        served = _head(_THIRD).model_copy(update={"memory_id": row.memory_id, **held, **above})
+    await _hold(pins, _disclosure_pin("own-set", _PINNED))
+    _disclosing(pins, monkeypatch, row, kept=True, heads=(row, served))
+    sent, call = _disclosure_call(row, dry_run=True)
+    with per_item_scope.bound(per_item), review_policy.known(PEOPLE_ONLY):
+        assert _served_to(row, "alice", row, served) == served
+        previewed = await _answer(disclose_row.handle_disclosure_by_id(call, sent))
+        over_kept = await _answer(_copy_confirm(row, row, pins.ch))
+        confirmed = await _answer(_copy_confirm(row, served, pins.ch))
+    assert (previewed, confirmed) == ("landed", "landed")
+    assert over_kept == f"423 {_PIN}"
 
 
 @pytest.mark.pinned_holders
@@ -1795,6 +1833,26 @@ async def _answer(call: Awaitable[Any]) -> str:
     return "landed"
 
 
+def _kept_scope(row: MemoryRow) -> LabelScope:
+    """The label scope of `n` of the person whose kept row `row` is: it reads the kept set
+    and its items, and the set `_HELD` a disclosure's copy of the row is stored with."""
+    kept = row.label_set_id
+    return LabelScope(
+        targets=("n",),
+        shadows={_SHADOW: (_HELD_SET, kept)},
+        per_item={_SHADOW: frozenset({kept})},
+        kept={_SHADOW: (kept,)},
+    )
+
+
+def _served_to(row: MemoryRow, person: str, *heads: MemoryRow) -> MemoryRow | None:
+    """The version of the key among `heads` memory.set's split serves `person` under the
+    scope of the kept row `row`'s person (`label_rules.pair_of`, as `labels.key_pair`)."""
+    return label_rules.pair_of(
+        list(heads), _kept_scope(row), table="loom.memory", person=person
+    ).served
+
+
 async def _copy_confirm(row: MemoryRow, served: MemoryRow | None, ch: Any) -> None:
     """memory.set's checks of the copy a kept row's disclosure confirm writes into `n`
     (`disclose_row._publish_copy`): unpinned, under the label without the items or the kept
@@ -1840,13 +1898,21 @@ def _disclosure_pin(where: str, text: str) -> dict[str, Any]:
 
 
 def _disclosing(
-    pins: Any, monkeypatch: pytest.MonkeyPatch, row: MemoryRow, *, kept: bool, holder: bool = False
+    pins: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    row: MemoryRow,
+    *,
+    kept: bool,
+    holder: bool = False,
+    heads: tuple[MemoryRow, ...] = (),
 ) -> list[str]:
     """A disclosure by id of `row` to `n`, which the caller reads and may disclose, a `kept`
     row or a labelled one with one item, by the row's person, or by a `holder` of a
     publication request to `n`, who reads the kept row through it alone: the ids of the
-    rows its confirm rewrote in place or copied."""
+    rows its confirm rewrote in place or copied. The key's live versions are `heads`, by
+    default `row` alone, split for the caller as memory.set splits them (`_served_to`)."""
     written: list[str] = []
+    caller = "bob" if holder else "alice"
 
     async def read_row(_input: Any) -> Any:
         return disclose_row._Read(row, "", ("n",)) if holder else disclose_row._Read(row, "n", ())
@@ -1872,6 +1938,11 @@ def _disclosing(
         written.append(str(copied.memory_id))
         return {"memory_id": str(copied.memory_id), "namespace": target}
 
+    async def key_pair(writer: Any, key: str, *, scope: Any) -> Pair[Any]:
+        assert (writer.namespace, key) == ("n", row.memory_key)
+        rows = list(heads or (row,))
+        return label_rules.pair_of(rows, _kept_scope(row), table="loom.memory", person=caller)
+
     monkeypatch.setattr(disclose_row, "get_client", lambda: pins.ch, raising=False)
     monkeypatch.setattr(disclose_row, "_read_row", read_row)
     monkeypatch.setattr(disclose_row, "gate_row", nothing)
@@ -1882,6 +1953,8 @@ def _disclosing(
     monkeypatch.setattr(disclose_row.declassify, "drop_items", drop_items)
     monkeypatch.setattr(disclose_row, "_publish_copy", publish_copy)
     monkeypatch.setattr(disclose_row.publish_requests, "close_on_disclosure", nothing)
+    if kept:
+        monkeypatch.setattr(disclose_row.labels, "key_pair", key_pair)
     return written
 
 
@@ -2384,6 +2457,9 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
         items=(ItemRef("kb", "https://wiki.example.com/p"),), kept=True, person="alice", home="n"
     )
     recorded: list[LabelSet] = []
+    # The versions of the key stored when each set is: the kept row's alone, for a set
+    # stored before the share's version.
+    beside: list[list[int]] = []
 
     async def revised_with_set(_org: str, _row: Any) -> tuple[RevisedRow, int]:
         return revised, _ITEMS
@@ -2399,6 +2475,7 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
 
     async def record_write(_org: str, _target: str, label: LabelSet, *, actor: str) -> None:
         recorded.append(label)
+        beside.append([r["version"] for r in _key_rows(written.store)])
 
     async def nothing(*_: Any, **__: Any) -> None:
         return None
@@ -2444,6 +2521,7 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
             assert [(label.entries, label.item_set_id) for label in recorded] == [
                 (_S.entries, _ITEMS)
             ]
+            assert beside == [[row["version"]]]
             return
         with pytest.raises(HTTPException) as refused:
             await update_mod.handle_memory_update_by_id(body)

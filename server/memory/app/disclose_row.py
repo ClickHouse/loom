@@ -17,7 +17,8 @@ judges the copy against the pins and stores the copy's label without the items o
 entry once it is settled over the version it revises, and retires no kept row, so the kept
 row stays as it was; a copy the target already states in another row stores nothing and
 is refused (409 `already_stated`). A kept row's preview is judged as its copy where
-memory.set is served that row, its person's disclosure to its own target. A kind's row the
+memory.set is served that row: its person's disclosure to its own target, while no newer
+version of the key is served to them (`_confirm_serves_row`). A kind's row the
 disclosure would store apart, a kept row's copy or a labelled row rewritten in its shadow,
 is refused (422 `label_too_wide`), at the preview too. The call publishes the row as it is:
 a change to the row beside the disclosure is refused, and `dry_run` previews a disclosure,
@@ -57,7 +58,7 @@ from server.memory.domain.provenance import (
     is_declarable,
 )
 from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
-from server.memory.store.rows import MemoryRow, serves_unread_text
+from server.memory.store.rows import MemoryRow, identity_of, serves_unread_text
 from server.operations.base import Role
 
 OP: Final = "memory.update_by_id"
@@ -126,15 +127,16 @@ async def handle_disclosure_by_id(
     # in place in its shadow. A kept row's copy judges again the version it is served, for
     # one that moved since this read, and meets the pin guard on memory.set's path at the
     # confirm, so only its preview is judged here, and only where memory.set is served the
-    # kept row: its person's, to its own target. Another caller, a holder through a
-    # publication request, is served another version of the key or none, which the
-    # preview does not read, so it passes where that confirm may refuse.
+    # kept row: its person's, to its own target, with no newer version (`_confirm_serves_row`).
+    # A holder through a publication request, and a person disclosing to a target their own
+    # request names, are served another version of the key or none: their previews pass
+    # where that confirm may refuse.
     if revised.kept and serves_unread_text(row):
         raise nested_value_refusal()
     refused = disclosure.kind_disclosure_refusal(row.memory_type, row.tags, entries)
     if refused is not None:
         raise refused
-    if not revised.kept or (preview is not None and target == read.own):
+    if not revised.kept or (preview is not None and await _confirm_serves_row(read, target)):
         await _refuse_beside_pin(row, target)
     if preview is not None:
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, disclosure_preview=preview)
@@ -164,12 +166,30 @@ async def _refuse_beside_pin(row: MemoryRow, target: str) -> None:
     target. Its text reaches readers the items or the kept entry left out, so a pinned row
     of another identity among the rows that label is judged beside holds the key against
     it, as against a new text (`pin_guard.reaches_past`): a labelled row's disclosure and
-    its preview, and a kept row's preview by its person to its own target, whose confirm
-    memory.set judges so over that row."""
+    its preview, and a kept row's preview where its confirm's memory.set is served that
+    row and judges the copy so over it (`_confirm_serves_row`)."""
     label = disclosure.copy_label(*label_rules.row_label(row))
     stored = naming.shadow_of(target) if label.stored_apart else target
     columns = {"namespace": stored, **labels.label_columns(label)}
     await pin_guard.refuse_relabelled(row, columns, ch=get_client())
+
+
+async def _confirm_serves_row(read: _Read, target: str) -> bool:
+    """Whether memory.set, writing the copy of a kept row's disclosure to `target`, is
+    served that row, the version it judges the copy over (`labels.key_pair`, read only
+    then): for the row's person disclosing to its own target, while no newer version of the
+    key is served to them. memory.set serves a kept version to its person alone, so a holder
+    through a publication request is served another version of the key or none; so is a
+    person disclosing to a target their own request names, which does not hold the kept
+    row. Those previews are not judged beside pins, so they can pass where their confirm is
+    refused."""
+    if target != read.own:
+        return False
+    row = read.row
+    writer = identity_of(row).model_copy(update={"namespace": target})
+    served = (await labels.key_pair(writer, row.memory_key, scope=request_scope())).served
+    at = (row.memory_id, row.namespace, row.version)
+    return served is not None and (served.memory_id, served.namespace, served.version) == at
 
 
 @dataclass(frozen=True, slots=True)

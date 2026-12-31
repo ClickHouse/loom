@@ -7,9 +7,10 @@ also changes what the row says, a row of a personal collection, one past
 `write_label_max_items` and one that carries a person entry from an audience read are
 refused, with nothing stored, and so are one that would replace a shared version a person
 stands behind and one of a kind's or a decision's row. The label set the shared row carries
-is stored by its write, right before the row, so a share its write refuses stores nothing
-either. A share sent again over a row it shared and stopped before replacing the other
-name's versions replaces them. A share's dry run runs the same checks and answers as the
+is stored by its write right before the row, so a share refused before then stores none; a
+head moved since the read (503 `ADMISSION_CONTENDED`) leaves the set stored, serving no
+row. A share sent again over a row it shared and stopped before replacing the other name's
+versions replaces them. A share's dry run runs the same checks and answers as the
 share would, storing nothing: the dashboard's confirm states its count from it."""
 
 from __future__ import annotations
@@ -190,8 +191,10 @@ async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
 async def store_label(org: str, share: Share | None) -> None:
     """Store the label set a kept row's shared version carries (`labels.record_write`),
     which its write (`update._write_revision`) asks right before the row, once every check
-    of the share and of the write has passed: a refused share stores none. Nothing for a
-    revision that shares nothing (None) or a row shared already, which keeps its own."""
+    of the share and of the write has passed, so a share refused before then stores none; a
+    head moved since the read (503 `ADMISSION_CONTENDED`) leaves the set stored, serving no
+    row. Nothing for a revision that shares nothing (None) or a row shared already, which
+    keeps its own."""
     if share is None or share.columns is None:
         return
     await labels.record_write(
