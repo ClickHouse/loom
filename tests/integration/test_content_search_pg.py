@@ -23,6 +23,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Any
 
 import numpy as np
@@ -314,8 +315,11 @@ def _defines(monkeypatch: pytest.MonkeyPatch, defined: dict[tuple[str, str], Any
 async def _vectors(entry: content_directory.Entry, texts: dict[int, str]) -> None:
     """Documents `texts` (index to text) written with their vectors, document `i` in cluster
     `i % CLUSTERS`."""
-    writes = [_write(entry, text, uri=_uri(i)) for i, text in texts.items()]
-    assert await cw.write(entry.org, entry.namespace, 0, writes) == [None] * len(writes)
+    # Each document sends a term-count insert alongside the other tables.
+    # Keep the 90-document fixture within the writer's connection pool.
+    writes = (_write(entry, text, uri=_uri(i)) for i, text in texts.items())
+    for batch in batched(writes, 32):
+        assert await cw.write(entry.org, entry.namespace, 0, batch) == [None] * len(batch)
     vectors = []
     for i in texts:
         [head] = await _heads(entry, _uri(i))
@@ -351,18 +355,13 @@ async def _glossary_search(
     *,
     limit: int = 5,
     readers: Sequence[bytes] = (),
-    lexical_weight: float = LEXICAL,
     **kw: Any,
 ) -> content_search.ContentAnswer:
     caller = principals() | frozenset(readers)
+    # Give both legs equal weight so a glossary-only hit can reach the page
+    # among the near vector matches in these fixtures.
     return await content_search.search(
-        entry.org,
-        [entry.namespace],
-        query,
-        caller,
-        limit=limit,
-        lexical_weight=lexical_weight,
-        **kw,
+        entry.org, [entry.namespace], query, caller, limit=limit, lexical_weight=1.0, **kw
     )
 
 
@@ -451,11 +450,7 @@ async def test_a_page_of_twenty_serves_at_most_five_glossary_only_passages(
     await _vectors(entry, texts)
     _embeds(monkeypatch, entry)
     _defines(monkeypatch, {(entry.org, entry.namespace): PHOENIX})
-    # The legs at equal weight, so the glossary-only passages rank among the near ones; at
-    # half weight none would reach a page of 20 and the cap would not be exercised.
-    answer = await _glossary_search(
-        entry, "payment migration", limit=20, lexical_weight=1.0, glossary=True
-    )
+    answer = await _glossary_search(entry, "payment migration", limit=20, glossary=True)
     assert len(answer.hits) == 20
     places = [i for i, h in enumerate(answer.hits) if h.glossary_name == "Phoenix"]
     assert len(places) == 5
