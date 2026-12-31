@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from server.auth import authz, fail_closed
 from server.auth.jwt import AuthInfo
 from server.auth.service_accounts import RegistryUnreadable
-from server.core import leases, request_work
+from server.core import label_scope, leases, request_work
 from server.core.errors import AuthInsufficientError, NotFoundError, OverloadedError
 from server.core.pg import PostgresUnavailableError
 from server.erasure.app import handlers as erasure_handlers
@@ -161,6 +161,40 @@ async def test_writer_deletes_own_session(_world: dict[str, Any]) -> None:
     # per saga step; the residue check deletes nothing and is left out
     assert out.rows_affected == {"conversations.tombstone": 4, "raw_evidence.delete": 2}
     assert out.total == 6
+
+
+@pytest.mark.parametrize("admin", [False, True], ids=["the session's writer", "an admin"])
+@pytest.mark.parametrize(
+    ("possible", "counted"),
+    [(True, False), (False, True)],
+    ids=["an org that may hold a labelled row", "an org that holds none"],
+)
+async def test_the_answer_counts_only_where_no_step_counts_a_row_a_label_hides(
+    _world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    admin: bool,
+    possible: bool,
+    counted: bool,
+) -> None:
+    """Fails when a delete in an org that may hold a labelled row answers its steps'
+    counts: the erasure deletes the turns of every label set in the namespace's derived
+    shadow, and the evidence turns and chunks a capture stored there, which its caller may
+    not be served, so a count would tell them how many such rows the session held. In an
+    org that holds no labelled row no reader is kept from a row a step counts, and the
+    counts are answered."""
+    asked: list[str] = []
+
+    async def check(org: str) -> bool:
+        asked.append(org)
+        return possible
+
+    monkeypatch.setattr(label_scope, "_labels_possible", check)
+    _world["admin"] = admin
+    out = await _delete(_signed_in())
+    assert (out.erasure_id, out.status, out.deleted_at) == ("e-new", "completed", DONE)
+    counts = {"conversations.tombstone": 4, "raw_evidence.delete": 2} if counted else {}
+    assert (out.rows_affected, out.total) == (counts, sum(counts.values()))
+    assert asked == [ORG]
 
 
 async def test_admin_deletes_any_session(_world: dict[str, Any]) -> None:

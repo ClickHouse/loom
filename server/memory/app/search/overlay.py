@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from server.core import unconfirmed
+from server.core import request_work, unconfirmed
 from server.memory.app.pg_delivery import search_document, served_row
 from server.memory.app.retrieval import gap_leg
 from server.memory.app.search import pg_validation
@@ -61,7 +61,10 @@ async def _overlaid(
     org: str, namespaces: Sequence[str], cap_s: float | None, deadline: float | None = None
 ) -> tuple[dict[str, Overlay], bool]:
     """`admit` over namespaces the caller reads whole, from their gap; `deadline`, as
-    `pg_validation.admit_seen` takes it."""
+    `pg_validation.admit_seen` takes it. The gap read takes every one of `namespaces` by its
+    name, with no label condition and no scope, so the request holds its store figures back
+    first wherever the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     listing = await unconfirmed.listing()
     gap = await pg_memory.gap(org, namespaces, settings.pg_search_overlay_rows, listing)
     overlays = {}

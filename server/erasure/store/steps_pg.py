@@ -5662,9 +5662,14 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.permission_feeds": (
         "a mirrored source's permission feed: its namespace and source id, the cursor its "
-        "upstream resumes from, and the times of its last permissions listing, of how far "
-        "it is drained and of a gap; no content. A namespace erasure deletes the rows of "
-        "the content namespaces it drops (`content_shards.drop`)."
+        "upstream resumes from, the times of its last permissions listing, of how far it is "
+        "drained and of a gap, and the page size of its next drain; no content. A namespace "
+        "erasure deletes the rows of the content namespaces it drops (`content_shards.drop`)."
+    ),
+    "loom.content_moves": (
+        "a content namespace's moves between shards: each a move id, the namespace's name and "
+        "id, its source and target shards, its last finished step, its insert-time "
+        "watermarks, and when it started, flipped and ended; no content."
     ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (

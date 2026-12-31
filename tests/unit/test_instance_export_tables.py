@@ -215,6 +215,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.citation_credits",
             "loom.compliance_exports",
             "loom.consolidation_runs",
+            "loom.content_batch_logs",
             "loom.document_mark_events",
             "loom.events",
             "loom.knowledge_gaps",
@@ -656,9 +657,10 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
         frozenset({"loom.shared_sources"})
     ),
     "the source's content directory, the ids and shards that place the org's namespaces "
-    "there, and the restores of its shards: the target places each namespace the import "
-    "creates as it places any new one": frozenset(
+    "there, and the restores and namespace moves of its shards: the target places each "
+    "namespace the import creates as it places any new one": frozenset(
         {
+            "loom.content_moves",
             "loom.content_namespaces",
             "loom.content_orgs",
             "loom.content_restores",
