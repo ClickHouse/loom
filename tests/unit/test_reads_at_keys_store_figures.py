@@ -1,8 +1,9 @@
 """The keyed reads beside the point reads of `test_keyed_read_store_figures.py`: reads at
 keys, ids or a block's identity that prune by the names alone and judge the rows after, over
 memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the others
-below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`) and at a
-past time (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
+below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`), the
+links of a key's served memories (`curation._evidence_count`), at a past time
+(`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
 `_authority_heads`), the upstream rule's ladder and change reads (`upstream_reads._ladder`,
 `pg_head_versions`, `changed_upstreams`), decision rows, records and run records
 (`records._in_scope`, `active_decision_records`, `_run_records`), working memory
@@ -48,6 +49,7 @@ from server.memory import store as memory_repo
 from server.memory.api.models_working_memory import WorkingMemoryGetInput
 from server.memory.app import (
     copy_rules,
+    curation,
     decision,
     move,
     pr_block,
@@ -142,6 +144,7 @@ SERVED: dict[str, Read] = {
         IDENTITY, "k", ["sha"], ch=ch
     ),
     "history key_versions": lambda ch: history.key_versions(ORG, NS, "k", limit=5, ch=ch),
+    "backlinks evidence count": lambda ch: curation._evidence_count(ch, ORG, NS, "k"),
     "upstream ladder_versions": lambda ch: upstream_reads.ladder_versions(
         ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch
     ),

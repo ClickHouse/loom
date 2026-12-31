@@ -1361,7 +1361,9 @@ caller reads, since the link names the session and its place in the chain of dig
 before those links are dropped, and the audit row of a chunk it would have held back names
 only the keys it serves. `memory.backlinks` checks the asked key before any other read,
 and when the caller is not served it, answers as for a key nothing names: `found` false,
-and nothing listed or counted.
+and nothing listed or counted. The check serves a key once the caller reads one of its
+rows, so the evidence count of a served key counts only the links of the key's memories
+the caller reads ([outcomes](#outcomes)).
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
@@ -4436,7 +4438,15 @@ judged by the latest row of its key and turn, the one a merge keeps, or by its t
 where a live row and a tombstone share the whole second of `created_at`: a turn two
 memories of one key link counts for the memory of that row alone, and a link written again
 in a later second than its tombstone counts, merged or not. It reads no turn, so where a
-capture stored a link's turn changes no count. Every other read that serves a session's
+capture stored a link's turn changes no count. The evidence count of `memory.backlinks`
+reads the asked key's memories under the same condition, in one statement: the newest
+version at each identity under each name the caller reads, while that version is live.
+It counts the distinct turns their live links name, a turn linked under both names once
+(`curation._evidence_count`). The link table has no label column, so a count of every
+link of the key would count the links of rows the caller does not read: a row that
+carries a removal the caller does not hold, a labelled row under a set the caller does
+not read, another person's kept version, and the links a memory revised under such a set
+keeps in the target. Every other read that serves a session's
 turns reads the target alone, the session read that tells whether a session holds evidence
 turns among them (`session_lexical.session_source`), so such a turn never shows. Who may
 delete a session counts such a turn only for its writer and an admin of the namespace

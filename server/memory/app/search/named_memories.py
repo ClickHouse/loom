@@ -1,10 +1,10 @@
-"""The memories of `loom.memory` that search hits name, by which a read keeps the evidence
-links of those memories alone, and the latest row of each link (`latest_links_sql`), which
-such a read judges a link by. A key repeats across users, agents and sessions, and
+"""The memories of `loom.memory` that search hits, or a key, name, by which a read keeps the
+evidence links of those memories alone, and the latest row of each link (`latest_links_sql`),
+which such a read judges a link by. A key repeats across users, agents and sessions, and
 `loom.memory_belief_sources` has no identity or label columns, so a read by key alone answers
-for other rows too: the deep pass of memory.ask, `bodies="source"` and the evidence support
-count read links through the terms, and they, memory.evidence and the evidence count of
-memory.backlinks read each link's latest row."""
+for other rows too: the deep pass of memory.ask, `bodies="source"`, the evidence support
+count and the evidence count of memory.backlinks read links through the terms, and they and
+memory.evidence read each link's latest row."""
 
 from __future__ import annotations
 
@@ -104,6 +104,12 @@ def memory_terms(
             MemoryTerm(of_writer, _BY_IDENTITY, "[namespace, user_id, session_id, memory_key]")
         )
     return by_key, by_id, cited
+
+
+def key_term(param: str) -> MemoryTerm:
+    """Every memory of the key bound as `param`, one per identity under each name the read
+    reads, named by its namespace alone (`memory.backlinks`' evidence count)."""
+    return MemoryTerm(f"memory_key = {{{param}:String}}", _BY_IDENTITY, "[namespace]")
 
 
 def asked_filters(search_input: MemorySearchInput, params: dict[str, Any]) -> list[str]:

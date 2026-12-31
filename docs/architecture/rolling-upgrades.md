@@ -30317,6 +30317,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_links_latest_row.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1160. **The evidence count of `memory.backlinks` counts only the links of the key's memories
+      its caller reads** (no migration, no setting, no wire field; no stored row changes
+      shape; `curation._evidence_count`). N reads the key's memories under the caller's
+      label condition: the newest version at each identity under the namespace and each
+      derived shadow the caller reads, while that version is live. It counts the distinct
+      turns their live links name, under each name a memory's links can be stored in, still
+      in one statement. N-1 counts every live link of the key stored under the namespace.
+      So while both serve, a caller who reads one row of a key can get a larger count from
+      N-1, which counts the links of the key's rows its labels hide and of its deleted
+      memories, or a smaller one where a labelled memory it reads holds links in the shadow.
+      The count follows the build that served the request. The read writes nothing, so a
+      rollback needs no step. `tests/unit/test_backlinks_evidence_count_served.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

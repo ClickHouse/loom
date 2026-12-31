@@ -101,7 +101,14 @@ from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
-from server.memory.app.search.named_memories import latest_links_sql
+from server.memory.app.search.named_memories import (
+    fill_terms,
+    key_term,
+    latest_links_sql,
+    link_names,
+    memories_sql,
+    terms_names,
+)
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
@@ -365,17 +372,48 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
     )
 
 
-# The live belief-source links of a key, each judged by its latest row, as a merge keeps it
-# (`named_memories.latest_links_sql`): a tombstone ends a link, and a live row written in a
-# later second than its tombstone opens it again.
-_EVIDENCE_COUNT_SQL = (
-    "SELECT count() AS c FROM ("
-    + latest_links_sql(
-        "namespace, memory_key, evidence_id, tombstoned_at",
-        "org = {o:String} AND namespace = {n:String} AND memory_key = {k:String}",
-    )
-    + ") WHERE tombstoned_at IS NULL"
+# The distinct turns the live belief-source links of a key's served memories name. A memory
+# is the newest version at an identity under a name the caller's labels read, while that
+# version is live and the label condition admits it (`named_memories.memories_sql`); its
+# links are stored under its name and, for a derived shadow, the target (`link_names`), and
+# followed by its id. Each link is judged by its latest row, as a merge keeps it
+# (`named_memories.latest_links_sql`): the memory that row names, and whether it is a
+# tombstone, which ends the link. A hot key holds thousands of memories, so they are a set
+# the links are looked up in, not an array each link scans. Filled by
+# `named_memories.fill_terms`.
+_LINK_COLUMNS = "namespace, memory_id AS link_memory, evidence_id, tombstoned_at"
+_LINKS_OF_KEY = (
+    "org = {org:String} AND namespace IN {linked:Array(String)} AND memory_key = {k:String}"
 )
+_EVIDENCE_COUNT_SQL = f"""
+        SELECT uniqExact(evidence_id) AS c
+        FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_KEY)}
+        )
+        WHERE tombstoned_at IS NULL
+          AND (namespace, link_memory) IN (
+                SELECT link_name, mid
+                FROM ({memories_sql([key_term("k")], "", named=True, live=True)}
+                )
+                ARRAY JOIN [name[1], {naming.target_sql("name[1]")}] AS link_name
+          )
+"""
+
+
+async def _evidence_count(ch: Any, org: str, namespace: str, memory_key: str) -> int:
+    """`memory.backlinks`' evidence count (`_EVIDENCE_COUNT_SQL`): the key's links of the
+    memories its caller is served, never one of a row of the key its labels hide, in one
+    statement. The read prunes by the names alone and judges the labels after the merge,
+    so the request's store figures are held back by the scope
+    (`request_work.withhold_store_parts_under`)."""
+    labels = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, labels)
+    params: dict[str, Any] = {
+        "org": org,
+        "k": memory_key,
+        "linked": sorted({name for read in terms_names(labels) for name in link_names(read)}),
+    }
+    rows = await ch.query_all(fill_terms(_EVIDENCE_COUNT_SQL, labels, params), params)
+    return int((rows or [{}])[0].get("c") or 0)
 
 
 async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklinksOutput:
@@ -449,7 +487,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         limit=lim,
         order="newest",
     )
-    ev = await ch.query_all(_EVIDENCE_COUNT_SQL, base)
+    evidence_count = await _evidence_count(ch, input.org, input.namespace, input.memory_key)
     from server.memory.app import graph_support
     from server.memory.store import graph_reads
 
@@ -510,7 +548,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         dependents_total=await dependents_total(
             input.org, input.namespace, input.memory_key, scope=request_scope()
         ),
-        evidence_count=int((ev or [{}])[0].get("c") or 0),
+        evidence_count=evidence_count,
         related=[
             _BacklinkRelated(
                 memory_key=str(r.get("memory_key") or ""),

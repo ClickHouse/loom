@@ -755,9 +755,17 @@ link written again in a later second than its tombstone is listed. `created_at` 
 seconds. A tombstone wins a tie, so a link written again in its tombstone's second is left
 out until a merge keeps the row written last, and of two live links of one second the read
 takes the first it meets until a merge keeps the one written last. A turn linked under both
-the namespace and its derived shadow is listed once, with the span of its latest link. The
-evidence count of `memory.backlinks` counts the key's links whose latest row is live, the
-same way.
+the namespace and its derived shadow is listed once, with the span of its latest link.
+
+The evidence count of `memory.backlinks` reads links the same way and counts the distinct
+turns linked to the key's memories the caller reads. A memory is the newest version at
+each identity, under the namespace or the derived shadow it is stored in, while that
+version is live and the caller's labels admit it. So a row of the key the caller does not
+read adds nothing to the count, even when the caller reads another row of the key. Rows
+like that include one that carries a removal the caller does not hold, a labelled row
+under a set the caller does not read, and another person's kept version. A memory revised
+under a label keeps the links of its earlier versions in the namespace, and they count only
+for a caller who reads the label. A deleted memory adds nothing.
 
 An item also names the recorded turn it came from. A capture may send each message's
 `msg_id`, its id in the conversation recorded under the request's `session_id`; the Claude

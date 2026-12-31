@@ -179,7 +179,7 @@ class MemoryBacklinksOutput(AudienceEcho):
     # and relation, however many rows that key holds. A change here raises an upstream
     # note through each. Uncapped, unlike `links_in`.
     dependents_total: int = 0
-    # Distinct live evidence items (belief sources) that support this key.
+    # Distinct live evidence items (belief sources) of the key's live memories you read.
     evidence_count: int = 0
     # Other memories sharing an entity with this key, most shared first
     # (up to four shared entities listed per memory).

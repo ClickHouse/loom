@@ -283,11 +283,14 @@ async def test_a_link_replaced_by_a_row_the_caller_is_not_served_stays_closed(
     """Bob's row carries a removal the caller does not hold, so no search serves it to the
     caller, and a record that cites it is served no passage. His later link still replaces
     alice's under the table's key, as a merge holds it: alice's row is served her own turn,
-    before a merge as after it. Fails before a merge when the memory filter runs first."""
+    and `memory.backlinks` counts that turn alone, before a merge as after it. Fails before
+    a merge when the memory filter runs first, and when the count keeps every live link of
+    the key, which counts bob's link to the shared turn."""
     _labels(monkeypatch, unheld=(REMOVED,))
     ch = _replaced(merged, bob_removed=REMOVED)
     assert await _passage(monkeypatch, ch, _row("alice")) == ("alice turn", (0, 10))
     assert await _passage(monkeypatch, ch, _record(BOB)) is None
+    assert await _backlinks(monkeypatch, ch) == 1
 
 
 @pytest.mark.parametrize("merged", [False, True])
