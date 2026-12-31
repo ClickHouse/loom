@@ -3,7 +3,8 @@ function under its mark, and fails a test that leaves a task behind. The guard i
 with the other fixtures that drive a case's own loop (`needs_function_loop`) fails a case
 in the name of the fixture that calls it, and so does the guard of a fixture that drives
 the session loop (`needs_session_loop`). Each fixture that calls one of the two is read
-for its call."""
+for its call, and a fixture of the folder that runs a loop on a manual clock with no row
+in that table fails a case."""
 
 from __future__ import annotations
 
@@ -168,16 +169,18 @@ def test_the_guard_refuses_every_case_off_the_function_loop_in_its_fixtures_name
     )
 
 
-# The guard of a fixture on the session loop, alone, in a fresh process. The fixture carries
-# no `loop_scope`, as the fixtures that call the guard are declared.
+# The guard of a fixture on the session loop, alone, in a fresh process, reached in the same
+# three ways. The fixture carries no `loop_scope`, as the fixtures that call the guard are
+# declared. A case off the session loop is one on a function loop, named by `loop_scope` or
+# by the mark's older `scope`, on its class's loop or on its module's.
 _SESSION_GUARD_CONFTEST = """
 import pytest
 
 from tests.unit.clock_fake import needs_session_loop
 
 
-@pytest.fixture
-async def a_clock(request):
+@pytest.fixture({autouse})
+async def {name}(request):
     needs_session_loop(request)
     yield
 """
@@ -185,44 +188,82 @@ _SESSION_GUARD_TESTS = """
 import pytest
 
 
-async def test_on_the_session_loop(a_clock):
+async def test_on_the_session_loop({asked}):
     pass
 
 
 @pytest.mark.asyncio
-async def test_under_a_bare_mark(a_clock):
+async def test_under_a_bare_mark({asked}):
     pass
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_on_a_function_loop(a_clock):
+async def test_on_a_function_loop({asked}):
     pass
 
 
-def test_a_plain_function(a_clock):
+@pytest.mark.asyncio(scope="function")
+async def test_under_the_older_scope_argument({asked}):
+    pass
+
+
+@pytest.mark.asyncio(loop_scope="class")
+class TestOnAClassLoop:
+    async def test_on_a_class_loop(self, {asked}):
+        pass
+
+
+def test_a_plain_function({asked}):
+    pass
+"""
+_SESSION_GUARD_MODULE_LOOP_TESTS = """
+import pytest
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+
+async def test_on_a_module_loop({asked}):
     pass
 """
 
 
+@pytest.mark.parametrize(
+    ("name", "reached"),
+    [("a_clock", "asked_for"), ("_a_clock_of_every_case", "autouse"), ("a_clock", "by_name")],
+    ids=["asked_for", "autouse", "asked_for_by_name"],
+)
 def test_the_session_guard_refuses_every_case_off_the_session_loop_in_its_fixtures_name(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, name: str, reached: str
 ) -> None:
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
     pytester.makeini(_INNER_INI)
-    pytester.makeconftest(_SESSION_GUARD_CONFTEST)
-    pytester.makepyfile(test_inner=_SESSION_GUARD_TESTS)
+    conftest = _SESSION_GUARD_CONFTEST.format(
+        name=name, autouse="autouse=True" if reached == "autouse" else ""
+    )
+    pytester.makeconftest(conftest + (_ASKS_BY_NAME if reached == "by_name" else ""))
+    asked = name if reached == "asked_for" else ""
+    pytester.makepyfile(
+        test_inner=_SESSION_GUARD_TESTS.format(asked=asked),
+        test_module_loop=_SESSION_GUARD_MODULE_LOOP_TESTS.format(asked=asked),
+    )
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
     )
     # A conftest that fails at import ends the run with no summary line for the outcomes.
     assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
-    result.assert_outcomes(passed=2, errors=2)
+    result.assert_outcomes(passed=2, errors=5)
     result.stdout.fnmatch_lines(
         [
             "*ERROR at setup of test_on_a_function_loop*",
-            "*a_clock needs the session loop, not loop_scope='function'*",
+            f"*{name} needs the session loop, not loop_scope='function'*",
+            "*ERROR at setup of test_under_the_older_scope_argument*",
+            f"*{name} needs the session loop, not loop_scope='function'*",
+            "*ERROR at setup of TestOnAClassLoop.test_on_a_class_loop*",
+            f"*{name} needs the session loop, not loop_scope='class'*",
             "*ERROR at setup of test_a_plain_function*",
-            "*a_clock needs an async test function, not a plain one*",
+            f"*{name} needs an async test function, not a plain one*",
+            "*ERROR at setup of test_on_a_module_loop*",
+            f"*{name} needs the session loop, not loop_scope='module'*",
         ]
     )
 
@@ -245,6 +286,8 @@ _GUARDED = [
     ("test_names_replaced.py", "idle_loop", "needs_session_loop"),
     ("test_org_deletion.py", "clock", "needs_session_loop"),
 ]
+# The one row the search below does not find: its fixture leaves the selector to a helper.
+_BY_A_HELPER = {("test_cell_attach.py", "_trigger_try_clock")}
 
 
 @pytest.mark.parametrize(
@@ -262,3 +305,36 @@ def test_a_fixture_that_runs_a_loop_on_a_manual_clock_calls_its_guard(
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == fixture
     ]
     assert f"{guard}(request)" in [ast.unparse(statement) for statement in found.body]
+
+
+def _is_fixture(decorator: ast.expr) -> bool:
+    """`pytest.fixture` or `pytest_asyncio.fixture`, bare or called."""
+    callee = decorator.func if isinstance(decorator, ast.Call) else decorator
+    name = callee.attr if isinstance(callee, ast.Attribute) else getattr(callee, "id", "")
+    return name == "fixture"
+
+
+def test_every_fixture_that_runs_a_loop_on_a_manual_clock_has_a_row() -> None:
+    """Fails for a fixture of `tests/unit/` with no row in `_GUARDED` whose own lines name
+    `idle_time(` or the loop's `._selector`: a new one is then read for its guard, as the
+    rows are. A fixture that leaves both to a helper is not found; its row is added by hand
+    and named in `_BY_A_HELPER`."""
+    unit = _REPO / "tests" / "unit"
+    found = set()
+    for path in sorted(unit.rglob("*.py")):
+        source = path.read_bytes()
+        # Most files name neither, and only a file that names one is parsed.
+        if b"idle_time(" not in source and b"._selector" not in source:
+            continue
+        lines = source.decode("utf-8").splitlines()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(
+                _is_fixture(decorator) for decorator in node.decorator_list
+            ):
+                own = "\n".join(lines[node.lineno - 1 : node.end_lineno])
+                if "idle_time(" in own or "._selector" in own:
+                    found.add((path.relative_to(unit).as_posix(), node.name))
+    rows = {(file, fixture) for file, fixture, _ in _GUARDED}
+    assert found - rows == set()
+    # The search finds what the table holds: a search that finds nothing passes no case.
+    assert rows - found == _BY_A_HELPER
