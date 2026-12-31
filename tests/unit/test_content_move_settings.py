@@ -152,12 +152,18 @@ async def test_each_page_of_replayed_postings_is_announced_for_the_statement_set
     run, seen = _timed(monkeypatch)
 
     async def replay(
-        c: Any, entry: Entry, since: datetime, before_page: Callable[[], Awaitable[None]]
-    ) -> int:
+        c: Any,
+        entry: Entry,
+        since: datetime,
+        before_page: Callable[[], Awaitable[None]],
+        _buckets: Any,
+        *,
+        recode: bool,
+    ) -> content_restore.Logged:
         assert (c, entry, since) == ("dst", ENTRY, T0)
         await before_page()
         await before_page()
-        return 3
+        return content_restore.Logged(postings=3)
 
     monkeypatch.setattr(content_restore, "replay_postings", replay)
     await content_move._postings_since(run, T0)

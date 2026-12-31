@@ -155,6 +155,9 @@ async def test_participants_found_by_their_stored_identity_are_erased_and_kept_o
         assert await speaker_saga.step_rewrite(run) == 2
         await speaker_saga.step_purge_versions(run)
         residue = await speaker_saga.speaker_residue(run)
+        # ReplacingMergeTree can merge away a revision as soon as the next one lands.
+        read = "SELECT version, content FROM loom.documents"
+        rewritten = {key: _rows(ch_client, read, org, ns, key) for key in (uri, issue)}
         changed = [("Ana Lima", LATER), ("Ben Ode", DEMO), ("Ben Ode", THANKS)]
         assert await _speakers.thread(chat, "#launch", changed, [ana, ben], link=uri) == uri
         assert await _issue(tracker, 9, again=REFILED) == issue
@@ -172,9 +175,11 @@ async def test_participants_found_by_their_stored_identity_are_erased_and_kept_o
     # Every stored revision, the re-synced ones included, keeps the other author's words
     # and holds no word, participant or key of Ana's.
     for address, gone, kept, again in ((uri, SHIP, DEMO, LATER), (issue, FILED, AGREED, REFILED)):
-        contents = _rows(ch_client, "SELECT content FROM loom.documents", org, ns, address)
-        assert len(contents) > 1, contents
-        for (content,) in contents:
+        before = rewritten[address]
+        after = _rows(ch_client, read, org, ns, address)
+        assert before and after
+        assert max(v for v, _ in after) > max(v for v, _ in before)
+        for _, content in before + after:
             assert gone not in content and again not in content and kept in content, content
         maps = _rows(
             ch_client,

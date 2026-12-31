@@ -2,9 +2,9 @@
 code links and the out-of-date marks (`code_links.heads_by_identity`, `served_heads`,
 `path_hint_heads`) are read under the request's label scope of the targets of the names
 they are stored under, which applies the condition after the merge, so the rows and bytes
-such a read takes grow with a row at an identity its caller is not served: a version of
-another label set in the derived shadow. `Server-Timing` and the request's ledger row would
-tell that row from no row. So each read holds the request's store figures back by its scope
+such a read takes grow with a row at an identity its caller is not served that shares a
+granule with a row the read takes: a version of another label set in the derived shadow.
+`Server-Timing` and the request's ledger row would tell that row from no row. So each read holds the request's store figures back by its scope
 and the org (`request_work.withhold_store_parts_under`), before the read, whatever it finds.
 
 The reads that pick those memories from the links or refs they find (a symbol's lessons and
@@ -26,6 +26,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -49,7 +50,7 @@ from server.memory.store import event_refs as ref_store
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
+from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, rows_read
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
@@ -366,7 +367,7 @@ async def test_in_an_org_that_holds_no_labelled_row_a_caller_keeps_its_figures(
 
 
 # Other keys of the namespace and its shadow, a part each, as a namespace written over time
-# holds them, and the shadow's head at the asked identity, of label set 2.
+# holds them.
 _OTHER_KEYS = [
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
     "memory_id, value, version, label_set_id, status, actor) SELECT "
@@ -375,12 +376,61 @@ _OTHER_KEYS = [
     "number % 2, 'active', 'human:bo' FROM numbers(2000)"
     for part in range(4)
 ]
-_HIDDEN = (
-    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-    "memory_id, value, version, label_set_id, input_namespaces, status, actor) VALUES "
-    f"('{ORG}', '{SHADOW}', 'a', '-', '-', 'k', '{MID}', '{'h' * 4000}', 2, 2, ['{NS}'], "
-    "'active', 'human:ana')"
-)
+# The shadow's head of set 1 at key `j`, which the caller reads, asked beside the hidden
+# memory.
+READABLE = (SHADOW, "a", "-", "-", "j", "00000000-0000-0000-0000-000000000002")
+
+
+def _heads(*rows: tuple[str, str, str, int]) -> str:
+    """One insert of shadow heads, each (key, memory_id, value, label set): written together,
+    they share a part and, being few, a granule."""
+    values = ", ".join(
+        f"('{ORG}', '{SHADOW}', 'a', '-', '-', '{key}', '{mid}', '{value}', 1, {label}, "
+        f"['{NS}'], 'active', 'human:ana')"
+        for key, mid, value, label in rows
+    )
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, version, label_set_id, input_namespaces, status, actor) VALUES " + values
+    )
+
+
+# The two worlds: the readable head alone, and beside it the hidden head of set 2 at the
+# other asked identity, in the same part and granule, as a granule the read must take holds
+# it on main's schema whatever the skip indexes prune.
+_SHADOW_HEADS = {
+    "no row": _heads(("j", READABLE[5], "readable", 1)),
+    "a hidden row": _heads(("j", READABLE[5], "readable", 1), ("k", MID, "h" * 4000, 2)),
+}
+
+
+class _LocalFigures:
+    """clickhouse-local over the database kept under `path`, which `setup` wrote. Each
+    statement's rows and bytes read, as ClickHouse reports them, are folded into the
+    request as the client folds them."""
+
+    def __init__(self, path: Path, setup: list[str]) -> None:
+        self.path, self.setup = path, setup
+        rows_read("SELECT 1", path=path, setup=setup)
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        rows, read = rows_read(sql, params, path=self.path)
+        request_work.note_ch_summary(
+            {
+                "read_rows": read,
+                "read_bytes": bytes_read(self.setup, sql, params),
+                "elapsed_ns": 1_000_000,
+            }
+        )
+        return rows
+
+
+async def _asked_heads(ch: Any) -> list[str]:
+    """The ids of the heads `heads_by_identity` serves of the readable and hidden memories."""
+    heads = await code_links.heads_by_identity(
+        ORG, [READABLE, LINKED], scope=WHOLE_NAMESPACE, ch=ch
+    )
+    return sorted(str(h["mid"]) for h in heads)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -389,16 +439,37 @@ async def test_a_hidden_head_at_an_asked_identity_grows_the_rows_the_statement_r
 ) -> None:
     """Why the figures are held back: `heads_by_identity`'s statement, run on
     clickhouse-local over the production table under a scope that reads set 1 of the
-    shadow, answers no row either way, and reads more rows with the shadow's head of set 2
-    at the asked identity, a part of its own, than with no row there."""
+    shadow, serves the readable head either way, and reads more rows and bytes with the
+    shadow's head of set 2 at the other asked identity, in the readable head's granule,
+    than with no row there."""
     scope_of(READS_A_SET)
     ch = RecordingCH(strict=False)
-    await code_links.heads_by_identity(ORG, [LINKED], scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    await _asked_heads(ch)
     (call,) = ch.calls
-    read = {}
-    for case, rows in {"no row": [], "a hidden row": [_HIDDEN]}.items():
+    read: dict[str, tuple[int, int]] = {}
+    for case, heads in _SHADOW_HEADS.items():
+        setup = [ddl("memory"), *_OTHER_KEYS, heads]
         with tempfile.TemporaryDirectory() as path:
-            setup = [ddl("memory"), *_OTHER_KEYS, *rows]
-            answer, read[case] = rows_read(call.sql, call.params, path=Path(path), setup=setup)
-        assert answer == [], case
-    assert read["a hidden row"] > read["no row"], read
+            answer, rows = rows_read(call.sql, call.params, path=Path(path), setup=setup)
+        read[case] = (rows, bytes_read(setup, call.sql, call.params))
+        assert [str(r["mid"]) for r in answer] == [READABLE[5]], case
+    assert read["a hidden row"][0] > read["no row"][0], read
+    assert read["a hidden row"][1] > read["no row"][1], read
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_production_table_a_hidden_head_leaves_the_figures_as_no_head(
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """The same two worlds, each statement's real rows and bytes read folded into the
+    request: `Server-Timing` and the ledger row carry no store figures in either, and the
+    answer is the readable head in both."""
+    scope_of(READS_A_SET)
+    org_labels(False)
+    figures = {}
+    for case, heads in _SHADOW_HEADS.items():
+        with tempfile.TemporaryDirectory() as path:
+            ch = _LocalFigures(Path(path), [ddl("memory"), *_OTHER_KEYS, heads])
+            figures[case] = await _figures(partial(_asked_heads, ch))
+    assert figures["no row"] == figures["a hidden row"] == ([READABLE[5]], "app;dur=1", {})

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -20,6 +21,7 @@ from server.transport import http as http_mod
 from server.transport import mcp_call
 from server.transport.request_scope import HTTPApplication
 from tests.unit._assistant_script import tool_call
+from tests.unit.clock_fake import ManualClock
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, serve_probe
 
 _PROVIDER_S = 0.3
@@ -368,8 +370,16 @@ async def test_a_request_waiting_on_another_requests_embed_counts_the_wait(
     from server.observability import genai
     from server.settings import settings
 
+    clock = ManualClock()
+    monkeypatch.setattr(request_work, "time", SimpleNamespace(perf_counter=clock))
+    calls = 0
+
     async def _fetch(text: str) -> list[float]:
-        await _stub_provider(_WAIT_S)
+        nonlocal calls
+        calls += 1
+        with provider_health.recording("stub:embeddings"):
+            await asyncio.sleep(0)  # let the other request join the same call
+            clock.advance(_WAIT_S)
         return [1.0, 0.0]
 
     async def _request() -> int:
@@ -385,7 +395,8 @@ async def test_a_request_waiting_on_another_requests_embed_counts_the_wait(
     finally:
         genai._identity.set(None)
         _cache._cache.clear()
-    assert owner >= _WAIT_S * 1000 and waiter >= _WAIT_S * 1000
+    assert calls == 1
+    assert owner == waiter == _WAIT_S * 1000
 
 
 @pytest.mark.parametrize("shared_hit", [True, False], ids=["shared_hit", "shared_miss"])

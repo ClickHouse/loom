@@ -4666,7 +4666,9 @@ Connected accounts page for its kind, never an item of it or a count
 ([source notes](../reference/read-envelope.md#source-notes-and-rechecks)); a search
 that names sources gets the notes of those alone. Only a
 person's own sign-in session, or a token that reads as the person who minted it, gets the
-note; a bot, a service token, a delegated call and one acting for someone else get none.
+note, and only in its own org; a bot, a service token, a delegated call, one acting for
+someone else and an operator reading another org's namespace through a
+[platform grant](../guides/tokens-and-grants.md#platform-grants) get none.
 In Settings → Connected accounts, **Present to** offers each source with the opt-in for
 items only the person can open, where the source offers it; for a kind not connected
 yet, **Connect and present** connects the account and then presents under the notice the
@@ -12856,7 +12858,7 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 | `reason`            | Meaning                                                                                                                                                                                                                                             |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL).                                                                                                                                  |
+| `not_found`         | The namespace holds no document at this `source_uri` that the caller may read (never written, removed by an erasure or a retention TTL, or one whose [label](../architecture/labels.md#reading-labelled-rows) leaves the caller out).               |
 | `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                                                                                                                                      |
 | `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                                                                                                                                       |
 | `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original or one still covers it, or it is a copy whose source now keeps its copies in the namespace's mirror ([switching who reads a source](#switching-who-reads-a-source)). |
@@ -12871,9 +12873,9 @@ source whose token stayed revoked purges its copies, or `excluded_author`, as a 
 source removes a thread only authors it leaves out wrote, or one no person wrote in under
 its bot thread rule), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
-removed document. Restore answers it whether or not the purge has run yet,
-and before `not_found` when no row is left. A removal a legal hold deferred answers
-nothing: the document restores as any deleted one
+removed document. Restore answers it whether or not the purge has run yet, and before
+`not_found` when no row is left, or none the caller may read. A removal a legal hold
+deferred answers nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
 
 Under the Postgres authority a delete that a restore of ClickHouse older than the restore
