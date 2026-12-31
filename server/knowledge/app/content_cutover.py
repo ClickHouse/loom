@@ -23,7 +23,10 @@ For a namespace it:
 6. verifies what the shard holds against what main holds, and records the namespace done.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its
-rows on the shard are deleted first. A verified one is skipped.
+rows on the shard are deleted first. A verified one is skipped. A namespace that does not
+verify does not stop the org's others: its refusal is logged as it is found, and once every
+namespace is tried, one `CutoverMismatch` counts the namespaces that did not verify and
+names the leading ones, within the bound on listed names.
 """
 
 from __future__ import annotations
@@ -44,7 +47,7 @@ from server.core import (
     shard_replaced_tables,
 )
 from server.core.content_directory import Entry
-from server.core.listed_names import leading_names, quoted_name
+from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.vectors.prefix import parse_prefix_label
 from server.erasure.app import content_masking
 from server.knowledge.app import content_recount, content_term_stats, vector_training
@@ -131,13 +134,30 @@ class _Groups:
 
 
 async def cutover_org(org: str) -> list[str]:
-    """Copy and verify each namespace of `org` not verified yet; the namespaces copied."""
+    """Copy and verify each namespace of `org` not verified yet; the namespaces copied. A
+    namespace that does not verify does not stop the others: its refusal is logged as it is
+    found, and once every namespace is tried, one CutoverMismatch counts the namespaces that
+    did not and names the leading ones (`leading_names`). Any other failure ends the run at
+    once."""
     ch.set_query_tag("content_cutover")
     synced = await pg_cursors.namespaces(SYNC_STATE_CONSUMER, org)
     copied = []
+    refused = []
     for namespace in sorted({*await store.namespaces(org), *synced}):
-        if await cutover_namespace(org, namespace):
-            copied.append(namespace)
+        try:
+            if await cutover_namespace(org, namespace):
+                copied.append(namespace)
+        except CutoverMismatch as e:
+            # Logged now, so a later failure that ends the run does not lose it.
+            log.warning("content cutover: %s", e)
+            refused.append(quoted_scope(org, namespace))
+    if refused:
+        listed, unlisted = leading_names(refused)
+        more = ", ..." if unlisted else ""
+        raise CutoverMismatch(
+            f"namespaces that did not verify, {len(refused)} in all, each refusal logged: "
+            f"{listed}{more}"
+        )
     return copied
 
 
@@ -157,7 +177,7 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
     [shard] = entry.shard_ids()
     c = await content_directory.writer_client(shard)
     if not fresh:
-        log.info("content cutover: copying %s of %s again from the start", namespace, org)
+        log.info("content cutover: copying %s again from the start", entry.quoted())
         await content_restores.delete_pairs(
             c,
             content_masking.DROPPED_TABLES,

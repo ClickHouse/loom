@@ -6653,8 +6653,8 @@ async def test_decisions_mined_into_a_namespace_the_caller_cannot_read_stay_out_
     as `--into repo` writes it. A writer of `ns` alone is told of the first only: the
     removal preview (`decisions_of`), the deleted list's counts and ids, and the
     restore's `decisions_restored` count the `trunk` decision in nothing, as for a row
-    that does not exist; the restore still brings it back. A writer of both is told of
-    both."""
+    that does not exist. The restore leaves it retired, and the cascade's next pass over
+    `trunk` brings it back. A writer of both is told of both."""
     from collections import Counter
 
     from server.core.ch import get_client
@@ -6726,8 +6726,17 @@ async def test_decisions_mined_into_a_namespace_the_caller_cannot_read_stay_out_
         out = await call(alone, "knowledge.restore", {"source_uri": uri})
         assert out["restored"] and out["decisions_restored"] == 1, out
         assert out["decisions_not_restored"] == {"replaced": 0, "expired": 0}, out
-    heads = await lineage.rows(org, trunk)
-    assert heads[mined[trunk][0]]["tombstoned_at"] is None
+
+    async def trunk_state() -> tuple[bool, str]:
+        key = mined[trunk][0]
+        (edge,) = await lineage.edges(org, namespace=trunk, memory_key=key)
+        return (await lineage.rows(org, trunk))[key]["tombstoned_at"] is None, edge["state"]
+
+    assert await trunk_state() == (False, "retired")
+    revived: Counter[str] = Counter()
+    await decision_cascade.cascade_namespace(org, trunk, [ns], revived)
+    assert revived["restored"] == 1, revived
+    assert await trunk_state() == (True, "live")
 
 
 def test_a_reviewer_is_told_nothing_of_a_cited_document_they_cannot_read(

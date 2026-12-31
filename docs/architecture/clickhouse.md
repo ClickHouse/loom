@@ -4859,7 +4859,7 @@ links read's pages and the reads that find its starting items, `knowledge.links.
 `code.bisect.causes`, and the op itself for a tracker's edges, the decision chain, the
 code plane's closing read, the pages built from a document that `knowledge.inspect` lists
 and the documents that rest on a decision, `knowledge.links.audit` for an extractor audit's walk, its read
-and check of a sample to label and its label counts, and `knowledge.source.update` for a
+and check of a sample to label and the reads and checks of its counts, and `knowledge.source.update` for a
 source profile preview's sample and its checks, of which the tags reads of a native
 withhold send `copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns
 one), and it records no span. A refusal's write of its pattern's hit

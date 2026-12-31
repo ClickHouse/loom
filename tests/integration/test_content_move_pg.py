@@ -1058,10 +1058,10 @@ async def test_an_org_deletion_aborts_an_unflipped_move_and_waits_for_its_target
         assert found is not None and found.state == "dropping", shard
     record.step = CONTENT_SHARDS
     await content_masking.mask_shard(source, content_masking.Result())
-    assert await org_delete_content.shard_step(record) is False
+    assert await org_delete_content.shard_step(record, lambda: 600.0) is False
     await content_masking.mask_shard(target, content_masking.Result())
     assert all(rows == [] for rows in (await _rows(target, entry)).values())
-    assert await org_delete_content.shard_step(record) is True
+    assert await org_delete_content.shard_step(record, lambda: 600.0) is True
     assert await content_directory.org_places(org) == (None, {})
 
 

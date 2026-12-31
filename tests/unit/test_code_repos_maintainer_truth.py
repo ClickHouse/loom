@@ -355,7 +355,8 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
     assert state.roles == {(ORG, PRIVATE): "admin"}
     assert state.standing == {(ORG, PRIVATE): "member"}
     assert set(state.kinds.values()) == {"code"}
-    assert len(state.policies) == 3 and sum("GROUP BY org, namespace" in s for s in statements) == 1
+    maintained = [s for s in statements if s.endswith("GROUP BY org, namespace")]
+    assert len(state.policies) == 3 and len(maintained) == 1
 
 
 @pytest.mark.asyncio

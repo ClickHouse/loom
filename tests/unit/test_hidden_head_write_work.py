@@ -1098,20 +1098,31 @@ async def _their_code_state(docs: DocumentWrites, seam: _Seam, *, effects_ran: b
     return gone
 
 
-async def _stored_nothing(monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, sent: bool) -> None:
+async def _stored_nothing(
+    monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, sent: bool, found_absent: bool = False
+) -> None:
     """The labelled write at the address, its row's insert cut off once the end of the
     hidden document ran: refused before the client sent it, so the row is known not to
-    have landed, or sent and answered by a failure (`ch.write_attempts`), so it may have
-    landed, and did not."""
+    have landed, or sent and answered by a failure (`ch.write_attempts`). The write then
+    reads the row back (`writes.RowSent.unlanded`): `found_absent`, the read finds none,
+    so the row is known not to have landed; else the read fails, so it may have, and did
+    not."""
     stored = writes.documents_repo.insert_one
+    live_versions = writes._live_versions
+
+    async def unread(*_: Any) -> Any:
+        raise RuntimeError("the row was not read back")
 
     async def fails(row: Any, **_: Any) -> None:
         with write_attempt() if sent else nullcontext():
             raise RuntimeError("the insert was cut off")
 
     monkeypatch.setattr(writes.documents_repo, "insert_one", fails)
+    if not found_absent:
+        monkeypatch.setattr(writes, "_live_versions", unread)
     with pytest.raises(RuntimeError, match="cut off"):
         await _write(seam)
+    monkeypatch.setattr(writes, "_live_versions", live_versions)
     monkeypatch.setattr(writes.documents_repo, "insert_one", stored)
 
 
@@ -1239,6 +1250,7 @@ async def test_a_restore_after_a_write_that_did_not_land_finds_what_the_delete_l
     "cut",
     [
         "known-not-landed",
+        "found-absent",
         "may-have-landed",
         "end-cut-before-its-record",
         "end-cut-after-its-record",
@@ -1251,12 +1263,13 @@ async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_i
     writer, once a write over the deleted document that stored nothing ended it, keys its
     text other than the record that end left says. The record of this document, whose
     delete's effects never ran, is live. A write whose row is known not to have landed
-    puts back the record the end stored as one no parse carries on from, a tombstone once
-    the end ran the delete's effects (`EndedLineage.take_back`), and an end cut before
-    that record leaves it live, so the owner's write carries its section keys. A row that
-    may have landed, or an end whose record insert may have landed, leaves it as one no
-    parse carries on from (`document_parses.left_behind`), so the owner's write keys its
-    text as a first write does. Its record is current, at its version."""
+    (never sent, or found absent when read back) puts back the record the end stored as
+    one no parse carries on from, a tombstone once the end ran the delete's effects
+    (`EndedLineage.take_back`), and an end cut before that record leaves it live, so the
+    owner's write carries its section keys. A row that may have landed, or an end whose
+    record insert may have landed, leaves it as one no parse carries on from
+    (`document_parses.left_behind`), so the owner's write keys its text as a first write
+    does. Its record is current, at its version."""
     docs, seam = _world(monkeypatch)
     await _counting(docs, seam, monkeypatch)
     first = await _first_keys(docs, seam)
@@ -1264,7 +1277,12 @@ async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_i
     if cut.startswith("end-cut-"):
         await _end_cut(monkeypatch, seam, marker=cut == "end-cut-after-its-record")
     else:
-        await _stored_nothing(monkeypatch, seam, sent=cut == "may-have-landed")
+        await _stored_nothing(
+            monkeypatch,
+            seam,
+            sent=cut != "known-not-landed",
+            found_absent=cut == "found-absent",
+        )
     left = _record(seam)
     await writes.handle_knowledge_upsert(_body(THEIRS))
     record = _record(seam)
@@ -1561,6 +1579,53 @@ async def test_a_write_removes_a_hidden_document_under_the_other_name_as_private
     assert gone.superseded_at is not None and gone.version > theirs.version
     assert (mine.namespace, mine.superseded_at, mine.label_set_id) == (NS, None, 0)
     assert ("store documents.insert_one", True) in over_hidden  # its tombstone
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_a_hidden_documents_removal_logs_notes_and_learns_nothing_of_the_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when what the removal of another label's document under the other name, which
+    a `knowledge.upsert`'s writer is not served, logs, notes or learns reaches the request
+    (`writes._head_after_removing_unserved`): a line with the request id, a `degraded`
+    note or a memo of the request, none of which a write at an empty address leaves. Its
+    line is logged for the operator once the removal ends, from no request."""
+    from server.observability import degradations
+    from tests.unit.test_hidden_removals_private import _call, _Running
+
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
+    remove = writes._remove_landed_over
+
+    async def noted(org: str, ns: str, doc: DocumentRow, held: Any) -> DocumentRow | None:
+        writes.log.warning("the removal's line")
+        degradations.note("documents", "removal", "its note", health=False)
+        request_work.memo("removal")["learned"] = doc.version
+        return await remove(org, ns, doc, held)
+
+    monkeypatch.setattr(writes, "_remove_landed_over", noted)
+
+    async def upsert() -> tuple[dict[str, Any], dict[str, list[str]]]:
+        """The answer, and what each memo of the request learned, by key."""
+        out = await _upsert_op()
+        bag = request_work.current()
+        assert bag is not None
+        learned = {name: sorted(map(repr, memo)) for name, memo in bag.memos.items()}
+        return out.model_dump(exclude={"doc_id"}), learned
+
+    running = _Running()
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    hidden = await _call(running, upsert, caplog)
+    gone = names[SHADOW][HIDDEN[1]]
+    _emptied(docs, seam, names)
+    none = await _call(running, upsert, caplog)
+    assert hidden.answer == none.answer
+    assert "removal" not in hidden.answer[1]
+    # The harness has no fleet to read: both writes log that alike, with the request id.
+    assert (hidden.logs, hidden.notes, hidden.scheduled) == (none.logs, none.notes, none.scheduled)
+    assert hidden.notes == [] and hidden.withheld is none.withheld
+    assert hidden.apart.count("the removal's line") == 1
+    assert gone.superseded_at is not None
 
 
 async def _pending_op() -> None:

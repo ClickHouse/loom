@@ -103,6 +103,7 @@ from server.erasure.domain.receipts import (
     outside_left,
     reached_namespaces,
     reached_stamp,
+    uncounted,
 )
 from server.erasure.domain.scope_sentences import (
     ADDED_NAMESPACES_LABEL,
@@ -348,7 +349,8 @@ async def handle_erasure_request(
     input: ErasureRequestInput, *, answers_its_id: bool = True
 ) -> ErasureRequestOutput:
     """`erasure.request`. `answers_its_id`: as `run_saga` takes it, False for a caller that
-    reads an error as its failure (`namespace_purge.erase_namespaces`)."""
+    reads an error as its failure (`namespace_purge.erase_namespaces`). A session scope's
+    answer carries no count (`receipts.uncounted`)."""
     _require_encodable_names(input)
     # Scope-specific authz beyond the wire-level WRITER check: erasure needs
     # admin on the target. namespace and session scopes → ADMIN on the namespace;
@@ -398,6 +400,8 @@ async def handle_erasure_request(
         )
     if row.get("mirror_marked"):
         return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
+    if input.scope_type == "session":
+        out = ErasureRequestOutput.model_validate(uncounted(out.model_dump()))
     # Sequential: the saga wrote its hold rows moments ago, perhaps on another replica.
     with ch.sequential_reads():
         held = await _hold_fields(
@@ -1427,6 +1431,8 @@ async def _authorize_status_read(
 
 
 async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
+    """`erasure.status` of one saga as the caller may read it (`_authorize_status_read`); a
+    session erasure's answers no count (`receipts.uncounted`)."""
     with repositories_read_once():  # its views and hold waits read the registry once
         return await _erasure_status(input)
 
@@ -1539,6 +1545,8 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     ).get(out.erasure_id)
     if fields is not None:
         _set_hold_fields(out, fields)
+    if scope_type == "session":
+        return ErasureStatusOutput.model_validate(uncounted(out.model_dump()))
     return out
 
 
@@ -2159,7 +2167,7 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
     namespaces otherwise. Every answer, an empty one included, says what a user
-    erasure erases."""
+    erasure erases; a session erasure's row answers no count (`receipts.uncounted`)."""
     with repositories_read_once():  # its scope, views and hold waits read the registry once
         out = await _erasure_list(input)
     out.user_erasure_sentence = USER_ERASURE_SENTENCE
@@ -2197,6 +2205,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
             cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
         )
     rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
+    rows = [uncounted(r) if r["scope_type"] == "session" else r for r in rows]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
         "erasure.list",

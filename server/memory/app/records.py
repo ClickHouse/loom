@@ -1042,31 +1042,23 @@ async def _write_in_clickhouse(
     # as-of reads still see it. `pair` is read for every keyed write.
     if pair is not None:
         with traced("records.supersede"):
-            await supersede_active_record(
-                input.org,
-                input.namespace,
-                input.schema_name,
-                memory_key,
-                close_at=input.valid_at or now,
-                version=version,
-                now=now,
-                identity=_own(input),
-                ch=ch,
+            await _close_active(input, input.namespace, memory_key, version=version, now=now, ch=ch)
+            # The key's active records under the derived shadow go too: the key has one
+            # active record across both names. Those under a name that holds none the caller
+            # is served are closed as private work, so the write sends and counts what it
+            # does with none there.
+            others = pair.others(input.namespace)
+            served_in = {r.namespace for r in pair.admitted(others)}
+            for name in sorted(served_in):
+                await _close_active(input, name, memory_key, version=version, now=now, ch=ch)
+            hidden = [r for r in pair.hidden_of(others) if r.namespace not in served_in]
+            await labels.remove_unserved(
+                MEMORY_RECORD_WRITE,
+                len(hidden),
+                functools.partial(
+                    _close_unserved, input, hidden, memory_key, version=version, now=now, ch=ch
+                ),
             )
-            # The key's active records under the derived shadow, served or not, go too: the
-            # key has one active record across both names.
-            for name in sorted({r.namespace for r in pair.others(input.namespace)}):
-                await supersede_active_record(
-                    input.org,
-                    name,
-                    input.schema_name,
-                    memory_key,
-                    close_at=input.valid_at or now,
-                    version=version,
-                    now=now,
-                    identity=_own(input),
-                    ch=ch,
-                )
 
     removed = {"reach_removed": list(removals)} if removals else {}
     with traced("records.insert"):
@@ -1101,6 +1093,45 @@ async def _write_in_clickhouse(
         key_source=key_source,
         reach_removed=removals,
     )
+
+
+async def _close_active(
+    input: MemoryRecordWriteInput,
+    namespace: str,
+    memory_key: str,
+    *,
+    version: int,
+    now: datetime,
+    ch: Any,
+) -> None:
+    """Close the writer's active records of `memory_key` under `namespace` ahead of the
+    record the write stores at `version` (`supersede_active_record`)."""
+    await supersede_active_record(
+        input.org,
+        namespace,
+        input.schema_name,
+        memory_key,
+        close_at=input.valid_at or now,
+        version=version,
+        now=now,
+        identity=_own(input),
+        ch=ch,
+    )
+
+
+async def _close_unserved(
+    input: MemoryRecordWriteInput,
+    records: Sequence[Any],
+    memory_key: str,
+    *,
+    version: int,
+    now: datetime,
+    ch: Any,
+) -> None:
+    """`_close_active` under each namespace of `records`, active records of the key the
+    caller is not served (`labels.remove_unserved` runs it as private work)."""
+    for name in sorted({r.namespace for r in records}):
+        await _close_active(input, name, memory_key, version=version, now=now, ch=ch)
 
 
 def _joined(held: Sequence[str], more: Sequence[str]) -> tuple[str, ...]:
@@ -1636,12 +1667,15 @@ async def restamp_records(
     status) and written again with the same id at a version above the one read, with every
     field row at that version. Without `scrub` that insert is the whole write: both record
     tables serve the new row under FINAL and the record-time history keeps the earlier ones.
-    With `scrub`, the erasure form, the rows of those records below the new version in the
-    three record tables and the conflict rows naming them (with `conflict_keys`, the person
-    keys the changes remove from the records' owner and decision maker refs, those of a ref
-    whose side naming one holds one of the keys: the only ones that hold what the changes
-    remove) are then deleted, one statement per table for the call, and an emptied
-    required field is written `absent`; without it, the write is checked as
+    With `scrub`, the erasure form, each record's new row is also written at the version
+    the record was first written at, kept in the record-time history, so the record keeps
+    the stamp by which it is paired with a memory version (`redaction.kind_records`); the
+    other rows of those records below the new version in the three record tables and the
+    conflict rows naming them (with `conflict_keys`, the person keys the changes remove
+    from the records' owner and decision maker refs, those of a ref whose side naming one
+    holds one of the keys: the only ones that hold what the changes remove) are then
+    deleted, one statement per table for the call (`record_rewrites.delete_below`), and an
+    emptied required field is written `absent`; without it, the write is checked as
     `write_record`'s. In either form a value a change brings is judged as a write's, and
     one the stored record already holds that its field refuses is carried, not refused: a
     field row that holds it is written again as stored, and with no field row the value is
@@ -1726,17 +1760,17 @@ async def restamp_records(
         )
         for rid, put in inputs.items()
     }
+    written = {
+        rid: {**stored[rid].row, **v._asdict(), "version": version, "updated_at": now}
+        for rid, v in values.items()
+    }
     if values and pg.enabled():
-        rows = [
-            {**stored[rid].row, **v._asdict(), "version": version, "updated_at": now}
-            for rid, v in values.items()
-        ]
         held = await pg_records.restamp_heads(
             org,
             namespace,
             schema,
             memory_key,
-            rows,
+            list(written.values()),
             field_rows,
             read_versions,
             scrub=scrub,
@@ -1771,7 +1805,7 @@ async def restamp_records(
             namespace,
             schema,
             memory_key,
-            landed,
+            {rid: written[rid] for rid in landed},
             _named_fields(field_map, (stored[rid].row["record_json"] for rid in landed)),
             version=version,
             conflict_keys=conflict_keys,
