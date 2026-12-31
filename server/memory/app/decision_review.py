@@ -413,10 +413,42 @@ def _decision_records(read: store.RecordsRead, memory_id: str) -> list[ReviewRec
 
 
 async def _records(row: MemoryRow) -> list[ReviewRecord]:
-    """The row's records, read where its last record was written."""
+    """The row's records, read where its last record was written (`_write_records`)."""
     with own_write_reads():
         read = await store.records_of(row.org, [(row.namespace, str(row.memory_id))])
-    return _decision_records(read, str(row.memory_id))
+    return await _write_records(row, read)
+
+
+async def _write_records(row: MemoryRow, read: store.RecordsRead) -> list[ReviewRecord]:
+    """The records of the decision `row` a review's own writes fold, from `read`, a read of
+    every record of its id. Past the record limit a decision stored in a derived shadow
+    folds those its caller reads (`_apart`), as with no record of a version the caller
+    does not read: the limit refuses the review (400 `review_history_full`) only past it
+    among those, so such a record decides no refusal."""
+    mid = str(row.memory_id)
+    if not (read.unread(mid) and is_shadow(row.namespace)):
+        return _decision_records(read, mid)
+    with own_write_reads():
+        mine = await store.records_of(row.org, [(row.namespace, mid)], apart=_apart(row))
+    return _decision_records(mine, mid)
+
+
+async def _head_set_records(row: MemoryRow, records: Sequence[ReviewRecord]) -> list[ReviewRecord]:
+    """The records of the decision `row` its projection folds, the ones every reader of
+    `row` reads: for a decision stored in a derived shadow, those made on `row`'s version
+    or on a version of its row key under its label set (`store.records_of`'s `head_set`),
+    read where the last record was written; for a row of a namespace's own name,
+    `records`, every record of its id. A record of a version under another label set
+    (a person's kept version before a share or relabel of the same text), of another row
+    key of the id or with no version moves no `verified_by` that every reader of `row` is
+    served."""
+    apart = _apart(row)
+    if not apart:
+        return list(records)
+    mid = str(row.memory_id)
+    with own_write_reads():
+        read = await store.records_of(row.org, [(row.namespace, mid)], apart=apart, head_set=True)
+    return _decision_records(read, mid)
 
 
 async def _spellings(org: str, subject: str) -> list[str] | None:
@@ -566,13 +598,14 @@ async def _store_adopted(
 
 
 async def _insert_records(
-    row: MemoryRow, records: Sequence[ReviewRecord], new: Sequence[ReviewRecord], sha: str
+    row: MemoryRow, own: Sequence[ReviewRecord], new: Sequence[ReviewRecord], sha: str
 ) -> None:
-    """Store `new`, the caller's records of the decision `row` beside its `records`. The
-    review leg writes what stored records project, whoever made them, so ones that would
-    end a person's own verification of a protected decision are refused (423) first."""
+    """Store `new`, the caller's records of the decision `row` beside `own`, the records its
+    projection folds (`_Answered.own`). The review leg writes what they project, whoever
+    made them, so ones that would end a person's own verification of a protected decision
+    are refused (423) first."""
     head_actor = trust.fold_principal(row.actor)
-    after = projection([*records, *new], current_sha256=sha, head_actor=head_actor)
+    after = projection([*own, *new], current_sha256=sha, head_actor=head_actor)
     if protection.person_verified(row) and not after.persons_own:
         await protection_gate.refuse_early([row], "unverify")
     await store.insert_records([_stored_row(row, r) for r in new])
@@ -582,24 +615,27 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
     """memory.verify of a decision, under its review lease: the record the call makes, if any,
     and the projection memory.verify writes. An attestation by an actor whose confirmation
     already stands at this content, among the records a read of the decision folds for the
-    caller that the read holds (`_answered`'s `held`), writes no record and still moves
-    `verified_at` past every record (what clears an out-of-date mark), but an agent's leaves a
-    person's own confirmation as it is; a revoke writes `cleared` only when a confirmation or a
-    process check stands at this content among every record. Under `via` the op's own records
+    caller that its projection folds too (`_answered`'s `held`), writes no record and still
+    moves `verified_at` past every record the projection folds (what clears an out-of-date
+    mark), but an agent's leaves a person's own confirmation as it is; a revoke writes
+    `cleared` only when a confirmation or a process check stands at this content among the
+    records that read folds for the caller, and otherwise answers that there was nothing to
+    revoke unless the attestation columns are behind. The projection folds the records
+    every reader of `row` reads (`_answered`'s `own`). Under `via` the op's own records
     stand already and none is written; with `via`'s `repeat` False, no repeat is looked for.
     `row` is the head read under the lease."""
     mark = await hold_mark()
     facts = row_facts(row, current_sha256=sha)
     records = await _adopted_stored(row, facts)
+    answered = await _answered(row, facts, records)
     via_repeat = _VIA_REPEAT.get()
     repeat: ReviewRecord | None = None
     # Under `via` with no repeat, the confirm the op just wrote is what a repeat would find.
     if not revoke and via_repeat is not False:
-        held = (await _answered(row, facts, records)).held
-        repeat = repeat_of(held, actor=actor, current_sha256=sha, mark=mark)
+        repeat = repeat_of(answered.held, actor=actor, current_sha256=sha, mark=mark)
     new: ReviewRecord | None = None
     if via_repeat is None:
-        if revoke and stands_at(records, sha):
+        if revoke and stands_at(answered.folded, sha):
             new = _new_record(row, records, action="cleared", via_op=_VERIFY, actor=actor, sha=sha)
         elif repeat is None and not revoke:
             action, fields = _confirming(actor, mark)
@@ -607,8 +643,8 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
                 row, records, action=action, via_op=_VERIFY, actor=actor, sha=sha, fields=fields
             )
         if new is not None:
-            await _insert_records(row, records, [new], sha)
-    after = [*records, new] if new is not None else records
+            await _insert_records(row, answered.own, [new], sha)
+    after = [*answered.own, new] if new is not None else answered.own
     proj = projection(after, current_sha256=sha, head_actor=facts.head_actor)
     # A process's check is never a person's own call, on a server without sign-in either.
     by_agent = bool(mark) or actor.startswith(PROCESS_PREFIX)
@@ -631,14 +667,14 @@ def _confirming(actor: str, mark: str) -> tuple[str, tuple[str, ...]]:
 async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
     """stewardship.review of a decision, under its own review lease, released before the
     memory.verify that follows takes it: `confirmed` records a confirm (none for the steward's
-    repeat, decided on the records a read of the decision folds for the caller that the read
-    holds, `_answered`'s `held`); `correction_requested` clears a standing confirmation or
-    process check; `needs_evidence` clears one and records the request unless one stands among
-    the records that read folds. Where no verify follows (a result other than `confirmed` on
-    `row`'s columns that attest nothing) it writes the projection itself. The records fold the
-    head read under the lease; one gone or holding other content than `row`, the content the
-    steward reviewed, refuses (409) before anything is written. True for the steward's repeat of
-    a confirmation (`via`'s `repeat`)."""
+    repeat, decided on the records a read of the decision folds for the caller that its
+    projection folds too, `_answered`'s `held`); `correction_requested` clears a confirmation
+    or process check standing among the records that read folds; `needs_evidence` clears one
+    and records the request unless one stands among them. Where no verify follows (a result
+    other than `confirmed` on `row`'s columns that attest nothing) it writes the projection
+    itself. The records fold the head read under the lease; one gone or holding other content
+    than `row`, the content the steward reviewed, refuses (409) before anything is written.
+    True for the steward's repeat of a confirmation (`via`'s `repeat`)."""
     mark = await hold_mark()
     async with review_lease(row.org, str(row.memory_id)):
         sha = trust.row_content_sha256(row)
@@ -652,6 +688,7 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
             )
         facts = row_facts(head, current_sha256=sha)
         records = await _adopted_stored(head, facts)
+        answered = await _answered(head, facts, records)
         new: list[ReviewRecord] = []
         repeat = False
 
@@ -669,22 +706,21 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
             )
 
         if result == "confirmed":
-            held = (await _answered(head, facts, records)).held
+            held = answered.held
             repeat = repeat_of(held, actor=actor, current_sha256=sha, mark=mark) is not None
             if not repeat:
                 record("confirm", (AS_AGENT,) if mark else ())
         else:
-            if stands_at(records, sha):
+            if stands_at(answered.folded, sha):
                 record("cleared")
             if result == "needs_evidence":
                 # A request stands only where a reader folds it: a repeat, decided so.
-                answered = (await _answered(head, facts, records)).folded
                 folded = derive_confirmation(
-                    [*answered, *new], current_sha256=sha, head_actor=facts.head_actor
+                    [*answered.folded, *new], current_sha256=sha, head_actor=facts.head_actor
                 )
                 if not folded.needs_evidence:
                     record("needs_evidence")
-        await _insert_records(head, records, new, sha)
+        await _insert_records(head, answered.own, new, sha)
         # `row`'s columns, as the caller's choice of whether a verify follows reads them.
         if result != "confirmed" and not trust.attests(row.verified_by, row.verified_sha256, sha):
             await _project_now(head, actor=actor, cause=result)
@@ -695,7 +731,9 @@ async def _project_now(row: MemoryRow, *, actor: str, cause: str) -> None:
     """The projection a stewardship result no memory.verify follows: from the records and
     head read again; one still behind is left to the leg."""
     try:
-        head, records = await _reread(row.org, row.namespace, str(row.memory_id), for_write=True)
+        head, records = await _reread(
+            row.org, row.namespace, str(row.memory_id), for_write=True, caller=True
+        )
         if head is not None:
             await sync_projection(head, records, cause=cause, caller=actor)
     except Exception as e:  # noqa: BLE001 — the record stands; the leg finishes the rest
@@ -750,12 +788,14 @@ async def _reread(
     *,
     for_write: bool = False,
     served: MemoryRow | None = None,
+    caller: bool = False,
 ) -> tuple[MemoryRow | None, list[ReviewRecord]]:
     """The decision's head (`_head`) and records, read where their last writes went. With
     `served`, the row an answer serves, a decision stored in a derived shadow reads only
     the records made on `served`'s version or on one of its versions the request's label
     scope admits (`store.records_of`'s `apart`): the answer folds no record of a version
-    of the row's key its caller does not read."""
+    of the row's key its caller does not read. With `caller`, a review's own read of every
+    record, which past the record limit folds those its caller reads (`_write_records`)."""
     with own_write_reads():
         head, read = await asyncio.gather(
             _head(org, namespace, memory_id, for_write=for_write),
@@ -763,66 +803,81 @@ async def _reread(
                 org, [(namespace, memory_id)], apart=_apart(served) if served is not None else []
             ),
         )
+    if caller and head is not None:
+        return head, await _write_records(head, read)
     return head, read.get(memory_id)
 
 
 class _Answered(NamedTuple):
     """The decision's records as the answer about a row folds them (`_answered`): `folded`,
-    adopted, and `held`, those of them the read holds. `held` leaves out an upgrade record
-    `adopted` built for attestation columns no record the read holds explains (only one it
-    does not: an older build's, or one made on a version the caller does not read before a
-    share or relabel carried its columns), which stands as no record the caller reads, so
-    it is no one's repeat or standing review and its actor's confirm records anew."""
+    adopted; `held`, those of them stored where the projection folds them; and `own`, the
+    records the projection folds (`_head_set_records`), adopted. `held` leaves out an
+    upgrade record `adopted` built for attestation columns no record the projection folds
+    explains (only one it does not: an older build's, or one made on a version under
+    another label set before a share or relabel carried its columns), which stands as no
+    record of the row every reader of it reads, so it is no one's repeat or standing
+    review and its actor's confirm records anew; and so does a record the caller reads on
+    such a version (a person's kept version before they shared it)."""
 
     folded: list[ReviewRecord]
     held: list[ReviewRecord]
+    own: list[ReviewRecord]
 
 
 async def _answered(row: MemoryRow, facts: RowFacts, records: list[ReviewRecord]) -> _Answered:
     """`records`, the decision `row`'s records as a review's writes fold them (adopted), as
-    the answer about `row` folds them (`_reread`'s `served`): for a decision stored in a
-    derived shadow, its records read again where made on `row`'s version or on one of its
-    versions the request's label scope admits, an upgrade record just stored among them,
-    and adopted, with those the read holds (`_Answered.held`). A repeat, and the actions
-    offered, are decided on these, so a record the answer does not fold leaves the
-    caller's action to store one of its own; the projection, the upgrade record and a new
-    record's time take every record. A row of a namespace's own name reads every record,
-    each held."""
+    the answer about `row` folds them (`_reread`'s `served`) and as its projection folds
+    them (`_head_set_records`): for a decision stored in a derived shadow, its records read
+    again where made on `row`'s version or on one of its versions the request's label
+    scope admits, and those made on `row`'s version or on one of its versions under its
+    label set, side by side, an upgrade record just stored among both, each adopted, with
+    those the answer folds that the projection folds too (`_Answered.held`). A repeat, and
+    the actions offered, are decided on these, so a record the answer or the projection
+    does not fold leaves the caller's action to store one of its own, and whether a
+    confirmation stands to clear is decided on what the answer folds; the upgrade record,
+    the status and the edges, and a new record's time take every record. A row of a
+    namespace's own name reads every record, each held and projected."""
     apart = _apart(row)
     if not apart:
-        return _Answered(records, records)
+        return _Answered(records, records, records)
     mid = str(row.memory_id)
     with own_write_reads():
-        read = await store.records_of(row.org, [(row.namespace, mid)], apart=apart)
-    stored = _decision_records(read, mid)
-    folded = adopted(stored, facts)
-    ids = {r.review_id for r in stored}
-    return _Answered(folded, [r for r in folded if r.via != "upgrade" or r.review_id in ids])
+        read, own = await asyncio.gather(
+            store.records_of(row.org, [(row.namespace, mid)], apart=apart),
+            _head_set_records(row, records),
+        )
+    folded = adopted(_decision_records(read, mid), facts)
+    ids = {r.review_id for r in own}
+    return _Answered(folded, [r for r in folded if r.review_id in ids], adopted(own, facts))
 
 
 async def sync_projection(
     row: MemoryRow, records: Sequence[ReviewRecord], *, cause: str, caller: str
 ) -> int | None:
-    """Rewrite the attestation columns to what `adopted(records, row)` projects, when they
-    disagree; the version written, None when nothing was (the columns agree, or the head
-    is gone). An upgrade record (an attestation a build
-    without decision reviews wrote after every record) is stored before any rewrite, which
-    would otherwise erase the only trace of that confirmation. A head that moved is read
-    again, at most PROJECTION_ATTEMPTS times; a memory deletion's fence raises at once."""
+    """Rewrite the attestation columns to what the records every reader of `row` reads
+    project (`_head_set_records`: of a decision stored in a derived shadow, those of
+    `row`'s version and of its row key's versions under its label set; `records`, every
+    record of the id, otherwise), adopted, when they disagree; the version written, None
+    when nothing was (the columns agree, or the head is gone). An upgrade record (an
+    attestation a build without decision reviews wrote after every record of `records`) is
+    stored before any rewrite, which would otherwise erase the only trace of that
+    confirmation. A head that moved is read again, at most PROJECTION_ATTEMPTS times; a
+    memory deletion's fence raises at once."""
     from server.memory.app.verify import write_attestation
 
     for _ in range(PROJECTION_ATTEMPTS):
         facts = row_facts(row)
-        folded = adopted(records, facts)
+        own = await _head_set_records(row, records)
+        folded = adopted(own, facts)
         proj = projection(folded, current_sha256=facts.current_sha256, head_actor=facts.head_actor)
         if attestation_agrees(facts, folded, proj):
             return None
-        if (extra := _unstored(records, folded)) is not None:
+        if (extra := _unstored(records, adopted(records, facts))) is not None:
             stored = await persist_adopted(row.org, row.namespace, row, extra, on_unread="skip")
             if stored is None:
                 raise ProjectionBehind("an attestation no record explains could not be stored")
             records = [*records, stored]
-            folded = adopted(records, facts)
+            folded = adopted([*own, stored], facts)
             proj = projection(
                 folded, current_sha256=facts.current_sha256, head_actor=facts.head_actor
             )
@@ -1058,13 +1113,13 @@ async def _review(
 ) -> tuple[DecisionReviewOutput, decision_review_rights.ReviewRule]:
     """The review, under the lease except for a correction's dry run: decide on the head and
     records read now, the actions offered and a repeat on the records its answer folds
-    (`_answered`; for a confirm, those the read holds), record the action (none for a repeat: a
-    person's repeated confirm restamps the people fields its record names that are still
-    unconfirmed, where a new confirm would be offered), converge the status, edges and
-    attestation, and answer: a correction whose version's publication is pending answers that
-    instead. A per-item decision of `collection` is reviewed as its rights say
-    (`_per_item_rights`); the answer comes with the rule that let the caller review it ('' for a
-    decision of the namespace). A correction's dry run stores nothing, an upgrade record
+    (`_answered`; for a confirm, those its projection folds too), record the action (none for
+    a repeat: a person's repeated confirm restamps the people fields its record names that
+    are still unconfirmed, where a new confirm would be offered), converge the status, edges
+    and attestation, and answer: a correction whose version's publication is pending answers
+    that instead. A per-item decision of `collection` is reviewed as its rights say
+    (`_per_item_rights`); the answer comes with the rule that let the caller review it ('' for
+    a decision of the namespace). A correction's dry run stores nothing, an upgrade record
     included, and answers once its checks pass (`_dry_correct`)."""
     reads = await _review_reads(row, collection)
     head = reads.head
@@ -1075,7 +1130,7 @@ async def _review(
     action = input.action
     sha, active = await _checked_inputs(input, head)
     facts = row_facts(head, current_sha256=sha)
-    stored = _decision_records(reads.records, str(head.memory_id))
+    stored = await _write_records(head, reads.records)
     stored = stored if input.dry_run else await _store_adopted(head, facts, stored)
     records = adopted(stored, facts)
     answered = await _answered(head, facts, records)
@@ -1154,6 +1209,7 @@ async def _review(
             active=active,
             mark=mark,
             folded=answered.folded,
+            own=answered.own,
             admin=bool(reads.may_admin),
         )
         stored = [*stored, record]
@@ -1330,12 +1386,13 @@ def _row_key(row: MemoryRow) -> MemoryKey:
 
 
 def _apart(row: MemoryRow) -> list[store.Apart]:
-    """The decision `row`, a row a read is served, as `store.records_of` reads the records
-    of a decision stored in a derived shadow (`apart`); none for a row of a namespace's own
-    name."""
+    """The decision `row`, a row a read is served or a write goes over, with its label set,
+    as `store.records_of` reads the records of a decision stored in a derived shadow
+    (`apart`); none for a row of a namespace's own name."""
     if not is_shadow(row.namespace):
         return []
-    return [store.Apart(*_row_key(row), str(row.memory_id), int(row.version or 0))]
+    version, label_set = int(row.version or 0), int(row.label_set_id or 0)
+    return [store.Apart(*_row_key(row), str(row.memory_id), version, label_set)]
 
 
 async def _origin(head: MemoryRow, reads: _ReviewReads) -> str:
@@ -1426,14 +1483,16 @@ async def _dispatch(
     active: ActiveRecord | None,
     mark: str,
     folded: Sequence[ReviewRecord],
+    own: Sequence[ReviewRecord],
     admin: bool,
 ) -> tuple[ReviewRecord, MemoryRow | None, PublicationPending | None]:
     """Record the caller's action and make its own write: a correction's version, a mark's
     status, a reopen's status. The record written, the head to converge (None for one gone
     since) and a correction's pending publication, raised once the head converged. `mark`:
     an agent acts for the person (`provenance.hold_mark`); `folded`, the records the answer
-    folds (`_answered`), which a withdraw's offer was made on; `admin`, the caller's admin
-    grant on the namespace, which a withdraw of another person's mark needs."""
+    folds (`_answered`), which a withdraw's offer was made on; `own`, those the projection
+    folds, which the protection check reads; `admin`, the caller's admin grant on the
+    namespace, which a withdraw of another person's mark needs."""
     await _refuse_drawn_text(input, head)
     if input.action == "correct":
         return await _correct(
@@ -1472,7 +1531,7 @@ async def _dispatch(
         folded=folded,
         admin=admin,
     )
-    await _insert_records(head, records, [record], sha)
+    await _insert_records(head, own, [record], sha)
     # After the record that names them: a restamp left undone is its repeat's to finish.
     await _restamp_people(head, active, leads)
     if record.action == "withdraw" and head.status == "rejected" and _reopens_now(records, record):
@@ -2555,18 +2614,33 @@ async def _reject_sweep(org: str, state: dict[str, Any], stop_at: float) -> int:
 
 
 def _disagrees(
-    head: MemoryRow, records: Sequence[ReviewRecord], edges: Sequence[LineageEdge]
+    head: MemoryRow,
+    records: Sequence[ReviewRecord],
+    own: Sequence[ReviewRecord],
+    edges: Sequence[LineageEdge],
 ) -> bool:
-    """The status, an edge or the attestation of `head` differs from what its records ask:
-    what `converge` would write."""
+    """The status, an edge or the attestation of `head` differs from what its records ask
+    (`records`, every record of its id; `own`, those its projection folds): what
+    `converge` would write."""
     facts = row_facts(head)
     folded = adopted(records, facts)
     if _status_move(folded, facts):
         return True
     if edge_moves(facts, standing_reject(folded), edges)[1]:
         return True
-    proj = projection(folded, current_sha256=facts.current_sha256, head_actor=facts.head_actor)
-    return not attestation_agrees(facts, folded, proj)
+    projected = adopted(own, facts)
+    proj = projection(projected, current_sha256=facts.current_sha256, head_actor=facts.head_actor)
+    return not attestation_agrees(facts, projected, proj)
+
+
+async def _head_set_reads(org: str, heads: Iterable[MemoryRow]) -> store.RecordsRead:
+    """The records each of `heads` stored in a derived shadow projects
+    (`_head_set_records`), in one read; none for the others."""
+    apart = [a for h in heads for a in _apart(h)]
+    if not apart:
+        return store.RecordsRead({}, frozenset())
+    pairs = [(a.namespace, a.memory_id) for a in apart]
+    return await store.records_of(org, pairs, apart=apart, head_set=True)
 
 
 async def _key_edges(org: str, heads: Iterable[MemoryRow]) -> dict[MemoryKey, list[LineageEdge]]:
@@ -2591,16 +2665,20 @@ async def _repair_pairs(
             heads_by_ids_for_write(org, ns, ids, strong=True, shared=True),
             store.records_of(org, [(ns, i) for i in ids]),
         )
-        edges = await _key_edges(org, heads.values())
+        edges, held = await asyncio.gather(
+            _key_edges(org, heads.values()), _head_set_reads(org, heads.values())
+        )
         for mid in ids:
             head = heads.get(mid)
             if head is None:
                 continue  # a gone head needs nothing
-            if read.unread(mid):
+            if read.unread(mid) or held.unread(mid):
                 if _once_a_day("over_cap", mid):
                     log.warning("decision review leg: %s holds too many records to fold", mid)
                 continue
-            if not _disagrees(head, read.get(mid), edges.get(_key_of(head), [])):
+            records = read.get(mid)
+            own = held.get(mid) if is_shadow(head.namespace) else records
+            if not _disagrees(head, records, own, edges.get(_key_of(head), [])):
                 continue
             try:
                 repaired += await _repair(org, ns, mid)

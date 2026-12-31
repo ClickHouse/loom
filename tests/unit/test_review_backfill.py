@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,7 +18,17 @@ from server.memory.app import verify as mv
 from server.memory.app.log_once import LogOnce
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import MemoryRow
-from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
+from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.test_decision_review import (
+    ANA,
+    HIDDEN,
+    MID,
+    SHA,
+    T0,
+    _decision,
+    _hidden_world,
+    _World,
+)
 
 OTHER = "33333333-3333-4333-8333-333333333333"
 
@@ -284,6 +295,26 @@ async def test_a_decision_past_the_record_limit_is_neither_repaired_nor_pending(
     leg.reviewed = [("ns", MID)]
     await leg.run()
     assert leg.writes == [] and leg.state["pending"] == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", HIDDEN)
+async def test_the_leg_projects_no_confirm_the_head_s_readers_do_not_read(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str
+) -> None:
+    """Ben confirmed the content of a shadow-stored decision where no reader of its head
+    reads that confirm (`_hidden_world`), and Ana confirmed version 200 later, which the
+    head's attestation names. The leg finds the head agreeing with its records and writes
+    nothing, as with no record of Ben's. Fails when the leg folds every record of the id,
+    which projects Ben, the earlier confirmer, and writes him into the head's
+    `verified_by`."""
+    later = T0 + timedelta(hours=1)
+    head, _kept = await _hidden_world(monkeypatch, tmp_path, hidden, (200, ANA, "confirm", later))
+    attested = {"verified_by": ANA, "verified_sha256": SHA, "verified_at": later}
+    leg.heads[(head.namespace, MID)] = head.model_copy(update=attested)
+    leg.reviewed = [(head.namespace, MID)]
+    assert (await leg.run()).reconciled == 0
+    assert leg.writes == []
 
 
 async def test_the_reconcile_pages_by_keyset_across_passes(

@@ -44,10 +44,12 @@ from server.transport import gates
 from server.transport.arg_check import ignored_block
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
 from tests.unit.test_decision_review import (
+    HIDDEN,
     MID,
     SHA,
     T0,
     _decision,
+    _hidden_world,
     _World,
     shadow_decision,
     stored_records,
@@ -1164,6 +1166,52 @@ async def test_a_decision_past_the_record_limit_takes_no_review(op: _Op) -> None
         await _review(BEN)
     assert e.value.to_detail()["reason"] == "review_history_full"
     assert op.world.records == [] and op.writes == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", HIDDEN)
+async def test_a_review_projects_no_confirm_the_head_s_readers_do_not_read(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str
+) -> None:
+    """Ben confirmed the content of a shadow-stored decision where no reader of its head
+    reads that confirm (`_hidden_world`). Carl's confirm of version 200 projects Carl onto
+    the head, and his withdraw then projects nobody, as with no record of Ben's. Fails
+    when the projection folds every record of the id, which writes Ben, the earlier
+    confirmer, into the `verified_by` every reader of the head is served, and keeps him
+    there after Carl's withdraw."""
+    head, _kept = await _hidden_world(monkeypatch, tmp_path, hidden)
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(CARL)
+    assert out.changed and op.head.verified_by == CARL
+    out = await _review(CARL, "withdraw")
+    assert out.changed and op.head.verified_by == ""
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", [False, True], ids=["none", "past_the_limit"])
+async def test_records_the_caller_does_not_read_take_no_part_in_the_record_limit(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: bool
+) -> None:
+    """A shadow-stored decision holds one record its caller reads, Ana's confirm of version
+    200, and, past the record limit (2 here), records of version 100, under another label
+    set than the head's. Carl's confirm is recorded and answered, with Ana still the
+    projected confirmer, as with no record of version 100. Fails when the limit counts
+    every record of the id, which refuses the review 400 `review_history_full`."""
+    monkeypatch.setattr(dr.store, "MAX_RECORDS_PER_DECISION", 2)
+    later = T0 + timedelta(minutes=30)
+    unread = (
+        [(100, BEN, "confirm", T0), (100, BEN, "withdraw", T0, {"withdraws": "confirm-100"})]
+        if hidden
+        else []
+    )
+    head, kept = await shadow_decision(monkeypatch, tmp_path, *unread, (200, ANA, "confirm", later))
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(CARL)
+    assert out.changed and [b.actor for b in out.confirmation.by] == [CARL, ANA]
+    assert (await stored_records(kept))[-1] == ("confirm", CARL, 200)
+    assert op.head.verified_by == ANA
 
 
 def _attested_before_records() -> MemoryRow:

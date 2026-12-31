@@ -786,12 +786,17 @@ on the version it is served or on another version of its row the caller's labels
 record names: a review of a person's kept version folds for a reader of that version, not for every reader of the
 revision they share from it, which keeps its text. A share or a relabel writes that revision with the kept version's
 attestation columns, though, and every reader of the revision folds those columns as a confirmation that names the kept
-version's confirmer. On such a decision a review record that names no version folds for no reader. The `confirmation`
-`decision.review` answers is folded the same way, and a person whose earlier confirm folds for no reader has their next
-one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds
-where the attestation columns still name them too: the confirmation readers fold from those columns stands on no
-record their read holds, at most a confirm or an upgrade record stored on a version they do not read, so it is no
-repeat, and their withdraw takes back the record behind it. A withdraw that folds for no reader (one an older build
+version's confirmer. On such a decision a review record that names no version folds for no reader. The `verified_by` and
+`verified_at` a review writes, which every reader of the revision is served, are projected from the records made on the
+revision's own row at its label set alone, so no later review writes the kept version's confirmer there, and a review
+that changes what those records project replaces the columns a share carried. The `confirmation` `decision.review`
+answers is folded the same way, and a person whose earlier confirm folds for no reader, or only on their own kept
+version, has their next one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken
+as a repeat. That holds where the attestation columns still name them too: the confirmation readers fold from those
+columns stands on no record their read holds, at most a confirm or an upgrade record stored on a version they do not
+read, so it is no repeat, and their withdraw takes back the record behind it. A revoke, or a steward's correction
+request or request for evidence, clears only a confirmation the caller's reads fold, and the record limit (400
+`review_history_full`) counts only the records the caller reads. A withdraw that folds for no reader (one an older build
 recorded, or one made on a version the caller no longer reads) leaves the confirmation or mark it took back standing in
 their reads, a mark on a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes
 back that record. A mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status:

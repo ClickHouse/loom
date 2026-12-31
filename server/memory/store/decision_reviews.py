@@ -53,8 +53,9 @@ Pair = tuple[str, str]  # (namespace, memory_id)
 
 class Apart(NamedTuple):
     """A decision stored in a derived shadow, as `records_of` reads its records: the name
-    and identity its row is stored under, its id, and the version of it the request was
-    served (0: none known)."""
+    and identity its row is stored under, its id, the version of it the request was
+    served (0: none known), and the label set that version carries, which `records_of`
+    reads by with `head_set`."""
 
     namespace: str
     agent: str
@@ -63,6 +64,7 @@ class Apart(NamedTuple):
     memory_key: str
     memory_id: str
     served: int
+    label_set_id: int = 0
 
 
 class RecordsTooMany(ValueError):
@@ -202,11 +204,13 @@ LIMIT {{read_plus_one:UInt32}}
 # At `/*readable*/`, with decisions stored in a derived shadow (`records_of`'s `apart`):
 # a record of one of them only when made on the version of its row the request was served
 # or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`),
+# or with `head_set` on one under the label set of the version served (`_HEAD_SET_SQL`),
 # each matched on the record's own row key too, so a record of another row key of the id
 # (a person's kept version) folds for no other row holding the same version number.
-# That term names no table, so it lets in no version an open publication request names,
-# which only a read of the live heads does (`label_scope.REQUESTED_TABLES`), as no history
-# read admits one. Version 0, which a build before migration 535 stores, names neither.
+# The scope's term names no table, so it lets in no version an open publication request
+# names, which only a read of the live heads does (`label_scope.REQUESTED_TABLES`), as no
+# history read admits one. Version 0, which a build before migration 535 stores, names
+# neither.
 _READABLE_SQL: Final = """
   AND ((namespace, memory_id) NOT IN {apart_pairs:Array(Tuple(String, UUID))}
        OR (namespace, agent, user_id, session_id, memory_key, memory_id, reviewed_version)
@@ -219,6 +223,12 @@ _READABLE_SQL: Final = """
                  IN {keys:Array(Tuple(String, String, String, String, String))}
              AND memory_id IN {ids:Array(UUID)}))
 """
+# `{in_label}` with `head_set`: the versions of each row key under the label set of its
+# version served, which every reader of that version reads.
+_HEAD_SET_SQL: Final = (
+    "(namespace, agent, user_id, session_id, memory_key, memory_id, label_set_id)"
+    " IN {sets:Array(Tuple(String, String, String, String, String, UUID, UInt64))}"
+)
 
 
 def _uuid_text(memory_id: str) -> str:
@@ -236,6 +246,7 @@ async def records_of(
     *,
     ch: _CHClient | None = None,
     apart: Sequence[Apart] = (),
+    head_set: bool = False,
 ) -> RecordsRead:
     """The records of each decision of `pairs`, the pairs bound a slice at a time
     (`ch_params.chunks`). A decision past MAX_RECORDS_PER_DECISION is named in `over_cap`
@@ -246,9 +257,11 @@ async def records_of(
     their labelled revision of it, which may keep its text) and this table holds no label,
     so each of their records is read only where its `reviewed_version` is the version the
     request was served or one of that row the request's label scope admits
-    (`_READABLE_SQL`). The test runs in the statement, so the cap and the bound count no
-    other record. A decision whose id is no UUID has no records and is left out of that
-    test too."""
+    (`_READABLE_SQL`); with `head_set`, one of that row under the label set the version
+    served carries (`Apart.label_set_id`), whoever asks: the records every reader of that
+    version reads, which a write over it folds. The test runs in the statement, so the
+    cap and the bound count no other record. A decision whose id is no UUID has no
+    records and is left out of that test too."""
     client = ch or _default_client()
     apart = [
         a._replace(memory_id=mid, served=int(a.served or 0))
@@ -263,9 +276,13 @@ async def records_of(
             "keys": sorted({a[:5] for a in apart}),
             "ids": sorted({a.memory_id for a in apart}),
         }
-        in_label = await label_scope.where_stored(
-            extra, org=org, stored={a.namespace for a in apart}
-        )
+        if head_set:
+            extra["sets"] = sorted({(*a[:5], a.memory_id, a.label_set_id) for a in apart})
+            in_label = _HEAD_SET_SQL
+        else:
+            in_label = await label_scope.where_stored(
+                extra, org=org, stored={a.namespace for a in apart}
+            )
         readable = _READABLE_SQL.replace("{in_label}", in_label)
     statement = _RECORDS_SQL.replace("/*readable*/", readable)
     wanted = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})

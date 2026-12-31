@@ -30277,6 +30277,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1158. **A shadow-stored decision's review projects and decides from the records its
+      readers read** (no migration, no setting, no stored form, no wire field;
+      `decision_review._head_set_records`, `decision_reviews.records_of` with `head_set`,
+      `decision_review._write_records`). For a decision stored in its namespace's derived
+      shadow, N projects `verified_by`, `verified_at` and `verified_sha256` (a review's
+      convergence, `memory.verify`, `stewardship.review` and the review leg) from the
+      records made on the version written over or on a version of its row key under that
+      version's label set, and its protection check (423) folds the same records. It
+      decides whether a confirmation stands to clear (a revoke, a steward's correction
+      request or request for evidence) on the records the caller's reads fold, a confirm's
+      repeat on those of them the projection folds too, and past the record limit among
+      every record of the id it folds the records the caller reads and refuses
+      `review_history_full` only past the limit among those. N-1 decides each over every
+      record of the id. So while both serve, N-1 can write into the shared revision's
+      `verified_by` the confirmer of a person's kept version, of another row key of the id
+      or of a record with no version, and each build's projection replaces the other's when
+      it converges the decision; N-1 can store a `cleared` record over a confirmation the
+      caller does not read and answer a revoke as made where N answers that there was
+      nothing to revoke, and refuse `review_history_full` where N answers. A decision stored
+      under its namespace's own name is projected and decided the same on both. A rollback
+      needs no step: N-1 projects every record again at the decision's next review or leg
+      pass. `tests/unit/test_decision_review.py`, `tests/unit/test_decision_review_op.py`
+      and `tests/unit/test_review_backfill.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
