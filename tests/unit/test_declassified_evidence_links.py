@@ -2126,7 +2126,6 @@ async def test_a_revision_committed_under_postgres_reports_its_commit_as_sent(
         return None
 
     monkeypatch.setattr(update, "fenced_once_committed", fenced)
-    monkeypatch.setattr(update, "_commits_key", AsyncMock(return_value=False))
     monkeypatch.setattr(update, "_commit_revision", committing)
     monkeypatch.setattr(update, "_publish_revision", published)
     landing = update._land_committed(

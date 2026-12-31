@@ -59,6 +59,7 @@ from server.memory.app.ask.state import (
     _SYNTH_CALLS,
     _UNKEYED_PROMPT,
 )
+from server.memory.app.served_superseded import named_successor
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name, other_claims
 from server.memory.domain.precedents import row_namespace
@@ -758,12 +759,15 @@ def _quoted_keys(m: Any) -> list[str]:
     its leg read them: a chunk's parent memory (`parent_memory_key`), and the memories a
     session digest compressed, the memory a current-state observation repeats, the
     memories whose derived facts a derived aggregate lists and the memories the note on
-    code that moved names (`derived_from`). None for a hit keyed by its own row and for
-    one whose leg read no such key. Nothing is read from the hit's own key. Which hits
-    carry which keys: docs/architecture/llm-architecture.md, "Response cache"."""
+    code that moved names (`derived_from`), and the row that replaced a superseded hit,
+    which its line names (`served_superseded.named_successor`). None for any other hit
+    keyed by its own row and for one whose leg read no such key. Nothing is read from
+    the hit's own key. Which hits carry which keys:
+    docs/architecture/llm-architecture.md, "Response cache"."""
     keys = [
         str(getattr(m, "parent_memory_key", "") or ""),
         *(getattr(m, "derived_from", None) or ()),
+        named_successor(m),
     ]
     own = str(getattr(m, "memory_key", "") or "")
     return [str(k) for k in keys if k and k != own]

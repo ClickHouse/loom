@@ -17,8 +17,9 @@ samples of one arm in a round while as many starts as samples wanted have links 
 leaves the samples past an even share to a later round, or opens the same starts first in
 every call, draw positions kept past the hour from the first draw or moved by a draw whose
 samples were not stored, a serving index read per source or with no source to list, a due
-index read on a links read's path or answering past its life, an index read begun before a
-label answering the read after it, an index that cannot be read serving extractor rows
+index read on a links read's path or answering past its life, an index read counted in the
+request of the first caller to miss it, an index read begun before a label answering the
+read after it, an index that cannot be read serving extractor rows
 strong or saying nothing of it, a downgrade bound past what one parameter holds as it is
 rendered, a floor count a deadline leaves short of some org at every pass, a source list
 or worklist that names a version's audit wrongly, and a mirrored sample call run again
@@ -31,7 +32,7 @@ import contextlib
 import dataclasses
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -40,7 +41,7 @@ import pytest
 
 from server.auth import authz, field_access, reach
 from server.auth.context import current_auth, org_quota_key
-from server.core import ch_params, label_scope, per_item_scope, request_work
+from server.core import ch_params, label_scope, per_item_scope, request_work, tenant_pool
 from server.core.ch import quota_key_var, sequential_reads_active, set_quota_key
 from server.core.errors import (
     AuthInsufficientError,
@@ -2174,19 +2175,21 @@ async def test_a_due_index_answers_while_one_read_replaces_it_behind(
 async def test_a_read_behind_its_callers_is_charged_to_the_org_in_a_context_of_its_own(
     monkeypatch: pytest.MonkeyPatch, fresh: None
 ) -> None:
-    """Fails when the read that replaces a due index runs under the quota key, the token
-    or the request (and so the deadline) of the caller that found it due, not charged to
-    the org in a context of its own."""
+    """Fails when the read that replaces a due index runs under the quota key, the tenant
+    key, the token or the request (and so the deadline) of the caller that found it due,
+    not charged to the org in a context of its own."""
     reads = IndexReads(monkeypatch, [])
     now = [time.monotonic()]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     held = await link_audits.serving_index(ORG)
     now[0] += link_audits.SERVING_REFRESH_S
     sources_of = sources_store.index_sources_of  # the read `IndexReads` answers
-    seen: list[tuple[str, Any, Any]] = []
+    seen: list[tuple[str, str, Any, Any]] = []
 
     async def watched(org: str) -> list[KnowledgeSource]:
-        seen.append((quota_key_var.get(), current_auth(), request_work.current()))
+        seen.append(
+            (quota_key_var.get(), tenant_pool.current_key(), current_auth(), request_work.current())
+        )
         return await sources_of(org)
 
     monkeypatch.setattr(sources_store, "index_sources_of", watched)
@@ -2203,8 +2206,175 @@ async def test_a_read_behind_its_callers_is_charged_to_the_org_in_a_context_of_i
     assert refresh is not None
     await refresh
 
-    assert seen == [(org_quota_key(ORG), None, None)]
+    assert seen == [(org_quota_key(ORG), ORG, None, None)]
     assert reads.calls == ["sources", "profiles", "labels"] * 2
+
+
+async def _links_read() -> Any:
+    return await link_audits.downgrade_for(ORG, [NS])
+
+
+async def _source_list() -> Any:
+    entry = KnowledgeSourceEntry.model_construct(
+        name="tickets",
+        extractors=[
+            SourceExtractor(id="ticket_refs", version=2, origin="deployment", matched=3, linked=3)
+        ],
+    )
+    await link_audits.fill_serving(ORG, NS, [entry])
+    return entry.model_dump()
+
+
+async def _worklist() -> Any:
+    return [(d.audited.ref, d.state, d.label) for d in await link_audits.due_versions(ORG, NS)]
+
+
+@pytest.mark.parametrize(
+    "caller", [_links_read, _source_list, _worklist], ids=["links", "source_list", "worklist"]
+)
+async def test_the_first_read_of_an_org_s_index_counts_in_no_caller_s_request(
+    monkeypatch: pytest.MonkeyPatch, fresh: None, caller: Callable[[], Awaitable[Any]]
+) -> None:
+    """Fails when the read of an org's index that the first caller to miss it waits on
+    counts in that caller's request: it reads every source, profile and sample of the org,
+    another namespace's too, so a links read, a source list or a worklist in one namespace
+    would carry in its `Server-Timing` `ch` part and its ledger row's statement figures
+    the samples another namespace holds, which its answer does not. The read is charged to
+    the org, its quota key and its tenant key, in a context of its own, as the read behind
+    a due index is."""
+    own = [_counts(NS, "tickets", "ticket_refs", 2, 50, 0)]
+    elsewhere = [_counts("ops", "board", "closing_references", 1, 51, 9)]
+    seen: list[tuple[str, str, Any, Any]] = []
+
+    async def first_call(labels: list[dict[str, Any]]) -> _Figures:
+        """`caller` as the first of the org, in a request of a person of its own that
+        sends one statement besides, each of the index's reads noting one statement of
+        the request it runs in, of as many rows as it reads."""
+        link_audits._serving.clear()
+        IndexReads(monkeypatch, labels)
+        sources_of, read_org = sources_store.index_sources_of, source_profile.read_org
+        label_counts = store.org_label_counts
+
+        async def counted_sources(org: str) -> list[KnowledgeSource]:
+            found = await sources_of(org)
+            _statement(len(found))
+            return found
+
+        async def counted_profiles(
+            org: str, sources: Sequence[KnowledgeSource]
+        ) -> dict[str, StoredProfile]:
+            _statement(len(sources))
+            return await read_org(org, sources)
+
+        async def counted_labels(org: str) -> list[dict[str, Any]]:
+            key = tenant_pool.current_key()
+            seen.append((quota_key_var.get(), key, current_auth(), request_work.current()))
+            rows = await label_counts(org)
+            _statement(sum(int(r["correct"]) + int(r["incorrect"]) for r in rows))
+            return rows
+
+        monkeypatch.setattr(sources_store, "index_sources_of", counted_sources)
+        monkeypatch.setattr(source_profile, "read_org", counted_profiles)
+        monkeypatch.setattr(store, "org_label_counts", counted_labels)
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            set_quota_key(f"{ORG}:{PERSON.subject}")
+            tenant_pool.set_key(ORG)
+            _statement(1)
+            with acting_as(PERSON):
+                answer = await caller()
+            return _Figures(
+                answer, server_timing_header(9, 8, narrowed=False), request_work_columns(bag)
+            )
+
+    # Each call's context ends with its task.
+    alone = await asyncio.create_task(first_call(own))
+    beside = await asyncio.create_task(first_call(own + elsewhere))
+
+    assert beside.answer == alone.answer
+    assert (beside.timing, beside.ledger) == (alone.timing, alone.ledger)
+    # The caller's own statement alone.
+    assert beside.ledger["out_ch_statements"] == "1"
+    assert seen == [(org_quota_key(ORG), ORG, None, None)] * 2
+
+
+def _waiting(
+    monkeypatch: pytest.MonkeyPatch, *, fails: bool = False
+) -> tuple[asyncio.Event, IndexReads]:
+    """Index reads, recorded, whose label read waits for the event answered, then answers
+    no label, or raises when `fails`."""
+    reads = IndexReads(monkeypatch, [])
+    gate = asyncio.Event()
+
+    async def org_label_counts(org: str) -> list[dict[str, Any]]:
+        reads.calls.append("labels")
+        await gate.wait()
+        if fails:
+            raise RuntimeError("store down")
+        return []
+
+    monkeypatch.setattr(store, "org_label_counts", org_label_counts)
+    return gate, reads
+
+
+async def _both_waiting() -> tuple[asyncio.Future[Any], asyncio.Future[Any]]:
+    """A links read that misses the index and starts its read, then a worklist that joins
+    that read, both waiting on it."""
+    missed = asyncio.ensure_future(link_audits.downgrade_for(ORG, [NS]))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert link_audits._serving_reads.running(ORG) is not None
+    joined = asyncio.ensure_future(link_audits.due_versions(ORG, NS))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    return missed, joined
+
+
+@pytest.mark.parametrize("stops", ["missed", "joined"])
+async def test_a_caller_that_stops_waiting_leaves_the_read_to_the_others(
+    monkeypatch: pytest.MonkeyPatch, fresh: None, stops: str
+) -> None:
+    """Fails when a caller that stops waiting on the index's read, as a request past its
+    deadline does, cancels the read for the callers that wait with it: whether the links
+    read that started it or the worklist that joined it stops, the other takes the index
+    of the one read, and the index is stored."""
+    gate, reads = _waiting(monkeypatch)
+    missed, joined = await _both_waiting()
+
+    (missed if stops == "missed" else joined).cancel()
+    await asyncio.sleep(0)
+    gate.set()
+
+    if stops == "missed":
+        [due] = await joined
+        assert due.audited.ref == "tickets/ticket_refs@2" and missed.cancelled()
+    else:
+        assert await missed == StrongOnly(frozenset()) and joined.cancelled()
+    assert link_audits._serving.get(ORG) is not None
+    # One read, labels once: the worklist joined the running read.
+    assert reads.calls == ["sources", "profiles", "labels"]
+
+
+async def test_a_failed_read_reaches_every_caller_that_waits_on_it(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """Fails when the error of the index's read reaches only the caller that started it:
+    the links read that missed the index serves every extractor row as a lead and says
+    so, the worklist that joined its read raises it, and nothing is stored: one read, whose
+    labels both waited on."""
+    gate, reads = _waiting(monkeypatch, fails=True)
+    degradations.begin()
+    missed, joined = await _both_waiting()
+
+    gate.set()
+
+    assert await missed is EVERY_EXTRACTOR
+    with pytest.raises(RuntimeError, match="store down"):
+        await joined
+    assert degradations.current() == ["knowledge: extractor_links_lead (serving_unread)"]
+    assert link_audits._serving.get(ORG) is None
+    # One read, labels once: the worklist joined the running read.
+    assert reads.calls == ["sources", "profiles", "labels"]
 
 
 async def test_a_label_does_not_take_an_index_read_begun_before_it(

@@ -65,8 +65,6 @@ from server.memory.app.ask.source_context import (
     prepare_knowledge,
 )
 from server.memory.app.ask.state import (
-    _LAST_COUNT_RECOMPUTED,
-    _LAST_SYNTH_MODEL,
     _retain_task_result,
     _set_request_overrides,
     _synth_telemetry,
@@ -253,7 +251,6 @@ def _synthesized_result(
         memory_keys=ans.cited,
         results=run.results,
         embedding_model=run.model,
-        synth_model=_LAST_SYNTH_MODEL.get() or str(getattr(ans.client, "model", "") or ""),
         route_tier=ans.tier,
         route_reason=ans.reason,
         escalated=ans.escalated,
@@ -278,7 +275,7 @@ def _synthesized_result(
         deep_reason=ans.deep_reason,
         deep_selector=ans.deep_selector_used,
         deep_first=ans.deep_first_state,
-        **_synth_telemetry(),
+        **_synth_telemetry(ans.client),
         deep_keys=ans.deep_keys,
         deep_chars=ans.deep_chars,
         code_hits=sum(
@@ -290,7 +287,6 @@ def _synthesized_result(
         summary_hits=run.summary_hits,
         knowledge_hits=block.hits,
         knowledge_passages=list(block.passages),
-        count_recomputed=bool(_LAST_COUNT_RECOMPUTED.get()),
         decomposed=list(run.decomposed),
         superseded_dropped=run.superseded_dropped,
         stale_sentences_masked=run.stale_sentences_masked,

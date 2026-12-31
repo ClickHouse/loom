@@ -5,8 +5,11 @@ out-of-date revision (`guidance_event_flags`), `memory.get`'s `events`,
 session-start context.pack carries (`out_of_date_slot`).
 
 The reads that list a namespace's out-of-date memories (`marked_memories`, and the slot's
-gap check) stay inside the request's read scope: under a request narrowed to one user or
-session, the refs and the heads are that user's, or that session's.
+gap check) and the repositories its refs name (`_coverage_tags`) stay inside the request's
+read scope: under a request narrowed to one user or session, the refs and the heads are
+that user's, or that session's. They count no ref of a memory the request's labels hide
+(`event_refs.cued_in_namespace`), so the gap line, the coverage listed and the bound on
+the refs read never depend on a memory the caller cannot read.
 
 A memory is out of date when a PR or issue its current text calls unfinished merged or
 closed after the text was written, or a PR from a branch it calls unfinished merged then
@@ -233,10 +236,11 @@ async def marked_memories(
     """Up to `limit` of the namespace's out-of-date memories inside the request's read
     scope (of the code namespace `cns` and the keys `keys` when given) whose head `where`
     keeps, newest event first, each with the newest event that marks it. Only
-    repositories the caller may read count. The bool is True when more may exist: the
-    refs read was full, or memories were left unread past `limit`. A failed read raises,
-    `RegistryUnread` included, and so does a read scope that does not resolve, before any
-    ref or memory is read."""
+    repositories the caller may read count, and only refs of memories the request's
+    labels do not hide, which the refs read leaves out before its bound. The bool is True
+    when more may exist: the refs read was full, or memories were left unread past
+    `limit`. A failed read raises, `RegistryUnread` included, and so does a read scope
+    that does not resolve, before any ref or memory is read."""
     scope = request_scope()
     refs = await store.cued_in_namespace(
         org, ns, scope=scope, cns=cns, keys=keys, limit=_NAMESPACE_REFS
@@ -367,13 +371,14 @@ async def _coverage_tags(
 ) -> list[tuple[str, RepoConfig | None]]:
     """The repositories whose coverage the caller may see for this namespace, as (`repo:`
     tag, trunk entry or None), at most 20: `repo_tag` (the request's X-Loom-Repo) first,
-    then those the namespace's refs name. An entry whose trunk the caller may not read is
+    then those named by the refs of the namespace's memories inside the request's read
+    scope that its labels do not hide. An entry whose trunk the caller may not read is
     left out, since its coverage names the repository and its forge host; a repository
     not indexed here is kept, its tag being all that is shown. `repo_tag` is always kept:
     the header is the client's, so an entry the caller may not read answers as a
     repository no entry names (None), which shows only the tag."""
     entries = code.trunk_entries(org)  # first: an unread registry raises before any read
-    named = await store.code_namespaces_of(org, ns, limit=_COVERAGE_REPOS)
+    named = await store.code_namespaces_of(org, ns, scope=request_scope(), limit=_COVERAGE_REPOS)
     tag_of_trunk = {
         cfg.namespace: remote.entry_tag(cfg.git_remote, cfg.repo) for cfg in entries.values()
     }
@@ -538,11 +543,11 @@ async def _slot_gap(
 ) -> OutOfDateGap | None:
     """The slot's coverage gap when nothing is listed: only for a coverage that is not on
     and whose cause someone can fix, and only when a memory here, inside the request's
-    read scope, names this repository's PRs or issues, since otherwise nothing would be
-    checked anyway. Where no such ref can exist yet (the org indexes no repository, or
-    the link worker, which writes every ref, is off), it is shown once per namespace and
-    cause instead. `code_namespaces`: the repository's readable trunk and its tag, where
-    those refs would be."""
+    read scope and not hidden by its labels, names this repository's PRs or issues, since
+    otherwise nothing would be checked anyway. Where no such ref can exist yet (the org
+    indexes no repository, or the link worker, which writes every ref, is off), it is
+    shown once per namespace and cause instead. `code_namespaces`: the repository's
+    readable trunk and its tag, where those refs would be."""
     gap = gap_of(coverage)
     if gap is None:
         return None
