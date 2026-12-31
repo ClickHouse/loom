@@ -6,8 +6,8 @@ its head's plain columns and sealed metadata, main's content hash, and the verif
 checksum. Then an org's cutover (server/knowledge/app/content_cutover.py): every namespace
 tried, each refusal logged as it is found and the refused namespaces counted and listed
 within a bound in one error, a copy started again logged by the quoted namespace, and a
-directory row a stopped copy made under another model set to the run's, or the run ended
-when another writer changed the row."""
+directory row a stopped copy made that names anything but the run's model alone set to the
+run's model alone, or the run ended when another writer changed the row."""
 
 from __future__ import annotations
 
@@ -337,22 +337,33 @@ async def test_a_refusal_before_a_failure_that_ends_the_run_is_logged(
     assert _logged(caplog) == [f"content cutover: {refusal}"]
 
 
-async def test_a_restarted_copy_logs_its_namespace_quoted(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Fails when the line of a copy started again from the start names the namespace and
-    org bare, where a quote mark or a line break in the name reads as other text."""
-    namespace = "it's\nteam"
-    entry = Entry(
+# -- a directory row a stopped copy made --------------------------------------------------
+
+RUN_MODEL = "prefix:1024:new"
+
+
+def _row(models: tuple[str, ...], retired: tuple[str, ...] = ()) -> Entry:
+    return Entry(
         "acme",
-        namespace,
+        "it's\nteam",
         org_id=7,
         ns_id=11,
         shards=content_directory.one_entry(3, 1),
         state="active",
         generation=1,
         writer_buckets=1,
+        models=models,
+        retired=retired,
     )
+
+
+async def test_a_restarted_copy_logs_its_namespace_quoted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line of a copy started again from the start names the namespace and
+    org bare, where a quote mark or a line break in the name reads as other text."""
+    entry = _row(())
+    namespace = entry.namespace
 
     class Stop(Exception):
         pass
@@ -380,26 +391,6 @@ async def test_a_restarted_copy_logs_its_namespace_quoted(
     assert _logged(caplog) == [
         "content cutover: copying 'acme/it\\x27s\\nteam' again from the start"
     ]
-
-
-# -- a directory row a stopped copy made --------------------------------------------------
-
-RUN_MODEL = "prefix:1024:new"
-
-
-def _row(models: tuple[str, ...], retired: tuple[str, ...] = ()) -> Entry:
-    return Entry(
-        "acme",
-        "it's\nteam",
-        org_id=7,
-        ns_id=11,
-        shards=content_directory.one_entry(3, 1),
-        state="active",
-        generation=1,
-        writer_buckets=1,
-        models=models,
-        retired=retired,
-    )
 
 
 def _made_before(
@@ -453,6 +444,7 @@ def _made_before(
         ((RUN_MODEL,), ("prefix:1024:old",)),
         ((RUN_MODEL, "prefix:1024:old"), ()),
     ],
+    ids=("another model", "retires one", "switches to another"),
 )
 async def test_a_row_a_stopped_copy_made_under_another_model_takes_the_runs(
     monkeypatch: pytest.MonkeyPatch, models: tuple[str, ...], retired: tuple[str, ...]
@@ -488,6 +480,6 @@ async def test_a_row_another_writer_changed_ends_the_cutover(
         await content_cutover._place("acme", row.namespace)
     assert not isinstance(changed.value, content_cutover.CutoverMismatch)
     assert str(changed.value) == (
-        "'acme/it\\x27s\\nteam': its directory row changed while the cutover read it"
+        "'acme/it\\x27s\\nteam': its directory row changed since the cutover read it"
     )
     assert calls == {"set_models": [(row, [RUN_MODEL], [])], "insert_placement": []}
