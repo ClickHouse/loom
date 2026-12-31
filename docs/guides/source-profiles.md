@@ -843,15 +843,15 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/knowledge.source.update" \
        "profile": {"links": [{"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}]}}'
 ```
 
-The answer holds `preview`. The same call without `dry_run` answers `profile` with the
-stored version, its digest and whether it changed. A server that does not run profiles
-yet writes nothing for either call: it refuses the dry run with 422 `UNKNOWN_ARGUMENT`,
-naming `dry_run` and `profile` in `ignored_args`, and reads the apply as an update that
-names no change, which it refuses (403 for a writer, 422 `BAD_CONFIG` for an
-administrator). Such a server stores a source that `knowledge.source.add` registers
-without its profile and names `profile` in `ignored_args`;
-`loom knowledge source add --profile-file` then exits 1 with the command that sets the
-profile after the upgrade.
+The answer holds the source's name and `preview`, and nothing of its registration. The
+same call without `dry_run` answers `profile` with the stored version, its digest and
+whether it changed. A server that does not run profiles yet writes nothing for either
+call: it refuses the dry run with 422 `UNKNOWN_ARGUMENT`, naming `dry_run` and
+`profile` in `ignored_args`, and reads the apply as an update that names no change,
+which it refuses (403 for a writer, 422 `BAD_CONFIG` for an administrator). Such a
+server stores a source that `knowledge.source.add` registers without its profile and
+names `profile` in `ignored_args`; `loom knowledge source add --profile-file` then
+exits 1 with the command that sets the profile after the upgrade.
 
 ## Recipes
 
