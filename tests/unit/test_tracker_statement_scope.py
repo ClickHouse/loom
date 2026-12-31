@@ -15,7 +15,7 @@ import pytest
 from server.settings import settings
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import INSTANCES
-from server.tracker.domain.errors import AudienceRequired
+from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 from server.tracker.domain.item_ids import id_forms, legacy_id
 from server.tracker.domain.scope import CONTAINER_TABLES
 from server.tracker.store.source import TrackerSource, base, reset_cache_for_tests
@@ -97,6 +97,34 @@ async def test_every_item_statement_binds_the_repositories(monkeypatch, ns) -> N
         if ITEM_TABLE.search(s.sql):
             assert "{scope_repos:Array(String)}" in s.sql, reader
             assert s.params["scope_repos"] == [REPO], reader
+
+
+@pytest.mark.parametrize("reader", ["builds_naming", "builds_after"])
+@pytest.mark.parametrize("repos", [[], ["acme/other"]])
+async def test_build_history_requires_the_code_repository_in_the_tracker(
+    monkeypatch, reader, repos
+) -> None:
+    configure(monkeypatch, {PUB: {"repos": repos}})
+    reports.mark_for_tests(SOURCE, rc.diff(SOURCE, "loom", _full_schema()))
+    sent, error = await capture(monkeypatch, PUB, reader, restricted=RESTRICTED)
+    assert not sent and isinstance(error, TrackerUnavailable)
+
+
+@pytest.mark.parametrize("reader", ["builds_naming", "builds_after"])
+async def test_private_builds_require_the_repository_in_the_audience(monkeypatch, reader) -> None:
+    sent, error = await capture(monkeypatch, PRIV, reader, restricted=RESTRICTED)
+    assert not sent and isinstance(error, AudienceRequired)
+
+
+@pytest.mark.parametrize("reader", ["builds_naming", "builds_after"])
+async def test_build_history_without_a_repository_column_is_unavailable(
+    monkeypatch, reader
+) -> None:
+    schema = _full_schema()
+    del schema["version_history"]["repo"]
+    reports.mark_for_tests(SOURCE, rc.diff(SOURCE, "loom", schema))
+    sent, error = await capture(monkeypatch, PUB, reader, restricted=RESTRICTED)
+    assert not sent and isinstance(error, TrackerUnavailable)
 
 
 @pytest.mark.parametrize(
