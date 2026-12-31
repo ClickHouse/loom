@@ -700,6 +700,16 @@ _STATEMENTS: list[Any] = [
         )
         for kind in ("heads", "history")
     ),
+    *(
+        pytest.param(
+            lambda marked=marked, parked=parked: pg_memory.own_unpublished(
+                "o", ["n~derived"], pg_memory.SEARCHED, actor="me", marked=marked, parked=parked
+            ),
+            id=f"own-unpublished-{'marked' if marked else 'owed'}-parked-{parked}",
+        )
+        for marked in (False, True)
+        for parked in (None, "heads", "history")
+    ),
 ]
 
 

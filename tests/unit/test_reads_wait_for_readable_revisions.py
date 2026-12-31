@@ -6,7 +6,8 @@ names no parked write and withholds nothing, so none of them says such a write i
 flight. A revision the caller reads, or one whose journal row is not found, still holds the
 read and answers 503 past the wait. Each class of wait is tried through callers of it in
 two worlds, with and without the hidden revision; every other caller passes its scope or
-says why it waits for every revision (`_EVERY_REVISION`)."""
+says why it waits for every revision (`_EVERY_REVISION`). A derived shadow a read serves but
+does not list holds it for its caller's own revisions alone, found by their writer."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import label_scope, pg, unconfirmed
+from server.memory.app import provenance
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
 from server.memory.store import pg_memory
@@ -36,6 +38,8 @@ _HIDES = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1,)}, unheld=
 _HOLDS = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1,)})
 _SELF_MANAGED = unconfirmed.Listing("c", False, {})
 _SHARED = unconfirmed.Listing("c", True, {})
+# The caller's writer actor (`provenance.writer_actor`), which its own writes carry.
+_ME = "me"
 
 
 def _row(name: str, label_set: int = 0, removed: tuple[str, ...] = ()) -> dict[str, Any]:
@@ -55,7 +59,10 @@ class _Publication:
     lanes do with an owed delivery a read waits for is `lands`: nothing (the wait runs
     out), "publish" or "park". `past` is how many reads of the revisions find a name holding
     more than they read before one reads them all; `parked_past` the names holding more
-    parked deliveries than a read takes, none of a revision the caller reads."""
+    parked deliveries than a read takes, none of a revision the caller reads. A delivery,
+    marker or parked delivery is the caller's own when its journal row names the caller's
+    writer (`own_unpublished`, which `own_past` makes find more than it reads as `past`
+    does `unpublished`)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
         from server.memory.app import pg_delivery
@@ -70,6 +77,7 @@ class _Publication:
         self.past = 0
         self.parked_past: list[str] = []
         self.judged = 0
+        self.own_past = 0
 
         def listed(name: str, namespaces: Any) -> bool:
             return namespaces is None or name in namespaces
@@ -148,6 +156,30 @@ class _Publication:
             held |= parked is not None and any(listed(n, namespaces) for n in self.parked_past)
             return pg_memory.Pending(found, held)
 
+        async def _own_unpublished(
+            org: str,
+            namespaces: Any,
+            owed: int,
+            *,
+            actor: str,
+            marked: bool,
+            parked: Any = None,
+        ) -> pg_memory.Pending | None:
+            if self.own_past:
+                self.own_past -= 1
+                return None
+
+            def mine(name: str, row: dict[str, Any] | None) -> bool:
+                return name in namespaces and row is not None and row["actor"] == actor
+
+            found = [pg_memory.Unpublished(n, s, 0) for n, s, row in self.owed if mine(n, row)]
+            if marked:
+                found += [
+                    pg_memory.Unpublished(n, s, m) for m, n, s, row in self.markers if mine(n, row)
+                ]
+            held = parked is not None and any(mine(n, row) for n, _, row in self.parked)
+            return pg_memory.Pending(found, held)
+
         async def _parked_in(org: str, namespaces: Any, owed: int, kind: Any) -> bool:
             return parked_in(namespaces)
 
@@ -188,6 +220,8 @@ class _Publication:
         monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
         monkeypatch.setattr(pg_memory, "unpublished_any", _any)
         monkeypatch.setattr(pg_memory, "unpublished", _unpublished)
+        monkeypatch.setattr(pg_memory, "own_unpublished", _own_unpublished)
+        monkeypatch.setattr(provenance, "writer_actor", lambda fallback="": _ME)
         monkeypatch.setattr(pg_memory, "parked_in", _parked_in)
         monkeypatch.setattr(pg_memory, "parked_among", _parked_among)
         monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
@@ -324,19 +358,21 @@ async def _dedup_list(monkeypatch: pytest.MonkeyPatch) -> str:
     return out.clusters[0].bulk_revision
 
 
-# Each caller by the class of its wait.
+# Each caller by the class of its wait, and whether it lists the derived shadow, whose
+# revisions the scope admits it then waits for: one that does not waits there for its
+# caller's own alone.
 _ADMIT = [
-    pytest.param(_memory_list, id="memory.list"),
-    pytest.param(_past_time, id="past-time-read"),
-    pytest.param(_definition_disputes, id="memory.definitions.disputes"),
-    pytest.param(_upstream_notes, id="upstream-notes"),
+    pytest.param(_memory_list, False, id="memory.list"),
+    pytest.param(_past_time, False, id="past-time-read"),
+    pytest.param(_definition_disputes, False, id="memory.definitions.disputes"),
+    pytest.param(_upstream_notes, True, id="upstream-notes"),
 ]
 _PUBLISHED_READS = [
-    pytest.param(_inventory, id="namespace.inventory"),
-    pytest.param(_keys_held, id="key-holders"),
-    pytest.param(_validate, id="namespace.validate"),
+    pytest.param(_inventory, False, id="namespace.inventory"),
+    pytest.param(_keys_held, False, id="key-holders"),
+    pytest.param(_validate, True, id="namespace.validate"),
 ]
-_REVIEW_ROWS = [pytest.param(_proposals, id="memory.proposals")]
+_REVIEW_ROWS = [pytest.param(_proposals, True, id="memory.proposals")]
 _READS = [*_ADMIT, *_PUBLISHED_READS, *_REVIEW_ROWS]
 
 Write = Callable[[_Publication], None]
@@ -368,10 +404,9 @@ def _parked(name: str, row: dict[str, Any] | None) -> Write:
 
 _REMOVED_ROW = _row(_NS, removed=(_ENTRY,))
 _THEIR_SHADOW_ROW = _row(_SHADOW, label_set=2)
-# The caller's writer actor, and a scope that reads the shadow's set 3 on the caller's own
-# rows alone (`LabelScope.own_only`: a set whose items' lists admit it but a collection
-# limit of its clamp refuses).
-_ME = "me"
+# A scope that reads the shadow's set 3 on the caller's own rows alone
+# (`LabelScope.own_only`: a set whose items' lists admit it but a collection limit of its
+# clamp refuses).
 _OWN_ONLY = label_scope.LabelScope(
     targets=(_NS,), own_only={_SHADOW: frozenset({3})}, own_actor=_ME
 )
@@ -411,10 +446,14 @@ async def _outcome(
     return answer, world.confirmed, world.noted
 
 
-@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize(("read", "_lists_shadow"), _READS)
 @pytest.mark.parametrize(("scope", "hidden"), _HIDDEN)
 async def test_a_revision_the_caller_does_not_read_changes_nothing_a_read_answers(
-    monkeypatch: pytest.MonkeyPatch, read: Read, scope: label_scope.LabelScope, hidden: Write
+    monkeypatch: pytest.MonkeyPatch,
+    read: Read,
+    _lists_shadow: bool,
+    scope: label_scope.LabelScope,
+    hidden: Write,
 ) -> None:
     """Two worlds, one holding a revision the caller does not read that ClickHouse lacks,
     a self-managed replica may not show yet, or whose delivery parked. Fails when the read
@@ -426,30 +465,36 @@ async def test_a_revision_the_caller_does_not_read_changes_nothing_a_read_answer
     assert await _outcome(monkeypatch, read, scope, hidden) == quiet
 
 
+# Revisions of other writers the caller reads: (scope, write, whether it is in the shadow).
 _READABLE = [
-    pytest.param(_HIDES, _owed(_NS, _row(_NS)), id="namespace-row-it-reads"),
-    pytest.param(_HIDES, _owed(_NS, None), id="namespace-row-not-found"),
-    pytest.param(_HIDES, _marked(_NS, _row(_NS)), id="namespace-row-marked"),
-    pytest.param(_HOLDS, _owed(_NS, _row(_NS)), id="namespace-read-whole"),
-    pytest.param(_HOLDS, _owed(_SHADOW, _row(_SHADOW, 1)), id="its-shadow-row"),
-    pytest.param(_HOLDS, _owed(_SHADOW, None), id="shadow-row-not-found"),
-    pytest.param(_HOLDS, _marked(_SHADOW, _row(_SHADOW, 1)), id="its-shadow-row-marked"),
+    pytest.param(_HIDES, _owed(_NS, _row(_NS)), False, id="namespace-row-it-reads"),
+    pytest.param(_HIDES, _owed(_NS, None), False, id="namespace-row-not-found"),
+    pytest.param(_HIDES, _marked(_NS, _row(_NS)), False, id="namespace-row-marked"),
+    pytest.param(_HOLDS, _owed(_NS, _row(_NS)), False, id="namespace-read-whole"),
+    pytest.param(_HOLDS, _owed(_SHADOW, _row(_SHADOW, 1)), True, id="its-shadow-row"),
+    pytest.param(_HOLDS, _owed(_SHADOW, None), True, id="shadow-row-not-found"),
+    pytest.param(_HOLDS, _marked(_SHADOW, _row(_SHADOW, 1)), True, id="its-shadow-row-marked"),
 ]
 
 
-@pytest.mark.parametrize("read", _READS)
-@pytest.mark.parametrize(("scope", "readable"), _READABLE)
+@pytest.mark.parametrize(("read", "lists_shadow"), _READS)
+@pytest.mark.parametrize(("scope", "readable", "in_shadow"), _READABLE)
 async def test_a_revision_the_caller_reads_still_holds_the_read(
-    monkeypatch: pytest.MonkeyPatch, read: Read, scope: label_scope.LabelScope, readable: Write
+    monkeypatch: pytest.MonkeyPatch,
+    read: Read,
+    lists_shadow: bool,
+    scope: label_scope.LabelScope,
+    readable: Write,
+    in_shadow: bool,
 ) -> None:
-    """Fails when a revision the caller reads, or one whose journal row the wait cannot
-    find, of the namespace or of its derived shadow, which every read made for a caller
-    serves rows of, that ClickHouse lacks or a replica may not show, does not change the
-    answer from a world without it: the read would miss what the caller, or a writer it
-    reads, just wrote."""
+    """Fails when a revision of another writer the caller reads, or one whose journal row
+    the wait cannot find, of a name the read lists, that ClickHouse lacks or a replica may
+    not show, does not change the answer from a world without it, where the read would
+    miss what a writer it reads just wrote; or when one in a derived shadow the read does
+    not list changes it, which waits there for its caller's own writes alone."""
     quiet = await _outcome(monkeypatch, read, scope)
     held = await _outcome(monkeypatch, read, scope, readable)
-    assert held != quiet
+    assert (held != quiet) is (lists_shadow or not in_shadow)
 
 
 # The caller's own writes stored in the shadow, each under a label set it reads.
@@ -459,10 +504,14 @@ _OWN_WRITES = [
 ]
 
 
-@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize(("read", "_lists_shadow"), _READS)
 @pytest.mark.parametrize(("scope", "row"), _OWN_WRITES)
 async def test_the_callers_own_write_to_the_shadow_holds_the_read_until_published(
-    monkeypatch: pytest.MonkeyPatch, read: Read, scope: label_scope.LabelScope, row: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch,
+    read: Read,
+    _lists_shadow: bool,
+    scope: label_scope.LabelScope,
+    row: dict[str, Any],
 ) -> None:
     """The caller's own write, stored in the namespace's derived shadow under a label set
     the caller reads, read right after the write answered at its commit. Fails when the
@@ -473,6 +522,78 @@ async def test_the_callers_own_write_to_the_shadow_holds_the_read_until_publishe
     published = await _outcome(monkeypatch, read, scope, _owed(_SHADOW, row), _lands("publish"))
     assert held != quiet
     assert published[0] != ProjectionBehindError.code and published[1:] == ([], [])
+
+
+# The readers that serve the derived shadow but do not list it.
+_UNLISTED = [p for p in _READS if not p.values[1]]
+
+
+@pytest.mark.parametrize(("read", "_lists_shadow"), _UNLISTED)
+@pytest.mark.parametrize(
+    "row", [pytest.param(_THEIR_SHADOW_ROW, id="hidden"), pytest.param(_row(_SHADOW, 1), id="read")]
+)
+async def test_a_shadow_past_the_bound_with_no_write_of_the_callers_leaves_the_read_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, read: Read, _lists_shadow: bool, row: dict[str, Any]
+) -> None:
+    """A reader that serves the derived shadow without listing it, over a shadow holding
+    more owed deliveries than a read takes, of other writers alone (of a set the caller
+    does not read, or of one it reads). Fails when the read waits for them, answers 503 or
+    a `skipped` line, or sends the statement that judges revisions by the label scope:
+    its answer would turn on other writers' backlog, which the read does not wait for."""
+    quiet = await _outcome(monkeypatch, read, _HOLDS)
+    world = _Publication(monkeypatch, _HOLDS)
+    world.past = 10_000
+    # Long enough that a read held to its deadline could not pass for one answered at once.
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 5_000)
+    _owed(_SHADOW, row)(world)
+    assert await read(monkeypatch) == quiet[0]
+    assert world.judged == 0
+    assert (world.confirmed, world.noted) == ([], [])
+
+
+@pytest.mark.parametrize(("past", "wait_ms", "held"), [(2, 1000, False), (10_000, 50, True)])
+async def test_the_callers_own_writes_past_the_bound_hold_the_read_until_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, past: int, wait_ms: int, held: bool
+) -> None:
+    """`memory.list`, which serves the derived shadow without listing it, while the shadow
+    holds more of the caller's own owed deliveries than one read takes. Fails when the read
+    answers before they drain below the bound, or answers once its deadline passed with
+    them still there."""
+
+    def backlog(world: _Publication) -> None:
+        world.own_past = past
+        monkeypatch.setattr(settings, "pg_projection_wait_ms", wait_ms)
+
+    own = _owed(_SHADOW, _written(1, _ME))
+    answer = await _outcome(monkeypatch, _memory_list, _HOLDS, own, _lands("publish"), backlog)
+    assert (answer[0] == ProjectionBehindError.code) is held
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [pytest.param("heads", id="search-trace"), pytest.param("history", id="past-time-search")],
+)
+async def test_a_parked_backlog_of_others_in_the_shadow_names_no_parked_write(
+    monkeypatch: pytest.MonkeyPatch, kind: pg_memory.Parked
+) -> None:
+    """A read that names a parked write (`memory.search_trace`, a search at a past time)
+    and lists the namespace alone, over a shadow it reads a set of that holds more parked
+    deliveries than a read takes and a parked one of each set, none the caller's. Fails
+    when it names `writes_parked` for them, which no retry would end; one of the caller's
+    own parked there is named."""
+
+    async def named(monkeypatch: pytest.MonkeyPatch) -> Any:
+        scope = await pg_validation.caller_scope(_ORG, [_NS])
+        return await pg_validation.admit(_ORG, [_NS], parked=kind, scope=scope)
+
+    others = (
+        _parked_past(_SHADOW),
+        _parked(_SHADOW, _THEIR_SHADOW_ROW),
+        _parked(_SHADOW, _row(_SHADOW, 1)),
+    )
+    assert await _outcome(monkeypatch, named, _HOLDS, *others) == (False, [], [])
+    own = _parked(_SHADOW, _written(1, _ME))
+    assert await _outcome(monkeypatch, named, _HOLDS, *others, own) == (False, [], ["parked"])
 
 
 @pytest.mark.parametrize(

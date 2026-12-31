@@ -1473,13 +1473,11 @@ reads whole waits at its barrier, every revision of it included. A name whose ro
 leave out (`LabelScope.leaves_out`: the derived shadow, and the namespace itself where a
 removal entry the caller does not hold lapsed or the removals could not be read), and every
 namespace of an org-wide read, waits for the revisions the scope admits alone
-(`pg_validation.admit_readable`). Beside the names a read lists, the wait takes the derived
-shadow of each target whose label sets the scope reads on `loom.memory`
-(`label_scope.reads_shadows`), those it reads on the caller's own rows alone included: the
-read serves that shadow's rows, and a labelled write is stored there. So a read right after
-its caller's labelled write, or a write kept for its caller's person, reads that write, as
-it reads an unlabelled one, and a revision of the shadow the scope does not admit still
-holds nothing. A caller whose scope reads no set of the shadow sends nothing for it.
+(`pg_validation.admit_readable`). A read also serves the derived shadow of each target
+whose label sets its scope reads on `loom.memory` (`label_scope.reads_shadows`), those it
+reads on the caller's own rows alone included, and a labelled write is stored there. A
+shadow the read does not list waits for its caller's own revisions alone
+(`pg_memory.own_unpublished`, below); one it lists waits as follows.
 
 A probe first finds whether those names hold anything to judge
 (`pg_memory.unpublished_any`): one statement that stops at the first owed delivery, parked
@@ -1497,9 +1495,9 @@ them, so none is sorted, and past those parked with their payload cleared, which
 does not tell apart. A name holding more than 1,000 owed deliveries or 1,000 markers,
 whoever reads them, or names holding more than 1,000 the caller reads in all, are read
 again until the deadline, and past it the read answers 503 `PROJECTION_BEHIND`. That is the
-bound's trade-off: past 1,000 owed deliveries or markers in a name, the 503 says the
-backlog is that large, whether or not the caller reads them, as the wait for every revision
-refused under such a backlog, and a retry is answered once it drains. A parked delivery
+bound's trade-off: past 1,000 owed deliveries or markers in a name the read lists, the 503
+says the backlog is that large, whether or not the caller reads them, as the wait for every
+revision of that name refused under such a backlog, and a retry is answered once it drains. A parked delivery
 does not drain, so a name holding more than 1,000 parked ones, those parked with their
 payload cleared (which never send) not counted, holds a parked write for the read, whoever
 reads them and, for `memory.search_trace`, whether or not they are of a live head: the read
@@ -1516,6 +1514,29 @@ on every replica, or whose delivery parked, holds no wait, answers no 503, names
 caller reads still holds the read, and answers 503 past the wait. One that parks while the
 read waits for it refuses a review queue, and names `writes_parked` for a read that names
 parked writes (for `memory.search_trace`, only while it is its key's live head).
+
+A derived shadow a read serves but does not list waits for its caller's own revisions there
+alone (`pg_validation.admit`, `pg_memory.own_unpublished`): the owed deliveries and the
+delivery markers whose writer is the caller, and for a read that names or refuses a parked
+write, whether one of the caller's deliveries there is parked. A delivery and a marker carry
+their revision's writer (`memory_deliveries.actor`, `memory_unconfirmed.actor`: the journal
+row's `actor`), matched to the token's actor as the scope's own-actor term is. One
+statement reads them, as private work, with no probe before it: each name one range of the
+writer's owed deliveries, of its parked ones and of its markers
+(`memory_deliveries_owed_writer`, `memory_deliveries_parked_writer`,
+`memory_unconfirmed_writer`), at most 1,000 rows of a kind. Neither the statement's cost nor
+its answer turns on another writer's rows. Past 1,000 of the caller's own owed deliveries
+or markers in a name, the read is read again until the deadline and answers 503
+`PROJECTION_BEHIND` past it; past 1,000 of the caller's own parked ones, it holds a parked
+write. Another writer's revision in that shadow, whether or not the caller reads it, holds
+no wait, counts toward no bound, names no `writes_parked` and refuses no review queue: the
+read serves what ClickHouse held before that write. So a read right after its caller's
+labelled write, or a write kept for its caller's person, reads that write, as it reads an
+unlabelled one. A read with no writer on its token, or whose scope reads no set of a shadow
+it does not list, sends nothing for that shadow. A delivery or marker that names no writer,
+as an older build leaves it, is no one's. A review queue (`memory.proposals`,
+`memory.dedup.list`) lists the shadow its scope reads, so another writer's proposal or
+duplicate there holds it as above.
 
 A caller that waits for every revision of its names, whatever its caller reads, says why
 beside the call, and `tests/unit/test_reads_wait_for_readable_revisions.py` lists each

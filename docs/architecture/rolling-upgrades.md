@@ -29798,23 +29798,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
-1141. **Under the Postgres authority a read made for a caller also waits for the derived
-      shadow whose label sets its scope reads** (no migration, no setting, no wire field;
-      no stored row changes shape). On N a read of ClickHouse that waits for publication
-      for a caller (`memory.list`, a past-time read, `memory.definitions.disputes`, the
-      namespace inventory and the other callers that pass `scope`) waits, beside the
-      names it lists, for the revisions its scope admits in the derived shadow of each
-      target whose label sets the scope reads on `loom.memory`, those it reads on the
-      caller's own rows alone included, so a read right after the caller's labelled
+1141. **Under the Postgres authority a read made for a caller waits for its caller's own
+      writes in a derived shadow it serves** (Postgres migration `212_delivery_writer.sql`
+      adds `actor`, default '', to `loom.memory_deliveries` and `loom.memory_unconfirmed`;
+      `213_memory_deliveries_owed_writer.sql`, `214_memory_deliveries_parked_writer.sql` and
+      `215_memory_unconfirmed_writer.sql` build their writer's indexes concurrently; no
+      setting, no wire field). N's commit writes each delivery and delivery marker with its
+      revision's writer, the journal row's `actor`. N-1 writes neither column and reads
+      neither; its rows hold ''. On N a read of ClickHouse that waits for publication for a
+      caller (`memory.list`, a past-time read, `memory.definitions.disputes`, the namespace
+      inventory and the other callers that pass `scope`) waits, in the derived shadow of
+      each target whose label sets its scope reads on `loom.memory` and that it does not
+      list, for the owed deliveries and markers whose writer is its caller's token actor,
+      reading at most 1,000 of each kind in a name and reading again while a name holds
+      more of the caller's own, so a read right after the caller's labelled
       write, stored in the shadow, lists it or answers 503 `PROJECTION_BEHIND` past the
-      wait. A revision of the shadow the scope does not admit holds no N read. N-1 waits
-      for the names it lists alone, so its read can answer before ClickHouse holds such a
-      write and leave it out. While both builds serve, a read right after a labelled
-      write can list it or leave it out, or answer 503, by the replica that served it.
-      The statements are those N sends for a shadow its reads list already. No operator
-      step is needed and a rollback needs none.
-      `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      wait. Another writer's revision there holds no N read, counts toward no bound and
+      names no parked write. A delivery or marker N-1 wrote names no writer, so N does not
+      wait for it, as N-1 does not: a labelled write N-1 committed can be left out of an N
+      read right after it. N-1 waits for the names it lists alone, so its read can answer
+      before ClickHouse holds such a write and leave it out. While both builds serve, a
+      read right after a labelled write can list it or leave it out, or answer 503, by the
+      replicas that committed and served it. No operator step is needed; a rollback needs
+      none and leaves the columns and the indexes, which N-1 ignores.
+      `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side, and the
+      `integration-postgres` job runs N's statement
+      (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

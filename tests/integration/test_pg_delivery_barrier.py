@@ -425,6 +425,149 @@ async def test_a_wait_over_the_revisions_its_caller_reads_reads_and_confirms_tho
         await transaction.rollback()
 
 
+async def test_a_wait_for_its_callers_own_writes_reads_that_writers_rows_alone(
+    seeded: tuple[Any, dict[tuple[str, str], int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait a read holds in a derived shadow it does not list
+    (`pg_memory.own_unpublished`). The shadow of "a" owes two revisions of the caller's,
+    one more whose vectors follow, and holds a parked one; another writer owes it twice
+    the bound, with as many markers, and holds a parked one; a revision naming no writer,
+    as an older build leaves it, is owed too. Fails when Postgres refuses the statement,
+    when it takes another writer's row or one naming no writer, leaves out one of the
+    caller's, counts another writer's rows toward its bound or misses the caller's past
+    it, or reads the deliveries or the markers but through the writer's index; rolled
+    back, so the other tests see the seeded rows."""
+    conn, _ = seeded
+    shadow = naming.shadow_of("a")
+    me, other = "agent:me", "agent:other"
+    searched = pg_memory.SEARCHED
+    backlog = 2 * pg_memory.UNPUBLISHED_MAX
+    statements: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        statements.append((sql, args))
+        return list(await conn.fetch(sql, *args))
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        # 1 and 2 the caller's, owed; 3 the caller's, its vectors to follow; 4 the
+        # caller's, parked; 5 no one's; 6 another writer's, parked; from 7 its backlog.
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            "fenced_until, vectors_follow, actor) VALUES "
+            "($1, $2, 1, $3, now() + interval '30 seconds', NULL, false, $4), "
+            "($1, $2, 2, $3, now() + interval '30 seconds', NULL, false, $4), "
+            "($1, $2, 3, $5, now() + interval '30 seconds', NULL, true, $4), "
+            "($1, $2, 4, $3, 'infinity', now(), false, $4), "
+            "($1, $2, 5, $3, now() + interval '30 seconds', NULL, false, ''), "
+            "($1, $2, 6, $3, 'infinity', now(), false, $6)",
+            ORG,
+            shadow,
+            searched,
+            me,
+            pg_memory.SEARCH_DOC,
+            other,
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            "actor) SELECT $1, $2, s, $3, now() + interval '30 seconds', $4 "
+            "FROM generate_series(7, $5::bigint + 6) s",
+            ORG,
+            shadow,
+            searched,
+            other,
+            backlog,
+        )
+        # Markers: the caller's of revision 1, a direct write's of no revision, and the
+        # other writer's of each revision of its backlog.
+        mine = await conn.fetchval(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq, "
+            "actor) VALUES ($1, $2, 'memory', '[]', 1, 1, $3), "
+            "($1, $2, 'memory_chunks', '[]', 1, NULL, $3) RETURNING id",
+            ORG,
+            shadow,
+            me,
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq, "
+            "actor) SELECT $1, $2, 'memory_embeddings', '[]', 1, s, $3 "
+            "FROM generate_series(7, $4::bigint + 6) s",
+            ORG,
+            shadow,
+            other,
+            backlog,
+        )
+        await conn.execute("ANALYZE loom.memory_deliveries")
+        await conn.execute("ANALYZE loom.memory_unconfirmed")
+        owed = [pg_memory.Unpublished(shadow, seq, 0) for seq in (1, 2)]
+        names = ["a", shadow, "c"]
+        for marked in (False, True):
+            found = await pg_memory.own_unpublished(ORG, names, searched, actor=me, marked=marked)
+            assert found is not None and not found.parked
+            assert sorted(found.revisions) == sorted(
+                owed + [pg_memory.Unpublished(shadow, 1, mine)] * marked
+            )
+        # The other writer's backlog is past the bound; a row naming no writer is no one's.
+        found = await pg_memory.own_unpublished(ORG, names, searched, actor=other, marked=False)
+        assert found is None
+        found = await pg_memory.own_unpublished(ORG, names, searched, actor="", marked=True)
+        assert found == pg_memory.Pending([], False)
+        # The caller's parked revision is of no key's head; another writer's parked one
+        # is not the caller's.
+        for kind, held in (("history", True), ("heads", False)):
+            found = await pg_memory.own_unpublished(
+                ORG, [shadow], searched, actor=me, marked=False, parked=kind
+            )
+            assert found is not None and found.parked is held, kind
+        found = await pg_memory.own_unpublished(
+            ORG, [shadow], searched, actor="agent:third", marked=True, parked="history"
+        )
+        assert found == pg_memory.Pending([], False)
+        # Each plan, the one for the caller's values and the generic one, reads the owed
+        # and the parked deliveries and the markers through the writer's indexes alone.
+        await conn.execute(
+            "CREATE FUNCTION pg_temp.generic_json(q text) RETURNS SETOF json "
+            "LANGUAGE plpgsql AS $f$ BEGIN "
+            "RETURN QUERY EXECUTE 'EXPLAIN (GENERIC_PLAN, FORMAT JSON) ' || q; END $f$"
+        )
+        for sql, args in statements:
+            if args[3] != me:
+                continue
+            expected = {"memory_deliveries_owed_writer"}
+            if "NOT isfinite(d.lease_until)" in sql:
+                expected.add("memory_deliveries_parked_writer")
+            custom = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args)
+            generic = await conn.fetchval("SELECT pg_temp.generic_json($1)", sql)
+            for explained in (custom, generic):
+                plan = (json.loads(explained) if isinstance(explained, str) else explained)[0]
+                scans = _scans(plan["Plan"], "memory_deliveries")
+                assert _read_by_writer(scans) == expected, scans
+                if "memory_unconfirmed" in sql:
+                    marks = plan["Plan"]
+                    assert _through(marks, "memory_unconfirmed", "memory_unconfirmed_writer"), plan
+        # The bound counts the caller's rows alone: at a bound of two, its two owed
+        # revisions answer beside another writer's backlog, and a third makes the wait read
+        # again.
+        monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 2)
+        found = await pg_memory.own_unpublished(ORG, [shadow], searched, actor=me, marked=False)
+        assert found is not None and sorted(found.revisions) == owed and not found.parked
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            "actor) VALUES ($1, $2, $3, $4, now() + interval '30 seconds', $5)",
+            ORG,
+            shadow,
+            backlog + 7,
+            searched,
+            me,
+        )
+        found = await pg_memory.own_unpublished(ORG, [shadow], searched, actor=me, marked=False)
+        assert found is None
+    finally:
+        await transaction.rollback()
+
+
 async def test_the_identity_dedup_reads_the_owed_deliveries_through_their_index(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:
@@ -890,6 +1033,12 @@ def _journal_partitions(plan: Any) -> set[str]:
     for child in plan.get("Plans", []):
         found |= _journal_partitions(child)
     return found
+
+
+def _read_by_writer(scans: list[str]) -> set[str]:
+    """The indexes `scans` read through, or a plain scan of the table among them."""
+    plain = {scan for scan in scans if not scan.startswith(("Index", "Bitmap"))}
+    return plain or {s.rsplit(" ", 1)[-1] for s in scans if s.startswith(("Index", "Bitmap I"))}
 
 
 def _reads_the_gap_through_its_indexes(scans: list[str]) -> bool:
