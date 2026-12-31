@@ -117,11 +117,10 @@ def test_a_turn_ends_with_the_pass_in_its_draw_scope_and_retires_nothing(
     # The turn's budget: its class, credential and upstream.
     assert scope is not None and scope.cls == "sync"
     assert (scope.credential_id, scope.upstream) == source_draw.key_parts(world.sources[0])
-    # The turn's tag, its op and turn id, with the pass's word after them.
+    # The turn's tag, its op, turn id and call tag, with the pass's word after them.
     [tag] = pages.tags
-    assert re.match(
-        r"^worker\.knowledge_source_sync\.turn st_[0-9a-f]{32} knowledge\.revalidation$", tag
-    )
+    turn = r"^worker\.knowledge_source_sync\.turn st_[0-9a-f]{32} [0-9a-f]{32}"
+    assert re.match(turn + r" knowledge\.revalidation$", tag)
     # The changed record is a new version of the first copy; every copy stays.
     assert world.upserts == 4 and sorted(world.docs) == copies
     assert "A reply edited." in world.docs[copies[0]]["input"].content

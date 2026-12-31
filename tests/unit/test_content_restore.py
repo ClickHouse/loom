@@ -20,7 +20,7 @@ import contextlib
 import dataclasses
 import logging
 import uuid
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -96,7 +96,7 @@ def _segment(doc: bytes, chunk: int) -> dict[str, Any]:
 def _log(bucket: int, epoch: int, batch: int, at: datetime, **rows: Any) -> Log:
     kind = batch_logs.CLOSING if rows.pop("closing", False) else batch_logs.BATCH
     hv = cb.head_version(epoch, batch)
-    return Log(7, 9, bucket, hv, kind, True, cb.payload(rows), at)
+    return Log(7, 9, "acme", bucket, hv, kind, True, cb.payload(rows), at)
 
 
 async def _stream(batches: Iterable[Batch]) -> AsyncIterator[Batch]:
@@ -250,6 +250,23 @@ async def test_a_replay_page_holds_batches_up_to_their_logged_payload(
     assert entries == ["new"]
 
 
+def test_a_splits_replay_keeps_the_postings_and_heads_of_its_buckets_documents() -> None:
+    # A bucket's log from before a change of bucket count holds other buckets' documents.
+    inside, outside = b"\x80" + bytes(15), b"\x10" + bytes(15)
+    batch = Batch(
+        head_version=7,
+        rows={
+            "postings": [{"doc_key8": int.from_bytes(k[:8], "big")} for k in (inside, outside)],
+            "heads": [{"doc_key": k} for k in (inside, outside)],
+            "segments": [{"doc_key": inside}],
+        },
+        size=3,
+    )
+    kept = restore._in_buckets(batch, 4, {2, 3})
+    assert kept.rows == {"postings": [{"doc_key8": 0x80 << 56}], "heads": [{"doc_key": inside}]}
+    assert (kept.head_version, kept.size) == (7, 3)
+
+
 async def test_each_buckets_read_is_cut_by_its_share_of_the_payload_bytes(
     replayed: _Replay, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -284,18 +301,22 @@ async def test_a_batch_of_unknown_outcome_is_read_against_erasures_from_a_margin
 async def test_a_replay_reads_from_the_flip_of_a_move_set_back_after_the_backup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    asked: list[tuple[int, str, int, datetime]] = []
+    asked: list[tuple[int, str, int, datetime, tuple[int, ...]]] = []
     flips: list[datetime | None] = [None]
 
-    async def set_back_flip(shard: int, org: str, ns_id: int, since: datetime) -> datetime | None:
-        asked.append((shard, org, ns_id, since))
+    async def set_back_flip(
+        shard: int, org: str, ns_id: int, since: datetime, placed: Sequence[int]
+    ) -> datetime | None:
+        asked.append((shard, org, ns_id, since, tuple(placed)))
         return flips[0]
 
     monkeypatch.setattr(content_moves, "set_back_flip", set_back_flip)
     run = _run()
     since = run.backup_started_at - restore.LOG_MARGIN
-    assert await restore._since(run, _entry(), 5) == since
-    assert asked == [(5, "acme", 9, since)]
+    spread = Entry("acme", "docs", 7, 9, (ShardRange(0, 1, 5), ShardRange(2, 3, 6)), "active", 3, 4)
+    assert await restore._since(run, spread, 5) == since
+    # A split still placed on its target was not set back.
+    assert asked == [(5, "acme", 9, since, (5, 6))]
     # The backup holds the source copy as a flip before it left it: the logs since an hour
     # before the flip hold what the target took meanwhile.
     flipped = run.backup_started_at - 3 * restore.LOG_MARGIN
@@ -304,6 +325,28 @@ async def test_a_replay_reads_from_the_flip_of_a_move_set_back_after_the_backup(
     # A flip at the backup's start moves nothing: the margin covers it.
     flips[0] = run.backup_started_at
     assert await restore._since(run, _entry(), 5) == since
+
+
+@pytest.mark.parametrize("split", [False, True])
+async def test_a_moves_replay_reads_the_logged_heads_shard_rows_for_a_split_alone(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch, split: bool
+) -> None:
+    """A split codes again the versions its logged heads moved to another group; a whole
+    move copies its code rows, so its replay reads no head of the shard to find them."""
+    read: list[int] = []
+
+    async def head_rows_of(_c: Any, _org_id: int, _ns_id: int, docs: list[bytes]) -> list[Any]:
+        read.append(len(docs))
+        return []
+
+    async def before_page() -> None:
+        return None
+
+    monkeypatch.setattr(shard_writes, "head_rows_of", head_rows_of)
+    c: Any = object()
+    out = await restore.replay_postings(c, _entry(), AT, before_page, range(2), recode=split)
+    assert read == ([1] if split else [])
+    assert out.recoded == set()
 
 
 async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitmaps(
@@ -990,6 +1033,134 @@ async def test_a_lost_database_another_cell_serves_from_loses_only_this_cells_ro
     assert await restore.leftover(LOST) is None
 
 
+async def test_a_restored_copy_loses_the_rows_of_the_buckets_other_shards_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A backup taken before a split's drop holds the moved buckets' rows: the restore
+    deletes them, as the drop does, from each namespace spread over shards. A namespace
+    whose every bucket the shard holds keeps its rows."""
+    spread = dataclasses.replace(
+        _entry(4), ns_id=10, shards=(ShardRange(0, 1, 5), ShardRange(2, 2, 6), ShardRange(3, 3, 7))
+    )
+    tables = [object()]
+    dropped: list[tuple[str, str, int, int, Any]] = []
+    read: list[str] = []
+
+    async def read_tables(c: str, _source: str, names: Any) -> list[object]:
+        assert names == content_masking.DROPPED_TABLES
+        read.append(c)
+        return tables
+
+    async def now(c: str) -> datetime:
+        read.append(f"clock {c}")
+        return AT
+
+    async def drop_blobs(c: str, org_id: int, ns_id: int, buckets: Any, before: Any) -> None:
+        assert before == AT
+        dropped.append(("originals", c, org_id, ns_id, (buckets.lo, buckets.hi)))
+
+    async def drop_buckets(
+        c: str, found: Any, org_id: int, ns_id: int, buckets: Any, patched: Any
+    ) -> None:
+        assert found is tables and patched == content_masking.PATCHED_TABLES
+        dropped.append(("rows", c, org_id, ns_id, (buckets.lo, buckets.hi)))
+
+    monkeypatch.setattr(restore.content_moves, "now", now)
+    monkeypatch.setattr(restore.content_moves, "tables", read_tables)
+    monkeypatch.setattr(restore.content_moves, "drop_blobs", drop_blobs)
+    monkeypatch.setattr(restore.content_moves, "drop_buckets", drop_buckets)
+    await restore._drop_unowned("shard_5", 5, [_entry(), spread])  # type: ignore[arg-type]
+    # The copy's clock, read once under the leases, bounds each range's originals.
+    assert read == ["clock shard_5", "shard_5"]
+    quarter = 1 << 62
+    third, fourth = (2 * quarter, 3 * quarter - 1), (3 * quarter, (1 << 64) - 1)
+    # Each range's originals go while the heads that name them are there to read.
+    assert dropped == [
+        ("originals", "shard_5", 7, 10, third),
+        ("rows", "shard_5", 7, 10, third),
+        ("originals", "shard_5", 7, 10, fourth),
+        ("rows", "shard_5", 7, 10, fourth),
+    ]
+    # Nothing spread: no table is read.
+    read.clear()
+    await restore._drop_unowned("shard_5", 5, [_entry()])  # type: ignore[arg-type]
+    assert read == []
+
+
+@pytest.mark.parametrize("flipped", [True, False])
+async def test_a_split_is_set_back_only_while_its_drop_is_unclaimed(
+    monkeypatch: pytest.MonkeyPatch, flipped: bool
+) -> None:
+    """The source copy of a split serves its kept buckets `active`, which is set back as a
+    `draining` one is. Once a run claimed the drop its copy may lack the moved buckets'
+    rows: the target's restore from the backup the claim waited for brings them back, and
+    the namespace is not set back."""
+    spread = dataclasses.replace(
+        _entry(state="active"), shards=(ShardRange(0, 0, 5), ShardRange(1, 1, 6))
+    )
+    move = content_moves.Move(
+        "acme", uuid.UUID(int=3), "docs", 9, (ShardRange(1, 1, 5),), 6, "flipped", flipped_at=AT
+    )
+    calls: list[str] = []
+
+    async def org_entries(_org: str, _names: Any) -> list[Entry]:
+        return [spread]
+
+    async def writer_client(shard: int) -> str:
+        return f"shard{shard}"
+
+    async def rows(c: str, _org_id: int, _ns_ids: Any) -> dict[int, Any]:
+        assert c == "shard5"
+        return {9: content_placement.Placed(7, 9, 3, "active", 0, "acme", "docs")}
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[Any]:
+        yield "conn"
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[Any]:
+        yield content_directory.Writing("conn")
+
+    async def lock_namespace(conn: Any, org: str, namespace: str) -> None:
+        assert (conn, org, namespace) == ("conn", "acme", "docs")
+        calls.append("locked")
+
+    async def unclaimed(conn: Any, found: content_moves.Move) -> bool:
+        assert (conn, found) == ("conn", move)
+        calls.append("read")
+        return flipped
+
+    async def restore_runs_on(conn: Any, shard_id: int, org: str) -> bool:
+        assert (conn, shard_id, org) == ("conn", 5, "")
+        calls.append("no whole restore")
+        return False
+
+    async def check_set_back(conn: Any, shard_id: int) -> None:
+        assert (conn, shard_id) == ("conn", 5)
+        calls.append("source open")
+
+    async def start_restore(_w: Any, _e: Entry) -> Entry | None:
+        calls.append("restoring")
+        return None
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_placement, "rows", rows)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "lock_namespace", lock_namespace)
+    monkeypatch.setattr(content_moves, "unclaimed", unclaimed)
+    monkeypatch.setattr(content_directory, "restore_runs_on", restore_runs_on)
+    monkeypatch.setattr(content_directory, "check_set_back", check_set_back)
+    monkeypatch.setattr(content_directory, "start_restore", start_restore)
+    assert not await restore._set_back(move)
+    assert calls == (
+        ["locked", "read", "no whole restore", "locked", "read", "source open", "restoring"]
+        if flipped
+        else ["locked", "read"]
+    )
+
+
 # -- one org ------------------------------------------------------------------------------
 
 
@@ -1103,6 +1274,30 @@ async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
     # Shard 2 is `replaced` in the registry, which leaves it out of every pass.
     assert found.skipped == {1, 7, 4}
     assert found.ended == {8: AT, 3: AT + SECOND}
+
+
+@pytest.mark.parametrize("own_first", [True, False])
+async def test_a_shard_both_cells_restored_is_replaced_by_this_cells_own_run(
+    monkeypatch: pytest.MonkeyPatch, own_first: bool
+) -> None:
+    """Pooled shard 2, which cells 1 and 2 hold, was restored at each: cell 2's run into a
+    shard it drew, and cell 1's run into its own one, which came to cell 2 with an org's
+    move. Cell 2's backups of 2 wait on the shard its own run restored them into, in
+    whichever order the runs are read; each target keeps its run's end."""
+    own, theirs = (2 << content_directory.ID_BITS) | 8, (1 << content_directory.ID_BITS) | 9
+    runs = [
+        {"org": "", "shard": 2, "target": own, "step": "done", "ended_at": AT},
+        {"org": "", "shard": 2, "target": theirs, "step": "done", "ended_at": AT + SECOND},
+    ]
+
+    async def fetch(_sql: str, *_args: Any) -> list[dict[str, Any]]:
+        return runs if own_first else runs[::-1]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(settings, "cell_number", 2)
+    found = await store.restores()
+    assert found.replaced == {2: own}
+    assert found.ended == {own: AT, theirs: AT + SECOND}
 
 
 # -- a restore's status and the postings' presence read -------------------------------------

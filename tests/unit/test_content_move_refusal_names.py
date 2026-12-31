@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -59,7 +60,7 @@ async def test_a_namespace_that_is_not_active_is_named_as_one_quoted_scope(
 
     monkeypatch.setattr(content_move, "_entry", entry)
     with pytest.raises(ShardRefused) as refused:
-        await content_move._start("acme", "docs", 0)
+        await content_move._start("acme", "docs", 0, None)
     assert str(refused.value) == "namespace 'acme/docs' is dropping: retry after it"
 
 
@@ -74,7 +75,7 @@ async def test_a_namespace_whose_name_cannot_be_listed_is_named_by_its_ids(
 
     monkeypatch.setattr(content_move, "_entry", entry)
     with pytest.raises(ShardRefused) as refused:
-        await content_move._start("o" * ORG_MAX_BYTES, "docs", 0)
+        await content_move._start("o" * ORG_MAX_BYTES, "docs", 0, None)
     assert str(refused.value) == (
         "namespace (name not shown) with (org_id, ns_id) (7, 11) is dropping: retry after it"
     )
@@ -104,28 +105,53 @@ async def test_a_move_that_ended_meanwhile_is_named_as_one_quoted_scope(
     assert str(ended.value) == ENDED
 
 
-async def test_a_backup_older_than_a_flip_names_the_moved_scope_quoted() -> None:
-    move = _move()
-    row = {
+def _row(move: moves.Move, step: str, ended_at: datetime | None = None) -> dict[str, Any]:
+    """The `loom.content_moves` row of `move` at `step`, flipped at T0 onto shard 2."""
+    return {
         "org": move.org,
         "move_id": move.move_id,
         "namespace": move.namespace,
         "ns_id": move.ns_id,
         "source": [{"first": 0, "last": 1, "shard": 1}],
         "target": 2,
-        "step": "dropped",
+        "step": step,
         "t0": None,
         "t1": None,
         "sending_until": None,
         "started_at": T0,
         "flipped_at": T0,
-        "ended_at": T0,
+        "ended_at": ended_at,
+        "drop_before": None,
     }
+
+
+async def test_a_backup_older_than_a_flip_names_the_moved_scope_quoted() -> None:
     with pytest.raises(ShardRefused) as refused:
-        await moves.check_backup(_Conn(row), 2, "acme", "B0", T0)
+        await moves.check_backup(_Conn(_row(_move(), "dropped", T0)), 2, "acme", "B0", T0)
     assert str(refused.value) == (
         f"backup B0 started before the move of 'acme/docs' flipped onto shard 2 "
         f"({iso_utc_ms(T0)}), whose source copy is not kept: restore from a backup taken since"
+    )
+
+
+async def test_a_split_whose_drop_has_not_begun_is_named_as_one_quoted_scope() -> None:
+    with pytest.raises(ShardRefused) as refused:
+        await moves.check_no_split(_Conn(_row(_move(), "flipped")), 1, "acme")
+    assert str(refused.value) == (
+        "namespace 'acme/docs' moved buckets off shard 1 and its drop has not begun: run its "
+        "move until it does, which waits for a backup of the target, or restore the whole "
+        "shard"
+    )
+
+
+async def test_a_split_whose_name_cannot_be_listed_is_named_by_its_move_id() -> None:
+    """A restore of one org names no namespace: past the bound on a listed name, the
+    move's id tells the operator which move to run."""
+    move = replace(_move(), org="o" * ORG_MAX_BYTES)
+    with pytest.raises(ShardRefused) as refused:
+        await moves.check_no_split(_Conn(_row(move, "flipped")), 1, move.org)
+    assert str(refused.value).startswith(
+        f"namespace (name not shown) with move id {move.move_id} moved buckets off shard 1 "
     )
 
 

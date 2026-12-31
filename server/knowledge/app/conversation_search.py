@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, naming
+from server.core import label_scope, naming, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import class_index
 from server.core.vectors.index.classes import BASES
@@ -70,7 +70,9 @@ async def vector_search(
     ch: _CHClient | None = None,
 ) -> list[ConversationHit]:
     """The `top_k` nearest turns under `q`. Close-distance ties are ordered
-    most-recent-first (ts DESC)."""
+    most-recent-first (ts DESC). The statement takes the rows under the names of the
+    request's label scope and applies its condition after, so that scope decides the
+    request's store figures first (`request_work.decided_scope`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": q.org,
@@ -78,7 +80,7 @@ async def vector_search(
         "q": q.query_vec,
         "maxd": float(q.max_distance),
     }
-    labels = await label_scope.scope(q.org, [q.namespace])
+    labels = await request_work.decided_scope(q.org, [q.namespace])
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(labels, params),

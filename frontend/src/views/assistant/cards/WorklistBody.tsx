@@ -569,6 +569,21 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => revisionState(state).label,
     fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
   },
+  skill_evidence_changed: {
+    label: "Stale skill evidence",
+    // Open the published revision by `namespace/name` + `revision` so a newer draft cannot
+    // open in its place.
+    link: (e, namespace) => ({
+      view: "skills",
+      query: {
+        skill: `${namespace}/${e.target_key}`,
+        ...(e.revision === null ? {} : { revision: String(e.revision) }),
+      },
+      name: `Open ${e.label} to review changed evidence`,
+    }),
+    stateWords: (state) => revisionState(state).label,
+    fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
+  },
   stale_section: {
     label: docsText("ui.worklist.stale_section"),
     // The document in the Library, at the callout of the section's mark.

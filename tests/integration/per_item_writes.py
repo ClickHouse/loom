@@ -108,6 +108,17 @@ class Writes:
         held = (await self.w.ok("wr", "memory.set", body, **sent))["withheld"]
         assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
 
+    async def seed_labelled_decision(self, key: str, namespace: str = ENG) -> None:
+        """Give a labelled row the type of a stored decision for a read test.
+        A new memory.set refuses to put a typed decision in a derived shadow."""
+        await self.w.store.execute(
+            "INSERT INTO loom.memory SELECT * REPLACE (version + 1 AS version,"
+            " 'decision' AS memory_type) FROM (SELECT * FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}"
+            " AND memory_key = {key:String} AND tombstoned_at IS NULL)",
+            {"org": self.w.org, "ns": f"{namespace}~derived", "agent": AGENT, "key": key},
+        )
+
     async def link(self, *keys: str) -> None:
         """x's typed links from each of `keys` in `eng` to `ANCHOR`."""
         for key in keys:

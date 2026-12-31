@@ -839,7 +839,14 @@ def test_call_scans_skip_oversize_lines() -> None:
     from server.code.domain import orientation
 
     path = "test/lib.spec.ts"
-    excerpt = {path: {1: "testFoo()", 2: "x" * 200 + "()", 3: "testBar()"}}
+    excerpt = {
+        path: {
+            1: "testFoo()",
+            2: "x" * 200 + "()",
+            3: "x" * 140 + ".testBar()",
+            4: "x" * 142 + ".hidden()",
+        }
+    }
     assert orientation.test_calls([{"path": path}], excerpt) == {"testFoo": 1, "testBar": 1}
 
 

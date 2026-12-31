@@ -242,6 +242,7 @@ FIXED_ORDER = [
     "entity_suggestion",
     "stale_section",
     "stale_term",
+    "skill_evidence_changed",
     "report",
     "answer_report",
     "stale_verification",
@@ -1381,6 +1382,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "entity_suggestion",
         "stale_section",
         "stale_term",
+        "skill_evidence_changed",
         "report",
         "answer_report",
         "stale_verification",
@@ -1505,6 +1507,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("entity_suggestion", 0),
         ("stale_section", 0),
         ("stale_term", 0),
+        ("skill_evidence_changed", 0),
         ("report", 0),
         ("answer_report", 0),
         ("stale_verification", 0),
@@ -1757,6 +1760,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("entity_suggestion", 0),
         ("stale_section", 0),
         ("stale_term", 0),
+        ("skill_evidence_changed", 0),
         ("report", 0),
         ("answer_report", 0),
         ("stale_verification", 0),
@@ -2579,12 +2583,18 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(skills_store, "namespace_acts", namespace_acts)
     _ch([]).install(monkeypatch)
     _as(monkeypatch, "viewer")
-    for asked in (None, ["skill_draft"], []):
+    for asked in (None, ["skill_draft"], ["skill_evidence_changed"], []):
         out = _run(kinds=asked)
-        assert all(k.kind != "skill_draft" for k in out.kinds)
+        assert all(k.kind not in ("skill_draft", "skill_evidence_changed") for k in out.kinds)
         assert [n.model_dump() for n in out.not_listed] == [
             {"kind": "entity_suggestion", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "stale_term", "cause": "role", "listing_role": "admin", "code": ""},
+            {
+                "kind": "skill_evidence_changed",
+                "cause": "role",
+                "listing_role": "writer",
+                "code": "",
+            },
             {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "answer_report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "decision_orphaned", "cause": "role", "listing_role": "admin", "code": ""},
@@ -2649,7 +2659,9 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         out = _run()
         assert [e.target_key for e in out.entries] == ["deploy-notes"]
         assert [n.kind for n in out.not_listed] == withheld
-    assert len(reads) == 2
+    # Each of writer and admin runs both writer skill listers (`skill_draft` and
+    # `skill_evidence_changed`).
+    assert len(reads) == 4
 
 
 def test_the_kinds_are_answered_in_the_fixed_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2752,6 +2764,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "review": ("viewer", "stewardship.review", "writer", 1),
         # A draft is its writers' to read and an admin's to decide.
         "skill_draft": ("writer", "skill.decide", "admin", 1),
+        # A published skill whose cited evidence changed is its writers' to list and revise.
+        "skill_evidence_changed": ("writer", "skill.save", "writer", 1),
         # A suite and its draft cases are its admins' to read, and a draft leaves the
         # wait when an admin publishes a case under its id.
         "suite_draft": ("admin", "knowledge.suites.publish", "admin", 1),
@@ -3418,6 +3432,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "report": 1,
         "review": 1,
         "skill_draft": 1,
+        "skill_evidence_changed": 0,
         "stale_section": 0,
         "stale_term": 1,
         "suite_draft": 1,
@@ -3829,6 +3844,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("entity_suggestion", 0),
         ("stale_section", 0),
         ("stale_term", 0),
+        ("skill_evidence_changed", 0),
         ("report", 0),
         ("answer_report", 0),
         ("stale_verification", 0),
@@ -4014,6 +4030,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "entity_suggestion",
         "stale_section",
         "stale_term",
+        "skill_evidence_changed",
         "report",
         "answer_report",
         "stale_verification",

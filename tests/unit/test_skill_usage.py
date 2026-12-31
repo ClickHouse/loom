@@ -313,6 +313,7 @@ async def test_skill_usage_stale_codes(store: Skills, monkeypatch: pytest.Monkey
     assert set(usage._STALE_SENTENCE) == {
         usage.DRAFT_WAITING,
         usage.DRAFT_EVIDENCE_GONE,
+        usage.PUBLISHED_EVIDENCE_CHANGED,
         usage.UNKNOWN_OPERATION,
         usage.FORK_ORIGINAL_CHANGED,
         usage.FORK_ORIGINAL_GONE,
@@ -320,6 +321,7 @@ async def test_skill_usage_stale_codes(store: Skills, monkeypatch: pytest.Monkey
     assert set(usage._STALE_SENTENCE) == {
         "draft_waiting",
         "draft_evidence_gone",
+        "published_evidence_changed",
         "unknown_operation",
         "fork_original_changed",
         "fork_original_gone",
@@ -364,7 +366,7 @@ async def test_usage_marks_the_draft_whose_evidence_is_gone(store: Skills) -> No
 
     before = {s["name"]: s["stale"] for s in (await _usage(WRITER))["skills"]}
     assert before == {NAME: [], "notes": []}
-    assert store.origins_asked == [[("notes", 1), (NAME, 3)]]
+    assert store.origins_asked == [[("notes", 1), (NAME, 1), (NAME, 3)]]
 
     store.memories.clear()
     after = {s["name"]: s["stale"] for s in (await _usage(WRITER))["skills"]}
@@ -390,11 +392,11 @@ async def test_usage_clears_the_code_after_the_same_text_is_saved_without_the_en
 
     [cleared] = (await _usage(WRITER))["skills"]
     assert cleared["stale"] == [] and "evidence" not in cleared["statement"]
-    assert store.origins_asked[-1] == [(NAME, 4)]
+    assert store.origins_asked[-1] == [(NAME, 1), (NAME, 4)]
 
 
 async def test_usage_withholds_the_code_below_writer(store: Skills) -> None:
-    """Fails when a viewer is answered the code or its sentence, or when the open
+    """Fails when a viewer is answered the draft code or its sentence, or when the open
     drafts' rows are asked for or a liveness read runs for that caller."""
     _cited_draft(store)
     store.memories.clear()
@@ -402,15 +404,20 @@ async def test_usage_withholds_the_code_below_writer(store: Skills) -> None:
     [skill] = (await _usage(VIEWER))["skills"]
 
     assert skill["stale"] == [] and "evidence" not in skill["statement"]
-    assert store.origins_asked == [] and store.evidence_reads == []
+    # The served revision's row is read for published evidence (it cites none); the open
+    # draft's row (seq 3) is never asked for below writer.
+    assert store.origins_asked == [[(NAME, 1)]] and store.evidence_reads == []
     # An administrator writes the namespace and is told.
     [as_admin] = (await _usage(ADMIN))["skills"]
     assert as_admin["stale"] == ["draft_evidence_gone"]
 
 
-async def test_usage_checks_open_drafts_only(store: Skills) -> None:
-    """Fails when a published revision whose evidence was deleted later, or a rejected
-    draft, gets the code or costs a liveness read."""
+async def test_usage_checks_open_drafts_and_published_revisions_not_rejected(
+    store: Skills,
+) -> None:
+    """Fails when a rejected draft gets a code or costs a read, when a published revision
+    with gone evidence misses `published_evidence_changed`, or when an open draft with
+    gone evidence misses `draft_evidence_gone`."""
     store.weak_reads = True
     origin = _cites(("memory", MEMORY_ID))
     store.add(NAME, 1, "save", 1, A, at=_ago(days=30), origin=origin)
@@ -422,30 +429,28 @@ async def test_usage_checks_open_drafts_only(store: Skills) -> None:
     answer = await _usage(WRITER)
 
     assert {s["name"]: s["stale"] for s in answer["skills"]} == {
-        NAME: [],
+        NAME: ["published_evidence_changed"],
         "notes": [],
         "zeta": ["draft_evidence_gone"],
     }
-    # The open draft's row alone is asked for, and its one memory read.
-    assert store.origins_asked == [[("zeta", 1)]]
+    # The published skill and the open draft are read; the rejected draft is not.
+    assert store.origins_asked == [[(NAME, 1), ("zeta", 1)]]
     assert store.evidence_reads == [("memory", False)]
 
 
 async def test_a_namespace_without_a_draft_or_an_import_adds_no_statement(store: Skills) -> None:
-    """Fails when a namespace with no open draft and no imported save pays the point
-    read of an `origin`, or when a namespace whose drafts cite nothing pays a liveness
-    read."""
+    """Fails when a namespace with no evidence pays a liveness read."""
     store.add(NAME, 1, "save", 1, A, at=_ago(days=30))
     store.add(NAME, 2, "publish", 1, A, at=_ago(days=29))
 
     await _usage(WRITER)
-    assert store.origins_asked == [] and store.evidence_reads == []
+    assert store.origins_asked == [[(NAME, 1)]] and store.evidence_reads == []
 
     # A draft that cites nothing: the one point read, and no liveness read.
     store.add(NAME, 3, "save", 2, B, at=_ago(days=1))
     [skill] = (await _usage(WRITER))["skills"]
     assert skill["stale"] == []
-    assert store.origins_asked == [[(NAME, 3)]] and store.evidence_reads == []
+    assert store.origins_asked[-1] == [(NAME, 1), (NAME, 3)] and store.evidence_reads == []
 
 
 async def test_the_code_has_its_sentence_in_the_skills_statement(store: Skills) -> None:

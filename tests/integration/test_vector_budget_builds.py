@@ -410,7 +410,9 @@ _ROWS, _DIM = 200_000, 64
 _QUANTIZATION = "i8"
 
 
-async def test_a_graphs_loaded_bytes_are_the_cache_growth_and_it_stays_cached() -> None:
+async def test_a_graphs_loaded_bytes_are_the_cache_growth_and_it_stays_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """One graph of 200,000 vectors of 64 dimensions at i8: the vector index cache
     grows by the block model's figure within 5% when a search loads it, the observation
     the build takes reads that growth, and 30 more searches miss the cache none."""
@@ -428,14 +430,17 @@ async def test_a_graphs_loaded_bytes_are_the_cache_growth_and_it_stays_cached() 
         "ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 16"
     )
     try:
-        await ch.execute(
-            f"INSERT INTO {table} SELECT number, arrayMap(i -> toBFloat16(randNormal(0, 1)), "
-            f"range({_DIM})) FROM numbers({_ROWS})",
-            settings={
-                "max_insert_block_size": 10_000_000,
-                "min_insert_block_size_rows": 10_000_000,
-            },
-        )
+        # This one insert builds the full graph on the runner as it writes the rows.
+        with monkeypatch.context() as build:
+            build.setattr(settings, "ch_timeout_write_s", 180)
+            await ch.execute(
+                f"INSERT INTO {table} SELECT number, arrayMap(i -> toBFloat16(randNormal(0, 1)), "
+                f"range({_DIM})) FROM numbers({_ROWS})",
+                settings={
+                    "max_insert_block_size": 10_000_000,
+                    "min_insert_block_size_rows": 10_000_000,
+                },
+            )
         await ch.execute(f"OPTIMIZE TABLE {table} FINAL")
         parts = await ch.query_all(
             "SELECT rows FROM system.parts WHERE database = 'default' "

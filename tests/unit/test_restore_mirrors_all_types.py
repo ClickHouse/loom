@@ -549,9 +549,12 @@ async def test_a_live_rows_search_repair_runs_on_clickhouse_for_an_unredacted_he
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_the_key_locks_wait_on_the_clock_of_the_cases_own_loop() -> None:
-    """Fails when the locks read a clock that the case's loop does not move: a wait for a
-    key another holder keeps never ends on such a clock."""
+    """Fails when the locks, or the lease table that judges when one of them ends, read a
+    clock that the case's loop does not move: a wait for a key another holder keeps never
+    ends on such a clock."""
     loop = asyncio.get_running_loop()
-    began = loop.time()
+    table = kl.key_write_locks._ch
+    began, table_began = loop.time(), table.now()
     await asyncio.sleep(1)
     assert kl.time.monotonic() == leases.time.monotonic() == loop.time() == began + 1
+    assert table.now() == table_began + 1
