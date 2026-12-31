@@ -29344,7 +29344,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the shadow, and the key's typed records stay in the namespace; it revises and
       restores such a row there. So during the upgrade the same write lands on N-1 and is
       refused on N, by the replica that answers; a client that reads the refusal saves the
-      text under a type of no kind, or from a call that reads none of the label. A row N-1
+      text under a type of no kind and without the `decision` tag, or from a call that
+      reads none of the label and is served no labelled version of the key. A held
+      restatement keeps the protected row's type whatever type it sends, so the client
+      writes it from such a call; a held `memory.move` of a row stored apart keeps its
+      label whatever the call reads, so the client moves it to another key. A row N-1
       stored in the shadow stays: N serves, deletes and redacts it and refuses to revise
       or restore it. A `memory.consolidate` summary stores one there on both builds, and
       `memory.move` and `namespace.restore` do on N-1, while N refuses the move as it
@@ -33193,6 +33197,99 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows. A rollback needs no step.
       `tests/unit/test_code_link_heads_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
+
+1262. **A read at a past time ends a key only at a delete no other name's version
+      outlasted, and places a judged retirement at the time it took effect** (no
+      migration, no setting, no wire field, no stored form;
+      `domain.past_time.counts_from`, `domain.past_time.overtaken`,
+      `domain.past_time.key_delete`, `app.past_time._ended`, `app.past_time._dated`,
+      `app.past_time._cut_below`, `past_time.KeyBounds`, `past_time._changes`,
+      `past_time.ladder`, `past_time_search.as_of_set`, `run_as_served._ended_by`). For a
+      key the namespace and its derived shadow both hold, N reads a delete under one name
+      as the key's only where the other name then held no version the request may read
+      that is not a delete: a person's delete of their kept version, and the tombstone a
+      labelled rewrite leaves on the version it moved away from, end only their own name's
+      versions. N-1 reads every delete as the key's. So at a past time after such a
+      delete, a read by key, a read by exact version and `memory.list` answer
+      `since: current` or `changed` on N where N-1 answers `deleted`; `memory.changes`
+      reads the change to the other name's version as `revised` or `retired` on N, dated
+      no earlier than when that version last began to be picked, where N-1 reads
+      `restored`; a search keeps the key on N where N-1 leaves it out; and the refusal
+      probe of a read by key and of `memory.list` takes the erasure-only scope for a
+      version below a delete of its own name on N, as for retained history, where N-1
+      takes it only where it answers `deleted`, so a version whose own delete refused its
+      text is served on N and withheld on N-1 while the other name holds the key today. A
+      search leaves out a name whose newest version the request may not read on N, as a
+      read by key does, so it ranks the other name's version, where N-1 ranks that name's
+      version and the read of the ranked keys drops the hit; another person's kept version
+      is read by neither build's search set, so where it is a name's newest both drop the
+      hit. N places each version at the time it counts from, a judged retirement at its
+      `invalid_at`, so `superseded_at` and a change's time date a retirement when it took
+      effect on N and at its stamp, a microsecond above the version it retires, on N-1, as
+      does the `superseded_at` of a run's revisions; and a retirement a newer version of
+      its name overtook before then supersedes nothing on N. A name whose page of versions
+      holds none that counts at the bound answers `cut` for the key on N, in a read by key
+      and in `memory.list`, where a version below the page could be picked over the other
+      name's, where N-1 serves the other name's version. A paged read whose pages land on
+      both builds can repeat or skip a key, and takes its counts from the first page's
+      build. For a request that reads a shadow, N's bounds statement gathers each name's
+      places over its whole history and its change statement those in the window; its
+      search set reads every version of each key with a life begun by the bound, which it
+      finds first in the partitions of those lives, where N-1 reads those partitions
+      alone. At a million versions on one ClickHouse with eight threads, with one key in
+      ten begun by the bound, N's search set reads 1.1 million rows, 40 MB, and peaks at
+      49 MB in 207 ms where N-1 reads 100,000 rows, 13 MB, and peaks at 16 MB in 81 ms;
+      with every key begun by the bound N reads 2 million rows, 166 MB, and peaks at 413
+      MB in 442 ms where N-1 reads 1 million rows, 134 MB, and peaks at 143 MB in 140 ms.
+      A request that reads no shadow gathers none. Under the Postgres authority the bounds
+      are read from ClickHouse on both builds, so the same holds. Nothing is stored, no
+      operator step is needed and a rollback needs no step.
+      `tests/unit/test_past_time_name_lines.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1263. **A narrowing judges a part's earlier copy by its records before any row's
+      citation** (no migration, no setting, no wire field; no stored row changes shape;
+      `decision_narrowing._mined`, `_target`, `_goes_on`, `_copy_of`, `_copied`,
+      `_waits`, `_told_apart`). For a decision no widening moved, N takes a key whose
+      first records copy the part's first versions as the copy unless the first memory
+      version stating its first record cites the mirror's document, which it reads
+      (`key_citations`) only while the key serves no row or its row or an edge names the
+      mirror, and takes a later record a mining wrote as past the copy's. N-1 takes such
+      a key for a mined decision as soon as its row or an edge cites the mirror, and for
+      a copy only while it holds no record past the copy's. So over a copy a mining
+      revised since, N-1 copies the part a second time beside it, or moves a decision
+      nothing stays of whole beside it, its edit unread, where N leaves the decision
+      `unrecorded` while the mining's row has no record, `refused` once it has, or
+      `edited` when its split would lose a writer's own edit. N refuses a key whose
+      record past the copy's no mining wrote (`refused`), reading a keeper's edit first,
+      where N-1 refuses a part's copy at the key the run derives and passes a keeper's
+      copy over. At the other key form N-1 passes such a copy over too: it copies a part
+      afresh at the key the run derives, and moves a decision nothing stays of whole to
+      that key. N goes on from what N-1 left there, so a split N-1 began so finishes on
+      N: a part's copy, whole, cut off, or, for a decision no widening moved, only its
+      first row with no record; and the move once its records are there, the decision
+      moving whole with its edit unread. For a decision a widening moved, both builds
+      wait on such a row (`unrecorded`). Before the move's records land, N refuses at
+      the other form's copy, reading the edit first, and removes the move's rows. N
+      refuses the other form's copy only while the run's key holds none of these. A
+      mined decision the cascade retired, with no row or edge left and a first record
+      stating the part's first version, N reads as mined: it copies the part beside it
+      when it is at the key the run derives, or at that key when it is at the other key
+      form, and moves a decision nothing stays of whole, unnamed, where N-1 refuses the
+      part for good, or reads the keeper's edit and names the decision `edited`
+      (`refused` without one). N also waits (`unrecorded`) on a row citing the mirror's
+      document over the copy. For a decision a widening moved into the collection whose
+      keeping part's earlier copy holds none of the part's edges, N leaves a lost edit
+      `unrecorded`, not named, where N-1 leaves it `edited` and names it. While both
+      serve, the switch's `decisions_left` note and the retirement worker's counts for
+      such a decision differ by the build that ran the split. A copy N-1 made beside a
+      revised copy stays in the mirror, and so does the other form's partial copy beside
+      the one N-1 made at the run's key. Under the Postgres authority, a version of such
+      a key in the journal that ClickHouse lacks, older than the first version stating
+      one of the copy's records or any while none states one, leaves the decision `busy`
+      on N. Nothing is stored that the other build reads otherwise, so a rollback needs
+      no step. `tests/unit/test_decision_narrowing.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 1262. **The read of a file's links in a `memory.for_file` counts in no figure of its
       request** (no migration, no setting, no stored form, no wire field;

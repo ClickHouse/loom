@@ -1156,7 +1156,10 @@ async def test_a_ladder_lists_the_key_as_if_the_kept_version_were_absent(
         return await store.ladder(ORG, NS, [KEY], scope=WHOLE_NAMESPACE), list(ch.sent)
 
     ladder, sent = await rungs(_with_kept(kept), READER)
-    assert ladder == ({KEY: [LadderVersion(KEY_ID, V1, "a" * 64, NS, True, False, "active")]}, {})
+    assert ladder == (
+        {KEY: [LadderVersion(KEY_ID, V1, "a" * 64, NS, True, False, "active", V1)]},
+        {},
+    )
     read = await past_time.read_versions(
         ORG, NS, [(KEY_ID, V1)], started_s=started_s, admitted=True
     )

@@ -863,6 +863,7 @@ def _page_rows(names: list[str], kind: str = "added") -> list[dict[str, Any]]:
             "rows_before": 0,
             "after": (_VERSION, "active", False),
             "versions_in_window": 1,
+            "took_effect": 0,
             "kind": kind,
         }
         for name in names
