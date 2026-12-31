@@ -43,6 +43,7 @@ from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
     settled,
     store_parts,
     unmined,
+    warmed,
 )
 from tests.integration.per_item_world import ENG, R1
 
@@ -88,6 +89,121 @@ async def test_an_unadmitted_decision_leaves_no_trace_on_either_read(
     assert [n for n in [*named, "Restated", "Mirrored copy"] if n in dumped] == []
 
 
+@pytest.mark.parametrize("mcp", TRANSPORTS)
+async def test_a_subquery_match_does_not_reveal_itself_in_a_vector_warning(
+    unmined: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mcp: bool,
+) -> None:
+    from server.memory.app import retrieval
+    from server.memory.domain.search_types import SearchHit
+
+    await unmined.mine()
+    held = await unmined.decisions()
+    key = next(k for k, r in held.items() if r["scope"] == CA)
+    query = "did I adopt the cat or buy the couch first?"
+    search = retrieval.vector_search
+
+    async def partial(q: Any, **kwargs: Any) -> Any:
+        if q.namespace != unmined.mirror:
+            return await search(q, **kwargs)
+        if q.query_text == query:
+            raise RuntimeError(
+                "Code: 10. DB::Exception: Not found column org: in block memory_key String String(size = 0)"
+            )
+        if q.query_text == "i adopt the cat":
+            return [
+                SearchHit(
+                    memory_key=key,
+                    memory_type="decision",
+                    content_excerpt="adopt the cat",
+                    distance=0.01,
+                    rank_score=0.99,
+                )
+            ]
+        return []
+
+    monkeypatch.setattr(retrieval, "vector_search", partial)
+    body = {"namespace": ENG, "query": query, "sections": ["memory"]}
+    for who, expected in (("r", []), ("x", [key])):
+        found = await unmined.call(who, "search.query", body, mcp=mcp)
+        related = await unmined.precedents(who, mcp=mcp, query=query)
+        assert [h["memory_key"] for h in found["memory"].get("results", [])] == expected
+        assert [h["memory_key"] for h in related.get("precedents", [])] == expected
+        for answer, op in ((found, "loom_search"), (related, "decision.precedents")):
+            assert answer.get("degraded") == [f"{op}: item_decisions_dropped (vector_leg_empty)"]
+            assert unmined.mirror not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("mcp", TRANSPORTS)
+async def test_a_failed_decision_search_reports_an_incomplete_answer_even_without_matches(
+    unmined: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mcp: bool,
+) -> None:
+    from server.memory.app import retrieval
+
+    await unmined.mine()
+    search = retrieval.vector_search
+
+    async def failed(q: Any, **kwargs: Any) -> Any:
+        if q.namespace == unmined.mirror:
+            raise RuntimeError(
+                "Code: 10. DB::Exception: Not found column org: in block memory_key String String(size = 0)"
+            )
+        return await search(q, **kwargs)
+
+    monkeypatch.setattr(retrieval, "vector_search", failed)
+    body = {"namespace": ENG, "query": "zxqvbnm", "sections": ["memory"]}
+    found = await unmined.call("x", "search.query", body, mcp=mcp)
+    related = await unmined.precedents("x", mcp=mcp, query="zxqvbnm")
+    assert not found["memory"].get("results") and not related.get("precedents")
+    for answer, op in ((found, "loom_search"), (related, "decision.precedents")):
+        assert answer.get("degraded") == [f"{op}: item_decisions_dropped (vector_leg_empty)"]
+        assert unmined.mirror not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("mcp", TRANSPORTS)
+async def test_a_private_ranking_timeout_names_no_decision_to_a_refused_reader(
+    unmined: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mcp: bool,
+) -> None:
+    from server.memory.app import decision_review_rights
+
+    reads: list[int] = []
+
+    async def timeout(org: str, mirror: str, items: dict[str, str], **_: Any) -> None:
+        if org == unmined.org and mirror == unmined.mirror:
+            reads.append(len(items))
+        raise TimeoutError
+
+    monkeypatch.setattr(decision_review_rights, "reviewers", timeout)
+    await unmined.mine()
+    search = {"namespace": ENG, "query": QUERY, "sections": ["memory"]}
+
+    refused = await unmined.call("r", "search.query", search, mcp=mcp)
+    assert reads and all(reads)
+    reads.clear()
+    precedents = await unmined.precedents("r", mcp=mcp)
+    assert reads and all(reads)
+
+    assert not refused["memory"].get("results") and not precedents.get("precedents")
+    for answer in (refused, precedents):
+        assert not any("reviewers_unread" in note for note in answer.get("degraded", []))
+    # A timeout must not discard a decision its own access check admitted.
+    visible = await unmined.call("x", "search.query", search, mcp=mcp)
+    assert len(visible["memory"]["results"]) == 1
+    assert len((await unmined.precedents("x", mcp=mcp))["precedents"]) == 1
+
+    # Opening an admitted record still reports a failed review check on that record.
+    held = await unmined.decisions()
+    allowed = next(row["memory_id"] for row in held.values() if row["scope"] == CA)
+    detail = await unmined.call("x", "memory.get_by_id", {"memory_id": allowed}, mcp=mcp)
+    assert detail["found"] and not detail.get("review_actions")
+    assert any("reviewers_unread" in note for note in detail.get("degraded", []))
+
+
 async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_list_admits(
     unmined: ItemDecisions,  # noqa: F811
     mint_test_token: Any,
@@ -128,7 +244,8 @@ async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_l
     for who in ("r", "o", "b"):
         for op, ((body, name), (absent_body, absent_name)) in pairs.items():
             for call in (w.send, w.rpc):
-                got, absent = await call(who, op, body), await call(who, op, absent_body)
+                got = await warmed(call, who, op, body)
+                absent = await warmed(call, who, op, absent_body)
                 shown = (who, op, call.__name__)
                 assert masked(got, name) == masked(absent, absent_name), shown
                 assert store_parts(got) == store_parts(absent), shown
@@ -140,7 +257,7 @@ async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_l
                 if op == "memory.get_by_id":
                     assert not store_parts(got) and not store_parts(held_again), shown
         for call in (w.send, w.rpc):
-            matched, unmatched = [await call(who, "memory.list", body) for body in listed]
+            matched, unmatched = [await warmed(call, who, "memory.list", body) for body in listed]
             shown = (who, "memory.list", call.__name__)
             assert masked(matched) == masked(unmatched), shown
             assert store_parts(matched) == store_parts(unmatched), shown

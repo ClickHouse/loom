@@ -196,7 +196,7 @@ def test_plugin_preserves_real_pytest_failures_and_junit(pytester, monkeypatch):
         args = ["-p", "xdist.plugin", "-n", "1", f"--junitxml={report}"]
         if enabled:
             args += ["-p", "tests._worker_status"]
-        result = pytester.runpytest_subprocess(*args)
+        result = pytester.runpytest_subprocess(*args, timeout=600)
         result.assert_outcomes(passed=1, failed=2)
         assert result.ret == pytest.ExitCode.TESTS_FAILED
         cases = ElementTree.parse(report).findall(".//testcase")
@@ -238,7 +238,7 @@ def test_native_refusal_metadata_reaches_pytest_cli_without_starting_tests(pytes
     )
     pytester.makepyfile("def test_must_not_start(): assert False, 'worker-started-canary'")
     result = pytester.runpytest_subprocess(
-        "-p", "tests._worker_status", "--native-worker-signatures", "-q"
+        "-p", "tests._worker_status", "--native-worker-signatures", "-q", timeout=600
     )
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     output = result.stdout.str() + result.stderr.str()

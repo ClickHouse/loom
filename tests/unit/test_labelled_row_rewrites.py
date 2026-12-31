@@ -75,7 +75,7 @@ from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.delete_marks import move_trace, moved_from
-from server.memory.domain.labels import ItemEntry, ItemEvidence, LabelSet
+from server.memory.domain.labels import SUPERSEDED_TRACE, ItemEntry, ItemEvidence, LabelSet
 from server.memory.domain.run_reads import RunReads
 from server.memory.domain.upstream import Edge, SameClaims, Version, changes, rows_at
 from server.memory.store import lifecycle, operator_edges, pg_memory, upstream_reads
@@ -924,7 +924,7 @@ async def _revised_into_shadow(
     store: MemoryStore, trace: str = ""
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """A row a labelled revision moved to the shadow: its memory id, its deleted version
-    under the target (`labels.SUPERSEDED_TRACE`) and its live one under the shadow. Its
+    under the target (`SUPERSEDED_TRACE`) and its live one under the shadow. Its
     first version, under the target, carries `trace` when given (a move's marker)."""
     await _set("Deploys freeze on Friday.", key=OLD, label=None, trace=trace)
     source_id = await _set("Deploys freeze on Friday at noon.", key=OLD, label=LABELLED)
@@ -932,7 +932,7 @@ async def _revised_into_shadow(
     deleted, moved = heads[NS], heads[SHADOW]
     assert str(deleted["memory_id"]) == str(moved["memory_id"]) == source_id
     assert deleted["tombstoned_at"] is not None
-    assert deleted["source_trace"] == labels.SUPERSEDED_TRACE
+    assert deleted["source_trace"] == SUPERSEDED_TRACE
     assert moved["tombstoned_at"] is None
     return source_id, deleted, moved
 
@@ -1266,7 +1266,7 @@ def _redirected_apart(
         r for r in store.history(source["memory_id"]) if r["namespace"] == source["namespace"]
     ]
     assert retired["tombstoned_at"] is not None
-    assert (retired["source_trace"], retired["duplicate_of"]) == (labels.SUPERSEDED_TRACE, "")
+    assert (retired["source_trace"], retired["duplicate_of"]) == (SUPERSEDED_TRACE, "")
     assert retired["version"] < redirect["version"]
     held = [r for r in store.versions if r["namespace"] == source["namespace"]]
     assert dest_id not in json.dumps(held, default=str)
@@ -1621,9 +1621,10 @@ async def test_a_move_beside_a_kept_version_leaves_what_rests_on_its_row_on_the_
         key: [dataclasses.replace(v, stamped_at=as_aware_utc(version_time(v.version))) for v in vs]
         for key, vs in versions.items()
     }
-    states, _ = upstream._states(stamped)
+    now = datetime.now(UTC)
+    states, _ = upstream._states(stamped, now)
     rows = rows_at(OLD, states)
-    found = changes(into, since, rows, SameClaims(), datetime.now(UTC))
+    found = changes(into, since, rows, SameClaims(), now)
     assert ([c.kind for c in found], list(rows)) == ([], [out.memory_id])
     retired = store.history(source["memory_id"])[-1]
     assert (retired["namespace"], retired["tombstoned_at"] is not None) == (NS, True)
@@ -1855,7 +1856,7 @@ async def test_under_postgres_the_redirect_is_committed_over_a_deleted_version_i
     assert await mv._redirect_source(source, "dest-id", None, dest=dest)
     ((rows, admission),) = committed
     tombstone, redirect = rows
-    assert (tombstone["namespace"], tombstone["source_trace"]) == (NS, labels.SUPERSEDED_TRACE)
+    assert (tombstone["namespace"], tombstone["source_trace"]) == (NS, SUPERSEDED_TRACE)
     assert tombstone["tombstoned_at"] is not None
     assert (redirect["namespace"], redirect["duplicate_of"]) == (SHADOW, "dest-id")
     assert {c: redirect[c] for c in READ_COLUMNS} == {c: dest[c] for c in READ_COLUMNS}
@@ -2490,7 +2491,7 @@ async def test_a_moves_marker_reads_no_lineage_of_a_deleted_other_version(
 ) -> None:
     """Fails when the move of x's shared row marks the destination for a move marker on
     x's kept version beside it, which x deleted: that version was deleted as itself, not by
-    the write that stored the shared row (`labels.SUPERSEDED_TRACE`), so its versions are
+    the write that stored the shared row (`SUPERSEDED_TRACE`), so its versions are
     its own lineage, whatever memory id the two hold."""
     monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
     shared = await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id=X)
@@ -2503,7 +2504,7 @@ async def test_a_moves_marker_reads_no_lineage_of_a_deleted_other_version(
     assert (await handlers.handle_memory_delete(forget)).tombstoned
     heads = {r["namespace"]: r for r in store.final().values() if r["memory_key"] == OLD}
     assert heads[SHADOW]["tombstoned_at"] is not None
-    assert heads[SHADOW]["source_trace"] != labels.SUPERSEDED_TRACE
+    assert heads[SHADOW]["source_trace"] != SUPERSEDED_TRACE
     assert heads[NS]["tombstoned_at"] is None
     _chain_reads(monkeypatch, store, [])
     out = await mv.handle_memory_move(_move(user_id=X))
@@ -2602,17 +2603,18 @@ async def test_postgres_heads_read_by_the_plain_filter_hide_none(
     heads, hid = await upstream_reads.pg_head_versions(
         ORG, NS, [OLD], scope=WHOLE_NAMESPACE, label=every
     )
+    # The heads are kept by name and identity, so a lag of either name's head shows.
     assert (heads, hid) == (
         {
-            _key_id(seen): (seen["memory_id"], seen["version"]),
-            _key_id(hidden): (hidden["memory_id"], hidden["version"]),
+            (seen["namespace"], _key_id(seen)): (seen["memory_id"], seen["version"]),
+            (hidden["namespace"], _key_id(hidden)): (hidden["memory_id"], hidden["version"]),
         },
         set(),
     )
     heads, hid = await upstream_reads.pg_head_versions(ORG, NS, [OLD], scope=WHOLE_NAMESPACE)
     assert (heads, hid) == (
-        {_key_id(seen): (seen["memory_id"], seen["version"])},
-        {_key_id(hidden)},
+        {(seen["namespace"], _key_id(seen)): (seen["memory_id"], seen["version"])},
+        {(hidden["namespace"], _key_id(hidden))},
     )
     assert pg_heads.labels[0] == every
 

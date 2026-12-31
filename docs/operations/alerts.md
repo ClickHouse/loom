@@ -302,7 +302,10 @@ sum by (loom_operation) (rate(loom_requests_total{job="loom/<name>",
 Then the slow op's request rows in `loom.agent_events` with `latency_ms > budget_ms`: the
 work keys in their `args` (`out_ch_elapsed_ms`, `out_ch_share_wait_ms`, `out_pg_wait_ms`)
 say where the time went, and `log_comment` in `system.query_log` names the op's slowest
-statements ([query attribution](monitoring.md#logs-traces-and-query-attribution)).
+statements ([query attribution](monitoring.md#logs-traces-and-query-attribution)). The row
+of a held request leaves out `out_ch_elapsed_ms` and `out_pg_wait_ms` with its other
+statement figures ([held rows](../guides/debugging.md#1-capture-the-requests-ids)): find
+its statements in `system.query_log` by its request id.
 `POST /v1/admin/budget.violations` gives the same requests per namespace, sampled, without
 the restricted namespaces the caller may not read. A Loom
 far from its ClickHouse misses every budget by the round trip:

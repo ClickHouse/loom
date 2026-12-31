@@ -32,6 +32,7 @@ from typing import Any
 from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.shielded import finish_cleanup
+from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.app import webhooks
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.webhook_events import memory_change
@@ -104,6 +105,9 @@ async def load_run_rows(
     refuses the value / expiry write) and counts as retained by the caller."""
 
     from server.identity.app.request_scope import request_scope
+
+    if memory_ids is not None and pg.enabled():
+        return await _written_rows(org, namespace, run_id, memory_ids, request_scope())
     from server.identity.domain.read_scope import scope_and
     from server.memory.domain.lock import locked_predicate
 
@@ -129,6 +133,30 @@ async def load_run_rows(
         params=params,
     )
     return rows
+
+
+async def _written_rows(
+    org: str, namespace: str, run_id: str, memory_ids: list[str], scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """`load_run_rows` of rows written a moment ago, from the Postgres authority: ClickHouse
+    may not hold them yet."""
+    import server.memory.store as memory_repo
+    from server.memory.domain.lock import effective_mode
+
+    heads = await memory_repo.heads_by_ids_for_write(org, namespace, memory_ids)
+    return [
+        {
+            "memory_id": str(head.memory_id),
+            "memory_key": head.memory_key,
+            "memory_type": head.memory_type,
+            "pinned": head.pinned,
+            "verified_at": head.verified_at,
+            "status": head.status,
+            "locked": bool(effective_mode(head)),
+        }
+        for head in heads.values()
+        if head.run_id == run_id and row_in_read_scope(scope, head.user_id, head.session_id)
+    ]
 
 
 async def promoted_keys_of(ch: Any, *, org: str, namespace: str, keys: list[str]) -> set[str]:
@@ -248,9 +276,10 @@ async def apply(
         # The embeddings row is what search reads: mirror the same change, from the head
         # the write revised (`mirror` skips a 'high' one, which keeps no vector).
         failed = FailedMirrors(source_operation)
+        late = memory_ids is not None and pg.enabled()
         try:
             for head, change in mirrors:
-                await mirror(head, failed=failed, **change)
+                await mirror(head, failed=failed, unpublished=late, **change)
         finally:
             # Once for the run's rows, to its end through a cancellation.
             await finish_cleanup(failed.record(), name="run_retention.mirror_failures")

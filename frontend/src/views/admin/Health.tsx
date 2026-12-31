@@ -189,6 +189,7 @@ function RetirementCounts({ w }: { w: WorkerRow }) {
   // never narrow a source.
   const kept = last?.narrowed_for_a_person ?? 0;
   const unasked = last?.narrowed_unasked ?? 0;
+  const unrecorded = last?.narrowed_unrecorded ?? 0;
   return (
     <>
       {last && (
@@ -201,6 +202,12 @@ function RetirementCounts({ w }: { w: WorkerRow }) {
         <span className="block mt-0.5">
           Last pass, narrowed sources: {kept} kept {kept === 1 ? "decision" : "decisions"} left for a person, {unasked}{" "}
           {unasked === 1 ? "document" : "documents"} left unasked to be mined again
+        </span>
+      )}
+      {unrecorded > 0 && (
+        <span className="block mt-0.5">
+          Last pass, narrowed sources: {unrecorded} kept {unrecorded === 1 ? "decision" : "decisions"} waiting for a
+          record at {unrecorded === 1 ? "its" : "their"} copy's key in the mirror
         </span>
       )}
       {reading && (

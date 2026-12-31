@@ -460,11 +460,11 @@ async def _live_rows(
 ) -> set[_Row]:
     """The rows live at `now` at `keys`, under each name of `namespace`'s target that
     `names` pairs with the label it is read by, which reads that name alone. Each name is
-    read apart: a kept version and the shared one beside it can hold one identity, so read
-    together the newer of the two would stand for both (`upstream.live_identities`) and a
-    hidden one would cut the other (`upstream_reads.ladder_versions`). Only the versions'
-    liveness is read, no state; under the Postgres authority a head the history lacks yet
-    counts as live (`upstream.read_ladder`)."""
+    read apart: a kept version and the shared one beside it can hold one identity and one
+    memory id, so read together the newer of the two would stand for both
+    (`upstream.live_identities`). Only the versions' liveness is read, no state; under the
+    Postgres authority a head the history lacks yet counts as live
+    (`upstream.read_ladder`)."""
     reads = await asyncio.gather(
         *(
             upstream.read_ladder(
@@ -484,7 +484,7 @@ async def _live_rows(
 async def _moved_across(source: MemoryRow, ch: Any) -> bool:
     """Whether the versions of the source's identity under the other name of its target
     are the source's own: a keyed write that stored the row under its name deleted the
-    version there (`labels.SUPERSEDED_TRACE`), so the key lives on in the source. A live
+    version there (`label_rules.SUPERSEDED_TRACE`), so the key lives on in the source. A live
     version there is the writer's other one (a kept version beside its shared one, or the
     shared one beside a kept version), and one deleted otherwise was deleted as itself:
     either holds the source's identity and can hold its memory id, and its versions are its
@@ -506,11 +506,7 @@ async def _moved_across(source: MemoryRow, ch: Any) -> bool:
             ch=ch,
         )
     other = next((h for h in heads if h.namespace != source.namespace), None)
-    return (
-        other is not None
-        and other.tombstoned_at is not None
-        and other.source_trace == labels.SUPERSEDED_TRACE
-    )
+    return other is not None and label_rules.left_by_a_move(other)
 
 
 async def _keeps_chain(own: _OwnRows) -> bool:
@@ -793,7 +789,7 @@ async def _redirect_apart(
     """The redirect of `source`, a row under the target, with the read columns `columns`,
     stored in `stored_in`, the derived shadow. The source's version under the target is
     tombstoned as memory.set tombstones a key's version under the other name than the row
-    it stores (`labels.SUPERSEDED_TRACE`, its vectors and chunks with it, no webhook), and
+    it stores (`label_rules.SUPERSEDED_TRACE`, its vectors and chunks with it, no webhook), and
     the redirect is written above it in the shadow, over the identity's version of the old
     key there, a deleted one included, in one insert: a reader who does not read the
     destination finds the old key missing, as after memory.set, and its readers follow the
@@ -818,7 +814,7 @@ async def _redirect_apart(
         version=retired_at,
         updated_at=memory_repo.written_now(),
         tombstoned_at=datetime.now(UTC),
-        source_trace=labels.SUPERSEDED_TRACE,
+        source_trace=label_rules.SUPERSEDED_TRACE,
         expires_at=None,
     )
     redirect = memory_repo.build_memory_version_row(

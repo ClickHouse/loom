@@ -363,9 +363,11 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.item_links_read.OwnerCheck.__call__",
+        "knowledge.app.item_links_read._named_heads",
         "knowledge.app.item_links_read._readable_heads",
+        "knowledge.app.item_links_read._resolve",
         "knowledge.app.item_links_read.seed_refs",
-        "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
         "knowledge.app.link_audits._read",
         "knowledge.app.link_audits._readable",
@@ -405,8 +407,6 @@ APPLIES = frozenset(
         "knowledge.app.worklist.stale_sections",
         "memory.app.declassify.Reader.admits",
         "memory.app.declassify.Reader.served",
-        "memory.app.entity_address_decide.dry_run_mentions",
-        "memory.app.entity_suggestions._examples",
         "memory.app.labelled_list._derived",
         "tracker.app.loom_gate.read_scope",
     }
@@ -429,6 +429,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.inspect._Inspect.one",
     ),
     "knowledge.app.copy_freshness.kept": "bound",
+    # The copy of a namespace's documents into its content shard.
+    "knowledge.app.content_cutover._copy_page": "retirement and sync",
     "knowledge.app.consolidate._blocked": "count",
     "knowledge.app.consolidate._opened": "count",
     "knowledge.app.consolidate._repoint": "retirement and sync",
@@ -568,25 +570,25 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a move reads the old address's identity columns, of a retired head too, for the
     # aliases it writes under the new one
     "knowledge.app.item_links_write.record_move": "writer",
-    # the heads a links read finds the items it starts from at, or resolves an end or an
-    # owner to, those a search's expansion places each hit's item by, those of the
-    # documents a later page of a link-filtered search serves again, those of the sample
-    # a source profile preview draws, those of a link audit's sampled owners, and those
-    # of the items an entity suggestion's example or an address decision's dry run
-    # names a mention by, each then checked by `visible`; and those a source profile
-    # preview reads once a chunk is planned, of items it checked before it read their
-    # text, to leave out one whose head moved since
+    # the heads of the items a caller names by address (`_named_heads`), those a links
+    # read starts from and the one an issue's address holds; those a links read resolves
+    # an end or an owner to, those a search's expansion places each hit's item by, those
+    # of the documents a later page of a link-filtered search serves again, those of the
+    # sample a source profile preview draws, those of a link audit's sampled owners, and
+    # those of the items an entity suggestion's example or an address decision's dry run
+    # names a mention by (`OwnerCheck`), each then checked by `visible`; and those a
+    # source profile preview reads once a chunk is planned, of items it checked before it
+    # read their text, to leave out one whose head moved since
     "knowledge.app.item_links_read.head_rows": (
         "inner",
+        "knowledge.app.item_links_read.OwnerCheck.__call__",
+        "knowledge.app.item_links_read._named_heads",
         "knowledge.app.item_links_read._readable_heads",
-        "knowledge.app.item_links_read.seed_refs",
-        "knowledge.app.item_links_read.resolve",
+        "knowledge.app.item_links_read._resolve",
         "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
         "knowledge.app.source_profile.preview",
-        "memory.app.entity_address_decide.dry_run_mentions",
-        "memory.app.entity_suggestions._examples",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
@@ -707,15 +709,18 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.media_sources._write_original": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
-    "knowledge.app.writes._bulk_delete_judged": "writer",
+    "knowledge.app.writes._bulk_delete_served": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._bulk_write": "writer",
+    "knowledge.app.writes._claim_rows": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
+    "knowledge.app.writes._delete_stored": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._head_after_removing_unserved": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
+    "knowledge.app.writes._over_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._remove_document": "writer",
@@ -728,7 +733,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._supersede_other_name": "writer",
     "knowledge.app.writes._unchanged": "writer",
-    "knowledge.app.writes._update_metadata": "writer",
     "knowledge.app.writes.head_refusal": "writer",
     "knowledge.app.writes.prepare_text": "writer",
     "knowledge.app.writes.unpublished_head": "writer",
@@ -751,6 +755,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/doctor_rollback.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
+    # An export writes each mirrored document's address with hashes of its text and of its
+    # readers; an import checks its own copy against them, and accepts no wider reader list.
+    "server/cli/instance_mirrored.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its
     # inventory the table whose stamped row is a removal; neither reads one.
     "server/core/governance_fields.py": "text",
@@ -848,6 +855,9 @@ TABLE_MODULES: dict[str, str] = {
     # A mirror's access-set audit reads its live documents' access keys to find the copy
     # rows of one source whose set is not their document's; it serves no row.
     "server/knowledge/store/access_sets.py": "mirror, retirement and sync",
+    # The copy of a namespace's documents into its content shard, a withheld copy's too, and
+    # the counts it is checked by; it serves no row.
+    "server/knowledge/store/content_cutover.py": "retirement and sync, count",
     # `import_copies` pages the live copies one import job wrote, under the source's key
     # range of the documents table.
     "server/knowledge/store/archive_imports.py": "retirement and sync",
@@ -892,6 +902,10 @@ TABLE_MODULES: dict[str, str] = {
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
     "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.named",
+    # A stale_since page reads the documents its marks belong to only to keep those the
+    # label condition admits; the list's document term carries the bound.
+    "server/knowledge/store/document_marks.py": "through: "
+    "knowledge.app.document_reads.run_checked_list",
     "server/knowledge/store/document_parses.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
@@ -913,7 +927,7 @@ TABLE_MODULES: dict[str, str] = {
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
     # `retained_from` is a figure over the chunks the caller may read and `holds_imported`
-    # a flag over the namespace.
+    # a flag over the documents the caller may read.
     "server/knowledge/store/past_time.py": "through: knowledge.app.past_time._get_at, "
     "through: knowledge.app.past_time._get_revision, through: knowledge.app.past_time._kept, "
     "through: knowledge.app.past_time.passages_as_served, "

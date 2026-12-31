@@ -190,8 +190,10 @@ def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
 
 def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
     """The wire hit for a session digest, entity summary or observation hit, which names
-    the class its text is served with (`source_class`) and keeps whether that text repeats
-    an `external` row nobody attested, which probation reads (`_stamp_row_fields`)."""
+    the class its text is served with (`source_class`) and the memories it quotes
+    (`derived_from`: the keys a digest compressed, the key of the row an observation
+    repeats, none for an entity summary), and keeps whether that text repeats an
+    `external` row nobody attested, which probation reads (`_stamp_row_fields`)."""
     return _stamp_row_fields(
         h,
         _MemorySearchHit(
@@ -209,6 +211,7 @@ def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
             status=str(getattr(h, "status", "") or ""),
             version=int(getattr(h, "version", 0) or 0),
             namespace=ns,
+            derived_from=list(getattr(h, "derived_from", None) or []),
             score_components=dict(getattr(h, "score_components", {}) or {}),
         ),
     )

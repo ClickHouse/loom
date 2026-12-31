@@ -128,7 +128,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 ## `knowledge.bulk_delete`
 
-Soft-delete multiple documents by source_uri, in one commit.
+Soft-delete multiple documents by source_uri, one commit per namespace they are stored in.
 
 `POST /v1/knowledge.bulk_delete` · MCP `loom_knowledge_bulk_delete` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -2701,7 +2701,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
 | `added` | `list[dict[str, Any]]` | The items this call added, a Slack source's channel items as its channels are shown. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them, a Slack source's channel items as its channels are shown. |
-| `confirmed` | `list[str]` | Slack only: the channels confirm_channels confirmed, each waiting for its notice read from the next sync pass, and each the propose item offered once a person adds the app; [] otherwise. |
+| `confirmed` | `list[str]` | Slack only, [] otherwise: the channels confirm_channels confirmed, on a request narrowed to an audience those of them its view shows. |
 | `proposed_channels` | `list[str]` | Slack only: the channels of `confirmed` the propose item offered; [] otherwise. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
@@ -2717,13 +2717,13 @@ Add items to a registered document source or remove them, change a gdrive source
 | `hint` | `str` | Slack only: the step left after a call that turned decision mining on while read channels wait for a notice that names it (status `mining_pending_notice` in `channels`): post `notice` in each, then confirm them with confirm_channels; ''… |
 | `optout_reaction` | `str \| None` | Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |
-| `card` | `SourceCardSummary \| None` | The source's card as stored after the call, with this call's lint advice; null when the call set no card field. |
+| `card` | `SourceCardSummary \| None` | The source's card as stored after the call, with this call's lint advice to a namespace admin; null when the call set no card field. |
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field. |
 | `reads_as` | `dict[str, list[str]] \| None` | The source's reads_as mapping as stored after a call that sent it, or as a dry run would store it; null for any other call. |
 | `labels_without_bot` | `list[str] \| None` | The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. |
 | `reads_as_preview` | `list[ReadsAsLabel] \| None` | A reads_as dry run: each label's targets with the source's copies whose access list names each (null when its mirror is too large to count); a user target that admits nothing has items 0 and refused reads_as_person (Loom knows it as a… |
 | `preview_sha256` | `str` | A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. |
-| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. |
+| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a mail source whose mail fields the call set, to a namespace admin: each mailbox with its verdict; left out otherwise. |
 | `applied` | `list[Applied]` | What the call stored that it did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names a mailbox the mail source's acknowledgement does not cover, or an attestation of a… |
 | `profile` | `ProfileAnswer \| None` | The link profile after an applied profile change; left out otherwise. |
 | `preview` | `ProfilePreview \| None` | With profile and dry_run: what the change would do to the source's stored items; left out otherwise. |

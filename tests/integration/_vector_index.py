@@ -112,15 +112,21 @@ def stamp(ms: int) -> str:
     return vi.from_epoch_ms(ms).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
+async def _no_fill_wait(*_: Any, **__: Any) -> float:
+    return 0.0
+
+
 @contextmanager
 def _no_waits(tables_per_class: int = 1) -> Iterator[None]:
-    """The test is the namespace's only writer and no search holds an older state, so
-    neither the drop nor the catch-up waits, and the build takes the staging table's parts
+    """The test is the namespace's only writer, no search holds an older state and no fill
+    statement of an earlier build still runs, so neither the drop nor the catch-up waits,
+    and the build takes the staging table's parts
     as they are once their count stops falling. A first build places the index in
     `loom.chunk_vectors`, the table the tests read, or with `tables_per_class` above 1 in
     the first that many tables as the part budget places it."""
     whole_after_ms, engine.whole_after_ms = engine.whole_after_ms, lambda: 0
     unread_after_ms, engine.unread_after_ms = engine.unread_after_ms, lambda: 0
+    fill_wait, index_state.fill_wait_seconds = index_state.fill_wait_seconds, _no_fill_wait
     settle, vi.MERGE_SETTLE_SECONDS = vi.MERGE_SETTLE_SECONDS, 0
     per_class = settings.vector_index_tables_per_class
     settings.vector_index_tables_per_class = tables_per_class
@@ -129,6 +135,7 @@ def _no_waits(tables_per_class: int = 1) -> Iterator[None]:
     finally:
         engine.whole_after_ms = whole_after_ms
         engine.unread_after_ms = unread_after_ms
+        index_state.fill_wait_seconds = fill_wait
         vi.MERGE_SETTLE_SECONDS = settle
         settings.vector_index_tables_per_class = per_class
 

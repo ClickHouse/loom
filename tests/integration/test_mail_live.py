@@ -47,8 +47,6 @@ NS, NAME, OP = "team", "mail", "search_mail"
 ANA, BEN, CORA = "ana", "ben", "cora"
 # A trusted caller that sends `X-Loom-On-Behalf-Of`.
 DESK = "mail-desk"
-# A bot a person delegates their reads to.
-MAIL_BOT = "sa:mail-assistant"
 # Each person's mail: more than the reply holds, so every answer that reads it is cut.
 MESSAGES = 60
 REPLY_CHARS = 10_000
@@ -86,6 +84,8 @@ class MailScene:
         self.org = unique_org("mail-live")
         self.admin = admin_token(mint, self.org, NS, session=True)
         self.canary = f"cnry-{uuid4().hex}"
+        # A bot a person delegates their reads to.
+        self.bot = f"mail-assistant-{uuid4().hex[:8]}"
         self.caplog: pytest.LogCaptureFixture | None = None
         self.spans: Any = None
 
@@ -120,6 +120,41 @@ class MailScene:
         )
         return minted
 
+    async def bot_registered(self) -> None:
+        """The bot, active: a delegation token of one that is not is refused."""
+        from server.auth import machines
+
+        bot: Any = {
+            "name": self.bot,
+            "org": self.org,
+            "ns_roles": [(NS, "viewer")],
+            "public_keys": "",
+            "issuer": "",
+            "audience": "",
+            "claims": {},
+            "agent_claim": "",
+            "jwks_uri": "",
+            "max_token_s": 3600,
+            "max_agents": 1,
+            "max_access_token_s": machines.TOKEN_TTL,
+            "platform_admin": False,
+            "delegation": "consented",
+            "read_only": False,
+            "grants_only": False,
+            "grants_only_max_role": "",
+            "acting_for": "",
+            "require_audience": False,
+            "companion_writer": "",
+            "declares_derivation": False,
+            "isolates_contexts": False,
+            "public_client": False,
+            "client_id_url": "",
+            "reads_as": [],
+            "audience_groups": [],
+            "redirect_uris": ["https://assistant.example.com/back"],
+        }
+        await machines.save(bot, by="it", active=True)
+
     def delegated(self, name: str) -> str:
         """A bot's token reading as `name` under their delegation, a viewer of the
         namespace, as the consent's token endpoint mints it."""
@@ -135,12 +170,12 @@ class MailScene:
             ttl_seconds=600,
             is_service_account=False,
             parents=[consent],
-            parent_subjects=[MAIL_BOT],
+            parent_subjects=[f"sa:{self.bot}"],
             parent_iats=[int(time.time())],
             creator=name,
             reads_as_creator=True,
             ceiling_bound=True,
-            act=MAIL_BOT,
+            act=f"sa:{self.bot}",
             delegation_id=consent,
         )
 
@@ -259,6 +294,7 @@ async def test_another_token_of_the_person_or_a_caller_acting_for_them_is_skippe
     from server.settings import settings
 
     monkeypatch.setattr(settings, "trusted_callers", DESK)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     # A strict caller reads within the person's live grants: A holds one, so the leg's
     # identity, not the namespace, is what refuses.
     granted = await post(
@@ -268,6 +304,7 @@ async def test_another_token_of_the_person_or_a_caller_acting_for_them_is_skippe
         {"org": mail.org, "namespace": NS, "subject": ANA, "role": "viewer"},
     )
     assert granted.status_code == 200, granted.text[:800]
+    await mail.bot_registered()
     await acl_change_adopted_async()
     sent = len(mail.worker.calls)
     for name, bearer, headers in (

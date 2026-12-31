@@ -343,10 +343,12 @@ def test_chunk_date_sql_switch() -> None:
     assert "AND session_id IN {all_sess:Array(String)}" in join
     for clause in (join, join_p):
         assert "AND tombstoned_at IS NULL\n              AND memory_key IN {pd_keys:" in clause
-    # The parents' dates are read under the search's label condition, bound in `params`.
+    # The parents' dates are read under the search's label condition and, for a private
+    # read that names an agent, among that agent's rows; both are bound in `params`.
     for clause, bound in ((join, params), (join_p, params_p)):
         assert "{org:String}" in clause and "(namespace = {ls_t0:String})" in clause
-        assert bound == {"ls_t0": _q().namespace}
+        assert "{pd_keys:Array(String)} AND agent = {agent:String}" in clause
+        assert bound == {"ls_t0": _q().namespace, "agent": _q().agent}
 
 
 @pytest.mark.asyncio

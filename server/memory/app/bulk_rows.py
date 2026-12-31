@@ -183,6 +183,12 @@ class _BulkWriteState:
     """Request-scoped state that flows between the phases of
     `handle_memory_bulk_set`; created at the top of the call, never shared."""
 
+    # Whether the entries are counted (`bulk_set._bulk_record_write_metrics`).
+    counted: bool = False
+    # Whether the batch's insert step is past its rows, whatever then fails: committed under
+    # Postgres, inserted on ClickHouse, or done with no row to insert. A pass that raises
+    # then counts its entries by their results (`bulk_set._bulk_set_once`).
+    landed: bool = False
     # False: a restatement, merge or identity duplicate records no `evidence` event.
     reinforce: bool = True
     # True: a stored row whose value runs past its excerpt is also cut into verbatim
@@ -248,8 +254,10 @@ class _BulkWriteState:
     identity_duplicates: dict[str, str] = field(default_factory=dict)
     identity_dup_ids: list[str] = field(default_factory=list)
     # A byte-identical restatement of the SAME key is the frequency signal: it reinforces the
-    # live row instead of vanishing. These are the rows to reinforce.
-    restated_ids: list[str] = field(default_factory=list)
+    # live row instead of vanishing. These are the rows to reinforce, each as (the name it
+    # is stored in, its memory id), where its evidence is recorded: a kept version in the
+    # derived shadow keeps the id of the shared row beside it.
+    restated: list[tuple[str, str]] = field(default_factory=list)
     # Whether the rows store the evidence class each entry states (`evidence_stored`), read
     # once a pass with the live rows (`bulk_set._bulk_existing_lookup`).
     states_evidence: bool = False
@@ -503,10 +511,11 @@ class _LockView:
         self.lock_until = cols.get("lock_until")
 
 
-def _note_restatement(state: _BulkWriteState, memory_id: str) -> None:
-    """Reinforce `memory_id` once for a byte-identical restatement of its value."""
-    if memory_id and memory_id not in state.restated_ids:
-        state.restated_ids.append(memory_id)
+def _note_restatement(state: _BulkWriteState, namespace: str, memory_id: str) -> None:
+    """Reinforce the row of `memory_id` stored under `namespace` once for a byte-identical
+    restatement of its value."""
+    if memory_id and (namespace, memory_id) not in state.restated:
+        state.restated.append((namespace, memory_id))
 
 
 def _refuse_entry(state: _BulkWriteState, memory_key: str, verdict: str) -> None:
@@ -585,7 +594,9 @@ def _bulk_skip_gate(
     if latest is None and restated and _restates_stored_row(state, entry):
         state.skipped_unchanged += 1
         state.unchanged[entry.memory_key] = (own_id, entry_sha)
-        _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
+        live = state.existing_rows.get(entry.memory_key)
+        if live is not None:
+            _note_restatement(state, live.namespace, str(live.memory_id or ""))
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
         return True
     # The same bytes already live under this identity, in another session or under another
@@ -1066,7 +1077,7 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             res.version, res.memory_id = 0, ""
         if step.outcome in (StepOutcome.UNCHANGED, StepOutcome.RELABEL):
             # The same bytes again: a restatement, whether or not it changes a label.
-            _note_restatement(state, str(row["memory_id"]))
+            _note_restatement(state, str(row["namespace"]), str(row["memory_id"]))
         if step.outcome is StepOutcome.UNCHANGED:
             state.skipped_unchanged += 1
             if step.repeats is None:  # a repeat's entry, the same, typed the row it repeats
@@ -1101,17 +1112,20 @@ _VERDICT_OUTCOMES: dict[str, str] = {
 }
 
 
-def entry_outcomes(state: _BulkWriteState) -> list[str]:
+def entry_outcomes(state: _BulkWriteState, *, lost: bool = False) -> list[str]:
     """The `loom.memory.writes` outcome of each entry, in order, read from its result once
     the verdicts are settled: what memory.set counts for the same refusal or verdict
     (`set_commit.count_write`). An entry that wrote no row and met neither is
     `deduplicated`, a new key folded into another row of its bytes, or `unchanged`, a
-    restatement of what its key holds."""
+    restatement of what its key holds. `lost`: the commit's answer was lost, so an entry
+    whose row it held is an `error`, as memory.set counts one."""
     outcomes: list[str] = []
     written: set[str] = set()  # the keys an earlier entry of the batch wrote a row of
     for res in state.results:
         key, verdict = res.memory_key, res.conflict_verdict
-        if verdict in REFUSED:
+        if lost and res.version:
+            outcome = "error"
+        elif verdict in REFUSED:
             outcome = _REFUSAL_OUTCOMES.get(verdict, "rejected")
         elif verdict in _VERDICT_OUTCOMES:
             outcome = _VERDICT_OUTCOMES[verdict]
@@ -1157,7 +1171,7 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
     res.pinned_blocker_id = src.pinned_blocker_id
     if src.conflict_verdict == "merge":
         plan.merged.append(res.memory_key)
-        _note_restatement(state, plan.merged_into.get(id(repeated.row), ""))
+        _note_restatement(state, *plan.merged_into.get(id(repeated.row), ("", "")))
     elif src.conflict_verdict == "rejected":
         plan.rejected_pinned.append(res.memory_key)
 

@@ -84,12 +84,14 @@ async def test_a_tag_save_and_a_pipeline_revision_keep_it(wired: Any) -> None:
         assert row["tags"] == ["reviewed"]
         assert {column: row[column] for column in SUPPORT} == CITED
 
-    ch = wired([_cand(_ID_A)], _row(value=TEXT, **CITED))
+    original = _row(value=TEXT, **CITED)
+    ch = wired([_cand(_ID_A)], original)
     revised = await update_mod.revise_as_pipeline(
         "test",
         "personal",
         _ID_A,
         "Deploys happen on Tuesdays",
+        at_key=update_mod.key_in_namespace(original),
         if_match_sha256=served_content_sha256(TEXT),
         if_match_files=[],
     )

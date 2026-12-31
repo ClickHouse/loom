@@ -132,7 +132,8 @@ _ADMITTED = (
 )
 _JUDGED_HEADS = (
     "reads the heads beside the upstream ladder by the names alone, with their label fields, "
-    "and `upstream_reads.pg_head_versions` judges each, so a hidden head reads as cut"
+    "and `upstream_reads.pg_head_versions` judges each, so the list a hidden head is under "
+    "answers as missing"
 )
 _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
@@ -147,7 +148,8 @@ _LABEL_HEADS = (
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
     "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
-    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
+    "plan's test of the keys it located and a sync's of the memories its stored refs name "
+    "(`instructions.label_heads`)"
 )
 _ORPHANED = (
     "the decisions of a collection's mirror whose governing item resolves to none, so no "
@@ -210,7 +212,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunks:copy_revisions",
             "server.knowledge.store.chunks:count_active_by_uri",
             "server.knowledge.store.chunks:count_active_for_doc",
-            "server.knowledge.store.chunks:count_matching_chunk_hashes",
             "server.knowledge.store.chunks:count_revision",
             "server.knowledge.store.chunks:count_version",
             "server.knowledge.store.chunks:delete_versions",
@@ -279,14 +280,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.pipeline:_existing_keys_named",
             "server.memory.app.profile_search:reembed_after_write",
             "server.memory.app.records:_carry_folded_fields",
-            "server.memory.app.restore:_key_head",
             "server.memory.app.restore:_restore_embedding_mirror",
             "server.memory.app.restore:_undelete_left_unmirrored",
             "server.memory.app.run_retention:load_run_rows",
             "server.memory.app.set_chunks:_key_chunks",
             "server.memory.app.triple_follow:_rows_along_chains",
             "server.memory.store.conflicts:pair_still_held",
-            "server.memory.store.copy_rules:copies",
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
             "server.memory.store.decision_purge:identities_at",
@@ -310,7 +309,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.history:_status_before",
             "server.memory.store.history:fetch_version_rows",
             "server.memory.store.history:revision_by_client_op",
-            "server.memory.store.history:rollback_change_rows",
             "server.memory.store.learnings:rule_promoted",
             "server.memory.store.lifecycle:_clear_clickhouse_scope",
             "server.memory.store.lifecycle:_head_versions",
@@ -394,7 +392,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:heads_by_keys",
             "server.memory.store.pg_memory:live_key_heads",
             "server.memory.store.pg_working_memory:heads",
-            "server.memory.store.reads:_clickhouse_heads_by_ids",
+            "server.memory.store.reads:_clickhouse_rows_by_ids",
             "server.memory.store.reads:memory_rows_by_identity_keys",
         ),
         _KEYED,
@@ -512,6 +510,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.search.sql:superseded_naming_sql",
             "server.memory.store.conflict_candidates:_peer_candidates_sql",
             "server.memory.store.conflict_candidates:pinned_peers_sql",
+            "server.memory.store.history:_change_statement",
+            "server.memory.store.history:rollback_change_rows",
+            "server.memory.store.history:rollback_incoming_labels",
             "server.memory.store.lexical_pool:level_nearest",
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
@@ -523,8 +524,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_locate_then_preview",
             "server.memory.store.reads:_rows_sql",
             "server.memory.store.record_query:_matching_records",
+            "server.memory.store.review_queue:_counted",
             "server.memory.store.review_queue:_other_ctes",
+            "server.memory.store.review_queue:_recorded",
             "server.memory.store.review_queue:_unconfirmed_ctes",
+            "server.memory.store.review_queue:marked_keys_sql",
             "server.memory.store.review_queue:queue_keys_sql",
             "server.memory.store.session_briefs:_branch_join",
             "server.memory.store.session_briefs:_listing_sql",
@@ -568,12 +572,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:namespace_vector_rows",
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
-            "server.memory.store.past_time:before_retained_history",
             "server.memory.store.pg_memory:kept_head_count",
             "server.memory.store.profile_sources:sources_digest",
             "server.memory.store.reads:kept_row_count",
             "server.memory.store.reads:namespace_version",
-            "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
             "server.memory.store.vector_index:kept_count",
         ),
@@ -962,11 +964,19 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the scope it builds decides what is served, and it serves no row"
     ),
     "server.identity.app.namespace_validate:meaning": _DETAIL,
+    "server.identity.app.namespace_validate:_severity": (
+        "reads the severity kept beside each check's statement without running the statement"
+    ),
     "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
+    "server.memory.store.pg_memory:scoped_heads_by_ids": (
+        "reads the heads of ids by the names alone (`label_scope.pg_key`), with their label "
+        "fields, and `reads.heads_by_ids` judges each with `admits`, so a hidden head reads "
+        "as absent; `reads.settling_heads_by_ids` passes the plain filter, with its reason in "
+        "PLAIN_SCOPE"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.past_time:_change_range",
-            "server.memory.store.upstream_reads:_changed_sql",
             "server.memory.store.upstream_reads:decision_changes_since",
             "server.memory.store.upstream_reads:decision_lapses_since",
         ),
@@ -1084,7 +1094,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.item_links:_arm",
-            "server.knowledge.store.item_links:mention_ends",
             "server.knowledge.store.link_audits:_arm",
             "server.knowledge.store.link_audits:live_samples",
         ),
@@ -1092,6 +1101,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.app.evidence_transfer:read_admitted": (
+        "reads the hashes of the chunks at a page's positions under the label condition "
+        "the export took from label_scope for its page (`where`); it serves no row, the "
+        "hashes only choose the links that name a served chunk and hold it back "
+        "(`_links_of`)"
+    ),
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
     "server.tracker.store.source.items:located": (
         "runs `store_loom.located_sql` under the label condition of the request's read scope "
@@ -1143,6 +1158,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.pg_records:writer_heads": (
+        "a redaction's and the decision purge's read of the heads one writer (agent, user, "
+        "session) wrote at named keys, with the removal entries of that writer's memory row "
+        "at the key (`_WRITER_LABEL`): it serves no row, and the redaction judges each head "
+        "by those entries before it changes it (`redaction._postgres_records`)"
+    ),
     "server.memory.store.pg_records:write": (
         "a Postgres record write's reads, under the key's record lock, of the head it replaces "
         "with its writer's label fields and of its own writer's row at the key: it folds onto "
@@ -1198,10 +1219,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:distances",
             "server.memory.store.decision_reviews:corrected_in_review",
             "server.memory.store.embeddings:vector_models",
-            "server.memory.store.past_time:_span_end",
             "server.memory.store.past_time:key_of_id",
             "server.memory.store.past_time:namespaces_of_id",
-            "server.memory.store.past_time:scope_reduction",
             "server.memory.store.past_time_search:as_of_set",
             "server.memory.store.record_query:record_field_states",
         ),
@@ -1281,6 +1300,21 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.decision_moves:keys_of_ids",
+            "server.memory.store.decision_purge:ids_at_other_keys",
+            "server.memory.store.pg_memory:head_keys_by_ids",
+        ),
+        (
+            "the keys that hold a decision's memory or record ids, whatever their labels: a "
+            "narrowing removes every key a move of the decision whole wrote at "
+            "(`decision_narrowing._keys_moved_to`), and a purge by id leaves out an id a row "
+            "at another key holds (`decision_purge._own_ids`), so a row this read left out "
+            "would leave a copy of the decision behind or take what another decision holds; "
+            "it serves no row"
+        ),
+    ),
+    **dict.fromkeys(
+        (
             "server.memory.store.pg_memory:label_heads_by_identity_keys",
             "server.memory.store.reads:label_heads_by_identity_keys",
         ),
@@ -1323,6 +1357,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _CUTOVER,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.instructions:_moved_sql": (
+        "the versions a move left at the identities of the instruction-file refs a read "
+        "names (`labels.SUPERSEDED_TRACE`), their name and memory id alone: it tells which "
+        "row under the other name a ref belongs to, a row the read that serves it judges "
+        "under the condition, and serves no row"
+    ),
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
     **dict.fromkeys(
         (
@@ -1367,6 +1407,13 @@ _FOR_WRITE = (
 PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.reads:_get_by_key": _FOR_WRITE,
     "server.memory.store.pg_memory:head_by_key": _FOR_WRITE,
+    "server.memory.store.reads:settling_heads_by_ids": (
+        "a change request is settled by its memory's one shared head under the names of the "
+        "namespace's key, whoever may read it, so a change is closed for every caller at "
+        "once, and stays open while both names hold one; the list, the filing and the "
+        "decision each take the newest shared head their caller reads (`readable`) and note "
+        "it, and no kept version is returned"
+    ),
     "server.memory.store.reads:kind_heads_for_write": (
         "a hypothesis's status is the namespace's: its recompute reads every row it sets and "
         "every experiment that may assess it, whoever asked"
@@ -1398,7 +1445,20 @@ PLAIN_SCOPE: dict[str, str] = {
         "what a session sends to a team is compared with every note of its person and the "
         "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
-    "server.memory.app.copy_rules:_evaluate": _WRITE,
+    "server.memory.app.copy_rules:_evaluate": (
+        "a copy rule decides each candidate on every row at its key, under the destination "
+        "and its derived shadow, so a run never writes over a copy blind; each row says "
+        "whether the request's scope admits it, and the answer tells the caller nothing of "
+        "a row it does not read"
+    ),
+    "server.memory.store.copy_rules:copies": (
+        "the bound of a rule's undecided proposals counts every one of them, under the "
+        "destination and its derived shadow, so a run never holds more than the bound: no "
+        "count of an answer serves it, though the outcomes show it when the bound is full, "
+        "as a write's draft limits do; the run record's count takes the destination's own "
+        "rows that carry no label set or removal entry, which every reader reads; the "
+        "counts and rows served take the request's scope"
+    ),
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
     "server.memory.app.move:_old_key_held": (

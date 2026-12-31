@@ -146,6 +146,24 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   (200) are written unchecked and counted in `unchecked`. A batch that stored a row carries
   the `degraded` advisory `memory.search: namespace_over_scan_ceiling` when its namespace is
   past the scan ceiling, as `memory.set` does.
+- An entry of `memory.bulk_set` that is written alone for its label can fail on a store
+  error after others were stored. With an idempotency key, under the Postgres authority, the
+  call then still answers 200: that entry has `version: 0`, `conflict_verdict` is
+  `write_refused` and `next` holds the error's code, as for the later entries of its key.
+  Send those again under another key, since the same key answers the first call. Keep that
+  answer: when Loom could not store it, or the call ended more than 600 seconds after it was
+  admitted, the same key answers only the rows the call stored. When the store lost the answer
+  to an entry's commit, `next` says that the entry may be stored, and that the later entries
+  of its key were not tried: read that key before you send any of them again. Without a key
+  the call answers the error, and sending it again runs it again.
+- A 503 `PUBLICATION_PENDING` with `committed: true` from `memory.bulk_set` or
+  `memory.import` says the rows are stored and follow shortly, so the call is not sent
+  again. `refused_entries` lists every entry that was not stored, each with its `index`,
+  `key` and `reason`. Send only those again, once the reason is dealt with. An entry with the
+  reason `outcome_unknown` may be stored, so read its key first, and so for the later entries
+  of that key, whose reason is `not_tried`. Without that list, which only `memory.import`
+  leaves out, the call does not know what it stored: read the keys
+  ([the write path](../../architecture/storage-authority.md#publication)).
 - An entry whose text a
   [required regression suite](../../architecture/regression-suites.md#a-batch-write) holds
   is left out and the rest of the batch is written: its result has `version: 0` and
@@ -400,6 +418,19 @@ If the read fails, the server stores nothing and returns 503 `OVERLOADED` with
 `failed` and asks the caller to [send it again](./conflicts-and-refusal.md#resolving-conflicts).
 `namespace.tune_apply` marks the guide draft `failed` with `code: "OVERLOADED"` and
 the message in `detail`.
+
+### When a proposal cannot enter the queue
+
+Loom can refuse a proposal if the reviewers might lack access to its sources.
+Look for HTTP 403 with code `AUTH_INSUFFICIENT`, reason `review_required` and
+a message about source access. The proposal never reached the queue. This can
+happen when you ask for review with `proposed: true` or when a namespace rule
+requires review. A dry run reports the same refusal.
+
+Keep the draft private with all its source references. Ask a namespace admin to
+check which sources the reviewers can read. An agent’s run may include other
+reads besides the source it cited. Leave the review request and the source
+restrictions in place.
 
 ## Racing writers: `if_match_sha256`
 
@@ -2153,6 +2184,11 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A `number` or `integer` value is a finite number: an infinity, a NaN and an integer past
+  a float's range are refused (400 `BAD_FIELD_VALUE`), sent as a number or as its text. A
+  `string` field stores an infinity or a NaN as its text (`inf`, `-inf`, `nan`), in the
+  record's JSON too, and refuses a text UTF-8 cannot encode, half of a surrogate pair,
+  with the same code.
 - A `memory.record.write` that a field's type, enum or constraint refuses stores no record
   and supersedes none.
 - A record holds until its `valid_to`. For state a workflow keeps only for a while, such

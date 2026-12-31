@@ -7,12 +7,13 @@ the window; the extraction policy is read only for the org's admin or an admin o
 namespace; a failed section is
 reported in `skipped`, and a view whose counts failed is not complete; the excerpt
 comes from the listed rows' previews; a listed decision names the class its record is
-read by; nothing is written.
+read by, and a `high` one carries no people and no check flag; over MCP a view's type
+and tag names are fenced; nothing is written.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,11 +22,13 @@ from pydantic import ValidationError
 
 from server.memory.api.models_inspect import MemoryInspectInput
 from server.memory.app import inspect as mi
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store.inspect import excerpt
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
     _classed_record,
+    _minute,
     records,
 )
 from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
@@ -483,6 +486,43 @@ async def test_a_listed_decision_names_the_class_its_record_is_read_by(
     assert records.calls == [("ns", ["deploy/window"])] * 2  # one read per view
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sensitivity", ["high", ""])
+async def test_a_listed_high_decision_carries_no_people_and_no_check_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    trust_reads: SimpleNamespace,  # noqa: F811
+    records: SimpleNamespace,  # noqa: F811
+    sensitivity: str,
+) -> None:
+    """A mined decision among the newest, as the store lists it: its edge flags a word of
+    its outcome, and its active record, which a copy wrote, names who decided, who owns it
+    and when it is due. The view lists a `high` row without an excerpt and writes no audit
+    row. Fails when the handler lists a `high` decision with its people, a check flag or
+    its record's class, or one that is not `high` without them."""
+    mined = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
+    listed = {"memory_type": "decision", "source_class": "derived", "org": "o", "namespace": "ns"}
+    listed |= {**mined, "sensitivity": sensitivity}
+
+    def decision(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [_newest(sql, params)[0] | listed]
+
+    _minute(trust_reads, records, decision("", {})[0] | {"memory_id": MID})
+    fake = _ch(newest=decision)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    out = await mi.handle_memory_inspect(_inp(sample_limit=1))
+    (row,) = out.own.newest
+    assert (row.memory_id, row.memory_key, row.memory_type) == (MID, "deploy/window", "decision")
+    assert (row.sensitivity, row.origin) == (sensitivity, "meeting")
+    people = (row.decision_maker, row.owner, row.due)
+    if sensitivity == "high":
+        assert (people, row.check_flags, row.source_class) == ((None, None, None), [], "derived")
+    else:
+        assert people == ("Ana Ruiz", "Ben Lee", date(2026, 12, 1))
+        assert [f.text for f in row.check_flags or []] == ["18"]
+        assert row.source_class == "external"
+
+
 @pytest.mark.usefixtures("trust_reads")
 @pytest.mark.parametrize("recorded", [False, True], ids=["no_record", "a_record_with_no_class"])
 @pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
@@ -536,6 +576,127 @@ def test_a_newest_row_that_stores_no_class_is_fenced_as_copied_text_over_mcp(
             }
             assert row.get("source_class", "") == "" and ("source_class" in row) is explain
             assert row.get("decision_maker_basis") == ("asserted" if recorded else None)
+
+
+@pytest.mark.parametrize(
+    "counted",
+    ["imported", "external", "", "asserted"],
+    ids=["imported", "external", "no_class", "written_in_loom"],
+)
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+def test_a_view_s_type_and_tag_names_are_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, counted: str, explain: bool
+) -> None:
+    """A view counts its rows by memory type and by tag over rows of every class and names
+    no class per count, read over MCP. Each type and tag a writer chose is fenced as data,
+    in the text block and in `structuredContent`, whichever class the counted rows store,
+    a name shaped like a fence marker inside its block; one of Loom's own type names, a
+    status, a class and a category are served as written, a tag of such a name is fenced,
+    and every count is the view's. The handler's answer, which HTTP sends, holds every
+    name as written. Fails when a type or a tag a writer chose is served as written over
+    MCP, or when another count's name is fenced."""
+    import asyncio
+    import json
+
+    from server.memory.domain import prompt_fence
+    from server.transport import mcp_tools
+    from tests.unit.test_untrusted_fence import (
+        _MARKED_NAME,
+        _OWN_TYPE,
+        _WRITER_S_TAG,
+        _WRITER_S_TYPE,
+        _claude_code,
+        _count_name,
+    )
+
+    nonce = "0a1b2c3d"
+    types = [(_WRITER_S_TYPE, 3), (_OWN_TYPE, 2), (_MARKED_NAME, 1)]
+    tags = [(_WRITER_S_TAG, 3), (_OWN_TYPE, 2), (_MARKED_NAME, 1)]
+
+    def counts(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        row = {"status": "active", "source_class": counted, "first_at": T0, "last_at": T1}
+        return [row | {"memory_type": kind, "rows": n} for kind, n in types]
+
+    fake = _ch(tags=[{"tag": tag, "rows": n} for tag, n in tags], counts=counts)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    answered = asyncio.run(mi.handle_memory_inspect(_inp(sample_limit=0)))
+    for view in (answered.own, answered.others):
+        assert [(c.name, c.rows) for c in view.by_type] == types
+        assert [(c.name, c.rows) for c in view.top_tags] == tags
+
+    monkeypatch.setattr(prompt_fence, "new_nonce", lambda *parts: nonce)
+    call = _claude_code(monkeypatch)
+    try:
+        asked = {"subject": "user", "id": "u1", "sample_limit": 0, "explain": explain}
+        result = call("loom_memory_inspect", asked)
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+
+    text = result["content"][0]["text"]
+    body = text.removeprefix(prompt_fence.UNTRUSTED_NOTE + "\n")
+    for sent in (result["structuredContent"], json.loads(body)):
+        for view in ("own", "others"):
+            served = sent[view]
+            assert served["by_type"] == [
+                {"name": _count_name("name", kind), "rows": n} for kind, n in types
+            ]
+            assert served["top_tags"] == [
+                {"name": _count_name("name", tag, tag=True), "rows": n} for tag, n in tags
+            ]
+            assert served["by_status"] == [{"name": "active", "rows": 6}]
+            assert served["categories"] == [{"name": "decisions", "rows": 1}]
+            if counted:
+                assert served["by_source_class"] == [{"name": counted, "rows": 6}]
+    assert text != body  # the line that says what the markers mean opens the text block
+
+
+def test_the_least_budget_a_refusal_names_serves_the_views_with_their_names_fenced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The views read over MCP under a reply budget (`reply_chars`). The reply is measured
+    as it is sent, each type and tag a writer chose in its data block under the line that
+    says what the markers mean: a budget below that is refused, and the least the refusal
+    names, sent back as `reply_chars`, serves both views whole within it, their names
+    fenced. Fails when the reply is measured with its names as written, so that the least
+    is refused again or the reply sent is longer than it."""
+    from server.memory.domain import prompt_fence
+    from server.transport import mcp_tools
+    from tests.unit.test_untrusted_fence import (
+        _WRITER_S_TAG,
+        _WRITER_S_TYPE,
+        NONCE,
+        _claude_code,
+        _count_name,
+        _sent_size,
+    )
+
+    def counts(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        row = {"status": "active", "source_class": "", "first_at": T0, "last_at": T1}
+        return [row | {"memory_type": _WRITER_S_TYPE, "rows": 3}]
+
+    fake = _ch(tags=[{"tag": _WRITER_S_TAG, "rows": 3}], counts=counts)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    monkeypatch.setattr(prompt_fence, "new_nonce", lambda *parts: NONCE)
+    call = _claude_code(monkeypatch)
+    asked = {"subject": "user", "id": "u1", "sample_limit": 0}
+    try:
+        refused = call("loom_memory_inspect", asked | {"reply_chars": 300})
+        least = refused["structuredContent"]["min_reply_chars"]
+        served = call("loom_memory_inspect", asked | {"reply_chars": least})
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+
+    assert refused["isError"] and refused["structuredContent"]["reason"] == "reply_budget_too_small"
+    assert not served.get("isError") and _sent_size(served) <= least
+    assert served["content"][0]["text"].startswith(prompt_fence.UNTRUSTED_NOTE)
+    for view in ("own", "others"):
+        sent = served["structuredContent"][view]
+        assert sent["by_type"] == [{"name": _count_name("name", _WRITER_S_TYPE), "rows": 3}]
+        assert sent["top_tags"] == [
+            {"name": _count_name("name", _WRITER_S_TAG, tag=True), "rows": 3}
+        ]
 
 
 @pytest.mark.asyncio

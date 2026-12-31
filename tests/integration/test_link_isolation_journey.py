@@ -61,7 +61,6 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.store import item_links as links_store
 from server.knowledge.store import sources as sources_store
-from server.memory.api.models_loom_search import SearchOutput
 from server.memory.app import entity_records
 from server.memory.domain.entity_kinds import record_input
 from server.memory.domain.provenance import cli_actor
@@ -84,6 +83,8 @@ pytestmark = [
 
 ISSUE, CHANGE = corpus.ISSUES[0], corpus.CHANGES[0]
 MENTIONS = corpus.ISSUES[1]  # the eng item that names the alias
+# Every link of the corpus and of R is a lead, which the default authority leaves out.
+LINKS = {"depth": 2, "authority": "all"}
 ALIAS = entity_address("service", "svc-r")
 RESTRICTED = "https://wiki.example.com/ops/restricted-follow-up"
 RECORD = entity_address("service", "svc-restricted")
@@ -200,7 +201,7 @@ async def _seed_restricted(org: str, ch_client: Any) -> None:
                 corpus.SERVICE,
                 key="svc-restricted",
                 names=["Restricted service"],
-                aliases=["svc-r"],
+                aliases=[ALIAS],
             )
         ],
         actor=cli_actor("entity-import"),
@@ -220,7 +221,7 @@ class _Reads:
         return dict(r.json())
 
     def graph(self) -> dict[str, Any]:
-        body = {"namespace": corpus.ENG, "source_uri": ISSUE, "links": {"depth": 2}}
+        body = {"namespace": corpus.ENG, "source_uri": ISSUE, "links": LINKS}
         out = KnowledgeGetOutput.model_validate(self.op("knowledge.get", body))
         return out.model_dump(mode="json", by_alias=True)["graph"]
 
@@ -248,7 +249,7 @@ class _Reads:
         return dict(result["structuredContent"])
 
     def fetched(self) -> dict[str, Any]:
-        arguments = {"namespace": corpus.ENG, "source_uri": ISSUE, "links": {"depth": 2}}
+        arguments = {"namespace": corpus.ENG, "source_uri": ISSUE, "links": LINKS}
         out = KnowledgeGetOutput.model_validate(self.tool("loom_fetch", arguments))
         return out.model_dump(mode="json", by_alias=True)["graph"]
 
@@ -262,14 +263,15 @@ class _Reads:
             "facet_counts": ["target_branch"],
             "top_k": 20,
         }
-        out = SearchOutput.model_validate(self.tool("loom_search", arguments))
-        dumped = out.model_dump(mode="json")
-        hits = [(h["source_uri"], h.get("score")) for h in dumped["knowledge"].get("results", [])]
-        return hits, dumped["facet_counts"]
+        # Read as sent: a hit leaves out the values at their default, so it is no whole
+        # `SearchOutput`.
+        out = self.tool("loom_search", arguments)
+        hits = [(h["source_uri"], h.get("score")) for h in out["knowledge"].get("results", [])]
+        return hits, out["facet_counts"]
 
     def mention(self) -> dict[str, Any]:
         """The resolution of the eng item's link to the alias `svc-r`."""
-        body = {"namespace": corpus.ENG, "source_uri": MENTIONS, "links": {}}
+        body = {"namespace": corpus.ENG, "source_uri": MENTIONS, "links": {"authority": "all"}}
         out = KnowledgeGetOutput.model_validate(self.op("knowledge.get", body))
         graph = out.model_dump(mode="json", by_alias=True)["graph"]
         (edge,) = [e for e in graph["edges"] if e["to"] == ALIAS]
@@ -387,11 +389,14 @@ async def test_a_restricted_item_never_shows_through_links_counts_ranks_aliases_
     assert [g["unresolved"] for g in _restricted(resolved)] == [0]
 
     db = tracker_contract_db
-    widgets, billing = await _ids(db, db.widgets), await _ids(db, db.billing)
-    assert widgets and billing and not widgets & billing
-    none = await router.answer(
-        "customer escalations for Example Corp", org=db.org, tracker_namespace=db.none
-    )
+    # The tracker reads its namespaces' classification from the directory, over a connected
+    # client.
+    async with stores():
+        widgets, billing = await _ids(db, db.widgets), await _ids(db, db.billing)
+        assert widgets and billing and not widgets & billing
+        none = await router.answer(
+            "customer escalations for Example Corp", org=db.org, tracker_namespace=db.none
+        )
     assert none.sections and all(s.status == "not_provided" for s in none.sections)
     assert all(s.lacking == ["audience"] for s in none.sections)
 

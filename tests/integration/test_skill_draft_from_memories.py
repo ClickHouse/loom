@@ -78,10 +78,12 @@ class _Bench:
         return answer
 
     async def memory(self, key: str, value: Any, *, namespace: str = "", **fields: Any) -> str:
-        """A memory written by the org's owner; its id."""
-        body = {"namespace": namespace or self.cited, "agent": AGENT, "memory_key": key}
-        body |= {"memory_type": "semantic", "value": value, **fields}
-        return str((await self.ok(self.owner, "memory.set", **body))["memory_id"])
+        """A source written by a bot scoped to its namespace."""
+        target = namespace or self.cited
+        writer = self.token(f"sa:author-{target}", [target], ["writer"])
+        body = {"namespace": target, "agent": AGENT, "memory_key": key}
+        body |= {"memory_type": "semantic", "value": value, "labels": [], **fields}
+        return str((await self.ok(writer, "memory.set", **body))["memory_id"])
 
     async def draft(self, call: Call, *pairs: tuple[str, str], **fields: Any) -> dict[str, Any]:
         refs = [{"namespace": namespace, "key": key} for namespace, key in pairs]
@@ -194,7 +196,7 @@ async def test_an_unreadable_and_a_missing_memory_answer_the_same_note(
     """`private` holds `plan`, and the author has no role on it. Fails if the two notes
     differ in code or wording beyond the pair the caller sent, if the answer is a 403,
     or if one readable memory still builds a draft."""
-    # The readable fact must not inherit a label from the private namespace.
+    # The two writers leave the readable fact independent of the private one.
     await bench.memory("kept", "Readable.")
     await bench.memory("plan", "Not the author's to read.", namespace=bench.private)
     asked = [(bench.cited, "kept"), (bench.private, "plan"), (bench.cited, "plan")]

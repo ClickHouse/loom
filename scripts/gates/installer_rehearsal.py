@@ -332,15 +332,32 @@ def previous_release(version: str, root: Path) -> str:
         return ""
 
 
+def shipped_clickhouse(version: str, work: Path, releases: str = GITHUB_RELEASES) -> str:
+    """The ClickHouse image the published bundle of `version` names, or "" when no such
+    bundle is out: a tag whose release is not published yet, or never was."""
+    archive = work / f"published-{version}.tar.gz"
+    url = f"{releases}/download/v{version}/loom-stack.tar.gz"
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            archive.write_bytes(response.read())
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        return ""
+    return pinned_image(archive)
+
+
 def build_previous_release(release_dir: Path, version: str, work: Path) -> str:
-    """The previous release's own installer, and its bundle built from its tag on
-    the ClickHouse release this release's bundle names, in `work/previous`;
-    returns its version, or "" when there is none."""
+    """The previous release's own installer, and its bundle built from its tag on the
+    ClickHouse release it shipped with, in `work/previous`; returns its version, or ""
+    when there is none. Its health check may need a program that a later ClickHouse image
+    lacks. A release with no published bundle takes the ClickHouse of this one's."""
     previous = previous_release(version, ROOT)
     if not previous:
         print(f"no final release below {version}: no upgrade rehearsed", flush=True)
         return ""
-    clickhouse = pinned_image(release_dir / "loom-stack.tar.gz")
+    clickhouse = shipped_clickhouse(previous, work)
+    clickhouse = clickhouse or pinned_image(release_dir / "loom-stack.tar.gz")
     run(
         "bash", str(SCRIPTS / "previous_release_files.sh"), previous, clickhouse,
         str(work / "previous"), cwd=ROOT,  # its tags
@@ -372,7 +389,8 @@ def serve_local_release(
     host = f"127.0.0.1:{registry_port}"
     wait_until_listening(f"http://{host}/v2/")
     # The previous release's tag carries this build too: the upgrade checks the
-    # installer's files, settings and volumes across bundles, not the older server.
+    # installer's files, settings and volumes and the move to this bundle's ClickHouse,
+    # not the older server.
     tags = [version] if previous in ("", version) else [version, previous]
     for source, name in ((args.image, "loom"), (args.extractor_image, "loom-extractor")):
         for tag in tags:

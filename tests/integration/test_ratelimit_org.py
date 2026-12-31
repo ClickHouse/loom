@@ -7,7 +7,6 @@ usage — even when each individual namespace is under its own cap.
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 import uuid
 from pathlib import Path
@@ -22,9 +21,19 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
 
-def _auth_headers() -> dict[str, str]:
-    tok = os.environ.get("LOOM_API_KEY")
-    return {"Authorization": f"Bearer {tok}"} if tok else {}
+def _auth_headers(org: str) -> dict[str, str]:
+    """A token of `org`: a token reaches its own org alone."""
+    from server.auth.jwt import mint_token
+
+    tok = mint_token(
+        subject="test-suite",
+        org=org,
+        namespaces=["*"],
+        roles=["writer"],
+        ttl_seconds=600,
+        is_service_account=True,
+    )
+    return {"Authorization": f"Bearer {tok}"}
 
 
 async def _set_ns_override(
@@ -72,7 +81,7 @@ async def test_org_cap_throttles_fan_out_across_namespaces(
 
     body = {"content": "x", "tags": []}
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=10.0, headers=_auth_headers()
+        base_url=control_plane_url, timeout=10.0, headers=_auth_headers(org)
     ) as c:
         # Tight org cap: 5 capacity, slow refill.
         # Per-ns default for knowledge.add is 10 — each ns alone would
@@ -110,7 +119,7 @@ async def test_sibling_org_unaffected_by_noisy_org(control_plane_url: str) -> No
     ns_q = f"q-{uuid.uuid4().hex[:6]}"
 
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=5.0, headers=_auth_headers()
+        base_url=control_plane_url, timeout=5.0, headers=_auth_headers(noisy)
     ) as c:
         await _set_org_override(c, noisy, "knowledge.add", capacity=2, rate=0.001)
         # Drain the noisy org's bucket entirely
@@ -135,6 +144,7 @@ async def test_sibling_org_unaffected_by_noisy_org(control_plane_url: str) -> No
                 "source_uri": "q-0",
                 "tags": [],
             },
+            headers=_auth_headers(quiet),
         )
     assert r.status_code == 200, (
         f"quiet org should be unaffected by noisy org's saturation: {r.text}"
@@ -149,7 +159,7 @@ async def test_ns_cap_still_applies_under_loose_org_cap(
     org = f"big-{uuid.uuid4().hex[:6]}"
     ns = f"tight-{uuid.uuid4().hex[:6]}"
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=10.0, headers=_auth_headers()
+        base_url=control_plane_url, timeout=10.0, headers=_auth_headers(org)
     ) as c:
         await _set_org_override(c, org, "knowledge.add", capacity=1000, rate=100)
         await _set_ns_override(c, ns, "knowledge.add", capacity=3, rate=0.5)
@@ -180,7 +190,7 @@ async def test_clear_org_override(control_plane_url: str) -> None:
     """clear: true on an org-scoped payload removes the override."""
     org = f"clearorg-{uuid.uuid4().hex[:6]}"
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=5.0, headers=_auth_headers()
+        base_url=control_plane_url, timeout=5.0, headers=_auth_headers(org)
     ) as c:
         await _set_org_override(c, org, "knowledge.add", capacity=2, rate=0.5)
         r = await c.post(
@@ -202,7 +212,7 @@ async def test_clear_org_override(control_plane_url: str) -> None:
 async def test_validation_rejects_both_scopes(control_plane_url: str) -> None:
     """Sending both `org` and `namespace` is ambiguous — must 422."""
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=5.0, headers=_auth_headers()
+        base_url=control_plane_url, timeout=5.0, headers=_auth_headers("o")
     ) as c:
         r = await c.post(
             "/v1/admin/ratelimit.set",
@@ -227,7 +237,7 @@ async def test_429_carries_headers_from_binding_bucket(
     org = f"hdrtight-{uuid.uuid4().hex[:6]}"
     ns = f"hdr-{uuid.uuid4().hex[:6]}"
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=5.0, headers=_auth_headers()
+        base_url=control_plane_url, timeout=5.0, headers=_auth_headers(org)
     ) as c:
         await _set_org_override(c, org, "knowledge.add", capacity=2, rate=0.5)
         await _set_ns_override(c, ns, "knowledge.add", capacity=100, rate=10)

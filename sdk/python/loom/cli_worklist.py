@@ -167,8 +167,9 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     # memory.dedup_resolve takes, which a worklist row does not carry.
     "duplicate": (
         "call memory.dedup_list --namespace {ns}",
-        "it lists each duplicate under its canonical, with the ids and the canonical key"
-        " `memory.dedup_resolve` takes",
+        "it lists the original and its copies. Skip groups with ambiguous_ids."
+        " For `memory.dedup_resolve`, use the two ids, the original's key and the copy's"
+        " pair_revision as if_match_pair",
     ),
     "proposal": ("proposals show REF --namespace {ns}", ""),
     # An accept takes the hash of what its reviewer read, which no worklist row carries:

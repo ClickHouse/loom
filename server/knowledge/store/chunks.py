@@ -1345,30 +1345,33 @@ async def count_matching_chunk_hashes(
     """Count live chunks whose `content_sha256` is in `chunk_hashes` and
     that live under a *different* source_uri than the current upsert —
     the boilerplate-overlap signal. Pure metadata; storage stays
-    per-document.
+    per-document. Only the chunks the request's label condition admits count, as
+    `find_doc_by_content_sha256` finds a document, with the retirements of every name the
+    condition reads (`label_scope.read_names`).
     """
     non_empty = [h for h in chunk_hashes if h]
     if not non_empty:
         return 0
     ch = ch or _default_client()
+    scope = await label_scope.scope(org, [namespace])
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": label_scope.read_names(scope),
+        "hashes": non_empty,
+        "ex": excluding_source_uri,
+    }
+    names = label_scope.namespaces_sql(scope, params)
     row = await ch.query_one(
-        """
+        f"""
         SELECT count() AS n
         FROM loom.chunks
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND content_sha256 IN {hashes:Array(String)}
-          AND source_uri != {ex:String}
-          AND """
-        + _LIVE_SQL
-        + """
+        WHERE org = {{org:String}}
+          AND {names}
+          AND content_sha256 IN {{hashes:Array(String)}}
+          AND source_uri != {{ex:String}}
+          AND {live_chunk_sql(namespaces="nss")}
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "hashes": non_empty,
-            "ex": excluding_source_uri,
-        },
+        params=params,
     )
     return int(row["n"]) if row else 0
 

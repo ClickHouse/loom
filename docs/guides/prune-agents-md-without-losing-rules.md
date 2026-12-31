@@ -120,6 +120,7 @@ with reason `no longer a rule a person stated`, not a new refusal.
 
 ## Related
 
+- [Check a public repository's CLAUDE.md and AGENTS.md](https://loom.clickhouse.com/agents-md-check) for paths that no longer exist, a file past 200 lines, and lines repeated across instruction files.
 - [Repository instruction files](../features/memory/repo-instructions.md)
 - [Agent instruction files](../features/integrations/agent-instructions.md): the Loom setup block, which a plan does not edit.
 - [Dashboard](../features/dashboard.md#the-pages): the Memories page search that takes a marker.

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Final
 from uuid import UUID
 
-from server.core import label_scope, naming
+from server.core import label_scope, naming, per_item_scope
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.logging_config import log_value
@@ -21,6 +23,22 @@ log = logging.getLogger(__name__)
 
 # The request's memo of the live holders `namespace_for_id` read for an id (`read_holders`).
 _HOLDERS: Final = "id_namespace.holders"
+
+
+@contextmanager
+def checking_id() -> Iterator[None]:
+    """Check an id and its labels without serving the source documents.
+
+    Keep the request's row and item restrictions. A read that returns
+    content checks and marks the rows it serves under its own scope.
+    """
+    from server.core import request_work
+
+    if not request_work.bound() or per_item_scope.current().checks_rows:
+        yield
+        return
+    with per_item_scope.bound(replace(per_item_scope.current(), checks_rows=True)):
+        yield
 
 
 async def namespace_for_id(
@@ -79,7 +97,10 @@ async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "
     `namespace_for_id` takes them."""
     import server.memory.store as memory_repo
 
-    stored = await memory_repo.namespaces_of_id(org, memory_id, strong=strong, own_actor=own_actor)
+    with checking_id():
+        stored = await memory_repo.namespaces_of_id(
+            org, memory_id, strong=strong, own_actor=own_actor
+        )
     return await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
 
 
@@ -290,15 +311,28 @@ def refuse_wildcard_row(namespace: str) -> None:
         raise ValidationError(WILDCARD_REFUSED)
 
 
-async def live_head_by_id(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
+async def live_head_by_id(
+    org: str, namespace: str, memory_id: str, *, shared: bool = False
+) -> MemoryRow | None:
     """The id's head in `namespace`, read current; None when it is gone or past its
-    expiry, which a read by id does not filter."""
+    expiry, which a read by id does not filter. With `shared`, the id's newest shared head
+    the request reads under the label scope of the namespace it is stored for (`heads_by_ids`
+    of `naming.target_of(namespace)` with `shared`), never a person's kept version
+    (`label_scope.holds_kept`), and None with none: what a review acts on. That read alone
+    notes the head it serves for the request's audit rows (`audit_label.note`), so a kept
+    version the request reads beside it is not named."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
-    row = await memory_repo.get_by_id(
-        memory_id, org=org, namespace=namespace, fresh=True, strong=True, scope=WHOLE_NAMESPACE
-    )
+    if shared:
+        found = await memory_repo.heads_by_ids(
+            org, naming.target_of(namespace), [memory_id], strong=True, shared=True
+        )
+        row = found.get(memory_id)
+    else:
+        row = await memory_repo.get_by_id(
+            memory_id, org=org, namespace=namespace, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        )
     expired = (
         row is not None
         and row.expires_at is not None

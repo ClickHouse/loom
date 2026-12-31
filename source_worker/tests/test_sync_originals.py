@@ -109,6 +109,7 @@ class _FileServer(_Server):
             "sha": sha,
             "searchable": True,
             "checked_at": "",
+            "partition": "",
         }
         self.writes[key, revision] += 1
         return _ok({"status": "stored", "source_uri": "source://" + key})

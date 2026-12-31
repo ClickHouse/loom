@@ -349,7 +349,7 @@ export function LibraryCollections({
       // The titles and places other pages show come from one shared read.
       invalidateSharedCollections();
       if (r.erasure_status && r.erasure_status !== "completed") {
-        // `in_progress`: another run of the erasure is still at work, and nothing failed.
+        // `in_progress`: another run is at work, or the recovery worker resumes this one.
         const erasing = r.erasure_status === "in_progress" ? "is still running" : "is being retried";
         toast(`Deleted ${collectionTitle(c)}; erasing what it held ${erasing}`, "info", {
           detail: `erasure ${r.erasure_id}`,

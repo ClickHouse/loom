@@ -13,7 +13,7 @@ from typing import Any, Final
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import ch_names, ch_params, pg_mirrors
+from server.core import ch_names, ch_params, pg_mirrors, shard_replaced_tables
 from server.core.replicas import CPU_SQL, on_every_replica
 from server.core.repo_base import _CHClient
 from server.insights.store.cost import MODEL_ENTRY_SQL, scan_source, select_dims
@@ -37,8 +37,8 @@ ORDER BY name
 # The CPU of each tag `<op> <request id>` a statement carries (a source turn's
 # `worker.<name>[.turn] st_<hex>`) over the window, on every replica. A statement keyed to
 # another org is left out; an unkeyed one (auth off, or a worker turn without the Postgres
-# authority's org key) joins by its tag alone. Private work clears its tag, so it carries
-# no id and counts nothing.
+# authority's org key) joins by its tag alone. Private work sends no request id (an empty
+# tag, or the op alone under `ch.op_named`), so the space filter drops it and it counts nothing.
 _REQUEST_CPU_SQL: Final = f"""
     SELECT splitByChar(' ', log_comment)[1] AS operation,
            splitByChar(' ', log_comment)[2] AS request_id,
@@ -75,7 +75,10 @@ async def storage_by_namespace(
     mirror's rows are counted as they stand, with no barrier: a stale row holds as many
     bytes."""
     db = ch_names.database()
-    tables = [str(r["name"]) for r in await ch.query_all(STORAGE_TABLES_SQL, {"db": db})]
+    # A table content shards replace holds no namespace's rows under the Postgres authority.
+    guarded = shard_replaced_tables.guarded()
+    listed = await ch.query_all(STORAGE_TABLES_SQL, {"db": db})
+    tables = [str(r["name"]) for r in listed if f"{ch_names.SCHEMA}.{r['name']}" not in guarded]
     if not tables:
         return {}
     params: dict[str, Any] = {**scope_params, "org": org, "db": db}

@@ -2,10 +2,12 @@
 out a row whose listed version was gone before its value was read; a row names the class
 its text is read by when its memory stores a copied class or none Loom knows; over MCP
 such a row's value and type are fenced, and a conflicted decision's people are fenced
-with or without a basis, under an empty key too."""
+with or without a basis, under an empty key too. A `high` decision is listed without its
+value, its people and its check flags."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -17,16 +19,19 @@ from server.core.ch import sequential_reads_active
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops
+from server.memory.app.decision_trust import PEOPLE_WIRE
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import conflicts as conflicts_repo
-from tests.unit.test_decision_trust import _classed_record
+from tests.unit.test_decision_trust import _classed_record, _minute
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 from tests.unit.test_decision_trust import records as records  # the fixture
 
 
 def _located(version: int, value: str | None, sensitivity: str = "") -> dict[str, Any]:
-    """One row as the store returns it: `value` None for a high row and for a row its
-    fetch did not return."""
+    """One row as the store returns it, stored in the namespace `n`: `value` None for a
+    high row and for a row its fetch did not return."""
     return {
+        "namespace": "n",
         "memory_id": f"m{version}",
         "memory_key": f"decision/{version}",
         "memory_type": "fact",
@@ -195,6 +200,7 @@ async def test_conflicts_list_projects_persisted_capture_origin(
     async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         return [
             {
+                "namespace": "n",
                 "memory_id": "m1",
                 "memory_key": "decision",
                 "memory_type": "fact",
@@ -384,6 +390,78 @@ async def test_a_row_keeps_its_class_when_the_people_read_fails(
     assert served["source_class"] == "external" and "owner" not in served
 
 
+# ------------------------------------------------- a high decision among the rows
+
+MINED = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
+
+
+def _conflicted(
+    reads: SimpleNamespace, records: SimpleNamespace, sensitivity: str
+) -> dict[str, Any]:
+    """A conflicted meeting decision the extractor mined (`_minute`), located with
+    `sensitivity`, its value read unless it is `high`."""
+    value = None if sensitivity == "high" else '"Ship the beta on the 18th"'
+    row = {**_located(3, value, sensitivity), "memory_type": "decision", **MINED}
+    row |= {"memory_id": "0b9c6f3e-5d0a-4c1e-9a43-1f6f2c7d8e90", "source_class": "derived"}
+    _minute(reads, records, {**row, "namespace": "n"})
+    return row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields", [None, ["owner", "decision_maker", "due", "check_flags"], ["owner", "due"]]
+)
+async def test_a_high_decision_is_listed_without_its_people_and_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    reads: SimpleNamespace,
+    records: SimpleNamespace,
+    fields: list[str] | None,
+) -> None:
+    """A `high` row is listed without its value, and the listing writes no audit row.
+    Fails when a conflicted decision whose sensitivity is `high` is served with its
+    record's decision maker, owner or due date, with a check flag, whose `text` is a word
+    of the decision, or under the class of a record whose people it does not carry,
+    whole or under `fields` that name them; or when it is listed without its key, id,
+    type or sensitivity."""
+    row = _conflicted(reads, records, "high")
+    (served,) = (await _listed(monkeypatch, [row], 1, fields=fields)).model_dump(mode="json")[
+        "rows"
+    ]
+    assert not PEOPLE_WIRE & served.keys()
+    if fields is None or "check_flags" in fields:
+        assert served["check_flags"] == []
+    else:
+        assert "check_flags" not in served
+    assert "source_class" not in served
+    kept = {"memory_id": row["memory_id"], "memory_key": "decision/3", "sensitivity": "high"}
+    assert {k: served[k] for k in kept} == kept
+    if fields is None:
+        assert (served["memory_type"], served["value"]) == ("decision", None)
+        assert (served["origin"], served["content_sha256"]) == ("meeting", "")
+        assert served["confirmation"]["state"] == "unconfirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sensitivity", ["", "medium"])
+async def test_a_decision_that_is_not_high_is_listed_with_its_people_and_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    reads: SimpleNamespace,
+    records: SimpleNamespace,
+    sensitivity: str,
+) -> None:
+    """Fails when a conflicted decision that is not `high` loses its people, its check
+    flags or the class its record is read by."""
+    row = _conflicted(reads, records, sensitivity)
+    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
+    assert (served["decision_maker"], served["owner"], served["due"]) == (
+        "Ana Ruiz",
+        "Ben Lee",
+        "2026-12-01",
+    )
+    assert [f["text"] for f in served["check_flags"]] == ["18"]
+    assert (served["source_class"], served["value"]) == ("external", "Ship the beta on the 18th")
+
+
 # ---------------------------------------------------------------- rows over MCP
 
 NONCE = "0a1b2c3d"
@@ -534,3 +612,42 @@ def test_a_decision_under_an_empty_key_keeps_its_people_fenced_in_a_lean_reply(
     note, _, text = result["content"][0]["text"].partition("\n")
     assert note == prompt_fence.UNTRUSTED_NOTE
     assert json.loads(text) == result["structuredContent"]
+
+
+@pytest.mark.asyncio
+async def test_a_page_listing_one_id_under_both_names_reads_each_within_one_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's kept version shares its id with the shared row beside it, so the page
+    reads each name's rows in a call of its own: the calls run side by side, each bounded
+    by the one deadline the page starts. Fails when they run one after the other, where
+    the first spends the second's budget."""
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(conflicts_ops.time, "monotonic", clock.monotonic)
+    events: list[tuple[str, tuple[str, ...], float | None]] = []
+
+    async def apply_page_trust(org, pairs, *, want=None, timeout_s=None):
+        names = tuple(sorted({str(listed["namespace"]) for _row, listed in pairs}))
+        events.append(("start", names, timeout_s))
+        await asyncio.sleep(0)
+        clock.advance(0.03)
+        events.append(("end", names, None))
+
+    monkeypatch.setattr(conflicts_ops, "apply_page_trust", apply_page_trust)
+    shared = {"namespace": "n", "memory_id": "m1"}
+    kept = {"namespace": "n~derived", "memory_id": "m1"}
+    other = {"namespace": "n", "memory_id": "m2"}
+    pairs: list[Any] = [(object(), shared), (object(), kept), (object(), other)]
+    await conflicts_ops._page_trust("o", pairs, None)
+    budget = pytest.approx(conflicts_ops._TRUST_BUDGET_S)
+    assert events == [
+        ("start", ("n",), budget),
+        ("start", ("n~derived",), budget),
+        ("end", ("n",), None),
+        ("end", ("n~derived",), None),
+    ]
+    events.clear()
+    await conflicts_ops._page_trust("o", [(object(), shared), (object(), other)], None)
+    assert events == [("start", ("n",), budget), ("end", ("n",), None)]
