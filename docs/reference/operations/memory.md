@@ -260,7 +260,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recount` | `bool \| None` | `None` | Server-side recount of a COUNT answer. |
 | `token_budget` | `int \| None` | `None` | Input budget for the synthesis window, in estimated tokens (at the prose rate). |
 | `personalize` | `bool \| None` | `None` | A recommendation-shaped question ("can you suggest…", "what should I…") is answered from the user's recorded preferences, tools and constraints first, then tailored. |
-| `window_rel_floor` | `float \| None` | `None` | LLM-free window cut: keep synthesis rows whose cosine is >= this fraction of the best row's (e.g. 0.75), never fewer than LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP rows. |
+| `window_rel_floor` | `float \| None` | `None` | LLM-free window cut: keep the rows whose cosine is >= this fraction of the best one's (e.g. 0.75), never fewer than LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and a row of the bound code index are not measured and stay. |
 | `decompose` | `Literal['', 'off', 'auto', 'always']` | `''` | Question decomposition: "" or "off" = none; "always" splits this question into 2-4 sub-questions (the cheap tier) and retrieves each; "auto" does so only on multi-hop or date-of-event cues. |
 | `world_knowledge` | `Literal['', 'forbid', 'allow']` | `''` | General-knowledge bridging: "" = the server setting (LOOM_MEMORY_ASK_WORLD_KNOWLEDGE, default forbid); "allow" lets the synthesizer combine a memory fact with public knowledge, marking the sentences that did (output `grounding` = "mixed")… |
 | `consistency` | `Literal['', 'inline', 'deferred']` | `''` | When the answer-vs-citation judge runs. "" = the server setting (LOOM_MEMORY_ASK_CONSISTENCY_MODE, default inline); "inline" awaits it and rides the verdict on the wire; "deferred" answers first — the wire fields stay empty and the verdict… |
@@ -303,8 +303,8 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `temporal_consistency` | `float \| None` | What the answer cited, scored without a model call (`cited_sessions` above is the list these are computed on). temporal_consistency: mean window score of the cited rows' dates against the question's bounded window (None = no window / no… |
 | `citation_concentration` | `float \| None` | 1 / distinct cited sessions; None when nothing was cited. |
 | `escalated` | `bool` | True when the cheap-tier answer failed its check and was redone on a stronger tier. |
-| `gate_mode` | `str` | Similarity-knee telemetry (`window_rel_floor`). gate_mode is "" when the cut was off or skipped, else knee \| floor \| kept_all; the counts say how many window rows the synthesizer actually read vs. dropped. |
-| `gate_kept` | `int` | Window rows the synthesizer read after the similarity-knee cut. |
+| `gate_mode` | `str` | Similarity-knee telemetry (`window_rel_floor`). gate_mode is "" when the cut was off or skipped, else knee \| floor \| kept_all; the counts are of the rows the cut measured: those it kept and those it removed. |
+| `gate_kept` | `int` | Rows the similarity-knee cut measured and kept. |
 | `gate_dropped` | `int` | Window rows the similarity-knee cut removed. |
 | `pending_extraction` | `int` | Deferred batches not yet extracted in scope; see MemorySearchOutput.pending_extraction. |
 | `pending_evidence` | `int` | Raw turns of those pending batches that were read into the synthesis window because they spoke to the question. > 0 says the answer used evidence no memory row carries yet. |
