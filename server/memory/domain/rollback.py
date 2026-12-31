@@ -25,8 +25,9 @@ from typing import Any
 @dataclass(frozen=True)
 class RollbackAction:
     """One key's move. `action` is `reinstate` (re-insert the version the
-    key had at T as the new head) or `remove` (the key did not exist at T
-    and is live now: tombstone it)."""
+    key had at T as the new head) or `remove` (tombstone the live head under its
+    own label: the key did not exist at T as the caller reads it, or its version
+    then is a delete the caller reads under a head it does not)."""
 
     agent: str
     user_id: str
@@ -65,10 +66,9 @@ class Page:
 class RollbackPlan:
     reinstate: list[RollbackAction] = field(default_factory=list)
     remove: list[RollbackAction] = field(default_factory=list)
-    # Keys of a derived shadow of which the caller reads one row only, each move as the
-    # caller sees it, written apart by their history: a reinstate of a key that comes into
-    # its reads, with no version it replaces, or a remove of one that goes out of them, as
-    # a key created after T does.
+    # Keys of a derived shadow that come into the caller's reads, the version at T read and
+    # the head not, each a reinstate with no version it replaces, written apart by their
+    # history.
     seen: list[RollbackAction] = field(default_factory=list)
     # How many keys come into the caller's reads, every one the read counted, those past
     # its bound too (`seen` names those it returned).
@@ -78,7 +78,7 @@ class RollbackPlan:
     skipped_no_head: int = 0
     # Keys created after T that are already tombstoned: nothing to do. Of a derived
     # shadow, also a key whose head the caller reads is a delete over a version then it
-    # does not read, which is written apart.
+    # does not read.
     skipped_already_gone: int = 0
     # Keys whose head only a person may change.
     skipped_protected: int = 0
@@ -87,18 +87,12 @@ class RollbackPlan:
     def changes(self) -> int:
         return len(self.reinstate) + len(self.remove)
 
-    @property
-    def seen_remove(self) -> int:
-        """The keys that go out of the caller's reads, as `seen` names them: each takes a
-        place in the bound, as a key created after T does."""
-        return sum(a.action == "remove" for a in self.seen)
-
     def shown(self, action: str) -> int:
-        """The keys the caller sees take `action`: those whose rows it reads, and those of
-        which it reads one row (`seen_reinstate`, `seen_remove`)."""
+        """The keys the caller sees take `action`: those the call writes, and those that
+        come into its reads (`seen_reinstate`)."""
         if action == "reinstate":
             return len(self.reinstate) + self.seen_reinstate
-        return len(self.remove) + self.seen_remove
+        return len(self.remove)
 
 
 def plan_rollback(
@@ -114,14 +108,18 @@ def plan_rollback(
       version_at       highest version ≤ T, 0 when the key did not exist at T
       protected_now    1 when only a person may change that head: the key stays
       protected        how many keys that differ are, on every row
+      tombstoned_then  1 when the version then is a tombstone
       seen_now, seen_at  of a derived shadow, whether the caller reads the head and
-                       the version then; a key with both rows of which it reads one is
-                       one it sees come into its reads or go out of them (`seen`), or,
-                       its head a delete, one gone already
+                       the version then; a key with both rows of which it reads the
+                       version then is one that comes into its reads (`seen`), and one
+                       of which it reads the head is one created after T to it: removed
+                       under its head's label, or gone already when the head is a delete
       seen_reinstate   how many keys of which the caller reads the version then alone
                        come into its reads, on every row
-    Without `as_seen` (the pass that writes the keys apart), a key of which the caller
-    reads one row is planned by its history, as any key is.
+    Without `as_seen` (the pass that writes the keys apart, whose heads the caller does
+    not read), a key is planned by its history, but one whose version then is a delete the
+    caller reads: its head is removed under its own label, since that delete written again
+    would be a row the caller reads of a key it is not told of.
     Rows where the two versions agree are already filtered by the query but
     are tolerated here.
     """
@@ -154,17 +152,25 @@ def plan_rollback(
         if v_now == 0:
             plan.skipped_no_head += 1
             continue
-        move = RollbackAction(*ident, "reinstate", v_now, v_at)
-        if as_seen and "seen_now" in r and bool(r["seen_now"]) != bool(r.get("seen_at")):
-            # One of its rows is read: the key comes back into the caller's reads, or
-            # leaves them. Neither shown move names the version the caller does not read,
-            # and a delete over that version is a key gone already, as with no version.
-            if r.get("seen_at"):
+        seen_now, seen_at = bool(r.get("seen_now")), bool(r.get("seen_at"))
+        if as_seen and "seen_now" in r and seen_now != seen_at:
+            if seen_at:
+                # Back into the caller's reads: the pass writes it by the head it does not
+                # read, and the shown move names no version it replaces.
                 plan.seen.append(RollbackAction(*ident, "reinstate", 0, v_at))
             elif tomb_now:
+                # A delete over a version the caller does not read: gone already, as a key
+                # created after T and deleted since is.
                 plan.skipped_already_gone += 1
             else:
-                plan.seen.append(RollbackAction(*ident, "remove", v_now, 0))
+                # Out of the caller's reads: a key created after T to it, tombstoned under
+                # the head's label as one is. Its version then is not written back over a
+                # head the caller reads: the key's head would be one it does not read, which
+                # drops the key from its history where a key created since lists the delete.
+                plan.remove.append(RollbackAction(*ident, "remove", v_now, 0))
             continue
-        plan.reinstate.append(move)
+        if not as_seen and seen_at and int(r.get("tombstoned_then") or 0):
+            plan.remove.append(RollbackAction(*ident, "remove", v_now, 0))
+            continue
+        plan.reinstate.append(RollbackAction(*ident, "reinstate", v_now, v_at))
     return plan

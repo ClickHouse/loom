@@ -1246,7 +1246,7 @@ async def served_source_keys(
         return set()
     if pg.enabled():
         return await pg_memory.live_keys(
-            org, key_names(namespace), keys, label=label, table="loom.memory"
+            org, key_names(namespace), keys, label=label, requested=True
         )
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "keys": keys}

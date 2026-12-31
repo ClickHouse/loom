@@ -259,15 +259,23 @@ def apply_channels(
     return out
 
 
+def audience_ids(ids: Iterable[str], view: ItemsView) -> list[str]:
+    """The channel `ids` an update's answer names, in the order given: on a request
+    narrowed to an audience those of the channels `view` shows in full, and every one
+    otherwise."""
+    if not reach.narrowed():
+        return list(ids)
+    return [i for i in ids if view.visibility.get(i, "hidden") == "full"]
+
+
 def audience_channels(
     channels: Sequence[KnowledgeSourceChannel], view: ItemsView
 ) -> list[KnowledgeSourceChannel]:
     """The `channels` an update's probe names and its mining hint counts: on a request
     narrowed to an audience those `view` shows in full, each as given, and every one
-    otherwise."""
-    if not reach.narrowed():
-        return list(channels)
-    return [c for c in channels if view.visibility.get(c.id, "hidden") == "full"]
+    otherwise (`audience_ids`)."""
+    named = set(audience_ids((c.id for c in channels), view))
+    return [c for c in channels if c.id in named]
 
 
 def apply_teams(teams: Sequence[KnowledgeSourceTeam], view: ItemsView) -> list[KnowledgeSourceTeam]:

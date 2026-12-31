@@ -279,8 +279,8 @@ async def test_a_version_the_callers_labels_hide_is_scrubbed_and_answered_as_mis
 ) -> None:
     """Fails when the answer of a scrub of a version the caller's scope of the target does
     not admit is the scrub's own: `redacted=true` and its counts tell the caller the
-    version exists. The scrub runs either way, as memory.delete removes a version it does
-    not serve."""
+    version exists. The scrub runs either way, as a keyed write supersedes a version it
+    does not serve."""
     _redacting(monkeypatch, label)
     scrubbed: list[tuple[str, str, int, str]] = []
     done = MemoryRedactOutput(

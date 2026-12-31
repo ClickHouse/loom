@@ -1186,9 +1186,9 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     if admitted:
         return await redaction()
     # A version the caller's labels hide is scrubbed all the same, and answered as a
-    # missing one, as memory.delete removes a version it does not serve: a policy's denial,
-    # a refusal, a failure or a degradation note would tell the caller that the version
-    # exists. The log names the version for an operator to scrub it again.
+    # missing one, as a keyed write supersedes a version it does not serve: a policy's
+    # denial, a refusal, a failure or a degradation note would tell the caller that the
+    # version exists. The log names the version for an operator to scrub it again.
     with degradations.scoped():
         try:
             await redaction()

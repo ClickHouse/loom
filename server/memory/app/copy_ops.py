@@ -5,7 +5,8 @@ it, which the embedding worker embeds.
 
 Every copy computes its own label from the row it copies (`labels.label_for_copy`): a copy
 whose label names a namespace is stored in the destination's derived shadow, and its
-removals are entered in the destination's summary."""
+removals are entered in the destination's summary. A copy of a decision's or another kind's
+row whose label would store it there is refused by `labels.label_for_copy`."""
 
 from __future__ import annotations
 
@@ -264,9 +265,11 @@ async def copy_one(
     entries first. The heads at the copy's identity under both names are read with
     sequential consistency and judged again (`copy_outcome.outcome_with`), and the insert holds
     the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded. A lock on a row the copy would
-    replace answers `refused` with `held` beside that row. The destination's blacklist, a
-    label that cannot be stored and the fences of the insert funnel refuse by raising."""
+    copy; a live version under the other name is superseded. A label that cannot be
+    stored, or that stores a kind's or a decision's row apart, refuses before the
+    destination is read. A lock on a row the copy would replace answers `refused` with
+    `held` beside that row. The destination's blacklist and the fences of the insert
+    funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -621,8 +624,9 @@ async def _shared_label(
     (`labels.label_for_copy`, as the caller's write into `namespace`), and the user the
     copy is filed under: the person of a label's person entry, as every labelled write is
     filed (`labels.person_user`), '-' otherwise. None and '-' with auth off, where no write
-    is labelled. Raises the label's refusal (422 `label_too_wide`, `derived_from_mirror`;
-    503 `derivation_pending`, `rollout_incomplete`) before anything is written."""
+    is labelled. Raises the label's refusal (422 `label_too_wide`, with cause `record` for a
+    kind's or a decision's row the label stores apart, `derived_from_mirror`; 503
+    `derivation_pending`, `rollout_incomplete`) before anything is written."""
     if not settings.auth_actually_required():
         return None, "-"
     ctx = labels.WriteContext.current(org, namespace, op)

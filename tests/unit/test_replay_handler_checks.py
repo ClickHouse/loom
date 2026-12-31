@@ -2007,6 +2007,13 @@ _UNNOTED_CALLERS = {
         "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
         "with `authz.names_namespace` and judges no caller"
     ),
+    ("server/knowledge/app/item_links_read.py", "_unnoted"): (
+        "resolves the finding records and decisions at the ends of the rows a links read "
+        "holds, before the owner check drops some of them, and keeps none of its checks "
+        "(`handler_checks_unnoted`), so none depends on a row the reader may not read; "
+        "each namespace one resolves in is one of the links read's scope, whose plan and "
+        "label scope noted their checks; it admits nobody"
+    ),
     ("server/code/app/repo_admin.py", "_inheritance_widening_refusal"): (
         "asks the restricted gate at admin on the op's own namespace, which the role gate "
         "(`authorize_op`) asked and noted before a stored answer is read; the org admin it "
