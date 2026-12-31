@@ -2102,10 +2102,10 @@ describe("Assistant: the worklist card", () => {
     expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
   });
 
-  // Fails when the line groups the digits of the scan ("1,500"): the tab's line prints its
-  // count ungrouped, and the pages are held to the ungrouped number.
-  it("prints the scan of the newest suggestions ungrouped, as the tab prints its count", () => {
-    expect(newestNotShown(1500)).toBe(NEWEST_NOT_SHOWN.replace("500", "1500"));
+  // Fails when the line prints the scan raw ("1500"): the card groups every count it
+  // prints, and the pages are held to the grouped number.
+  it("prints the scan of the newest suggestions grouped, as the card's counts", () => {
+    expect(newestNotShown(1500)).toBe(NEWEST_NOT_SHOWN.replace("500", "1,500"));
   });
 
   // Fails when the dashboard page quotes the line on what the suggestions' count includes,

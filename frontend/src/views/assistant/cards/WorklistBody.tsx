@@ -76,7 +76,7 @@ import { useCardSection } from "./section";
  * memory row names its key, its writer and its steward, and says how often its key was
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
- * answer but three: the rows the card shows of a kind and those it holds back, which it
+ * answer but four: the rows the card shows of a kind and those it holds back, which it
  * counts, the scan of the suggestions' list read (below), named where a read lists none
  * of a count above it, and the most orphaned decisions a purge takes, named where their
  * count is capped. The card compares only the suggestions' count and the limit of its own
@@ -1074,7 +1074,9 @@ export function KindSection({
     spec?.unlisted && (!k.truncated || shortWithinScan) && k.total > rows.length ? countIncludes(spec.unlisted) : null;
   // The one line a kind draws on what its count holds that no list shows. The heading is
   // read with it: a List all answer of no row takes the region that said how many rows show
-  // and hands the focus to the heading.
+  // and hands the focus to the heading. An answer of no row over a count above the scan is
+  // cut while the op's largest limit stays within the scan, so the two lines never stand
+  // together (tests/unit/test_worklist_card_kinds.py holds the limit).
   const unlistedId = `${id}-unlisted`;
   return (
     <section aria-labelledby={id} className="space-y-1.5" data-kind={k.kind}>

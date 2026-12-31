@@ -3252,8 +3252,8 @@ run has a **Runs** link, which opens the memory drawer on its Served revisions s
 legend under the sections says what served, runs, used and harm count, with the server's
 sentences on what the served count and a grade cover; what each number proves is on
 [the worklist](namespaces-and-sharing.md#what-each-number-on-an-item-proves). The card
-shows each number as the server answered it and computes none. It shows no
-value and no version, and the live copies of one key are separate rows told apart by their
+shows each of these numbers as the server answered it and computes none. It shows no value
+and no version, and the live copies of one key are separate rows told apart by their
 writer. A conflict, a fact under Evidence changed or a stale verification opens in the
 memory drawer under its writer's identity; a proposal opens in the Review queue's
 Proposals tab. A waiting thing that is
@@ -3347,14 +3347,15 @@ Settle these to list the rest." and has no button. Under Kinds and links Loom su
 the sentence ends "to list the rest, except suggestions that name memories you cannot
 read or that changed since.", and where **List all** lists fewer than 100 of a count of
 at most 500, the line on what the count includes stands in its place; where it lists
-none of a larger one, the line on the newest suggestions does. When the read fails, the
-rows on hand stay over "Showing 10 of 37. The rest could not be read." with **Retry**.
-An administrator's row under Draft suite cases is a regression suite whose draft cases
-wait: it names the suite, says how many of its draft cases wait and "Waiting for
-review", and opens [that suite's page](#regression-suites). For an answer that is
-missing a part, the card shows the "Part of this answer is missing:" notice of the
-Memories search above its sections, and "Nothing waits in what was read." when such an
-answer lists nothing.
+none of a larger one, the line on the newest suggestions does. A first read that lists
+none of that kind shows the line for its count alone, with no "Showing 0 of 37" and no
+**List all**. When the read fails, the rows on hand stay over "Showing 10 of 37. The
+rest could not be read." with **Retry**. An administrator's row under Draft suite cases
+is a regression suite whose draft cases wait: it names the suite, says how many of its
+draft cases wait and "Waiting for review", and opens
+[that suite's page](#regression-suites). For an answer that is missing a part, the card
+shows the "Part of this answer is missing:" notice of the Memories search above its
+sections, and "Nothing waits in what was read." when such an answer lists nothing.
 
 **A draft's action is the person's own click**, under their role. A guide or category draft
 has a tick box, and **Apply selected** opens a dialog that shows each ticked draft once: its
