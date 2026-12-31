@@ -127,10 +127,7 @@ async def handle_disclosure_by_id(
     # in place in its shadow. A kept row's copy judges again the version it is served, for
     # one that moved since this read, and meets the pin guard on memory.set's path at the
     # confirm, so only its preview is judged here, and only where memory.set is served the
-    # kept row: its person's, to its own target, with no newer version (`_confirm_serves_row`).
-    # A holder through a publication request, and a person disclosing to a target their own
-    # request names, are served another version of the key or none: their previews pass
-    # where that confirm may refuse.
+    # kept row (`_confirm_serves_row`).
     if revised.kept and serves_unread_text(row):
         raise nested_value_refusal()
     refused = disclosure.kind_disclosure_refusal(row.memory_type, row.tags, entries)

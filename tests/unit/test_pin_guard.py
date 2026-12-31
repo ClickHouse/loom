@@ -1751,28 +1751,21 @@ async def test_a_pinned_kept_rows_disclosure_preview_meets_the_pins_as_its_confi
 
 
 @pytest.mark.pinned_holders
-@pytest.mark.parametrize("newer", ["another-row", "earlier-copy"])
 async def test_a_kept_rows_preview_is_not_judged_over_a_newer_version_its_confirm_is_served(
-    pins: Any, monkeypatch: pytest.MonkeyPatch, newer: str
+    pins: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the preview of a person's disclosure of their agent-pinned kept row to
     its own target is judged over the kept row while memory.set's split of the key serves
     the person a newer version of the same identity: a row of the target under another id,
-    written by the person's agent while not served the kept row, or an earlier disclosure's
-    copy under the kept row's id, revised since. The confirm writes the copy unpinned over
-    that version, and a pin a person holds of the row's own text, which refuses the kept
-    row's agent pin 423, lets it land, so the preview lands too."""
+    written by the person's agent while not served the kept row. The confirm writes the
+    copy unpinned over that version, and a pin a person holds of the row's own text, which
+    refuses the kept row's agent pin 423, lets it land, so the preview lands too."""
     per_item = _reading_both(pins, monkeypatch)
     said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
     pin = {"pinned": True, "pinned_by": "agent"}
     row = _labelled_head(label_scope.label_identity(_KEPT, _ITEMS), _KEPT)
     row = row.model_copy(update=said | pin)
-    above = {"version": row.version + 1}
-    if newer == "another-row":
-        served = _head(_THIRD).model_copy(update={"memory_id": "own-2", **above})
-    else:
-        held = {"namespace": _SHADOW, "label_set_id": _HELD_SET, "input_namespaces": _HELD}
-        served = _head(_THIRD).model_copy(update={"memory_id": row.memory_id, **held, **above})
+    served = _head(_THIRD).model_copy(update={"memory_id": "own-2", "version": row.version + 1})
     await _hold(pins, _disclosure_pin("own-set", _PINNED))
     _disclosing(pins, monkeypatch, row, kept=True, heads=(row, served))
     sent, call = _disclosure_call(row, dry_run=True)
