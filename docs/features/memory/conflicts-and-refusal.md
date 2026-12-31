@@ -267,12 +267,13 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 
 ### A verdict reached after the answer
 
-`memory.set` of a new key (no live row under it), or under ClickHouse alone of a key's next
-value, of a searchable type and not `high`, with no `relations`, not stored in a derived
-shadow by its label ([labels](../../architecture/labels.md#storing-a-labelled-write)), not
-pinned, not a proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a
-longer one is chunked, and waits) answers once its row is stored, under the Postgres
-authority once it is committed: `conflict_verdict` is `pending`, `peers` and `next` are
+`memory.set` of a new key (no version of it its caller is served), or under ClickHouse alone
+of a key's next value, of a searchable type and not `high`, with no `relations`, not stored
+in a derived shadow by its label
+([labels](../../architecture/labels.md#storing-a-labelled-write)), not pinned, not a
+proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
+chunked, and waits) answers once its row is stored, under the Postgres authority once it is
+committed: `conflict_verdict` is `pending`, `peers` and `next` are
 empty, and the row has no search document yet. `memory.get` by key reads it at once. A write
 over a key's live value also stores a stub of its document with no vector, so until its
 document is stored a search serves neither value of the key rather than the replaced one; a
@@ -282,9 +283,18 @@ document is in and, when the step stores none, until the key is written again or
 `memory.reindex` runs with `force`, since the embedding worker passes over a key whose
 document holds the row's content. When the stub cannot be stored the write still answers,
 names `memory.set: replaced_value_served` in `degraded`, and the replaced value serves until
-the document is stored (after a hard stop, see below). The blacklist, the erased-content,
-review-rule, protection and required-suite refusals and a pinned key still answer on the
-request.
+the document is stored (after a hard stop, see below). A key whose only live version, under
+the name the row lands in, is one the caller's
+[labels](../../architecture/labels.md#one-current-version-per-key) hide is a new key to the
+request in either store: the row is stored over that hidden version, and the request sends,
+counts and answers what a write at a new key does, but for a `version` two above the hidden
+one's when that one's writer's clock ran ahead, so that the row replaces it. The step sends
+the stub over the hidden version's document beside the row's embed and before the row's
+document (under the Postgres authority once the row is published), as private work, so a
+stub that fails names nothing in `degraded`. Until it is in, the replaced value serves the
+hidden version's readers, and a stub that is not stored leaves it serving as one that fails
+above does. The blacklist, the erased-content, review-rule, protection and required-suite
+refusals and a pinned key still answer on the request.
 
 Who waits:
 
@@ -1557,7 +1567,11 @@ namespace, so `loom drops` shows what it removed. The sweep runs in ClickHouse
 with RE2, the engine the write path uses, and judges each row's current text once more
 before it tombstones it: a row rewritten in between stays when the pattern no longer
 matches it. `tombstoned`, the `memory.tombstoned` events and the drop rows count the rows
-the sweep deleted and no other. A row that changes under each of its tries stays, and
+the sweep deleted and no other. A match the caller cannot read, such as a labelled row it
+does not hold, is tombstoned too, with no count, event or drop row, and a sweep's
+`Server-Timing` and ledger row carry no statement figures
+([labels](../../architecture/labels.md#one-current-version-per-key)), so neither says
+whether there were such matches. A row that changes under each of its tries stays, and
 `error` says so: call `blacklist.sweep(pattern_id)` again. A `memory.set` or
 `memory.bulk_set` under way while its key is swept is checked against the patterns again
 before it is stored, so a clean value is kept, as a new memory, and one the pattern

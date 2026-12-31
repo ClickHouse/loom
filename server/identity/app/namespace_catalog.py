@@ -379,6 +379,7 @@ async def handle_namespace_register_category(
     claim, which never spans an embedding call. A call without it reads no category."""
     from server.embedding import get_embedder
     from server.embedding.documents import document_vector
+    from server.llm.embedding_route import Stored
 
     ch = get_client()
 
@@ -403,7 +404,8 @@ async def handle_namespace_register_category(
     embedded = False
     try:
         # Stored, and searched with a query's vector: a document.
-        embedding = await document_vector(embedder, text, path="memory")
+        stored = Stored(input.org, input.namespace)
+        embedding = await document_vector(embedder, text, path="memory", stored=stored)
         embedded = True
     except Exception:  # noqa: BLE001 — embed failure registers the category unembedded
         pass

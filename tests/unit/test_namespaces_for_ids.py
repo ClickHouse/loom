@@ -17,8 +17,9 @@ import pytest
 import server.auth.authz as authz
 import server.auth.fail_closed as fail_closed
 import server.memory.store as memory_repo
-from server.core import naming
+from server.core import label_scope, naming
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import LabelScope
 from server.erasure.api.models_speaker import AddedRowsPage
 from server.memory.app import id_namespace
 from server.memory.store.rows import IdHead
@@ -89,6 +90,24 @@ async def test_an_id_is_answered_under_each_spelling_given(calls: list[str]) -> 
 
 async def test_an_id_no_namespace_holds_answers_nothing(calls: list[str]) -> None:
     assert await id_namespace.namespaces_for_ids("acme", ["not-a-head"]) == ({}, False)
+
+
+async def test_ids_none_of_which_is_a_uuid_read_nothing(
+    calls: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No head carries an id that is no UUID. Fails when a lookup of such ids, one or many,
+    builds the org-wide label scope, which reads the publication requests naming the
+    caller, or reads any head or grant."""
+    loads: list[object] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        loads.append(targets)
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    assert await id_namespace.namespaces_for_ids("acme", ["not-a-head"]) == ({}, False)
+    assert await id_namespace.namespace_for_id("acme", "not-a-head", strong=True) is None
+    assert (calls, loads) == ([], [])
 
 
 async def test_an_id_in_a_namespace_the_caller_does_not_reach_answers_as_missing(

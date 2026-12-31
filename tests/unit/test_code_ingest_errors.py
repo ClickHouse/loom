@@ -288,6 +288,7 @@ async def test_clip_for_embedding_uses_the_embedders_token_count() -> None:
 @pytest.mark.asyncio
 async def test_embed_shrinking_halves_on_provider_length_rejection() -> None:
     from server.embedding.documents import embed_shrinking
+    from server.llm.embedding_route import DEPLOYMENT_TEXT
 
     calls: list[int] = []
 
@@ -302,7 +303,7 @@ async def test_embed_shrinking_halves_on_provider_length_rejection() -> None:
                 )
             return [[1.0]]
 
-    assert await embed_shrinking(_E(), "z" * 20_000, path="code") == [1.0]
+    assert await embed_shrinking(_E(), "z" * 20_000, path="code", stored=DEPLOYMENT_TEXT) == [1.0]
     assert calls[0] == 20_000 and calls[-1] <= 3_000 and len(calls) <= 5
 
 
@@ -311,6 +312,7 @@ async def test_embed_shrinking_raises_a_rate_limit_that_names_tokens_without_shr
     import httpx
 
     from server.embedding.documents import embed_shrinking
+    from server.llm.embedding_route import DEPLOYMENT_TEXT
 
     calls: list[int] = []
     request = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
@@ -327,20 +329,21 @@ async def test_embed_shrinking_raises_a_rate_limit_that_names_tokens_without_shr
             )
 
     with pytest.raises(httpx.HTTPStatusError):
-        await embed_shrinking(_E(), "z" * 20_000, path="code")
+        await embed_shrinking(_E(), "z" * 20_000, path="code", stored=DEPLOYMENT_TEXT)
     assert calls == [20_000]
 
 
 @pytest.mark.asyncio
 async def test_embed_shrinking_propagates_other_errors() -> None:
     from server.embedding.documents import embed_shrinking
+    from server.llm.embedding_route import DEPLOYMENT_TEXT
 
     class _E:
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             raise RuntimeError("401 Unauthorized")
 
     with pytest.raises(RuntimeError, match="401"):
-        await embed_shrinking(_E(), "z" * 20_000, path="code")
+        await embed_shrinking(_E(), "z" * 20_000, path="code", stored=DEPLOYMENT_TEXT)
 
 
 @pytest.mark.asyncio

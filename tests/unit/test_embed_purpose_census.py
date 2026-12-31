@@ -33,6 +33,9 @@ QUERY_CALLS: dict[tuple[str, str], str] = {
         "paired benchmark"
     ),
     ("server/code/app/search/vector.py", "_embed_timed"): "code.search's query",
+    ("server/identity/app/embedding_route_verify.py", "_vectors"): (
+        "an org route's query canaries, compared with the deployment's and never stored"
+    ),
     ("server/identity/app/namespace_catalog.py", "handle_namespace_search_categories"): (
         "a category search's query"
     ),
