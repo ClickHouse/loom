@@ -15,16 +15,20 @@ pass's selector, whose prompt prints every candidate, the premise check and the
 consistency judge. A call that prints memory rows while the ask has published no key
 runs outside the cache. A precedent lists each hit under its own key alone, so no answer
 is stored as one when a hit of its window quotes or names a memory whose key no hit of
-the window has, or keeps its call outside the cache."""
+the window has, or keeps its call outside the cache. A precedent lists the ranked rows
+its window leaves out beside its hits, as the cache rows do, and the read that serves it
+compares none of them."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.erasure.store import mutations, predicates, steps_graph
 from server.llm.cache import current_window_keys, set_window_keys
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import chunk_projection, code_grounding, deep_evidence
@@ -60,7 +64,7 @@ from tests.unit.test_ask_raw_turn_cache import cache as cache  # the fixture
 from tests.unit.test_current_state_observation import StubCH
 from tests.unit.test_derived_facts_plane import _GrabCH
 from tests.unit.test_memory_ask import _hit
-from tests.unit.test_memory_ask_precedents import _ask
+from tests.unit.test_memory_ask_precedents import H1, H2, _ask, _stored_in
 from tests.unit.test_memory_ask_precedents import prec_env as prec_env  # the fixture
 from tests.unit.test_memory_code_staleness import _link
 from tests.unit.test_memory_verify import _row
@@ -903,6 +907,226 @@ async def test_the_deep_selectors_row_lists_every_candidate_its_prompt_prints(
     assert len(printed) == 4 and "painted the hallway teal" in selection
     [row] = [r for r in cache.rows.values() if r["stage"] == "ask_deep_select"]
     assert (row["text"], row["window_keys"]) == ('{"picks": [0]}', ["m1", "m2", "m3", "m4"])
+
+
+_PRECEDENTS = "loom.memory_ask_precedents"
+# What a precedent stores in `window_sha256` for a ranked row its window leaves out.
+NAMED = "named"
+_FOUR_LISTED = (["ns"] * 4, ["m1", "m2", "m3", "m4"], [H1, H2, NAMED, NAMED])
+# The one line a synthesis prompt prints for the ranked rows its window leaves out.
+_LINE = {
+    "budget": (
+        "[… 2 more retrieved memories not shown; keys: m2, m3. "
+        "Fetch by key if the answer needs them.]"
+    ),
+    "window": (
+        "[… 2 more retrieved memories not shown, dated 2026-01-05 to 2026-03-09; "
+        "keys: m3, m4. Fetch by key if the answer needs them.]"
+    ),
+}
+
+
+def _listed(row: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
+    """The three window columns of a stored precedent."""
+    return row["window_namespaces"], row["window_keys"], row["window_sha256"]
+
+
+def _three_rows_over_the_budget(env: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The search ranks three rows with no date, the second longer than the least token
+    budget the wire takes, so the budget keeps the first alone. Answers the ask's
+    fields."""
+    env.hits = [
+        _hit("m1", excerpt="favorite color: blue"),
+        _hit("m2", excerpt=("lives in Oslo. " * 114)[:1700]),
+        _hit("m3", excerpt="painted the hallway teal"),
+    ]
+    monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
+    return {"token_budget": 256}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize("left_out_by", ["budget", "window"])
+async def test_a_precedent_lists_the_ranked_rows_its_window_leaves_out(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch, left_out_by: str
+) -> None:
+    """The prompt prints one line for the ranked rows its window leaves out, past the
+    window (`window`) or trimmed by the token budget (`budget`). The cache row lists
+    their keys, and the precedent lists them too: under the namespace each row is stored
+    in, with `named` where a row of the window holds its content hash. Fails when the
+    precedent lists its window alone."""
+    asked: dict[str, Any] = {}
+    if left_out_by == "window":
+        _four_ranked_rows(prec_env, monkeypatch)
+    else:
+        asked = _three_rows_over_the_budget(prec_env, monkeypatch)
+    degradations.begin()
+    out = await _ask(**asked)
+    await settle()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert _LINE[left_out_by] in user
+    assert all(str(hit.content_excerpt) not in user for hit in prec_env.hits[-2:])
+    [row] = cache.rows.values()
+    [stored] = prec_env.inserts
+    assert stored["cited_keys"] == ["m1"]
+    if left_out_by == "window":
+        assert row["window_keys"] == ["m1", "m2", "m3", "m4"]
+        assert _listed(stored) == _FOUR_LISTED
+    else:
+        assert out.context_trimmed == 2
+        assert row["window_keys"] == ["m1", "m2", "m3"]
+        assert _listed(stored) == (["ns"] * 3, ["m1", "m2", "m3"], [H1, NAMED, NAMED])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_lists_a_row_outside_its_window_under_the_namespace_it_is_stored_in(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fourth ranked row is stored in the namespace `b`, and the ask reads `ns`. The
+    precedent lists it under `b`, by the rule a row of the window is identified by, and
+    the third under `ns`. Fails when a row outside the window is listed under the
+    request's namespace whatever namespace it is stored in: a `namespace` erasure of `b`
+    then selects no precedent by that row."""
+    _four_ranked_rows(prec_env, monkeypatch)
+    _stored_in(prec_env.hits[3], "b")
+    out = await _ask()
+    assert out.source == "synthesized"
+    [stored] = prec_env.inserts
+    assert _listed(stored) == (
+        ["b", "ns", "ns", "ns"],
+        ["m4", "m1", "m2", "m3"],
+        [NAMED, H1, H2, NAMED],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_lists_the_memory_a_chunk_past_its_window_quotes(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chunk ranked past the window is listed under its own key and under the key of
+    the memory its passage was cut from, as the cache row lists it. Fails when the
+    precedent lists a row outside its window under the row's own key alone: a delete by
+    the parent memory's key then selects no precedent by that chunk."""
+    _four_ranked_rows(prec_env, monkeypatch)
+    prec_env.hits[2] = _chunk("chunk:s1:3", "user_bio", "Grew up in Oslo and moved to Bergen.")
+    degradations.begin()
+    out = await _ask()
+    assert out.source == "synthesized"
+    assert degradations.current() == [], "no read of the ask fell back"
+    [stored] = prec_env.inserts
+    assert _listed(stored) == (
+        ["ns"] * 5,
+        ["chunk:s1:3", "m1", "m2", "m4", "user_bio"],
+        [NAMED, H1, H2, NAMED, NAMED],
+    )
+
+
+async def _by_redaction(ch: Any, key: str) -> int:
+    return await redaction.delete_ask_precedents_by_key("o", key, namespace="ns", ch=ch)
+
+
+async def _by_namespace(ch: Any, namespace: str) -> int:
+    return await steps_graph.delete_ask_precedents_by_namespace("o", namespace, ch=ch)
+
+
+async def _by_listed_keys(ch: Any, keys: list[str]) -> int:
+    """The delete of a `user_id` erasure's precedent steps, over one slice of keys."""
+    return await mutations.delete_scoped(
+        _PRECEDENTS, org="o", scope_where=predicates.PRECEDENT_KEYS_IN, params={"keys": keys}, ch=ch
+    )
+
+
+# Each delete that selects a precedent by what it lists, with a value no row of the ask
+# has and then one of a ranked row the window leaves out: `m3`, and `m4`, stored in `b`.
+_DELETES: dict[str, tuple[Any, Any, Any]] = {
+    "namespace_erasure": (_by_namespace, "a", "b"),
+    "redaction": (_by_redaction, "user_name", "m4"),
+    "user_erasure": (_by_listed_keys, ["m9"], ["m3", "observation:m3"]),
+}
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize("delete", sorted(_DELETES))
+async def test_a_delete_by_the_key_of_a_row_outside_the_window_finds_the_precedent(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, delete: str
+) -> None:
+    """The precedent an ask stored over four ranked rows and a window of two, put in the
+    precedents table as stored: `memory.redact`'s delete and the key predicate of a
+    `user_id` erasure's precedent steps select it by the key of a row the window leaves
+    out, and a `namespace` erasure's step by the namespace such a row is stored in. None
+    selects it by a key or a namespace it does not list. Fails when the precedent lists
+    its window alone, or lists a row outside it under the request's namespace."""
+    send, absent, listed = _DELETES[delete]
+    _four_ranked_rows(prec_env, monkeypatch)
+    _stored_in(prec_env.hits[3], "b")
+    await _ask()
+    [stored] = prec_env.inserts
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_ask_precedents"))
+    await ch.insert(_PRECEDENTS, [stored])
+    [row] = await ch.query_all(
+        f"SELECT namespace, window_namespaces, window_keys FROM {_PRECEDENTS}"
+    )
+    assert row == {
+        "namespace": "ns",
+        "window_namespaces": ["b", "ns", "ns", "ns"],
+        "window_keys": ["m4", "m1", "m2", "m3"],
+    }
+    assert await send(ch, absent) == 0
+    assert await send(ch, listed) == 1
+    assert await ch.query_all(f"SELECT precedent_key FROM {_PRECEDENTS}") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_repeat_is_served_from_a_precedent_that_lists_rows_outside_its_window(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read that serves a precedent compares the rows that hold a content hash and
+    no other, so the rows listed beside the window change neither which ask a precedent
+    answers nor when it is served: the repeat is served while the window stands, with a
+    fifth row ranked past it and with the fourth no longer ranked. A reuse writes the
+    list again. Fails when the read compares a row listed under `named`, or when a reuse
+    writes the window's rows alone."""
+    _four_ranked_rows(prec_env, monkeypatch)
+    await _ask()
+    await settle()
+    [stored] = prec_env.inserts
+    assert _listed(stored) == _FOUR_LISTED
+    again = await _ask()
+    assert (again.source, again.memory_keys) == ("precedent", ["m1"])
+    reused = prec_env.inserts[-1]
+    assert (reused["reuse_count"], _listed(reused)) == (1, _FOUR_LISTED)
+    prec_env.hits.append(_dated("m5", "sanded the stairs", "2026-04-02"))
+    assert (await _ask()).source == "precedent"
+    prec_env.hits = [hit for hit in prec_env.hits if hit.memory_key != "m4"]
+    assert (await _ask()).source == "precedent"
+    assert len(prec_env.llm.calls) == 1
+    assert _listed(prec_env.inserts[-1]) == _FOUR_LISTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_that_lists_its_window_alone_is_served(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored row that lists the two rows of its window and no row beside them, as a
+    build that lists the window alone stores it, is served to the next ask. Fails when
+    the read asks a stored row to list the ranked rows outside its window."""
+    _four_ranked_rows(prec_env, monkeypatch)
+    await _ask()
+    [stored] = prec_env.inserts
+    row = prec_env.stored[stored["precedent_key"]]
+    for column in ("window_namespaces", "window_keys", "window_sha256"):
+        row[column] = row[column][:2]
+    assert _listed(row) == (["ns", "ns"], ["m1", "m2"], [H1, H2])
+    again = await _ask()
+    assert again.source == "precedent" and len(prec_env.llm.calls) == 1
 
 
 # The text of the five memories an ask over code ranks. `m4` holds a code link whose code

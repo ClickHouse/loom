@@ -28151,56 +28151,70 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1099. **A `memory.ask` caches no response written from an entity summary and stores no
       precedent over a hit that quotes a memory whose key no hit of its window has, a
-      derived aggregate names the memories whose facts it lists, the note on code that
-      moved names the memories of its lines, and `memory.redact` counts the cached answers
-      and precedents of its own namespace** (no migration; no wire field removed; a cache
-      row and a precedent row keep their shape). On N a hit is listed in a cache row
-      (`window_keys` of `loom.llm_response_cache`) under its own key and under the keys of
-      the memories it quotes, as its leg read them: a chunk's parent memory
-      (`parent_memory_key`), the memories a session digest compressed, the memory a
-      current-state observation repeats, the memories whose derived facts a derived
-      aggregate lists and the memories the note on code that moved, changed or went names
-      (`derived_from`). A derived aggregate is a count, a sum or a date span over derived
-      facts, and lists the object, amount and date of up to eight of them; a sum also
-      prints the unit of the first fact that carries one, and names that fact's memory.
-      The note is one hit of the ask's pool (`code:staleness`), written from the code
-      links of the memories among the pool's first eight rows before the window is cut and
-      served in no response; it carries the keys of the up to eight lines it prints. N
-      serves the keys a digest, an observation and a derived aggregate carry in
-      `derived_from`, the one field an ask reads them from, wherever such a hit is served
-      (`memory.search`, the `results` of `memory.ask`, `search.query`), and names in each
-      item of `derived_aggregate` the memory its fact was read from (`memory_key`). N-1
-      serves an empty `derived_from` there and no `memory_key` on an item, so during the
-      upgrade a client reads the keys or none by the replica that answers, and
-      `context.pack`, which prints no observation, prints `derived_from=` on a digest's
-      and an aggregate's line on N alone. An entity summary restates memories and carries
-      none of their keys: on N a model call of the ask that prints one runs outside the
-      cache, as does one that prints memory rows while the ask has published no key. A hit
-      that neither quotes nor restates a memory row (the interval between two event dates,
-      which prints the dates alone, and a typed record or a session passage with no parent
-      memory) is listed under its own key on both builds. A precedent
-      (`loom.memory_ask_precedents`) lists each hit of its window under the hit's own key
-      alone on both builds, since the read that serves a precedent compares that list with
-      the fresh window. N stores no precedent for a window that holds an entity summary,
-      or a hit that quotes a memory under another key (a chunk with a parent memory, a
-      digest of memories it names, an observation, a derived aggregate, the note on code
-      that moved) while no hit of the window has that memory's key. N-1 stores a precedent
-      for such a window, caches the responses of an ask whose window holds an entity
-      summary, and lists a derived aggregate and the note on code that moved in a cache
-      row under their own keys alone. A user erasure and `memory.redact` delete a cache
-      row and a precedent by the keys they list, by the same predicates on both builds,
-      and neither a call's cache key nor a precedent's key changes, so each build reads,
-      serves and deletes the rows the other stored. A delete by a memory's key finds such
-      a row of N-1 only through the other keys the row lists, on either build; otherwise
-      the row expires by its table's TTL, at a merge once 7 days (a cache row) or 30 days
-      (a precedent) have passed since it was written. `cache_rows_deleted` and
+      precedent lists the ranked rows its window leaves out, a derived aggregate names the
+      memories whose facts it lists, the note on code that moved names the memories of its
+      lines, and `memory.redact` counts the cached answers and precedents of its own
+      namespace** (no migration; no wire field removed; a cache row and a precedent row
+      keep their shape). On N a hit is listed in a cache row (`window_keys` of
+      `loom.llm_response_cache`) under its own key and under the keys of the memories it
+      quotes, as its leg read them: a chunk's parent memory (`parent_memory_key`), the
+      memories a session digest compressed, the memory a current-state observation
+      repeats, the memories whose derived facts a derived aggregate lists and the memories
+      the note on code that moved, changed or went names (`derived_from`). A derived
+      aggregate is a count, a sum or a date span over derived facts, and lists the object,
+      amount and date of up to eight of them; a sum also prints the unit of the first fact
+      that carries one, and names that fact's memory. The note is one hit of the ask's
+      pool (`code:staleness`), written from the code links of the memories among the
+      pool's first eight rows before the window is cut and served in no response; it
+      carries the keys of the up to eight lines it prints. N serves the keys a digest, an
+      observation and a derived aggregate carry in `derived_from`, the one field an ask
+      reads them from, wherever such a hit is served (`memory.search`, the `results` of
+      `memory.ask`, `search.query`), and names in each item of `derived_aggregate` the
+      memory its fact was read from (`memory_key`). N-1 serves an empty `derived_from`
+      there and no `memory_key` on an item, so during the upgrade a client reads the keys
+      or none by the replica that answers, and `context.pack`, which prints no
+      observation, prints `derived_from=` on a digest's and an aggregate's line on N
+      alone. An entity summary restates memories and carries none of their keys: on N a
+      model call of the ask that prints one runs outside the cache, as does one that
+      prints memory rows while the ask has published no key. A hit that neither quotes nor
+      restates a memory row (the interval between two event dates, which prints the dates
+      alone, and a typed record or a session passage with no parent memory) is listed
+      under its own key on both builds. A precedent (`loom.memory_ask_precedents`) lists
+      each hit of its window under the hit's own key alone on both builds, since the read
+      that serves a precedent compares those rows with the fresh window. On N it also
+      lists each ranked row its window leaves out, which the synthesis prompt stands for
+      with one line: under the row's key and the keys of the memories it quotes, as a
+      cache row lists it (`window_keys`), with the namespace the row is stored in
+      (`window_namespaces`) and `named` where a row of the window holds its content hash
+      (`window_sha256`). N compares the rows that hold a hash and no other, so on N those
+      rows change neither a precedent's key nor what a repeat must match. N-1 lists the
+      window alone. N stores no precedent for a window that holds an entity summary, or a
+      hit that quotes a memory under another key (a chunk with a parent memory, a digest
+      of memories it names, an observation, a derived aggregate, the note on code that
+      moved) while no hit of the window has that memory's key. N-1 stores a precedent for
+      such a window, caches the responses of an ask whose window holds an entity summary,
+      and lists a derived aggregate and the note on code that moved in a cache row under
+      their own keys alone. A user erasure and `memory.redact` delete a cache row and a
+      precedent by the keys they list, by the same predicates on both builds, and neither
+      a call's cache key nor a precedent's key changes, so each build reads and deletes
+      the rows the other stored, and serves them but for one case: N-1 compares every pair
+      a row lists, so it serves no precedent of N that lists a row outside its window,
+      answers that ask with a fresh synthesis and stores its own row in its place. A
+      `namespace` erasure on either build deletes a precedent of N by the namespace such a
+      row is stored in, as by a window row's. A delete by a memory's key finds a row N-1
+      stored where N stores none or lists more keys (a precedent whose window leaves
+      ranked rows out among them) only through the keys the row lists, on either build;
+      otherwise the row expires by its table's TTL, at a merge once 7 days (a cache row)
+      or 30 days (a precedent) have passed since it was written. `cache_rows_deleted` and
       `precedent_rows_deleted` of `memory.redact` count on N the deleted rows of the
       redacted memory's own namespace (the `memory.ask` responses and precedents asked
       there and the `code.ask` answers written from its memory) and on N-1 every deleted
       row of the org; the delete is the same statement on both. No operator step is
-      needed. After a rollback N-1 stores what it stored before, and serves and deletes
-      the rows N stored by the keys they list; a rollback needs no step.
+      needed. After a rollback N-1 stores what it stored before and deletes the rows N
+      stored by the keys they list; it serves them too, but for a precedent that lists a
+      row outside its window, which it replaces at the next ask; a rollback needs no step.
       `tests/unit/test_ask_cache_window_keys.py`,
+      `tests/unit/test_memory_ask_precedents.py`,
       `tests/unit/test_memory_code_staleness.py`, `tests/unit/test_profile_redaction.py`
       and `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the
       mixed-version gate does not check this rule.
