@@ -40,7 +40,7 @@ _LIVE = [
     "args",
     "model",
     "llm_calls",
-]  # an older table: no build_commit, instance, consumer, response_tokens
+]  # an older table: no build_commit, instance, consumer, response_tokens, call_tag
 
 
 class _FakeAsync:
@@ -142,6 +142,7 @@ async def test_ledger_insert_drops_the_unknown_columns_not_the_batch(
         "audience",
         "unpriced_calls",
         "cost_by_model",
+        "call_tag",
     )
     assert len(warned) == len(newer)
     assert {c for c in newer if any(f"'{c}'" in w for w in warned)} == set(newer)

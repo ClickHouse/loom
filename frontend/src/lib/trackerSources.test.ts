@@ -629,8 +629,8 @@ describe("a tracker on Loom's store", () => {
     ).toEqual(["team"]);
   });
 
-  // An org or platform admin's own reach covers no repository: a tracker reads one only
-  // where the caller is its maintainer.
+  // An org admin's own reach covers no repository: a tracker reads one only where the
+  // caller is its maintainer.
   it("offers a repository by the repository's own role, never by an admin's reach alone", () => {
     const row = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
       namespace,

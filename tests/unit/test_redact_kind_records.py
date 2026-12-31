@@ -359,9 +359,13 @@ async def test_a_redaction_keeps_the_record_of_the_keys_head_under_the_other_nam
     async def copies(*_a: Any, **_k: Any) -> list[int]:
         return [25]
 
+    async def no_facts(*_a: Any, **_k: Any) -> int:
+        return 0  # the operands' delete, which goes before the stamp
+
     monkeypatch.setattr(memory_repo, "live_heads_of_key", target_head)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", no_head)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_rows)
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", no_facts)
     monkeypatch.setattr(memory_repo, "redact_versions", copies)
     monkeypatch.setattr(memory_repo, "purge_kind_records", purge)
     monkeypatch.setattr("server.code.domain.index.repos.require_registry_read", lambda: None)
@@ -1048,6 +1052,10 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
     async def redact_versions(*_a: Any, **_k: Any) -> list[int]:
         return []
 
+    async def no_facts(*_a: Any, **_k: Any) -> int:
+        """The operand purge sends no delete here: the one that refuses is a record's."""
+        return 0
+
     async def derivatives(*_a: Any, **_k: Any) -> list[Any]:
         after.append("derived rows")
         return []
@@ -1061,6 +1069,7 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
     monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads(head))
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_profiles)
     monkeypatch.setattr(memory_repo, "redact_versions", redact_versions)
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", no_facts)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", derivatives)
     monkeypatch.setattr("server.code.domain.index.repos.require_registry_read", lambda: None)
     monkeypatch.setattr("server.memory.domain.lock.assert_unlocked", lambda *a, **kw: None)
@@ -1546,6 +1555,7 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
     monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads(head))
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_rows)
     monkeypatch.setattr(memory_repo, "redact_versions", no_rows)
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", none)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", no_rows)
     monkeypatch.setattr(memory_repo, "run_scrubs", no_counts)
     monkeypatch.setattr(memory_repo, "shared_copies", no_rows)

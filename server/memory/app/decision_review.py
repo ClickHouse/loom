@@ -1670,6 +1670,8 @@ async def _correct(
         payload |= to_record(reviewed_people(held, changed, refs))
     payload["alternatives"] = svc.clean_alternatives(decision_statement.alternatives(payload))
     payload["made_at"] = writer.created_at.isoformat()
+    # The reviewer set the changed fields; the record's other values are restated.
+    payload = svc.restated(payload, current, sent=changed)
     fields = tuple(f for f in CORRECTABLE_FIELDS if f in changed)
     return await _write_reviewed(
         input,
@@ -2034,6 +2036,9 @@ async def _accept(
     payload = proposed | to_record(
         reviewed_people(read_people(proposed, writer_agent=writer.agent), {}, {})
     )
+    # The reviewer sends none of it: a value the proposal stores that its field refuses is
+    # left out, as a version restates one of the record it is written over.
+    payload = svc.restated(payload, proposed)
     with own_write_reads():
         edges = await decision_sources.edges_of_decisions(head.org, [_key_of(head)])
     await decision_sources.pin_edges(head.org, edges.get(_key_of(head), []), p.base_record_id)

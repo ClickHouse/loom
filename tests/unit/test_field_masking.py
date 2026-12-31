@@ -17,7 +17,7 @@ import pytest
 from pydantic import BaseModel
 
 from server.auth import authz, fail_closed, field_access, reach, sharing
-from server.core import ch_params, label_scope
+from server.core import ch_params
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.evidence import TextRange
 from server.core.field_classes import EVERY, MASKED, Declaration, Held, OrgClasses
@@ -2095,11 +2095,8 @@ async def test_a_datasets_rows_are_masked_under_the_document_that_holds_them(
     async def no(*_: Any, **__: Any) -> bool:
         return False
 
-    async def yes(*_: Any, **__: Any) -> bool:
-        return True
-
     async def doc(*_: Any, **__: Any) -> Any:
-        return SimpleNamespace(version=1, revision=1)
+        return SimpleNamespace(namespace="support", version=1, revision=1)
 
     async def at_version(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return [{"dataset_id": "d1"}]
@@ -2108,7 +2105,6 @@ async def test_a_datasets_rows_are_masked_under_the_document_that_holds_them(
         return {}
 
     monkeypatch.setattr(copy_freshness, "hidden", no)
-    monkeypatch.setattr(label_scope, "admits_row", yes)
     monkeypatch.setattr(documents_store, "get_one", doc)
     monkeypatch.setattr(datasets_store, "at_version", at_version)
     monkeypatch.setattr(datasets, "_samples", samples)

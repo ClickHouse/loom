@@ -41,6 +41,7 @@ from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError
+from server.core.principals import subject_in
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import thresholds
 from server.core.vectors.index.classes import VectorClass
@@ -302,10 +303,13 @@ def paged(
     caller: AuthInfo | None,
 ) -> VectorSearchReportOutput:
     """The page `input` asks for of `listed`, the entries the caller is shown, ranked by
-    `rank_key`; its cursor is bound to the org `input` names, the caller and the class."""
+    `rank_key`; its cursor is bound to the org `input` names, the caller as it is there
+    (`subject_in`, so an operator's cursor never reads back for a member who shares its
+    handle, nor the member's for it) and the class."""
     listed = sorted(listed, key=rank_key)
-    subject = caller.subject if caller is not None else "-"
-    scope = [OP, input.org or "*", subject, input.vector_class or "*"]
+    org = input.org or "*"
+    subject = subject_in(caller, org) if caller is not None else "-"
+    scope = [OP, org, subject, input.vector_class or "*"]
     if input.cursor:
         after = _after(input.cursor, scope)
         listed = [e for e in listed if rank_key(e) > after]

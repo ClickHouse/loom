@@ -202,6 +202,7 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "total_items": "UInt",
     },
     "version_history": {
+        "repo": "String",
         "commit_sha": "String",
         "version": "String",
         "check_start_time": "DateTime",
@@ -212,6 +213,7 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "minor_version": "String",
     },
     "version_history_private": {
+        "repo": "String",
         "commit_sha": "String",
         "version": "String",
         "check_start_time": "DateTime",

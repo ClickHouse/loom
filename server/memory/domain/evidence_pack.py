@@ -11,6 +11,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
+from server.knowledge.domain.catalog_card import first_sentence
 from server.knowledge.domain.snippet import SNIPPET_MIN
 from server.memory.domain import code_change, served_label, session_change
 from server.memory.domain.context_layout import (
@@ -63,7 +64,7 @@ class EvidenceItem:
     # A line the list skips when it does not fit, instead of ending there: a long note
     # (a session hint) that would otherwise cut every shorter line ranked after it.
     skip_if_unfit: bool = False
-    # Keep the stored decision or constraint intact when fitting query snippets.
+    # Never shorten this line to a query snippet or overflow pointer.
     whole: bool = False
     # The served kind state of the row the item prints (`models_kinds.KindState`), which
     # the answer's use guidance carries; None for a row of no kind. Never printed.
@@ -121,6 +122,8 @@ class EvidenceItem:
     # meeting's words and keeps no class (`check_flags.check_lines`). The pack fences the
     # section that prints it (`context_layout.fence_section`). Never printed.
     copied: bool = False
+    # A relocation or dispute note belongs with the text. Never print one alone.
+    text_lead: str = ""
 
 
 @dataclass(frozen=True)
@@ -178,7 +181,7 @@ def _line(item: EvidenceItem) -> str:
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{item.discussion_labels}{marker}{code}"
     rest = cut_mark(item.rest_call) if item.rest_call else ""
-    lead = served_label.lead(item.served_label) + item.names_lead
+    lead = served_label.lead(item.served_label) + item.names_lead + item.text_lead
     body = f"- [{label_part(item.citation)}{labels}] {lead}{item.text}{rest}"
     return one_item("\n".join([body, *item.after]))
 
@@ -249,7 +252,9 @@ def _snippet_shares(
                 reserved[i] = needs[i]
                 room -= needs[i]
             continue
-        label = replace(item, text="")
+        # A relocation note comes out of this hit's share, as when it was
+        # part of the excerpt. It must not shrink an earlier hit's share.
+        label = replace(item, text="", text_lead="")
         marked = replace(label, rest_call=item.rest_call or call)
         minimum = min(needs[i], _stored(_line(marked)) + SNIPPET_MIN)
         if minimum <= room or (room == available and _stored(_line(label)) + 3 <= room):
@@ -388,6 +393,14 @@ def _unshown(kept: list[EvidenceItem], printed: set[str]) -> list[bool]:
     return owed
 
 
+def _pointer(item: EvidenceItem) -> str:
+    """Keep the citation and labels, shortening only the text of the line."""
+    brief = first_sentence(item.text, 120)
+    if len(brief) < len(item.text.strip()) and not item.rest_call:
+        brief = brief.removesuffix("…") + cut_mark("")
+    return _line(replace(item, text=brief))
+
+
 @dataclass
 class _Lines:
     """The lines of one list as they are fitted inside its budget."""
@@ -400,7 +413,7 @@ class _Lines:
     printed: set[str] = field(default_factory=set)
     read_named: bool = False  # a kept line of a following item ends with `DISPUTE_READ`
 
-    def add(self, item: EvidenceItem) -> bool:
+    def add(self, item: EvidenceItem, *, pointer: bool = False) -> bool:
         """Keep the item's line when the list then fits, measured as its section stores
         it (`_stored`): with the sentences it opens with, the room of each
         `DISPUTE_UNSHOWN` it would owe, and the room of `DISPUTE_READ` while it owes
@@ -408,7 +421,10 @@ class _Lines:
         decision (`names_room`). The first following item kept names the read, unless
         its caller rendered its line (`as_given`)."""
         names_read = bool(item.follows) and not item.as_given and not self.read_named
-        line = _line(item) + (DISPUTE_READ if names_read else "")
+        # The receipt belongs to the original item, even when its line is shorter.
+        line = _pointer(item) if pointer else _line(item)
+        if names_read:
+            line += DISPUTE_READ
         said = _opening(
             [*self.served, _state(item)],
             self.changed or bool(item.changed_in),
@@ -445,6 +461,7 @@ def pack_evidence(
     *,
     char_budget: int,
     max_per_group: int = 3,
+    overflow_pointers: bool = False,
 ) -> PackedEvidence:
     """Render a bounded, source-diverse evidence list.
 
@@ -465,7 +482,8 @@ def pack_evidence(
     that does not fit is skipped without ending the list. The first one printed ends
     with `DISPUTE_READ`, unless its caller rendered its line (`EvidenceItem.as_given`)
     and so named that read itself. An ordered item marked `skip_if_unfit` that does not
-    fit is skipped too; any other ends the list. A kept definition that carries its
+    fit is skipped too. Other hits end the list unless `overflow_pointers` lets
+    the remaining hits use a short line with their citation. A kept definition that carries its
     other claims (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is
     not printed or its dispute object is incomplete, and the first such line names the
     read before the note when no following item was printed. The room of the note and
@@ -484,7 +502,19 @@ def pack_evidence(
             truncated = True
             if item.skip_if_unfit:
                 continue
-            break
+            if not overflow_pointers:
+                break
+            # Keep warnings and related claims with the evidence they qualify.
+            if (
+                item.whole
+                or item.text_lead
+                or item.others
+                or item.after
+                or item.citation in followers
+            ):
+                continue
+            if not fitted.add(item, pointer=True):
+                continue
         if group not in groups:
             groups.append(group)
         for other in followers.get(item.citation, ()):

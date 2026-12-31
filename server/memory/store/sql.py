@@ -61,6 +61,8 @@ def _procedure_field(path: str, oversized: str) -> str:
 _PROCEDURE_TEMPLATE = _procedure_field(
     "'template'", "if(toFloat64OrNull({raw}) = 0, 'false', 'true')"
 )
+
+
 _PROCEDURE_TOTAL = _procedure_field(
     "'run_stats', 'total'",
     f"""if(isNotNull(toFloat64OrNull({{raw}})),
@@ -72,6 +74,9 @@ _PROCEDURE_TOTAL = _procedure_field(
             if(NOT startsWith(digits, '-') AND match(digits, '[1-9]'), '1', '0'),
             '"invalid"'), [{{string}}])[1])""",
 )
+# Any valid bounded 64-bit count fits well within PROCEDURE_FIELD_MAX_BYTES;
+# wider values (strings, bigints, objects) are never counted by `_run_counts`.
+_PROCEDURE_OK = _procedure_field("'run_stats', 'ok'", "'null'")
 _PROCEDURE_TAGS = _procedure_field("'tags'", "'true'")
 
 PROCEDURE_GUIDANCE_FIELDS = f"""
@@ -82,7 +87,7 @@ PROCEDURE_GUIDANCE_FIELDS = f"""
             ',"template":', {_PROCEDURE_TEMPLATE},
             ',"run_stats":',
                 if(JSONType({SERVED_VALUE}, 'run_stats') = 'Object',
-                   concat('{{"total":', {_PROCEDURE_TOTAL}, '}}'),
+                   concat('{{"total":', {_PROCEDURE_TOTAL}, ',"ok":', {_PROCEDURE_OK}, '}}'),
                    {_procedure_field("'run_stats'", "'true'")}),
             ',"tags":',
                 if(JSONType({SERVED_VALUE}, 'tags') IN ('Array', 'Object', 'String'),

@@ -26,10 +26,12 @@ def run_inner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str
             argv, capture_output=True, text=True, check=False, timeout=INNER_TIMEOUT_S, **kwargs
         )
     except subprocess.TimeoutExpired as expired:
-        pytest.fail(
-            f"the child process ran past its bound of {INNER_TIMEOUT_S} s; its output so far:\n"
-            f"{_text(expired.stdout)}{_text(expired.stderr)}"
-        )
+        wrote = _text(expired.stdout) + _text(expired.stderr)
+    # After the handler, so the failure carries no expired run as its context: the text of
+    # that one is the whole command line, a `-c` program included.
+    pytest.fail(
+        f"the child process ran past its bound of {INNER_TIMEOUT_S} s; its output so far:\n{wrote}"
+    )
 
 
 def _text(stream: str | bytes | None) -> str:
