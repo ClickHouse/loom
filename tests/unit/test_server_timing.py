@@ -8,10 +8,11 @@ the person reporting it already has open.
 The two store parts, `ch` and `pg`, go to a request that reads the whole namespace. A
 request that reads below it (a token pinned to a user, an `own_user` or `own_session`
 scope, a scope that does not resolve) is answered with `app`, `handler` and `provider`
-alone, and its ledger row keeps every figure. A request marked as one that touched a
-mirror is answered with `app`, `handler` and `provider` alone, and its ledger row keeps
-every figure. A request that holds its store parts back (it asked for rows its caller may
-not be admitted to, or answered an id as missing) is answered with them alone, and its
+alone, and the ledger row of such an op request keeps none of the figures the two parts
+would carry (`gates.read_scope`). A request marked as one that touched a mirror is
+answered with `app`, `handler` and `provider` alone, and its ledger row keeps every
+figure. A request that holds its store parts back (it asked for rows its caller may not
+be admitted to, or answered an id as missing) is answered with them alone, and its
 ledger row keeps none of the figures the two parts would carry."""
 
 from __future__ import annotations
@@ -410,15 +411,17 @@ _HELD = {STORE_PARTS_WITHHELD: "true"}
 
 
 @pytest.mark.parametrize("bearer", ["pinned", "whole-namespace"])
-def test_the_ledger_row_of_a_narrowed_request_keeps_its_store_figures(
+def test_the_ledger_row_of_a_narrowed_request_holds_its_store_figures_back(
     served: tuple[Callable[..., Any], list[Any]], bearer: str
 ) -> None:
-    """The row of a request holds every store figure of its statements, narrowed or not:
-    what the header leaves out is still on the row an operator reads."""
+    """The row of a request narrowed to a user holds none of the store figures its header
+    leaves out and says it held them back (`gates.read_scope`): what its statements read
+    grows with other users' rows in the granules beside its own. The row of a request that
+    reads the whole namespace keeps every figure."""
     send, rows = served
     assert send(bearer).status_code == 200
     (row,) = [r for r in rows if r.operation == "test.timing_scoped"]
-    assert _figures(row) == _STORE_FIGURES
+    assert _figures(row) == (_HELD if bearer == "pinned" else _STORE_FIGURES)
 
 
 def _held(hold: Callable[[], None]) -> Callable[[Any], Any]:

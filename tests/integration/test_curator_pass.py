@@ -327,6 +327,7 @@ async def test_status_follows_a_pass(org: _Org, monkeypatch: pytest.MonkeyPatch)
         "mode": "findings",
         "counts": dict.fromkeys(codes.SECTIONS, 0),
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     due = _at(int(row["run_id"].removeprefix("cur-")) + int(settings.curator_cadence_seconds))
     ok = await _with_the_switch_on(org, team, monkeypatch)
@@ -383,6 +384,7 @@ async def test_a_failed_pass_is_reported_with_its_outcome(
         "mode": "findings",
         "counts": {},
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     failed = await _with_the_switch_on(org, team, monkeypatch)
     assert (failed["state"], failed["last_pass"]) == ("failed", last)
@@ -941,6 +943,7 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
         "usd": 0.0,
         "model": "",
         "model_title": "",
+        "counts_withheld": False,
     }
     queued = await _opinions(org, team)
     assert (queued["request"], queued["items"]) == (reported, [])

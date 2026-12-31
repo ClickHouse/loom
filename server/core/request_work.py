@@ -424,8 +424,15 @@ def http_owner_bag() -> RequestWork | None:
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
+    """Whether the HTTP request this context runs in, or the one `scope` names, read a
+    mirror (`mark_mirrored`). With no `scope`, inside `mirror_marks_held`, a mark that
+    block keeps counts too, so the block's logs, metrics and spans are dropped as they
+    would be unheld (`diagnostics.public_diagnostics`)."""
     owner = _http_owner.get() if scope is None else scope.get(_HTTP_OWNER_KEY)
-    return isinstance(owner, RequestWork) and owner.mirror_marked
+    if not isinstance(owner, RequestWork):
+        return False
+    held = _mirror_held.get() if scope is None else None
+    return owner.mirror_marked or (held is not None and held.marked)
 
 
 def begin() -> RequestWork:
@@ -846,6 +853,38 @@ def mirror_marks_unnoted() -> Iterator[None]:
         yield
     finally:
         _marks_unnoted.reset(token)
+
+
+@dataclass
+class MirrorMarkHeld:
+    """Whether a read inside `mirror_marks_held` read a mirror (`mark_mirrored`)."""
+
+    marked: bool = False
+
+
+# Inside `mirror_marks_held`: the record a mark of a read of a mirror goes to, for the task
+# and those it starts, in place of the call and its HTTP request.
+_mirror_held: contextvars.ContextVar[MirrorMarkHeld | None] = contextvars.ContextVar(
+    "mirror_marks_held", default=None
+)
+
+
+@contextmanager
+def mirror_marks_held() -> Iterator[MirrorMarkHeld]:
+    """Keep a mark of a read of a mirror made inside (`mark_mirrored`) in what it yields
+    rather than on the call and its HTTP request, in this task and the tasks it starts,
+    where `mirror_marked` and `http_mirror_marked` read it as made, so the block's reads
+    turn private and its diagnostics are dropped as they would be unheld: for a read
+    whose answer the call may not serve, which marks the call (`mark_mirrored` again)
+    only where it serves it
+    (`document_reads._marks_apart`). A `mirror_marks_unnoted` block inside keeps its
+    marks off the record too."""
+    held = MirrorMarkHeld()
+    token = _mirror_held.set(held)
+    try:
+        yield held
+    finally:
+        _mirror_held.reset(token)
 
 
 def row_namespace() -> tuple[str, str] | None:
@@ -1421,12 +1460,16 @@ def bound() -> bool:
 def mark_mirrored() -> bool:
     """Mark a leg; False means no outer request bag exists and it must serve no mirror.
     Inside `mirror_marks_unnoted` the leg may serve, and nothing is marked. Inside
+    `mirror_marks_held` the mark is kept in that block's record alone. Inside
     `rows_apart` the mark is kept in that block's notes too, for each request that takes
     them (`note_rows`)."""
     bag = _current.get()
     if bag is None:
         return False
     if _marks_unnoted.get():
+        return True
+    if (held := _mirror_held.get()) is not None:
+        held.marked = True
         return True
     bag.mirror_marked = True
     bag.mirror_marks += 1
@@ -1538,8 +1581,14 @@ async def decided_terms(
 
 
 def mirror_marked() -> bool:
+    """Whether the call read a mirror (`mark_mirrored`); inside `mirror_marks_held`, a
+    mark that block keeps counts too, so a read there that asks it turns private on it as
+    it would unheld (`http_mirror_marked` drops the block's diagnostics)."""
     bag = _current.get()
-    return bag is not None and bag.mirror_marked
+    if bag is None:
+        return False
+    held = _mirror_held.get()
+    return bag.mirror_marked or (held is not None and held.marked)
 
 
 def withhold_answer() -> None:

@@ -20,7 +20,7 @@ import json
 import logging
 import uuid
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal
@@ -33,6 +33,7 @@ from server.auth.sharing import is_collection
 from server.auth.single_user import single_user_person
 from server.code.app import repo_scope
 from server.code.domain.index.repos import RegistryUnread
+from server.core import audit_label, naming
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
@@ -82,14 +83,16 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadUnpublished
+from server.memory.app import labels as write_labels
 from server.memory.app import provenance
+from server.memory.domain import labels as label_rules
 from server.memory.domain import review_policy
 from server.observability import audit
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.knowledge.app.writes import DraftPublish, PreparedText
+    from server.knowledge.app.writes import CommitResult, DraftPublish, PreparedText
 
 log = logging.getLogger("loom.knowledge.drafts")
 
@@ -151,6 +154,10 @@ class Proposal:
     # stores them.
     author_kind: str = ""
     evidence_class: str = ""
+    # The label columns its write computed before its claim (`labels.label_columns`), which
+    # the draft stores for its publish (`drafts.drafted_label`); empty for a write that
+    # computed none.
+    label: Mapping[str, Any] = field(default_factory=dict)
 
     def sends_links(self) -> bool:
         """Whether it sends links a stored draft carries: `derived_from`, or entries of
@@ -258,20 +265,23 @@ class DraftBatch:
         author's draft of the document. A proposal the live document already holds is
         `unchanged` and stores nothing, as a guarded write would, unless it sends links a
         draft carries (`Proposal.sends_links`): a draft holds them with the live text. A
-        retry of the author's open draft stores nothing; a write builds on the author's
-        open draft its hash names, from any session, else on its session's own
-        (`drafts.builds_on`); one that does not is a conflict (`_conflict`); a new draft
-        past the limits raises DraftLimitError 409. Drafts a newer revision overtook are
-        stored `outdated` on the way. `unserved`: the row at the address, live or deleted,
-        when the author is not served it (`prior` None). The other authors' drafts there
-        are that document's, which its delete outdates: only the author's own drafts are
-        judged, and the dry run plans as at an address that holds nothing (`_dry_run`).
-        Its version and `beside`, the version of the live document under the other name
-        of the address that the write would remove with its row (0 for none), are stored
-        on the new draft version for its publish (`DraftRow.unserved_version`,
-        `DraftRow.beside_version`), and `over_removed` records the deleted row a removal
-        leaves in its place. A retry keeps the version its author stored, with what it
-        recorded, whatever the address holds now."""
+        retry of the author's open draft stores nothing (`drafts.same_proposal`); a write
+        builds on the author's open draft its hash names, from any session, else on its
+        session's own (`drafts.builds_on`); one that does not is a conflict (`_conflict`);
+        a new draft past the limits raises DraftLimitError 409. A new version records the
+        label the write computed before its claim (`Proposal.label`) joined with the
+        removals of the draft it builds on (`drafts.drafted_label`). Drafts a newer
+        revision overtook are stored `outdated` on the way. `unserved`: the row at the
+        address, live or deleted, when the author is not served it (`prior` None). The
+        other authors' drafts there are that document's, which its delete outdates: only
+        the author's own drafts are judged, and the dry run plans as at an address that
+        holds nothing (`_dry_run`). Its version and `beside`, the version of the live
+        document under the other name of the address that the write would remove with its
+        row (0 for none), are stored on the new draft version for its publish
+        (`DraftRow.unserved_version`, `DraftRow.beside_version`), and `over_removed`
+        records the deleted row a removal leaves in its place. A retry keeps the version
+        its author stored, with what it recorded and the label it records, whatever the
+        address holds now."""
         head = write_outcome.live_of(prior)
         if not proposal.sends_links() and holds(prior, proposal):
             return write_outcome.Settled("unchanged", head, None)
@@ -637,6 +647,7 @@ def _draft_row(
         bytes=len(p.content.encode()),
         author_kind=p.author_kind,
         evidence_class=p.evidence_class,
+        **drafts.drafted_label(p.label, own),
     )
 
 
@@ -1436,9 +1447,14 @@ def _author_stamp(draft: DraftRow) -> dict[str, str]:
 
 async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
     """The draft as the upsert its publish writes, guarded by its base, with the links and
-    the evidence class its write sent: a draft that sent none keeps the document's class
-    over the same text, and one that sent `""` clears it."""
-    return KnowledgeUpsertInput(
+    the evidence class its write sent, and the label it records (`drafts.published_label`),
+    which the row builder stores as its author's write over the row it builds on would
+    (`drafts.publish_label`, `writes._version_rows`): a draft that sent no class keeps the
+    document's over the same text, and one that sent `""` clears it. A draft that records
+    no label sets none: its publish is refused (`_label_unknown`) but where the live
+    revision already holds it, which stores nothing, as neither the repair of a landed
+    publish nor the check of what a publish writes (`_writes_revision`) stores a row."""
+    body = KnowledgeUpsertInput(
         org=draft.org,
         namespace=draft.namespace,
         source_uri=draft.source_uri,
@@ -1453,6 +1469,8 @@ async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
         replaces=await _sent_replaces(draft),
         evidence_class=drafts.published_evidence(draft.evidence_class),
     )
+    body._label_columns = drafts.published_label(draft) or {}
+    return body
 
 
 async def _links(body: KnowledgeUpsertInput) -> LinkPlan | None:
@@ -1470,11 +1488,23 @@ async def _links(body: KnowledgeUpsertInput) -> LinkPlan | None:
 
 
 async def _record(
-    input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
+    input: KnowledgeDraftDecideInput,
+    draft: DraftRow,
+    publisher: str,
+    channel: str,
+    label: Mapping[str, Any],
+    *,
+    hashed: bool = True,
 ) -> None:
     """The decision's audit row, written before the store: a decision without its record
     does not happen. Names, numbers and the draft's hash: the note as its length alone,
-    since a hash of a short note confirms a guess of it."""
+    since a hash of a short note confirms a guess of it. The draft's hash confirms a guess
+    of its text, so the row carries `label` when it is labelled, and a reader the label
+    leaves out is not served it: the label columns of the row the draft's publish stores,
+    or would store over the address's row (`_published_columns`). A row whose label may
+    lack a removal the text was written under leaves the hash out (`hashed` False,
+    `_reject`)."""
+    entry = audit_label.label_of(label, input.namespace)
     await audit.emit_strict(
         "knowledge.draft_decide",
         org=input.org,
@@ -1484,7 +1514,7 @@ async def _record(
             "source_uri": input.source_uri,
             "draft_id": draft.draft_id,
             "decision": input.decision,
-            "content_sha256": draft.content_sha256,
+            **({"content_sha256": draft.content_sha256} if hashed else {}),
             "base_revision": draft.base_revision,
             "author": draft.actor,
             "author_session": draft.session_id,
@@ -1492,6 +1522,7 @@ async def _record(
             "channel": channel,
             "note_chars": len(input.note),
             "single_user": bool(single_user_person()),
+            **({audit_label.FIELD: [entry]} if entry is not None else {}),
         },
     )
 
@@ -1531,7 +1562,17 @@ async def _reject(
     input: KnowledgeDraftDecideInput, publisher: str, channel: str
 ) -> KnowledgeDraftDecideOutput:
     """Store the draft `rejected` with the note, under its document's claim: a rejected
-    one answers again; a published one is 409 `draft_decided`."""
+    one answers again; a published one is 409 `draft_decided`. Its audit row carries the
+    label its publish would store over the address's row (`_published_columns`): the
+    label the draft records joined with that row's removals, or that row's own for a
+    draft that records none of its own (`carried`, or nothing a build that records no
+    label wrote). The audit row leaves out the draft's hash where that label may lack a
+    removal the text was written under: for a draft that records nothing, whose author's
+    label is not known, the reason its publish is refused (`_label_unknown`); and for a
+    `carried` draft once outdated, written over a revision the address no longer holds,
+    whose label may carry a removal the row there now lacks. A merge of `loom.documents`
+    keeps a document's newest version alone, so no read is sure to find that revision's
+    row."""
     async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
         draft, prior, rows = await _claimed_reads(input)
         live = live_of(prior)
@@ -1539,22 +1580,38 @@ async def _reject(
             return _answer("rejected", draft, live)
         if draft.state == "published" or _landed(draft, prior, rows):
             raise _decided("published")
-        await _record(input, draft, publisher, channel)
+        publish = _publish_of(draft, publisher, channel)
+        label = _published_columns(drafts.published_label(draft) or {}, prior, publish)
+        hashed = draft.label_recorded == "computed" or (
+            draft.label_recorded == "carried" and drafts.effective_state(draft, live) != "outdated"
+        )
+        await _record(input, draft, publisher, channel, label, hashed=hashed)
         at = naive_utc_now_ms()
         row = transition(draft, "rejected", note=input.note, at=at, by=publisher, channel=channel)
         await store.insert([row])
     return _answer("rejected", row, live)
 
 
-def _publishable(draft: DraftRow, approved: str, live: Live) -> None:
+def _publishable(draft: DraftRow, approved: str, prior: DocumentRow | None) -> None:
     """The refusals of a publish that hold whatever happens under the claim, checked
-    before the draft text is embedded: a rejected, outdated or changed draft."""
+    before the draft text is embedded, over `prior`, the address's row: a rejected,
+    outdated or changed draft, and one that records no label (`_label_unknown`) unless the
+    live revision already holds it, which the claim answers (`_holds_draft`)."""
+    live = live_of(prior)
     if draft.state == "rejected":
         raise _decided("rejected")
     if drafts.effective_state(draft, live) == "outdated":
         raise _outdated(live)
     if approved != draft.content_sha256:
         raise _changed(draft)
+    if drafts.published_label(draft) is None and not _holds_draft(prior, draft):
+        raise _label_unknown()
+
+
+def _holds_draft(prior: DocumentRow | None, draft: DraftRow) -> bool:
+    """Whether the live revision `prior` already holds `draft`, which sends no links: its
+    publish has nothing to store (`_already_live`)."""
+    return holds(prior, draft) and not drafts.carries_links(draft)
 
 
 def _outdated(live: Live) -> DraftOutdatedError:
@@ -1577,6 +1634,17 @@ def _settled(draft: DraftRow, settled: write_outcome.Settled) -> LoomServerError
     if settled.outcome == "unchanged" and live.revision == draft.base_revision:
         return _already_live(live)
     return _outdated(live)
+
+
+def _label_unknown() -> PreconditionFailedError:
+    """The refusal of a publish of a draft that records no label (one a build that records
+    none wrote) and that the live revision does not already hold: the label its author
+    held is not known, and the row the publish lands over, or none, may reach readers that
+    label leaves out. A reject still decides it, and its author's write of the same text
+    stores a version that records its label."""
+    return PreconditionFailedError(
+        mark_notes.refusal_text("draft_label_unknown"), reason="draft_label_unknown"
+    )
 
 
 def _changed(draft: DraftRow) -> PreconditionFailedError:
@@ -1603,7 +1671,7 @@ async def _publish(
     )
     prepared: PreparedText | None = None
     if draft.state == "open" and not _landed(draft, prior):
-        _publishable(draft, input.approved_sha256, live_of(prior))
+        _publishable(draft, input.approved_sha256, prior)
         p, _ = await _prepared(draft, _publish_of(draft, publisher, channel))
         # settled over a head that moved: the claimed checks answer it
         prepared = None if isinstance(p, write_outcome.Settled) else p
@@ -1630,6 +1698,33 @@ def _publish_of(draft: DraftRow, publisher: str, channel: str) -> DraftPublish:
         unserved_version=draft.unserved_version,
         beside_version=draft.beside_version,
     )
+
+
+def _published_columns(
+    columns: Mapping[str, Any], prior: DocumentRow | None, publish: DraftPublish
+) -> dict[str, Any]:
+    """The label columns of the row a publish stores over `prior`, the address's row read
+    under the claim, from `columns`, those its draft records (`drafts.published_label`):
+    as its author's own write over the row it builds on stores them
+    (`drafts.publish_label`), over none for a row it decides over as none
+    (`writes.built_on`)."""
+    from server.knowledge.app import writes
+
+    return drafts.publish_label(columns, writes.built_on(publish, prior))
+
+
+async def _record_label(draft: DraftRow, columns: Mapping[str, Any], publisher: str) -> None:
+    """Store, before the publish's row, the removal entries of `columns`, the label its
+    author's write computed, in the target's summary (`labels.record_write`), as that write
+    stored them before the draft: a removal entry the summary lacks, or holds cleared since
+    no row carried it while the draft waited (a previous build's count reads no draft),
+    hides the row from no reader. The removals the row takes from the row it builds on are
+    that row's, stored with it. Raises `DerivationPendingError` (503) when the label state
+    cannot be read or written: nothing of the publish is stored, and the person retries."""
+    own = label_rules.stored_label(label_rules.row_label(columns), None)
+    if own is not None:
+        target = naming.target_of(draft.namespace)
+        await write_labels.record_write(draft.org, target, own, actor=publisher)
 
 
 async def _prepared(
@@ -1703,8 +1798,11 @@ async def _publish_claimed(
         raise _outdated(live)
     if input.approved_sha256 != draft.content_sha256:
         raise _changed(draft)
-    if holds(prior, draft) and not drafts.carries_links(draft):
+    if _holds_draft(prior, draft):
         raise _already_live(live)
+    columns = drafts.published_label(draft)
+    if columns is None:
+        raise _label_unknown()
     publish = _publish_of(draft, publisher, channel)
     # Read as landed or settled before the claim, or prepared from a version of the draft
     # its author replaced since, with the same text and other fields or dry run.
@@ -1712,25 +1810,19 @@ async def _publish_claimed(
         p, links = await _prepared(draft, publish)
         if isinstance(p, write_outcome.Settled) and _relinks(draft, p):
             assert prior is not None and links is not None  # the live revision holds the draft
-            return await _publish_links(input, draft, prior, publish, links)
+            return await _publish_links(input, draft, prior, publish, links, columns)
         if isinstance(p, write_outcome.Settled):  # a writer without the claim moved the head
             raise _settled(draft, p)
         prepared = p
-    await _record(input, draft, publisher, channel)
+    await _record_label(draft, columns, publisher)
+    label = _published_columns(columns, prior, publish)
+    await _record(input, draft, publisher, channel, label)
     outdates = [
         r.draft_id
         for r in rows
         if r.draft_id != draft.draft_id and drafts.effective_state(r, live) == "open"
     ]
-    unpublished: PublicationPending | None = None
-    try:
-        result = await writes.commit_text(prepared)
-    except PublicationPending as e:
-        if e.unapplied is not None:  # its repeat finds the publish landed, and links it again
-            raise e.unapplied from e
-        if not isinstance(e.answer, writes.CommitResult):
-            raise
-        result, unpublished = e.answer, e
+    result, unpublished = await _committed(prepared)
     if isinstance(result, write_outcome.Settled):  # a writer without the claim moved the head
         raise _settled(draft, result)
     assert isinstance(result, writes.CommitResult)  # a publish is never judged a draft
@@ -1749,6 +1841,27 @@ async def _publish_claimed(
     return answered(answer, unpublished)
 
 
+async def _committed(
+    prepared: PreparedText,
+) -> tuple[CommitResult | write_outcome.Settled | DraftStored, PublicationPending | None]:
+    """The publish's write committed under the claim (`writes.commit_text`), and the
+    refusal of a commit whose rows follow it (`PublicationPending`), whose answer the
+    publish still gives (`answered`). What else failed after that commit is raised in its
+    place, as a repeat of the publish finds it landed and links it again."""
+    from server.knowledge.app import writes
+
+    unpublished: PublicationPending | None = None
+    try:
+        result = await writes.commit_text(prepared)
+    except PublicationPending as e:
+        if e.unapplied is not None:  # its repeat finds the publish landed, and links it again
+            raise e.unapplied from e
+        if not isinstance(e.answer, writes.CommitResult):
+            raise
+        result, unpublished = e.answer, e
+    return result, unpublished
+
+
 def _relinks(draft: DraftRow, settled: write_outcome.Settled) -> bool:
     """Whether the publish of `draft`, which its write path settled, applies its links
     alone: the revision it builds on holds its text, fields and class (`unchanged`)."""
@@ -1765,15 +1878,18 @@ async def _publish_links(
     prior: DocumentRow,
     publish: DraftPublish,
     links: LinkPlan,
+    columns: Mapping[str, Any],
 ) -> KnowledgeDraftDecideOutput:
     """Under the claim, the publish of a draft whose write the live revision `prior`
     already holds (`_relinks`): its resolved `links` applied to that revision after the
-    audit row, with no revision written; its `published` version records that revision
-    (`drafts.wrote_revision`)."""
+    audit row, which carries the label a publish of `columns`, the label the draft
+    records, stores over `prior` (`_published_columns`), with no revision written; its
+    `published` version records that revision (`drafts.wrote_revision`)."""
     from server.knowledge.app import writes
 
     live = live_of(prior)
-    await _record(input, draft, publish.published_by, publish.channel)
+    label = _published_columns(columns, prior, publish)
+    await _record(input, draft, publish.published_by, publish.channel, label)
     anchors = await writes.publish_links(prior, links, publish)
     row = transition(
         draft,

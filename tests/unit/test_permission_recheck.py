@@ -848,6 +848,40 @@ async def test_a_recheck_too_late_to_reach_its_source_asks_nothing_and_keeps_not
     ]
 
 
+async def test_a_deferred_recheck_asks_nothing_and_is_due_only_for_a_copy_it_would_ask(
+    upstream: Upstream,
+) -> None:
+    """Inside `deferring` a recheck asks no source and keeps no outcome, while an outcome
+    the request holds still answers; its record is due only for a copy it would ask about,
+    not for a kind with no reader or a copy outside a mirror; and the block ends on an
+    exception, so the next recheck asks. Fails when a deferred recheck files a leg or keeps
+    `unavailable`, which a later read of the request would take, or is due for a copy no
+    source is asked about, which reads a served page twice."""
+    kept, no_reader, outside, unasked = (_row(_hit(f"doc://{n}")) for n in "1234")
+    upstream.answers[kept["source_uri"]] = _fresh("no_access")
+    upstream.item_of_none.add(no_reader["source_uri"])
+    upstream.not_mirrored.add(outside["source_uri"])
+    by = time.monotonic() + 5
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        assert await permission_recheck.recheck(ORG, [(NS, kept)], auth=None, deadline=by) == [
+            "denies"
+        ]
+        targets = [(NS, kept), (NS, no_reader), (NS, outside)]
+        with permission_recheck.deferring() as nothing_due:
+            got = await permission_recheck.recheck(ORG, targets, auth=None, deadline=by)
+        assert got == ["denies", "unavailable", "unavailable"] and not nothing_due.due
+        with pytest.raises(LookupError), permission_recheck.deferring() as due:
+            got = await permission_recheck.recheck(ORG, [(NS, unasked)], auth=None, deadline=by)
+            assert got == ["unavailable"]
+            raise LookupError
+        assert due.due
+        got = await permission_recheck.recheck(ORG, [(NS, unasked)], auth=None, deadline=by)
+    assert got == ["admits"]
+    assert upstream.verified == [kept["source_uri"], unasked["source_uri"]]
+    assert sorted(key[-1] for key in bag.rechecks) == [kept["source_uri"], unasked["source_uri"]]
+
+
 async def test_a_request_asks_each_item_once_per_reader(upstream: Upstream) -> None:
     """Two hits of one document make one recheck, a later render of the same request
     reuses the outcomes, another reader in the same bag is asked again and served its
