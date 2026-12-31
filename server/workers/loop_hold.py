@@ -4,9 +4,9 @@ Under the Postgres authority the workers lease renews on the serving loop, each 
 T/12 with its wait for the loop included (`leader.row_call_timeout_s`). A workers pod runs
 its passes on that loop, so a step that holds it that long at two renewals lapses the lease,
 and every worker stops. `watch` starts a thread that posts a beat to the loop every quarter
-of that bound. A beat still pending after three quarters of it means the loop is held: the
-first beat posted during a hold as long as the bound waits that long, and a renewal sent as
-such a hold starts has only a quarter of the bound left for its call.
+of that bound and reads a beat still pending after three quarters of it as a hold: a beat
+goes out within a quarter of the bound after any hold starts, so the first beat posted
+during a hold as long as the bound waits at least three quarters of it.
 
 The thread writes the hold to the pass the running task belongs to (`PassContext.loop_hold_s`
 and `loop_hold_at`; a task the pass started shares its context), takes the loop thread's
@@ -34,7 +34,8 @@ THREAD_NAME = "workers-loop-hold"
 # not a setting: the outer frames name the pass, the inner ones the step that holds the loop
 _STACK_FRAMES = 24
 _OUTER_FRAMES = 8
-# The frame each loop callback runs in: the frames that call it are the loop's own.
+# The frame an asyncio loop runs each callback in: the frames that call it are the loop's
+# own. uvloop runs callbacks in no Python frame.
 _HANDLE_RUN = asyncio.events.Handle._run.__code__
 
 # The stop event of this process's watch; None before one starts.
@@ -64,9 +65,8 @@ def watch(loop: asyncio.AbstractEventLoop, bound_s: float) -> threading.Event:
 
 def may_have_held(seconds: float) -> bool:
     """Whether a step may have held the loop long enough to cut a renewal within the last
-    `seconds`: the watch saw such a hold, or no watch runs to tell. Under ClickHouse-only a
-    step that keeps the GIL starves the Keeper renewal thread, and a workers child cannot see
-    its parent's loop."""
+    `seconds`: the watch saw such a hold, or no watch runs to tell, as under ClickHouse-only,
+    where a step that keeps the GIL starves the Keeper renewal thread."""
     if _watching is None or _watching.is_set():
         return True
     at = _held_at
@@ -179,6 +179,7 @@ def _inspect_hold(loop: asyncio.AbstractEventLoop, thread: int) -> _Hold:
     """The task that holds `loop`, its pass, and the loop thread's stack."""
     task = asyncio.current_task(loop)
     ctx = pass_context.of(task.get_context()) if task is not None else None
+    top = getattr(task.get_coro(), "cr_frame", None) if task is not None else None
     if task is None:
         who = "a callback outside any task"
     elif ctx is None:
@@ -186,17 +187,20 @@ def _inspect_hold(loop: asyncio.AbstractEventLoop, thread: int) -> _Hold:
     else:
         # The task name tells a pass's own task from one it started that outlived it.
         who = f"worker {ctx.worker} (task {task.get_name()})"
-    return _Hold(who, ctx, _stack(sys._current_frames().get(thread)))
+    return _Hold(who, ctx, _stack(sys._current_frames().get(thread), top))
 
 
-def _stack(frame: FrameType | None) -> str:
-    """`path:line function` of each frame of the loop's running callback, outermost first.
-    A stack longer than `_STACK_FRAMES` keeps its `_OUTER_FRAMES` outermost frames and the
-    innermost rest, around a marker of how many it leaves out."""
+def _stack(frame: FrameType | None, top: FrameType | None) -> str:
+    """`path:line function` of each frame of the loop's running callback, outermost first:
+    up to `top`, the running task's outermost coroutine frame, else up to the loop's
+    `Handle._run`. A stack longer than `_STACK_FRAMES` keeps its `_OUTER_FRAMES` outermost
+    frames and the innermost rest, around a marker of how many it leaves out."""
     out: list[str] = []
     while frame is not None and frame.f_code is not _HANDLE_RUN:
         code = frame.f_code
         out.append(f"{code.co_filename}:{frame.f_lineno} {code.co_qualname}")
+        if frame is top:
+            break
         frame = frame.f_back
     out.reverse()
     if len(out) > _STACK_FRAMES:

@@ -681,9 +681,9 @@ def _watch_loop(lease: SupervisorLease) -> threading.Event:
     """Watch the serving loop for a step that holds it long enough to cut a renewal call
     (`loop_hold`) where the passes run on the loop the renewals wait for: `auto` under the
     Postgres authority with the workers inline (a workers pod). A Keeper lease renews on a
-    thread, and a workers child runs its passes on a loop of its own; where nothing watches,
-    `loop_hold.may_have_held` cannot rule a hold out. Setting the returned event ends the
-    watch."""
+    thread, which a step that keeps the GIL can starve unseen, so there
+    `loop_hold.may_have_held` cannot rule a hold out. A workers child runs its passes in a
+    process of its own (`lease_lapsed`). Setting the returned event ends the watch."""
     if lease.mode == "auto" and pg.enabled() and settings.workers_process == "inline":
         bound = row_call_timeout_s(int(settings.supervisor_lease_ttl_s))
         return loop_hold.watch(asyncio.get_running_loop(), bound)
@@ -820,15 +820,12 @@ def lost_workers_lease() -> bool:
 
 
 def lease_lapsed() -> bool:
-    """Whether this process's workers lease lapsed: a `SupervisorLease` whose renewals are
-    overdue, or a workers child past its parent's deadline. A stop on a shutdown or a
-    hand-over finds neither. False with no lease set. No store call."""
+    """Whether a workers lease this process renews lapsed: a `SupervisorLease` whose
+    renewals are overdue. A stop on a shutdown or a hand-over finds none. A workers child
+    renews none: its passes run in a process of their own, so none of them can hold its
+    parent's loop or GIL and cause the lapse. No store call."""
     lease = current()
-    if lease is None:
-        return False
-    if isinstance(lease, SupervisorLease):
-        return lease.renewals_overdue()
-    return not lease.fresh()
+    return isinstance(lease, SupervisorLease) and lease.renewals_overdue()
 
 
 def leads_deployment() -> bool:

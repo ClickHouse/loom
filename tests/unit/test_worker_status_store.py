@@ -24,6 +24,7 @@ from server.workers import loop_hold, pass_context
 from server.workers import status as wstatus
 from server.workers import status_store as store
 from server.workers import supervisor as sup
+from server.workers.child import ChildLease
 from server.workers.registry import WorkerSpec
 
 
@@ -286,11 +287,14 @@ async def test_a_stop_mid_pass_after_a_success_writes_a_cancelled_row_without_co
     )
 
 
-def _stop_after(monkeypatch: pytest.MonkeyPatch, *, lapse: bool, watch: bool, hold: bool) -> None:
+def _stop_after(
+    monkeypatch: pytest.MonkeyPatch, *, lapse: bool | None, watch: bool, hold: bool
+) -> None:
     """The cause of the stop that follows: a lapse of the workers lease (its renewals
-    overdue) or a shutdown or hand-over; whether a loop-hold watch runs, and whether it saw
-    a hold just before."""
-    monkeypatch.setattr(sup.leader, "lease_lapsed", lambda: lapse)
+    overdue) or a shutdown or hand-over, None to read the lease set; whether a loop-hold
+    watch runs, and whether it saw a hold just before."""
+    if lapse is not None:
+        monkeypatch.setattr(sup.leader, "lease_lapsed", lambda: lapse)
     monkeypatch.setattr(loop_hold, "_watching", threading.Event() if watch else None)
     monkeypatch.setattr(loop_hold, "_held_at", time.monotonic() if hold else None)
 
@@ -302,19 +306,36 @@ def _stop_after(monkeypatch: pytest.MonkeyPatch, *, lapse: bool, watch: bool, ho
         (True, True, False, 0.0),
         (True, True, True, 3600.0),
         (True, False, False, 3600.0),
+        (None, False, False, 0.0),
     ],
-    ids=["deploy-after-a-hold", "lapse-no-hold", "lapse-after-a-hold", "lapse-unwatched"],
+    ids=[
+        "deploy-after-a-hold",
+        "lapse-no-hold",
+        "lapse-after-a-hold",
+        "lapse-unwatched",
+        "child-past-its-deadline",
+    ],
 )
 async def test_a_rerun_a_stop_cuts_reruns_at_once_unless_a_hold_may_have_lapsed_the_lease(
-    ch: _FakeCH, monkeypatch: pytest.MonkeyPatch, lapse: bool, watch: bool, hold: bool, wait: float
+    ch: _FakeCH,
+    monkeypatch: pytest.MonkeyPatch,
+    lapse: bool | None,
+    watch: bool,
+    hold: bool,
+    wait: float,
 ) -> None:
     """A rerun that a deploy and then a rollback cut is due at once again, as any cut pass,
-    and so is one a lapse cut when the watch saw no hold before it. Fails when such a rerun
-    waits its interval, a day for a daily pass; or when a rerun a lapse cut after a hold of
-    the event loop, or with no watch to rule one out (ClickHouse-only, a workers child),
-    reruns at once: the hold may have lapsed the lease, and would then stop every worker
-    again within minutes. Also fails when the row loses its `rerun` trigger."""
+    and so is one a lapse cut when the watch saw no hold before it, and one cut in a workers
+    child once its parent's lease lapsed: no pass in the child can hold its parent's loop.
+    Fails when such a rerun waits its interval, a day for a daily pass; or when a rerun a
+    lapse cut after a hold of the event loop, or under ClickHouse-only with no watch to rule
+    one out, reruns at once: the hold may have lapsed the lease, and would then stop every
+    worker again within minutes. Also fails when the row loses its `rerun` trigger."""
     _stop_after(monkeypatch, lapse=lapse, watch=watch, hold=hold)
+    child = ChildLease()
+    child.deadline = time.monotonic() + 60
+    if lapse is None:
+        monkeypatch.setattr(sup.leader, "_CURRENT", child)
     cut = store.LastPasses(datetime.now(UTC) - timedelta(minutes=5), None, cut=True)
     monkeypatch.setattr(store, "last_passes", AsyncMock(return_value=cut))
     monkeypatch.setattr(sup, "first_pass_is_due", AsyncMock(return_value=False))
@@ -332,6 +353,7 @@ async def test_a_rerun_a_stop_cuts_reruns_at_once_unless_a_hold_may_have_lapsed_
     s._sleep_or_drain = _sleep  # type: ignore[method-assign]
     task = asyncio.create_task(s._supervise(WorkerSpec("rerunner", 3600.0, _pass)))
     await asyncio.wait_for(running.wait(), timeout=5)
+    child.deadline = time.monotonic() - 1  # in the child case, its parent's lease lapses
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

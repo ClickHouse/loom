@@ -108,19 +108,35 @@ async def _deep(depth: int) -> None:
         _sleep_on_the_loop()
 
 
-async def test_a_deep_stack_keeps_both_ends_around_a_marker(
-    watched: None, caplog: pytest.LogCaptureFixture
+async def _deep_pass() -> None:
+    pass_context.begin("deep")
+    await _deep(40)
+
+
+# A server process runs uvloop when `LOOM_UVICORN_LOOP` is `uvloop` or `auto`.
+@pytest.mark.parametrize("kind", ["asyncio", "uvloop"])
+def test_a_deep_stack_keeps_both_ends_around_a_marker(
+    caplog: pytest.LogCaptureFixture, kind: str
 ) -> None:
     """Fails when a stack past the cap drops the step that held the loop or the frames that
-    name the pass, or leaves them out without saying so."""
+    name the pass, or leaves them out without saying so; under uvloop, which runs a task in
+    no Python frame, also when the stack starts at the thread's own frames."""
     caplog.set_level(logging.WARNING, logger=loop_hold.__name__)
 
-    async def _deep_pass() -> None:
-        pass_context.begin("deep")
-        await _deep(40)
+    async def case() -> None:
+        stop = loop_hold.watch(asyncio.get_running_loop(), BOUND)
+        try:
+            await asyncio.sleep(2 * BOUND)
+            await asyncio.create_task(_deep_pass())
+            await _until(lambda: bool(_holds(caplog, "worker deep (task ")))
+        finally:
+            stop.set()
 
-    await asyncio.create_task(_deep_pass())
-    await _until(lambda: bool(_holds(caplog, "worker deep (task ")))
+    factory: Callable[[], asyncio.AbstractEventLoop] = asyncio.new_event_loop
+    if kind == "uvloop":
+        factory = pytest.importorskip("uvloop").new_event_loop
+    with asyncio.Runner(loop_factory=factory) as runner:
+        runner.run(case())
     (line,) = _holds(caplog, "worker deep (task ")
     frames = _frames(line)
     assert len(frames) == 25

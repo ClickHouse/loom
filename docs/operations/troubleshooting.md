@@ -754,10 +754,12 @@ lists the checks that prove a call reached the intended provider.
   was over, such as a step that kept the GIL. A pass that held the loop and still finished
   keeps `loop_hold_s` in its row's `detail`.
 - **Fix:** move the step off the loop (`asyncio.to_thread`), or bound it so the pass awaits
-  between batches. Until then a holder a lapse cuts waits at least its interval after each
-  cut, while the workers stopped with it run again at once; a holder that never finishes a
-  pass fires [LoomWorkerSuccessOld](alerts.md#loomworkersuccessold). A hold no cut pass is
-  named for makes a rerun the next lapse cuts wait its interval instead
+  between batches. A line with no stack points at a step that keeps the GIL, which blocks
+  the loop from a thread too: run it in a process pool, or split it into chunks with an
+  await between them. Until then a holder a lapse cuts waits at least its interval after
+  each cut, while the workers stopped with it run again at once; a holder that never
+  finishes a pass fires [LoomWorkerSuccessOld](alerts.md#loomworkersuccessold). A hold no
+  cut pass is named for makes a rerun the next lapse cuts wait its interval instead
   ([background workers](../architecture/failure-and-recovery.md#background-workers)).
 
 ### No worker runs at all

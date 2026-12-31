@@ -1653,8 +1653,8 @@ async def test_a_lapse_is_renewals_overdue_and_never_a_shutdown_or_a_hand_over(
 ) -> None:
     """The cut of a pass reads whether a lapse stopped it, in both modes. Fails when a
     holder whose renewals are current reads as lapsed (a shutdown, a hand-over that clears
-    `held`), or when one past `lose_after` since its last renewal, or a workers child past
-    its parent's deadline, does not."""
+    `held`), when one past `lose_after` since its last renewal does not, or when a workers
+    child past its parent's deadline does: no pass in the child can cause that lapse."""
     from server.workers.child import ChildLease
 
     assert not leader.lease_lapsed()  # no lease set
@@ -1676,11 +1676,9 @@ async def test_a_lapse_is_renewals_overdue_and_never_a_shutdown_or_a_hand_over(
     monkeypatch.setattr(leader, "_CURRENT", SupervisorLease("on"))
     assert not leader.lease_lapsed()
     child = ChildLease()
+    child.deadline = time.monotonic() - 1  # its parent's lease lapsed
     monkeypatch.setattr(leader, "_CURRENT", child)
-    child.deadline = time.monotonic() + 5
     assert not leader.lease_lapsed()
-    child.deadline = time.monotonic() - 1
-    assert leader.lease_lapsed()
 
 
 class _StatusCH:

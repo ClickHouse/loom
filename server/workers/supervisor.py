@@ -136,9 +136,10 @@ def _record_cancelled(
     """Record a pass a stop cut before it finished, and give the wait its row records.
 
     A stop that finds the workers lease's renewals current (a shutdown, a hand-over) is not
-    one a hold of the event loop caused, and a sharded pass stops only when its pod stands
-    aside: such a cut records no wait and runs again at once after a restart, a rerun
-    included. When a lapse cuts a pass:
+    one a hold of the event loop caused, nor is any stop in a workers child, whose passes
+    cannot hold its parent's loop (`leader.lease_lapsed`), and a sharded pass stops only
+    when its pod stands aside: such a cut records no wait and runs again at once after a
+    restart, a rerun included. When a lapse cuts a pass:
 
     - one whose own hold of the loop (`loop_hold`) ended within the loss window
       (`lose_after`, T/2) can have lapsed the lease itself. It is recorded as a failed pass,
@@ -152,7 +153,7 @@ def _record_cancelled(
     lapsed = not ctx.sharded and leader.lease_lapsed()
     held = loop_hold.hold_before_cut(ctx, window) if lapsed else None
     if held is not None:
-        wait = _failure_wait(spec, held, ctx, failures)
+        wait = _count_failure(spec, held, ctx, failures)
     elif lapsed and state.trigger == "rerun" and loop_hold.may_have_held(window):
         wait = float(spec.interval_seconds)
     else:
@@ -174,11 +175,11 @@ def _record_cancelled(
     return wait
 
 
-def _failure_wait(
+def _count_failure(
     spec: WorkerSpec, exc: Exception, ctx: pass_context.PassContext, failures: _FailureStreaks
 ) -> float:
-    """Count a failed pass in its streak, and give the wait after it: the backoff of 1, 2,
-    4 … s, capped, or longer (`failure_hold_seconds`)."""
+    """Count a failed pass in its streak, and return the wait after it: the backoff of 1,
+    2, 4 … s, capped, or longer (`failure_hold_seconds`)."""
     streak = failures.failed(ctx)
     backoff = min(
         settings.worker_backoff_cap_s, settings.worker_backoff_base_s * (2 ** (streak - 1))
@@ -463,7 +464,7 @@ class WorkerSupervisor:
                 # A pass cut at its deadline, or any failed pass of a worker whose interval
                 # is longer than its deadline, waits the interval — a 1 s backoff would
                 # re-run a weekly pass from its first namespace every few minutes.
-                wait = _failure_wait(spec, exc, ctx, failures)
+                wait = _count_failure(spec, exc, ctx, failures)
                 _finish_pass(
                     spec.name,
                     acc,
