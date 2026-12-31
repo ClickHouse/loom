@@ -590,6 +590,19 @@ local digest. A writer that omits the column leaves it empty, so a reader
 requires matching revisions. A reader that ignores the column can withhold
 the optional declarations on a revision mismatch.
 
+`code.files` can link a nested Python caller whose body shares its enclosing
+function's chunk. The call site identifies the nested declaration by path,
+revision, qualified name, symbol ID and line. Both qualified names must be
+unique among the file's listed declarations. Definitions with the same
+signature can share a stored ID. A link records a call inside the listed
+span. It cannot tell which definition the module uses later. A call site
+outside that span with the same caller ID can disqualify the link.
+
+A single chunk tagged with the enclosing function must match its path,
+revision, scope and full span. The lookup checks both tags for conflicts
+within the same read budget. A call site gives no target path, so the target
+always needs its own tag.
+
 A call edge keeps its line key for adjacency. For ordinary calls the parser records
 one `site_ranges` entry per distinct call expression in that row, including nested
 calls. The same holds for a call the resolver declined. Each entry is a half-open
@@ -1105,13 +1118,14 @@ tombstoned. It tombstones every live test facet and contract row of the path bef
 row. Unlike the caller-guard and declined-site steps, that step is not best effort: a row
 left live names a test or a caller for content the path no longer holds, so a failed read or
 insert fails the delete, and the next pass deletes the file again. Each flush of a batched
-round writes a table's rows in one INSERT, in the order its buffer first took them. The
-commit pass does not prefetch a deleted path or an oversize blob, which the reconcile, the
-first index and the backfill record outside any round, so each read `tombstone_file` makes
-of them first writes the rows the round holds for the path, and their test facet and
-contract tombstones land before the file row is buffered. A refused path, or one no parser
-reads, is prefetched, so a failed INSERT can drop its test facet or contract tombstones
-while its file-row tombstone lands.
+round writes a table's rows in one INSERT, in the order its buffer first took them but for
+`code_files`, which goes last, and once a failed or cancelled flush of the round has dropped
+rows its later flushes write no `code_files` row (`RoundReads.flush`). `ingest_file`,
+`tombstone_file` and the steps that record a refused or oversize file buffer a path's file
+row after its other rows, so a file row that lands follows every row of its path. A path
+whose rows were dropped keeps the file row it had: one at an older blob, which the reconcile
+finds stale, one the rules now refuse, which it tombstones, none, which it finds missing,
+or, in a re-chunk walk, one at head's blob, which the walk heals again.
 
 A step that logs its own failure and goes on, such as the caller-guard tombstones or one
 file's ingest in a round, also swallows a flush it started, and that flush can hold rows of
@@ -1122,9 +1136,8 @@ resumes at the round, a first-index slice keeps its cursor, a shipped batch wait
 before it writes its file-row tombstones, and a dependents batch raises before its caller
 settles its paths, which stay queued, owed or in a slice that keeps its cursor. The
 reconcile heal and the backfill read `RoundReads.unwritten` instead: a heal counts the round
-as an error and the backfill stops at it. A refused path, or one no parser reads, whose
-file-row tombstone landed is then found missing by the reconcile, and the backfill's ingest
-retires what is left.
+as an error, a re-chunk walk keeps its cursor at the batch and fails the pass's ingest tier
+with the dropped INSERT's error, and the backfill stops at it.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
@@ -1133,16 +1146,15 @@ is a sort-key column, so every version of a key carries it and a granule the fil
 skips holds no version of a key the read returns. `code_index.purge` deletes the rows
 with the namespace.
 
+The retirement scan retires the contract and test facet rows of paths with no live
+`code_files` row ([reconciliation](#reconciliation)): the rows of files that a build which
+does not maintain the table deleted or renamed ([rolling upgrades](rolling-upgrades.md),
+rule 214). Each table's read is one `GROUP BY path` statement with a `NOT IN` set of live
+paths (`orphan_paths`), and the rows go 100 paths a statement.
 `loom code backfill --contract-facets` re-ingests every contract file at the commit in
-repair mode, then runs an orphan sweep (`_retire_orphan_contracts` in
-`server/cli/code_backfill.py`). The sweep reads the paths with live contract rows and
-no live `code_files` row (`orphan_contract_paths`, one `GROUP BY path` statement with a
-`NOT IN` set of live paths) and tombstones their rows, 100 paths a statement. Those
-are the rows of files that a build that does not maintain the table deleted or renamed
-([rolling upgrades](rolling-upgrades.md), rule 214). The read skips a path whose newest
-row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
-lease, and a file being ingested writes its contract rows before its file row. A failed
-read or batch is counted in the run's `errors` and the index phase still closes.
+repair mode, then runs the same sweep (`_retire_orphan_facets` in
+`server/cli/code_backfill.py`) until a read comes back short. A failed read or batch is
+counted in the run's `errors` and ends the sweep, and the index phase still closes.
 
 ### Registration facts
 
@@ -1263,7 +1275,9 @@ modules are outside the [extractor stamp](#the-extractor-stamp): the fill step
 is missing, names another blob or has a lower `facts_version`, from the mirror by blob id,
 100 at a time and at most 2,000 a pass, and re-indexes nothing else of them. Once none is
 left it tombstones the rows of paths the index no longer holds, at most 2,000 paths a pass,
-and then does not look again for 24 hours (`registrations_filled` in `code_index_state`).
+with the retirement scan's sweep of the facet tables and its age margin
+(`orphans.retire_orphan_rows`), and then does not look again for 24 hours
+(`registrations_filled` in `code_index_state`).
 
 A file whose parse or extraction fails, or whose blob the mirror lacks, gets a marker of
 version 0: the next ingest of the same bytes writes its facts, and the fill step tries it
@@ -1922,6 +1936,34 @@ that still finds such a row reports it `dropped` and judges it gone with the pat
 lacks, so the heal never re-indexes it. A file refused only as generated stays: ingest keeps
 its declarations. A worker of an earlier build that is still running can index a retired path
 again, and the next scan of a current worker retires it again.
+
+A scan that reads the last path ends with `_retire_orphans`
+(`code/app/index/ingest_pass.py`, over `code/app/index/orphans.py`): it retires the rows
+that a build which does not retire them left, then records `retire_scan_done_at`. These are
+the test facet and contract rows of a path with no live `code_files` row, left when such a
+build deleted or renamed the file, and the chunks, symbols, edges and facets of a file whose
+row records it past `LOOM_CODE_INGEST_MAX_FILE_BYTES` (no chunk, and an `index_error` of the
+`skipped` stage), kept from its earlier content. The second kind goes through
+`tombstone_file` with the error row kept, its dependents recorded and settled as a refused
+batch's are. Each read takes at most `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths and leaves a
+path whose newest row there is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`. Every
+writer that indexes from git (the ingest pass, a refresh, `loom code backfill` and
+`loom code reconcile --heal`) holds the refresh lease the scan runs under, so the age is
+only a margin, for a write that a pass sent before its lease lapsed: an ingest writes these
+rows before the file row. The embed writers hold none, but they only rewrite a chunk row
+they read live: a chunk rewritten after the scan retired it stays live until a later scan
+retires it. The reads are decision statements at sequential consistency. The oversize read
+runs once both facet reads come back short. While a read comes back full, or the budget runs
+out before a read or the oversize batch, the scan keeps its place at the last path and the
+next pass runs the step again. A failure is counted in the pass's errors and fails the
+ingest tier, and the scan completes; the next scan retries.
+
+In the steady state the step writes nothing. It sends two `GROUP BY` reads over the
+namespace's live facet and contract rows, each with a `NOT IN` set of its live paths, and
+one read of the chunks and symbols of the files past the cap (`oversize_leftover_paths`).
+With no such file that read selects no chunk or symbol granule. Past a few dozen such files
+the `path` bloom filter of `code_symbols` skips little, so the read goes through all of the
+namespace's live treesitter symbols, once a scan.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
@@ -2812,7 +2854,16 @@ a symbol lookup.
 
 A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`,
 `ci`), and for documentation when it holds a documentation word (`docs`, `changelog`,
-`tutorial`). Test intent turns off the test-path penalty, the generated-file penalty, the fan-in
+`tutorial`). In a short report, CI can name the setting of the failure.
+An opening label such as `[CI crash]` or an observation such as
+"Uploads retry locally but stop in CI. Which delay does the client use?"
+leaves the source preference in place. A question that mentions CI again,
+names a job or step, or asks for tests still lifts the test-path penalty.
+The ranking can change without a separate read for package entries or for
+caller counts in a file preview. Both lookups still count the CI mention.
+The SDKs and the plugins apply the same distinction to the pointers they show.
+
+Test intent turns off the test-path penalty, the generated-file penalty, the fan-in
 prior, the kind prior and per-file saturation, and lets the definition leg return a definition on a
 test path; documentation intent turns off the prose penalty. A
 question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,

@@ -20,7 +20,12 @@ keeps the request's context runs as a step of its own (`write_trace.timed_step`)
 stay out of the request's trace row, and when the request reached its durable write,
 loom.write_trace records the step's run and lag. The age of each such step's oldest
 unfinished task, from its queueing, is the gauge `loom.after_write.oldest_step_seconds`,
-which `LoomAfterWriteStepBehind` reads.
+which `LoomAfterWriteStepBehind` reads. A task queued with no request bag bound
+(`request_work.bind(None)`) keeps the request's context but is no step of it: nothing it
+sends counts for the request or goes in its trace, and run under `ch.uncounted_in_request`
+its statements send the op alone as their `log_comment`, with no request id. That is work a
+request leaves to its process, such as the tombstone of a version its caller is not served
+(`labels.supersede_hidden`); the gauge still counts it.
 """
 
 from __future__ import annotations

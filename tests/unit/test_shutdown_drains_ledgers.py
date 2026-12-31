@@ -68,6 +68,17 @@ def test_the_writes_drain_before_the_emitter_and_the_http_pool_stop() -> None:
     assert drain < life.index("await _http_clients.aclose()")
 
 
+def test_a_rollback_pass_drains_while_the_lanes_and_the_audit_drain_are_open() -> None:
+    """A rollback's pass over the keys its caller does not read writes through the
+    publication lanes and audits what it wrote: drained after either stops, its commits
+    and its audit row have nothing left to land them."""
+    life = inspect.getsource(m._shutdown_drains)
+    passes = life.index("namespace_rollback.drain_passes(")
+    assert life.index("_leader.shutdown(lease, supervisor)") < passes
+    assert passes < life.index("await pg_lanes.stop()")
+    assert passes < life.index("await boot.drain_writes()")
+
+
 @pytest.mark.asyncio
 async def test_the_read_batch_sender_is_an_after_write_task_the_shutdown_drain_lands(
     monkeypatch,

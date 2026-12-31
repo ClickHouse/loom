@@ -263,7 +263,7 @@ async def samples(
     """Every sample of one extractor version, labelled or not, by sample id: those its
     admins labelled, those drawn and not labelled yet, which a call answers again before
     it draws more, and those retired (`removed` 1), whose links a draw may take again.
-    Read on every replica's writes, as are `sample` and `label_counts`, so a call sees
+    Read on every replica's writes, as are `sample` and `counted_samples`, so a call sees
     the samples and labels an earlier one wrote."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
@@ -316,30 +316,48 @@ async def insert_label(row: dict[str, Any], *, ch: _CHClient | None = None) -> N
     await (ch or _default_client()).insert(AUDIT_TABLE, [row])
 
 
-# The labels among the rows a statement reads, for a version's counts and the org's.
+# The labels among the rows a statement reads, for the org's counts.
 _LABELLED: Final = (
     "countIf(label = 'correct') AS correct, countIf(label = 'incorrect') AS incorrect"
 )
 
 
-async def label_counts(
+# A FINAL read of the version's samples in sample-id order stops near its LIMIT only on one
+# thread and in blocks of one granule of the table (index_granularity 256): by default its
+# merge emits blocks of max_block_size rows, about 65,000, and its threads read their
+# ranges ahead, so each page would read every sample of the version past its start.
+_COUNTED_IN_ORDER = " SETTINGS max_threads = 1, max_block_size = 256"
+
+
+async def counted_samples(
     org: str,
     namespace: str,
     source: str,
     extractor: str,
     version: int,
     *,
+    after: str,
+    limit: int,
     ch: _CHClient | None = None,
-) -> tuple[int, int, int]:
-    """One extractor version's (correct, incorrect, unlabelled) samples."""
+) -> list[dict[str, Any]]:
+    """One page of an extractor version's samples, labelled or not: the first `limit` in
+    sample-id order past `after` ('' for the first), with the columns that decide whether
+    a caller may read one and its label. A page of fewer than `limit` is the last. What an
+    answer's counts and its verdict are taken over. A page reads the samples it takes and
+    up to a few granules of each part around them (`_COUNTED_IN_ORDER`), so the pages of a
+    version read its samples about once."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
-            f"SELECT {_LABELLED}, countIf(label = 'unlabelled') AS unlabelled "
-            f"FROM {AUDIT_TABLE} FINAL WHERE {_VERSION}",
-            params=_version_params(org, namespace, source, extractor, version),
+            "SELECT sample_id, owner_namespace, owner_uri, from_address, to_address, label "
+            f"FROM {AUDIT_TABLE} FINAL WHERE {_VERSION} AND sample_id > {{after:String}} "
+            f"ORDER BY sample_id LIMIT {{limit:UInt32}}{_COUNTED_IN_ORDER}",
+            params={
+                **_version_params(org, namespace, source, extractor, version),
+                "after": after,
+                "limit": limit,
+            },
         )
-    r = rows[0] if rows else {}
-    return int(r.get("correct", 0)), int(r.get("incorrect", 0)), int(r.get("unlabelled", 0))
+    return [dict(r) for r in rows]
 
 
 async def org_label_counts(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:

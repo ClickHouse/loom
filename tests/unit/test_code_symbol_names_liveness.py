@@ -90,7 +90,7 @@ async def test_name_candidates_reads_one_statement_with_the_liveness_form() -> N
     assert "argMax(tombstoned_at IS NULL, version) AS is_live" in read[0]
     assert "HAVING is_live = 1" in read[0]
     assert "GROUP BY name, tier, qualified_name, symbol_id" in read[0]
-    assert read[1] == {"org": "o", "ns": "n", "names": ["foo", "nothing"]}
+    assert read[1] == {"org": "o", "ns": "n", "names": ["foo", "nothing"], "buffered": False}
     # the two tiers of sA fold to one candidate, as DISTINCT did; sorted
     assert out == {"foo": [("sA", "ns::foo", "function"), ("sB", "Bar::foo", "method")]}
 

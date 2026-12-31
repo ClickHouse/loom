@@ -300,7 +300,9 @@ async def proposal_queue(
 async def proposals_filed(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """Facts first written as a proposal in the last 7 days, decided since or not."""
     params: dict[str, Any] = {"org": org}
-    sql = await label_scope.filled(_FILED_SQL, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _FILED_SQL, params, org=org, targets=[namespace], table="loom.memory_versions"
+    )
     row = await (ch or _default_client()).query_one(sql, params=params)
     return int((row or {}).get("filed") or 0)
 

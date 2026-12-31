@@ -78,7 +78,8 @@ LEDGER_SOURCE_EVENTS = SOURCE_NAMING_EVENTS | {"skill.fork", "procedure.fork"}
 LEDGER_SOURCE_ORG = "from_org"
 # The fields of a run's subject that record a write into the destination, and who and
 # what made the run: every reader of the destination reads them, but the source's name,
-# which `unnamed_source` blanks for a caller who does not read the source.
+# which `unnamed_source` blanks for a caller who does not read the source and, in a
+# run's subject, for one it does not serve the counts.
 RUN_SUBJECT_KEPT = (
     "rule_id",
     "revision",
@@ -86,18 +87,22 @@ RUN_SUBJECT_KEPT = (
     "from_namespace",
     "dry_run",
     "applied",
-    "failed",
     "pending",
     "applied_rows",
     "trigger",
     "executed_as",
     "authorized_by",
 )
-# The fields that count the source namespace's memories: read only by a caller who
-# reads the source.
+# The fields that count the source namespace's memories, `failed` among them, a write
+# that left no row in the destination. A run's answer to a requester who does not read
+# the source nulls them, `failed` aside, which it answers 0 (`copy_rules._withheld`),
+# and its audit subject drops them (`scoped_run_subject`) for a caller who does not read
+# the source or does not hold every removal entry of it
+# (`failure_reason.caller_audit_subject`).
 RUN_SUBJECT_WITHHELD = (
     "matched",
     "would_apply",
+    "failed",
     "noop",
     "refused",
     "already_copied",
@@ -107,10 +112,10 @@ RUN_SUBJECT_WITHHELD = (
 
 
 def scoped_run_subject(subject: Mapping[str, Any]) -> dict[str, Any]:
-    """A run's audit subject for a caller who does not read the rule's source: the kept
-    fields it holds, as stored, and the mark that the source counts are withheld. A
-    field in neither tuple is dropped, so one a later change adds is withheld until it
-    is classed."""
+    """A run's audit subject for a caller who does not read the rule's source, or does
+    not hold every removal entry of it: the kept fields it holds, as stored, and the
+    mark that the source counts are withheld. A field in neither tuple is dropped, so
+    one a later change adds is withheld until it is classed."""
     kept = {name: subject[name] for name in RUN_SUBJECT_KEPT if name in subject}
     return {**kept, "source_counts": "withheld"}
 
@@ -233,17 +238,19 @@ RUN_TRIGGERS = (*UNATTENDED_TRIGGERS, "manual")
 # The outcomes of a run and the reason codes each one takes: the closed set
 # `loom.memory_copy_rule_runs` stores. `ran` evaluated the rule and proposed what its
 # bound allowed; `waiting` proposed nothing, the rule holding its bound of undecided
-# proposals; `refused` is a state the owner or an administrator changes; `failed` is
-# the server's, and is tried again.
+# proposals when the run started; `refused` is a state the owner or an administrator
+# changes; `failed` is the server's, and is tried again.
 RUN_REASONS: dict[str, tuple[str, ...]] = {
     "ran": ("",),
     "waiting": ("deferred",),
     "refused": (
-        # The owner no longer reads the source or writes the destination by a grant.
+        # The owner no longer reads the source or writes the destination by a grant, or
+        # no longer reads a namespace the default label of either names.
         "owner_lost_access",
         # The owner was revoked or deactivated after the consent.
         "owner_revoked",
-        # The source or the destination is restricted.
+        # The source or the destination, or a namespace the default label of either names,
+        # is restricted.
         "restricted",
         # The rule selects more than `MAX_CANDIDATES` memories.
         "rule_too_wide",
@@ -253,7 +260,8 @@ RUN_REASONS: dict[str, tuple[str, ...]] = {
         "conditions_unreadable",
     ),
     "failed": (
-        # The owner's access could not be read.
+        # The owner's access could not be read, or a label scope or label state the run
+        # reads is unverified.
         "standing_unverified",
         # The read of recorded reads failed.
         "usage_unavailable",

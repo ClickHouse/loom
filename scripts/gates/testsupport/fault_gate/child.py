@@ -16,9 +16,12 @@ directory a content directory case on the run's shards (directory_cases.py)
 access    an access groups case on the run's shards (access_cases.py)
 recount   the daily recount's case on the run's shards (recount_cases.py)
 feed      a permission feed case on the run's shards (feed_cases.py)
+backups   the state of each shard's backups after a look of the backup worker
+          (shard_backups.py)
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
-authority). Only `plant`, `meetings`, `directory`, `access`, `recount` and `feed` write.
+authority). Only `plant`, `meetings`, `directory`, `access`, `recount`, `feed` and `backups`
+write.
 `directory`, `access`, `recount` and `feed` work on orgs of their own, never the gate's
 (`fg-dir-*`, `fg-access`, `fg-recount-*`, `fg-feed`): `directory` registers the run's shards
 and their warehouses, places namespaces, rewinds the content id sequences and inserts
@@ -26,8 +29,8 @@ and their warehouses, places namespaces, rewinds the content id sequences and in
 with its listing, feed row and group memberships, access groups and heads; `recount`
 registers the same shards, places a namespace, writes documents' postings, term counts and
 heads and recounts them; `feed` registers the same shards, places a mirror and writes a
-source with its listing and feed row, access groups and heads. Every other command reads the
-gate's orgs alone.
+source with its listing and feed row, access groups and heads; `backups` registers the same
+shards and starts and deletes their backups. Every other command reads the gate's orgs alone.
 """
 
 from __future__ import annotations
@@ -1112,6 +1115,21 @@ async def feed(payload: Mapping[str, Any]) -> dict[str, Any]:
     return await _shard_case(payload, feed_cases.CASES)
 
 
+async def backups(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Each shard's backups (shard_backups.py `look`), the shards registered once, since a
+    self-check runs no case that registers them."""
+    from scripts.gates.testsupport.fault_gate import shard_backups
+    from scripts.gates.testsupport.fault_gate.directory_cases import register_shards
+    from server.core import ch, pg
+
+    try:
+        shards = await register_shards({str(k): int(v) for k, v in payload["shards"].items()})
+        return await shard_backups.look(shards, payload["over"])
+    finally:
+        await ch.disconnect_content_shard_clients()
+        await pg.close_pool()
+
+
 COMMANDS = {
     "facts": facts,
     "meetings": meetings,
@@ -1121,6 +1139,7 @@ COMMANDS = {
     "access": access,
     "recount": recount,
     "feed": feed,
+    "backups": backups,
 }
 
 

@@ -4,7 +4,7 @@ authority rule, with per-node cuts and cursors that serve every link once."""
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import UTC, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -73,7 +73,7 @@ from tests.unit.ch_fake import RecordingCH
 SEED = "docs/seed.md"
 # The reader's check of a link's ends and the request's label scopes, before a world stands
 # in for them.
-_READABLE = link_targets.readable
+_READABLE_ROWS = link_targets.readable_rows
 _LABEL_SCOPE = label_scope.scope
 _PREPARE = source_access.prepare
 
@@ -1368,7 +1368,7 @@ async def test_a_dropped_rows_end_is_read_and_checked_by_none(
         plan.check = check
         return plan
 
-    monkeypatch.setattr(item_links_read.link_targets, "readable", readable)
+    monkeypatch.setattr(item_links_read.link_targets, "readable_rows", readable)
     monkeypatch.setattr(item_links_read.source_access, "prepare", prepare)
 
     assert targets(await world.get(SEED)) == ["docs/a.md", "drive/shown"]
@@ -1789,7 +1789,7 @@ async def test_a_hidden_starting_item_costs_what_a_missing_one_does(
         return _counted(call)
 
     monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
-    monkeypatch.setattr(link_targets, "readable", _READABLE)
+    monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
     monkeypatch.setattr(link_targets, "row_reach", asked(reach))
     monkeypatch.setattr(link_targets.copy_freshness, "served", asked(served))
     world.doc("docs/hidden.md")
@@ -2753,14 +2753,14 @@ async def test_a_cursor_naming_another_node_is_refused(world: LinkWorld) -> None
 async def test_a_reply_cursor_continues_as_nodes(world: LinkWorld) -> None:
     hub = world.hub(SEED, 5)
     first_link = key(ORG, hub[-1])
-    after = LinkPosition(
-        0, -int((AT + timedelta(minutes=4)).timestamp() * 1000), "references", 1, first_link
-    )
+    start = AT.replace(tzinfo=UTC)
+    asserted_at = start + timedelta(minutes=4)
+    after = LinkPosition(0, -int(asserted_at.timestamp() * 1000), "references", 1, first_link)
     digest = walk_digest(
         ["pub\n" + SEED], relations=None, authority="strong", direction="both", depth=1, limit=None
     )
     # A continuation reads at its first page's time, after every link was asserted.
-    reply = WalkCursor("reply", 1, node_name(key(ORG, SEED)), after, AT + timedelta(hours=1))
+    reply = WalkCursor("reply", 1, node_name(key(ORG, SEED)), after, start + timedelta(hours=1))
     cursor = cursors.encode_bound_key(
         ("knowledge.get", ORG, "pub", "ana"), cursor_envelope.pack(reply.fields(), digest)
     )

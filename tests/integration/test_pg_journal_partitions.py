@@ -789,8 +789,8 @@ async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revi
     )
     async with pg.dedicated() as sealing:
         await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
-    versions = [(str(memory_id), "a", "u", "-", v) for v in (1, 3, 4, 5, 6)]
-    held = await pg_memory.held_revisions("o", "n", "k", versions)
+    versions = [("n", str(memory_id), "a", "u", "-", v) for v in (1, 3, 4, 5, 6)]
+    held = await pg_memory.held_revisions("o", "k", versions)
     assert held == {(str(memory_id), 1), (str(memory_id), 3), (str(memory_id), 5)}
 
     read = [pg_memory._hydrate({**row, "version": v}) for v in (1, 3, 4)]
@@ -798,6 +798,73 @@ async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revi
     assert sorted(served) == [(str(memory_id), 1), (str(memory_id), 3)]
     assert served[(str(memory_id), 1)].value == "from ClickHouse"
     assert served[(str(memory_id), 3)].value == "from the journal"
+
+
+async def test_a_labelled_version_is_held_under_the_shadow_it_is_stored_in(conn: Any) -> None:
+    """A labelled row is stored in its target's derived shadow, with its journal rows, its
+    head and its floor there: its versions are judged under the shadow, beside a version
+    of the target's own row at the same identity on the same page."""
+    from server.memory.store import pg_memory
+
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    shadow, labelled, plain = "n~derived", uuid.uuid4(), uuid.uuid4()
+    row = {
+        "org": "o",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": '"from the journal"',
+        "confidence": 1.0,
+        "pinned": False,
+        "created_at": datetime(2026, 1, 1),
+    }
+    await conn.execute(
+        "INSERT INTO loom.memory_journal_floor (org, namespace, through_seq) "
+        "VALUES ('o', 'n', 20), ('o', $1, 20)",
+        shadow,
+    )
+    # The shadow's journal holds versions 3 and 5, its head; 1 left with a drop, 4 was
+    # lost. The target's holds version 2 of its own row, its head.
+    for namespace, memory_id, seq, version in (
+        (shadow, labelled, 30, 3),
+        (shadow, labelled, 50, 5),
+        ("n", plain, 40, 2),
+    ):
+        stored = {**row, "namespace": namespace, "memory_id": str(memory_id), "version": version}
+        await conn.execute(
+            "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, "
+            "agent, session_id, memory_key, memory_id, version, content_sha256, actor, "
+            "source_class, payload) VALUES ('o', $1, $2, now(), 'u', 'a', '-', 'k', $3, $4, "
+            "'', 't', 'asserted', $5::jsonb)",
+            namespace,
+            seq,
+            memory_id,
+            version,
+            json.dumps({"row": pg_memory.slim_row(pg_memory.encode_row(stored))}, default=str),
+        )
+    for namespace, memory_id, version, seq in ((shadow, labelled, 5, 50), ("n", plain, 2, 40)):
+        await conn.execute(
+            "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_id, version, seq, content_sha256, row) "
+            "VALUES ('o', $1, 'a', 'u', '-', 'k', $2, $3, $4, '', '{}')",
+            namespace,
+            memory_id,
+            version,
+            seq,
+        )
+    async with pg.dedicated() as sealing:
+        await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
+    page = [(shadow, str(labelled), "a", "u", "-", v) for v in (1, 3, 4, 5)]
+    page.append(("n", str(plain), "a", "u", "-", 2))
+    held = await pg_memory.held_revisions("o", "k", page)
+    assert held == {
+        (str(labelled), 1),
+        (str(labelled), 3),
+        (str(labelled), 5),
+        (str(plain), 2),
+    }
 
 
 async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_leaves_its_history(
@@ -850,8 +917,8 @@ async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_leaves_its_
     )
     async with pg.dedicated() as sealing:
         await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
-    page = [(str(m), "a", "u", "-", v) for m, v in ((c, 5), (b, 3), (a, 2), (a, 1))]
-    held = await pg_memory.held_revisions("o", "n", "k", page)
+    page = [("n", str(m), "a", "u", "-", v) for m, v in ((c, 5), (b, 3), (a, 2), (a, 1))]
+    held = await pg_memory.held_revisions("o", "k", page)
     assert held == {(str(a), 1), (str(a), 2), (str(c), 5)}
 
     read = [
