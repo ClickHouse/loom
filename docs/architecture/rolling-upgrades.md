@@ -30743,9 +30743,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.health`, `context.pack` and `memory.instructions_plan` among them. Its
       `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
-      while both builds serve, the figures N-1 reports for such a request still grow with a
-      link, a ref or a head of a memory the caller is not served, and its statement count
-      with whether a heads read ran for one. Both builds answer the same body and write the
+      while both builds serve, the figures N-1 reports for such a request can still grow
+      with a link, a ref or a head of a memory the caller is not served, and its statement
+      count with whether a heads read ran for one. Both builds answer the same body and write the
       same rows. A rollback needs no step. `tests/unit/test_code_link_heads_store_figures.py`
       checks N's side; the mixed-version gate does not check this rule.
 
