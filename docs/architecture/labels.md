@@ -5330,13 +5330,14 @@ tombstoned one included.
   write that would remove it 423, worded as a delete of it is refused
   (`legal_holds.assert_not_held`), so to a namespace admin it names the holds
   (`hold_ids`); its own reads of the holds and the document's head run only over such a
-  document. Every `knowledge.upsert` over the wire, and each `knowledge.bulk_add` entry
-  written alone, reads the target's holds before it claims the address, once per request
-  and whatever the address holds (`writes._target_holds`, beside the address's documents;
-  a bulk call reads them before any write). A write that reaches its commit reads them
-  again under the claim (`writes._holds_under_claim`), whatever the address holds; one
-  that settles before its claim (`unchanged`, a guarded `conflict`) and a rebuild read
-  them once. Before the claim the write checks a live head under the name it lands in that
+  document. Every `knowledge.add`, every `knowledge.upsert` over the wire, and each
+  `knowledge.bulk_add` entry written alone, reads the target's holds before it claims the
+  address, once per request and whatever the address holds (`writes._target_holds`; an
+  upsert reads them beside the address's documents, a bulk call before any write). A
+  write that reaches its commit reads them again under the claim
+  (`writes._holds_under_claim`), whatever the address holds; one that settles before its
+  claim (`unchanged`, a guarded `conflict`) and a rebuild read them once. Before the claim
+  the write checks a live head under the name it lands in that
   the caller is not served against them, before it is judged against a kept version
   (`labels.refuse_over_other_side`), and, for a write that lands in the shadow where the
   caller is served no live document, a live target document that it is not served there

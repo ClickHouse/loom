@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import diagnostics, label_scope, naming, per_item_scope, pg
+from server.core import diagnostics, label_scope, naming, per_item_scope, pg, request_work
 from server.core.errors import (
     AuthInsufficientError,
     DocumentLockedError,
@@ -849,12 +849,23 @@ async def test_an_add_over_a_document_its_caller_is_not_served_answers_as_a_firs
     shadow, one under a removal the caller lacks, or, while the removals cannot be read,
     one that carries any removal entry): its answer differs from a first add's at an empty
     address (`unchanged` for the same text), or its row carries that document's label or
-    settings. That document goes unserved, and the add's row lands above it: unread
-    removals degrade the scope, and the add goes ahead under it."""
+    settings, or when it reads the target's holds more times than that add does, each run
+    as one request (the read `_holds_kept` makes before the claim over a document the
+    caller is not served is the one the add makes whatever the address holds). That
+    document goes unserved, and the add's row lands above it: unread removals degrade the
+    scope, and the add goes ahead under it."""
     from tests.unit.document_store_fake import DocumentWrites
 
     store = DocumentWrites(monkeypatch)
     removed: list[DocumentRow] = []
+    holds_read: list[str] = []
+    read_holds = legal_holds.held_set
+
+    async def held_set(org: str, target: str) -> Any:
+        holds_read.append(target)
+        return await read_holds(org, target)
+
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
 
     async def remove_unserved(org: str, doc: DocumentRow, **_: Any) -> None:
         removed.append(doc)
@@ -876,8 +887,14 @@ async def test_an_add_over_a_document_its_caller_is_not_served_answers_as_a_firs
         _removals_unread(monkeypatch)
     else:
         _scope(monkeypatch, served=False, unheld=unheld)
-    over_hidden = await writes.handle_knowledge_add(body(URI))
-    first = await writes.handle_knowledge_add(body("docs://other.md"))
+    holds_read.clear()
+    with request_work.bind(request_work.RequestWork()):
+        over_hidden = await writes.handle_knowledge_add(body(URI))
+    read_over_hidden = list(holds_read)
+    holds_read.clear()
+    with request_work.bind(request_work.RequestWork()):
+        first = await writes.handle_knowledge_add(body("docs://other.md"))
+    assert read_over_hidden == holds_read != []
     assert (over_hidden.outcome, over_hidden.revision) == ("published", held.revision + 1)
     differ = {"doc_id", "source_uri", "revision"}
     assert over_hidden.model_dump(exclude=differ) == first.model_dump(exclude=differ)
