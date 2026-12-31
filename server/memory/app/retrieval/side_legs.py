@@ -18,6 +18,7 @@ from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.record_kinds import current_record_sql
+from server.memory.domain.record_writers import writer_hidden
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
 from server.memory.domain.search_sql import (
     _build_where,
@@ -38,7 +39,7 @@ from server.memory.domain.search_types import (
     row_label,
     row_namespace,
 )
-from server.memory.store import lexical_pool, records
+from server.memory.store import lexical_pool
 from server.memory.store.rows import key_in_namespace
 from server.observability import degradations
 
@@ -273,7 +274,7 @@ async def _search_memory_records(
     }
     # The search's label scope, after FINAL: a record whose newest version it leaves out
     # is not served, nor one past its `valid_to`, as memory.record.query serves it, nor
-    # one whose writer's memory row at the key it leaves out (`records.writer_hidden`).
+    # one whose writer's memory row at the key it leaves out (`writer_hidden`).
     where = [
         "r.org = {org:String}",
         names_sql(q, params, alias="r", table=""),
@@ -282,7 +283,7 @@ async def _search_memory_records(
         current_record_sql("r"),
     ]
     writer_bounds = _record_identity_where(q, params, alias="", agent_column="agent")
-    if hidden := records.writer_hidden(
+    if hidden := writer_hidden(
         label_of(q), params, alias="r", keyed=False, row_terms=writer_bounds
     ):
         where.append(hidden)

@@ -6,21 +6,21 @@ of `memory.lineage`). A row stored in a derived shadow, or carrying a removal, i
 only to a reader the label scope admits (docs/architecture/labels.md), so the audit row of
 a write, removal or read of such a row carries the row's label in its subject under
 `FIELD`: the namespace the row is stored under and its label columns, one entry for each
-labelled row the audit row names. A reader is served the audit row only when its label
-scope admits every label there (`served`), and never the labels themselves
+labelled row the audit row names or counts. A reader is served the audit row only when its
+label scope admits every label there (`served`), and never the labels themselves
 (`without_labels`).
 
-A receipt that names its rows sets the field itself (`subject_field`), empty when none is
-labelled, and an empty field is not stored. Any other audit row of a request or worker pass
-takes the labels of the labelled rows the request noted (`note`, `stored_subject`) that its
-own subject names: a row of its org and target whose key, id, URI or content hash is a value
-of the subject. The row builders note the rows a request writes, and the reads that serve a
-request its rows note the rows they serve, so the audit row of an op that writes nothing
-carries the label of the row it read. So a label rides only an audit row that would name
-its row, and an audit row that names no labelled row is served to every reader of its
-namespace. The rows a write or delete leaves behind without serving them to its caller,
-versions under the other name or hidden from it, are written `unnoted`: no audit row of the
-request names them.
+A receipt that names or counts its rows sets the field itself (`subject_field`), empty when
+none is labelled, and an empty field is not stored. Any other audit row of a request or
+worker pass takes the labels of the labelled rows the request noted (`note`,
+`stored_subject`) that its own subject names: a row of its org and target whose key, id,
+URI or content hash is a value of the subject. The row builders note the rows a request
+writes, and the reads that serve a request its rows note the rows they serve, so the audit
+row of an op that writes nothing carries the label of the row it read. So a label rides
+only an audit row that would name its row, and an audit row that names no labelled row is
+served to every reader of its namespace. The rows a write or delete leaves behind without
+serving them to its caller, versions under the other name or hidden from it, are written
+`unnoted`: no audit row of the request names them.
 
 A note also marks the request as one that touched a labelled row
 (`request_work.note_labelled_row`), whatever identifiers the row carries (a working-memory
@@ -138,9 +138,9 @@ def unread_entry(namespace: str) -> dict[str, Any]:
 
 def subject_field(*rows: object, namespace: str = "") -> dict[str, list[dict[str, Any]]]:
     """`{FIELD: [...]}` with the label entry of each labelled row of `rows`, once each, for
-    a receipt that names those rows: empty when none is labelled, which keeps the labels
-    the request noted of other rows off it (`stored_subject`). `namespace`: the name every row
-    is stored under, for rows that do not carry it."""
+    a receipt that names or counts those rows: empty when none is labelled, which keeps the
+    labels the request noted of other rows off it (`stored_subject`). `namespace`: the name
+    every row is stored under, for rows that do not carry it."""
     labels: list[dict[str, Any]] = []
     for row in rows:
         label = label_of(row, namespace)

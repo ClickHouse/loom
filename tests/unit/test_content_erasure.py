@@ -807,17 +807,21 @@ async def test_a_user_step_reads_on_each_shard_the_documents_its_buckets_there_h
     }
 
 
-async def test_a_user_step_that_a_flip_moved_since_its_read_writes_nothing_and_runs_again(
+async def test_a_user_step_that_a_flip_or_a_restore_changed_since_its_read_writes_nothing(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a page writes from what it read of a shard that a flip took the documents
     from since the step read the namespace's row: the source copy's heads and tags are as
     they were at the flip, so the step would end a version another writer changed on the
-    target, or one a hold names there. A move started since, on the same shards, and a row
-    an erasure renumbered since leave the page to write."""
+    target, or one a hold names there. Fails too when a page writes after a restore of its
+    namespace started: the restore keeps the shards and the generation until it ends, and
+    its leases would refuse the writes at the writer, after their waits and with a reason
+    that does not name the restore. A move started since, on the same shards, and a row an
+    erasure renumbered since leave the page to write."""
     sent: list[list[cb.Entry]] = []
     flipped = Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 1, 2),), "generation": 4})
     moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": flipped.shards})
+    restoring = Directory(**{**TEAM.__dict__, "state": "restoring"})
     # The row as it is once the page's read returns.
     now = [flipped]
 
@@ -831,9 +835,16 @@ async def test_a_user_step_that_a_flip_moved_since_its_read_writes_nothing_and_r
 
     monkeypatch.setattr(shard_erasure, "naming", naming)
     monkeypatch.setattr(content_writer, "submit", submit)
-    with pytest.raises(BackendUnavailableError) as e:
-        await ce.erase_user("acme", "ann", ["ann"])
-    assert e.value.extra["reason"] == "namespace_moved" and sent == []
+    for since, reason, retry in (
+        (flipped, "namespace_moved", 1),
+        (restoring, "namespace_restoring", 30),
+    ):
+        now[:] = [since]
+        fakes.entries, fakes.holds = [TEAM], [0]
+        with pytest.raises(BackendUnavailableError) as e:
+            await ce.erase_user("acme", "ann", ["ann"])
+        assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == (reason, retry)
+    assert sent == []
     for since in (moving, FRESH):
         now[:] = [since]
         fakes.entries, fakes.holds = [TEAM], [0]
