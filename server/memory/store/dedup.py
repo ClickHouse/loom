@@ -201,7 +201,8 @@ class CanonicalRow:
 @dataclass(frozen=True, slots=True)
 class SupersededSuccessor:
     """A superseded key's successor id, the successor's key when it is still
-    live ('' otherwise), and when the row was retired."""
+    live ('' otherwise), whether the request may read the successor's newest version,
+    deleted or not (`successor_read`), and when the row was retired."""
 
     namespace: str
     agent: str
@@ -211,6 +212,7 @@ class SupersededSuccessor:
     superseded_by: str
     successor_key: str
     superseded_at: str
+    successor_read: bool = False
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> SupersededSuccessor:
@@ -223,6 +225,7 @@ class SupersededSuccessor:
             superseded_by=_s(r, "superseded_by"),
             successor_key=_s(r, "successor_key"),
             superseded_at=_s(r, "superseded_at"),
+            successor_read=bool(r.get("successor_read")),
         )
 
 
@@ -600,7 +603,7 @@ def _canonical_row(head: Mapping[str, Any]) -> CanonicalRow:
     )
 
 
-async def live_ids_in_scope(
+async def read_ids_in_scope(
     org: str,
     namespaces: list[str],
     memory_ids: list[str],
@@ -608,17 +611,19 @@ async def live_ids_in_scope(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The ids among `memory_ids` whose row is live (not tombstoned) inside `scope` and the
-    request's label scope (the caller's own rows by the writer column, as in
-    `status_by_rows`), whatever its status: a successor that was itself superseded or
-    conflicted still names a row this read may see. Each namespace is scoped by its target
-    (`naming.target_of`). Malformed ids are skipped rather than bound."""
+    """The ids among `memory_ids` whose newest row, live or deleted, is inside `scope` and
+    the request's label scope (the caller's own rows by the writer column, as in
+    `status_by_rows`), whatever its status: the successors a read may name by id, as a
+    search names a superseded hit's (`superseded_successors`). A tombstone carries the
+    label of the row it replaced, so a deleted row stays hidden from a caller who could
+    not read it. Each namespace is scoped by its target (`naming.target_of`). Malformed
+    ids are skipped rather than bound."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
         return set()
     if pg.enabled():
-        return {mid for _, mid in await pg_memory.keys_by_ids(org, nss, ids, scope=scope)}
+        return {mid for _, mid in await pg_memory.successor_heads(org, nss, ids, scope=scope)}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     in_label = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
@@ -629,8 +634,7 @@ async def live_ids_in_scope(
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
-          AND memory_id IN {{ids:Array(UUID)}}
-          AND tombstoned_at IS NULL{in_scope}
+          AND memory_id IN {{ids:Array(UUID)}}{in_scope}
         SETTINGS select_sequential_consistency = 0
         """,
         params=params,
@@ -650,11 +654,15 @@ async def superseded_successors(
     still live, and the retirement instant (`invalid_at`, else the row's own `updated_at`).
     The pooled rows only, a slice of them per statement. Both the superseded row and its
     successor are read inside `scope` and the request's label scope, the caller's own rows
-    by the writer column as in `status_by_rows`: a successor outside them is unnamed ('').
+    by the writer column as in `status_by_rows`: a successor outside them is unnamed (''),
+    and `successor_read` says whether the successor's newest version, a deleted one too,
+    is inside them, so a reply names a deleted successor's id only to a caller who may
+    read it.
 
     The successors are read keys first, as in `canonical_rows_by_ids` and with its settings:
     `FINAL` merges only the keys that hold, in any version, an id that a version of a pooled
-    row names. The join then keeps only a link between two newest versions."""
+    row names. The join then keeps only a link between two newest versions. Of a successor
+    id held under two keys, the live row is joined before a deleted one, then the newest."""
     wanted = sorted({r for r in rows if r.memory_key})
     if not wanted:
         return []
@@ -682,7 +690,9 @@ async def superseded_successors(
         f"""
         SELECT m.namespace AS namespace, m.agent AS agent, m.user_id AS user_id,
                m.session_id AS session_id, m.memory_key AS memory_key,
-               m.superseded_by AS superseded_by, s.memory_key AS successor_key,
+               m.superseded_by AS superseded_by,
+               if(isNull(s.deleted_at), s.memory_key, '') AS successor_key,
+               s.mid != '' AS successor_read,
                toString(coalesce(m.invalid_at, m.updated_at, m.created_at)) AS superseded_at
         FROM (
             SELECT namespace, agent, user_id, session_id, memory_key, superseded_by,
@@ -694,11 +704,12 @@ async def superseded_successors(
               AND tombstoned_at IS NULL{in_scope}
         ) AS m
         LEFT JOIN (
-            SELECT namespace, toString(memory_id) AS mid, memory_key
+            SELECT namespace, toString(memory_id) AS mid, memory_key, tombstoned_at AS deleted_at
             FROM loom.memory FINAL
             PREWHERE org = {{org:String}} AND {in_keys}
-            WHERE {in_label}
-              AND tombstoned_at IS NULL{in_scope}
+            WHERE {in_label}{in_scope}
+            ORDER BY isNotNull(deleted_at), version DESC
+            LIMIT 1 BY namespace, mid
         ) AS s ON s.namespace = m.namespace AND s.mid = m.superseded_by
         SETTINGS select_sequential_consistency = 0, enable_shared_storage_snapshot_in_query = 1,
             use_query_condition_cache = 0
@@ -713,26 +724,30 @@ async def _successors_from_heads(
     org: str, rows: list[RowKey], scope: ReadFilters
 ) -> list[SupersededSuccessor]:
     """`superseded_successors` from the heads: the pooled rows' heads by key, then the
-    successors' keys by id, both inside `scope` and scoped by their namespaces' targets.
-    `superseded_at` becomes the string ClickHouse's toString writes, as the ClickHouse read
-    returns it."""
+    successors' newest heads by id, deleted ones too, both inside `scope` and scoped by
+    their namespaces' targets. `superseded_at` becomes the string ClickHouse's toString
+    writes, as the ClickHouse read returns it."""
     old = await pg_memory.superseded_heads(org, rows, scope=scope)
-    successors = await pg_memory.keys_by_ids(
+    successors = await pg_memory.successor_heads(
         org,
         sorted({h["namespace"] for h in old}),
         _uuid_strings([h["superseded_by"] for h in old]),
         scope=scope,
     )
-    return [
-        SupersededSuccessor.from_row(
-            {
-                **h,
-                "superseded_at": str(h["superseded_at"]),
-                "successor_key": successors.get((h["namespace"], h["superseded_by"]), ""),
-            }
+    out = []
+    for h in old:
+        key, live = successors.get((h["namespace"], h["superseded_by"]), ("", False))
+        out.append(
+            SupersededSuccessor.from_row(
+                {
+                    **h,
+                    "superseded_at": str(h["superseded_at"]),
+                    "successor_key": key if live else "",
+                    "successor_read": (h["namespace"], h["superseded_by"]) in successors,
+                }
+            )
         )
-        for h in old
-    ]
+    return out
 
 
 async def successor_ids(

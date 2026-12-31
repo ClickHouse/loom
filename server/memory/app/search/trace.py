@@ -6,8 +6,9 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
-from server.core import pg, request_work, tenant_slots
-from server.core.ch import get_client, sequential_reads
+from server.core import label_scope, pg, request_work, tenant_slots
+from server.core.ch import get_client, op_named, sequential_reads
+from server.core.diagnostics import private_work
 from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
@@ -27,7 +28,7 @@ from server.memory.api.models_search import (
     _SearchTraceHit,
     _SearchTraceLogRow,
 )
-from server.memory.app import scan_ceiling
+from server.memory.app import key_holders, scan_ceiling
 from server.memory.app.search import pg_validation
 from server.memory.app.search.filters import read_filters
 from server.memory.app.search.query_spelling import embed_query
@@ -192,6 +193,33 @@ async def reader_actors(org: str, me: str) -> list[str]:
     return list(dict.fromkeys([me, *(actor_for(s, is_service_account=sa) for s in spellings)]))
 
 
+async def _served_keys(org: str, namespace: str, rows: list[Any]) -> list[Any]:
+    """`rows` with only the keys the request is served now (`key_holders.keys_read`), each
+    with its score, and their counts less the keys left out: one judgment of every key the
+    page lists, which for a page that lists none waits for Postgres alone, so a refusal
+    while ClickHouse lags does not tell a page of hidden keys from an empty one. A read
+    that fails raises: no row is served from one."""
+    keys = {str(k) for r in rows for k in r.get("returned_keys") or ()}
+    read = await key_holders.keys_read(org, namespace, keys)
+    out = []
+    for r in rows:
+        listed = list(r.get("returned_keys") or ())
+        scores = list(r.get("returned_scores") or ())
+        kept = [i for i, k in enumerate(listed) if str(k) in read]
+        if len(kept) == len(listed):
+            out.append(r)
+            continue
+        out.append(
+            {
+                **r,
+                "returned_keys": [listed[i] for i in kept],
+                "returned_scores": [scores[i] for i in kept if i < len(scores)],
+                "result_count": max(int(r.get("result_count") or 0) - (len(listed) - len(kept)), 0),
+            }
+        )
+    return out
+
+
 def _empty_reason(*, admin: bool) -> str:
     """Why an answer holds no rows. It reads the deployment's setting and the caller's
     own role, never the table: a reader gets the same reason whether or not other
@@ -208,7 +236,18 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     namespace: query text, returned keys+scores, abstain/risk, latency. Lets a
     caller correlate recalled memories to downstream outcomes over the wire,
     without direct ClickHouse access. Rows are recorded only under
-    LOOM_SEARCH_TRACE_LOG_ENABLED; an empty answer says why in `empty_reason`."""
+    LOOM_SEARCH_TRACE_LOG_ENABLED; an empty answer says why in `empty_reason`.
+
+    A row records the keys its search served under the namespace searched, a labelled
+    row's too, whoever asked: each row lists only the keys whose rows, chunks, digests or
+    summaries the reader's label scope reads now (`key_holders.keys_read`), so neither an
+    admin reading another principal's searches nor a reader whose label lapsed is served a
+    key its labels hide, and a key no row holds now is not listed. The page is ordered and
+    cut before the keys are judged, by the columns other than the keys, their scores and
+    their count, then by a hash of the keys and scores, which orders only rows equal in
+    every other column. The label scope is read on the request; the page read and the keys'
+    judgment run as private work (`private_work`, with `ch.op_named` and the log records
+    kept), since the bytes the read takes include those of keys hidden from the reader."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -241,22 +280,29 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
         where.append("run_id = {rid:String}")
         params["rid"] = input.run_id
     # `ts` counts whole seconds, and searches often share one, as the legs of one call do.
-    # Rows of one second are ordered by every column served, so a `cut.next` that replays
-    # the call serves them in the order the first page did.
-    rows = await get_client().query_all(
-        f"""
-        SELECT ts, agent, query, returned_keys, returned_scores, top_k,
-               result_count, abstain, retrieval_risk, embedding_model,
-               latency_ms, run_id, operation, source_class
-        FROM loom.search_trace_log
-        WHERE {" AND ".join(where)}
-        ORDER BY ts DESC, agent, query, returned_keys, returned_scores, top_k,
-                 result_count, abstain, retrieval_risk, embedding_model,
-                 latency_ms, run_id, operation, source_class
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
+    # Rows of one second are ordered by every column but the keys, their scores and their
+    # count, which may tell of rows the reader's labels hide, then by a hash of the keys
+    # and scores: the table holds no row id, and only rows equal in every other column fall
+    # to the hash, whose order names no key. A `cut.next` that replays the call serves the
+    # rows in the order the first page did.
+    await label_scope.scope(input.org, [input.namespace])
+    with private_work(logs_after=True), op_named():
+        rows = await get_client().query_all(
+            f"""
+            SELECT ts, agent, query, returned_keys, returned_scores, top_k,
+                   result_count, abstain, retrieval_risk, embedding_model,
+                   latency_ms, run_id, operation, source_class
+            FROM loom.search_trace_log
+            WHERE {" AND ".join(where)}
+            ORDER BY ts DESC, agent, actor, query, top_k, abstain, retrieval_risk,
+                     embedding_model, latency_ms, loop_lag_ms, mapKeys(stage_ms),
+                     mapValues(stage_ms), shape_sha256, run_id, operation, source_class,
+                     cityHash64(returned_keys, returned_scores)
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+        rows = await _served_keys(input.org, input.namespace, rows)
     return SearchTraceLogOutput(
         rows=[
             _SearchTraceLogRow(
