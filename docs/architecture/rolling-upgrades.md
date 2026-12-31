@@ -32192,7 +32192,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1204. **A decision's active record is served only to a reader its writer's memory row at
+1225. **A decision's active record is served only to a reader its writer's memory row at
       the key is served to** (no migration, no setting, no stored form, no wire field;
       `records.active_decision_records`, `records.decision_record_versions`,
       `records.judged_record_labels`, `records.writer_hidden`,
