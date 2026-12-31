@@ -352,8 +352,20 @@ async def _grounded_answer(
         result.abstain = True
         result.abstain_reason = "synthesis_refused"
         result.source = "abstained"
+    locations_only = (
+        bool(token_budget)
+        and fill_cards
+        and not history
+        and not memory.items
+        and all(u.elided and not u.body.strip() and not u.signature.strip() for u in units)
+    )
+    if locations_only and not result.abstain:
+        _disclose_locations(result, question)
+    # A location may answer a navigation question. A similar question with
+    # the same identifiers can ask about behavior instead.
     result.memoize = (
-        not result.partial
+        not locations_only
+        and not result.partial
         and result.coverage != "none"
         # a history of numbered items is read under this caller's grant on the tracker,
         # records or none, and the cache is served to every reader of the code namespace
@@ -361,6 +373,31 @@ async def _grounded_answer(
         and await _memory_context_cacheable(org, memory)
     )
     return result
+
+
+def _disclose_locations(result: AskResult, question: str) -> None:
+    """The model can locate code by name. An explanation needs source."""
+    note = "The model saw only names and locations."
+    navigation = re.search(
+        r"\b(?:where|locations?|which (?:files?|paths?)|(?:define|declare|export)s?|"
+        r"defined|declared|callers?|references?|list (?:all|the|every))\b(?!\()",
+        question,
+        re.IGNORECASE,
+    )
+    behavior = re.search(
+        r"\b(?:why|(?:how|when) (?:does|do|did|is|are|will|would)|"
+        r"what (?:happens|if|does|do|values?)|in what order)\b",
+        question,
+        re.IGNORECASE,
+    )
+    if behavior and not navigation:
+        _mark_incomplete(
+            result,
+            "only code locations fit the context budget",
+            note + " Check the source to confirm behavior.",
+        )
+    else:
+        result.note = f"{result.note} {note}".strip()
 
 
 def _synthesis_unavailable(
