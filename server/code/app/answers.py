@@ -749,10 +749,9 @@ async def _answer_context(
             can_restore
             and not retrieval.partial
             and retrieval.epistemic != "partial"
-            and not any(u.namespace for u in extra)
             and _asks_about_behavior(ctx.question)
         ):
-            pair = related_pair(ctx.question, seeds, retrieval.pool, limit)
+            pair = related_pair(ctx.question, seeds, extra, retrieval.pool, limit)
             if pair:
                 return _Evidence(pair, history, memory)
         if can_restore and not extra:

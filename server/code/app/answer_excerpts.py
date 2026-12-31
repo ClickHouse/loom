@@ -316,10 +316,11 @@ def _related(head: CodeUnit, other: CodeUnit, written: set[str], question: str) 
 
 
 def related_pair(
-    question: str, seeds: list[CodeUnit], pool: list[CodeUnit], limit: int
+    question: str, seeds: list[CodeUnit], extra: list[CodeUnit], pool: list[CodeUnit], limit: int
 ) -> list[CodeUnit]:
     """Recover a named function alongside its requested sibling or returned callable."""
-    if not seeds or any(u.namespace for u in seeds):
+    page = seeds + extra
+    if not seeds or any(u.namespace for u in page):
         return []
     parts, pasted = spelled_names(question, 3)
     if pasted or len(parts) not in (1, 2) or _RECEIVERLESS_CALL.search(question):
@@ -349,7 +350,7 @@ def related_pair(
         return []
     if not any(u.elided and u.unit_id in (head.unit_id, other.unit_id) for u in seeds):
         return []
-    if head.unit_id == other.unit_id:
+    if head.unit_id == other.unit_id or not _related(head, other, written, question):
         return []
     for unit in direct:
         # A test group can have the same name as the function it exercises.
@@ -358,13 +359,23 @@ def related_pair(
             return []
         matches = [
             s
-            for s in seeds
+            for s in page
             if s.kind == "function"
             and (_suffix_length(path, s.symbol) == len(path) if path else s.symbol == unit.symbol)
         ]
         if len(matches) != 1:
             return []
-    return direct if _related(head, other, written, question) else []
+    # Either function can delegate the requested behavior to a visible helper.
+    # A method declaration also looks like a call, so omit its own name.
+    called = {
+        name for u in direct for name in re.findall(r"\b(\w+)\s*\(", u.body) if name != _leaf(u)
+    }
+    if any(
+        u.body and u.unit_id not in (head.unit_id, other.unit_id) and _leaf(u) in called
+        for u in page
+    ):
+        return []
+    return direct
 
 
 def _named_window(unit: CodeUnit, question: str, room: int, sep: str) -> CodeUnit | None:

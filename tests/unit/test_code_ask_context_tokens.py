@@ -830,3 +830,51 @@ async def test_a_test_group_does_not_count_as_a_competing_function(
         extra=[_unit("helper", "unrelated")],
     )
     assert prompt.endswith("\n\n".join(map(_text, pool[:2])))
+
+
+@pytest.mark.parametrize("expanded", [False, True])
+async def test_a_visible_helper_keeps_the_deciding_condition(
+    monkeypatch: pytest.MonkeyPatch, expanded: bool
+) -> None:
+    pool = [
+        _ranked_method("Queue::submit", "return self.retry_policy(job)"),
+        _ranked_method("Queue::drain", "return retry_policy(job)"),
+    ]
+    helper = _unit("retry_policy", "return job.attempt < 3")
+    cards, _ = budget_units(pool, 0, bodies="none")
+    if not expanded:
+        pool.append(helper)
+        cards.append(helper)
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        question="How do Queue.submit() and Queue.drain() decide the retry policy?",
+        budget=200,
+        pool=pool,
+        extra=[helper] if expanded else [],
+    )
+    assert prompt.endswith("\n\n".join(map(_text, [*cards[:2], helper])))
+
+
+@pytest.mark.parametrize("qualified", [False, True])
+async def test_an_expanded_definition_can_make_the_pair_ambiguous(
+    monkeypatch: pytest.MonkeyPatch, qualified: bool
+) -> None:
+    pool = [
+        _ranked_method("Queue::submit_job", "add(job)"),
+        _ranked_method("Queue::drain_jobs", "pop(job)"),
+    ]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    other = _unit(
+        "Queue::drain_jobs" if qualified else "Other::drain_jobs", "raise Error()", "other.py"
+    )
+    method = "Queue.drain_jobs" if qualified else "drain_jobs"
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        question=f"How do Queue.submit_job() and {method}() handle errors?",
+        budget=200,
+        pool=pool,
+        extra=[other],
+    )
+    assert prompt.endswith("\n\n".join(map(_text, [*cards, other])))
