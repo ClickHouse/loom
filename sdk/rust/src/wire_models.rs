@@ -3265,6 +3265,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("declassify_role", ""),
             ("default_label", ""),
             ("dry_run", ""),
+            ("embedding_route_host", ""),
             ("facet_person_grouping", ""),
             ("label_person_writes", "label_person_writes"),
             ("mine_uploads", ""),
@@ -3388,6 +3389,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document_repo", "document_rules"),
             ("document_review", "document_rules"),
             ("dry_run", ""),
+            ("embedding_route_host", ""),
             ("facet_person_grouping", ""),
             ("label_person_writes", "label_person_writes"),
             ("link_suggestions", ""),
@@ -4780,6 +4782,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("ops.incidents", &[("reply_offset", "")]),
     ("ops.projection_failures.list", &[("audience", "audience")]),
     ("org.apply_ontology", &[("audience", "audience")]),
+    ("org.embedding_endpoint", &[("audience", "audience")]),
     (
         "org.export_ontology",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -4792,6 +4795,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("org.plan_ontology", &[("audience", "audience")]),
     ("org.public_grants", &[("audience", "audience")]),
     ("org.register_ontology", &[("audience", "audience")]),
+    ("org.set_embedding_endpoint", &[("audience", "audience")]),
     ("org.set_inherited_ontology", &[("audience", "audience")]),
     ("org.set_model_calls", &[("audience", "audience")]),
     ("org.set_public_grants", &[("audience", "audience")]),
@@ -6617,6 +6621,12 @@ pub struct ContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub overflow_pointers: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub snippet_chars: Option<Option<Integer>>,
@@ -6798,6 +6808,7 @@ impl ContextPackInput {
             procedure_explore_rate: None,
             token_budget: None,
             top_k: None,
+            overflow_pointers: None,
             snippet_chars: None,
             exclude_keys: None,
             read_scope: None,
@@ -6889,6 +6900,10 @@ impl ContextPackInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn overflow_pointers(mut self, overflow_pointers: bool) -> Self {
+        self.overflow_pointers = Some(overflow_pointers);
         self
     }
     pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {
@@ -41212,6 +41227,8 @@ pub struct CollectionEntry {
     pub decision_categories: Option<Vec<String>>,
     #[serde(default = "default_collection_entry_mine_uploads")]
     pub mine_uploads: Option<bool>,
+    #[serde(default = "default_collection_entry_embedding_route_host")]
+    pub embedding_route_host: Option<String>,
     #[serde(default = "default_collection_entry_assistant_default_namespaces")]
     pub assistant_default_namespaces: Vec<String>,
     #[serde(default = "default_collection_entry_attribution_opt_out")]
@@ -41533,6 +41550,8 @@ pub struct CollectionSettingsSetOutput {
     pub decision_categories: Vec<String>,
     #[serde(default = "default_collection_settings_set_output_mine_uploads")]
     pub mine_uploads: bool,
+    #[serde(default = "default_collection_settings_set_output_embedding_route_host")]
+    pub embedding_route_host: String,
     #[serde(default = "default_collection_settings_set_output_attribution_preview")]
     pub attribution_preview: Option<AttributionPreview>,
     #[serde(default = "default_collection_settings_set_output_label_person_writes")]
@@ -41632,6 +41651,12 @@ pub struct CollectionSettingsSetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub embedding_route_host: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub assistant_default_namespaces: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -41721,6 +41746,7 @@ impl CollectionSettingsSetInput {
             archived_down_rank_factor: None,
             decision_categories: None,
             mine_uploads: None,
+            embedding_route_host: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -41792,6 +41818,14 @@ impl CollectionSettingsSetInput {
     }
     pub fn mine_uploads_null(mut self) -> Self {
         self.mine_uploads = Some(None);
+        self
+    }
+    pub fn embedding_route_host(mut self, embedding_route_host: impl Into<String>) -> Self {
+        self.embedding_route_host = Some(Some(embedding_route_host.into()));
+        self
+    }
+    pub fn embedding_route_host_null(mut self) -> Self {
+        self.embedding_route_host = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
@@ -134268,6 +134302,8 @@ pub struct NamespaceGetOutput {
     pub decision_categories: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_mine_uploads")]
     pub mine_uploads: Option<bool>,
+    #[serde(default = "default_namespace_get_output_embedding_route_host")]
+    pub embedding_route_host: Option<String>,
     #[serde(default = "default_namespace_get_output_assistant_default_namespaces")]
     pub assistant_default_namespaces: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_assistant_max_namespaces")]
@@ -138690,6 +138726,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub embedding_route_host: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub assistant_default_namespaces: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -138806,6 +138848,7 @@ impl NamespaceRegisterInput {
             archived_down_rank_factor: None,
             decision_categories: None,
             mine_uploads: None,
+            embedding_route_host: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -139233,6 +139276,14 @@ impl NamespaceRegisterInput {
     }
     pub fn mine_uploads_null(mut self) -> Self {
         self.mine_uploads = Some(None);
+        self
+    }
+    pub fn embedding_route_host(mut self, embedding_route_host: impl Into<String>) -> Self {
+        self.embedding_route_host = Some(Some(embedding_route_host.into()));
+        self
+    }
+    pub fn embedding_route_host_null(mut self) -> Self {
+        self.embedding_route_host = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
@@ -147331,6 +147382,8 @@ impl OrgDomainVerifyInput {
 pub enum OrgEmbeddingEndpointOutputRole {
     #[serde(rename = "served")]
     Served,
+    #[serde(rename = "content")]
+    Content,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147375,6 +147428,10 @@ pub struct OrgEmbeddingEndpointOutput {
     pub fallback_to_deployment: bool,
     #[serde(default = "default_org_embedding_endpoint_output_concurrency")]
     pub concurrency: Integer,
+    #[serde(default = "default_org_embedding_endpoint_output_model")]
+    pub model: String,
+    #[serde(default = "default_org_embedding_endpoint_output_dims")]
+    pub dims: Integer,
     #[serde(default = "default_org_embedding_endpoint_output_spaces")]
     pub spaces: Vec<VerifiedSpace>,
     #[serde(default = "default_org_embedding_endpoint_output_state")]
@@ -147398,6 +147455,8 @@ pub struct OrgEmbeddingEndpointOutput {
 pub enum OrgEmbeddingEndpointInputRole {
     #[serde(rename = "served")]
     Served,
+    #[serde(rename = "content")]
+    Content,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149900,6 +149959,8 @@ impl OrgScimRevokeInput {
 pub enum OrgSetEmbeddingEndpointInputRole {
     #[serde(rename = "served")]
     Served,
+    #[serde(rename = "content")]
+    Content,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

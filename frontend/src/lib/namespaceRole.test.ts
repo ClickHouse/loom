@@ -1,8 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type MyNamespaceEntry, type WhoAmI, storedToken } from "../api";
+import { type MyNamespaceEntry, type WhoAmI, getNamespace, storedToken } from "../api";
 import { recoverMemberships } from "./recoverMemberships";
-import { sharedMine } from "./sharedReads";
+import { currentMine, membershipToken, sharedMine, storageBlocked } from "./sharedReads";
 import { canWrite, needsRole, roleOnNamespace, resetNamespaceRoleCache, useNamespaceRoleRead } from "./namespaceRole";
 import { useStore } from "./state";
 import { useWriterReason } from "./callReason";
@@ -14,6 +14,7 @@ const listMine = vi.fn<(org: string) => Promise<MyNamespaceEntry[]>>();
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   storedToken: vi.fn((): string | null => null),
+  getNamespace: vi.fn(),
   listMine: (org: string) => listMine(org),
 }));
 
@@ -386,6 +387,139 @@ describe("useNamespaceRoleRead", () => {
     vi.mocked(storedToken).mockReturnValue("second");
     listMine.mockResolvedValueOnce([row("team", "viewer")]);
     expect(await recoverMemberships("dev")).toEqual([row("team", "viewer")]);
+  });
+
+  it("rejects a membership read when session storage is blocked and forgets the previous answer", async () => {
+    signIn();
+    listMine.mockResolvedValueOnce([row("team", "admin")]);
+    const previous = sharedMine("dev");
+    await previous;
+    vi.mocked(storedToken).mockImplementationOnce(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    await expect(sharedMine("dev")).rejects.toThrow();
+    expect(currentMine("dev", previous)).toBe(false);
+    expect(listMine).toHaveBeenCalledTimes(1);
+    listMine.mockResolvedValueOnce([row("team", "viewer")]);
+    expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
+  });
+
+  it("preserves a newer list when an older access check loses storage", async () => {
+    signIn();
+    useStore.setState({ reachRefused: "team" });
+    listMine.mockResolvedValueOnce([row("team", "admin")]);
+    let latest!: Promise<MyNamespaceEntry[]>;
+    vi.mocked(getNamespace).mockImplementationOnce(async () => {
+      resetNamespaceRoleCache();
+      listMine.mockResolvedValueOnce([row("team", "viewer")]);
+      latest = sharedMine("dev");
+      await latest;
+      throw new DOMException("blocked", "SecurityError");
+    });
+    try {
+      await expect(recoverMemberships("dev")).rejects.toBe(storageBlocked);
+      expect(useStore.getState().myNamespaces).toBeNull();
+      expect(sharedMine("dev")).toBe(latest);
+      expect(await latest).toEqual([row("team", "viewer")]);
+      expect(listMine).toHaveBeenCalledTimes(2);
+    } finally {
+      useStore.setState({ reachRefused: null });
+      vi.mocked(getNamespace).mockReset();
+    }
+  });
+
+  it.each(["during", "inside the request for", "after"])(
+    "explains blocked storage %s a second check of a refused namespace",
+    async (when) => {
+      signIn();
+      useStore.setState({ reachRefused: "team" });
+      listMine.mockResolvedValueOnce([row("team", "admin")]);
+      vi.mocked(getNamespace).mockImplementationOnce(async () => {
+        if (when === "inside the request for") throw new DOMException("blocked", "SecurityError");
+        vi.mocked(storedToken).mockImplementationOnce(() => {
+          throw new DOMException("blocked", "SecurityError");
+        });
+        if (when === "during") membershipToken();
+        return null;
+      });
+      try {
+        await expect(recoverMemberships("dev")).rejects.toBe(storageBlocked);
+        expect(getNamespace).toHaveBeenCalledWith({ org: "dev", namespace: "team" });
+        expect(useStore.getState().myNamespaces).toBeNull();
+        listMine.mockResolvedValueOnce([row("team", "viewer")]);
+        expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
+        expect(listMine).toHaveBeenCalledTimes(2);
+      } finally {
+        useStore.setState({ reachRefused: null });
+        vi.mocked(getNamespace).mockReset();
+      }
+    },
+  );
+
+  it("reports a blocked session check when a membership answer arrives", async () => {
+    signIn();
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const pending = sharedMine("dev");
+    vi.mocked(storedToken).mockImplementationOnce(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    answer([row("team", "admin")]);
+    await expect(pending).rejects.toBe(storageBlocked);
+    expect(currentMine("dev", pending)).toBe(false);
+  });
+
+  it.each(["sidebar", "second panel"])(
+    "reports blocked storage after the %s clears a pending answer",
+    async (reader) => {
+      signIn();
+      let answer!: (rows: MyNamespaceEntry[]) => void;
+      listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+      const pending = sharedMine("dev");
+      vi.mocked(storedToken).mockImplementationOnce(() => {
+        throw new DOMException("blocked", "SecurityError");
+      });
+      if (reader === "sidebar") expect(membershipToken()).toBeUndefined();
+      else await expect(sharedMine("dev")).rejects.toBe(storageBlocked);
+      answer([row("team", "admin")]);
+      await expect(pending).rejects.toBe(storageBlocked);
+      expect(currentMine("dev", pending)).toBe(false);
+      listMine.mockResolvedValueOnce([row("team", "viewer")]);
+      expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
+    },
+  );
+
+  it.each(["sidebar", "second panel"])(
+    "reports blocked storage when a request fails after the %s lost access",
+    async (reader) => {
+      signIn();
+      let reject!: (error: Error) => void;
+      listMine.mockImplementationOnce(() => new Promise((_, fail) => (reject = fail)));
+      const pending = sharedMine("dev");
+      vi.mocked(storedToken).mockImplementationOnce(() => {
+        throw new DOMException("blocked", "SecurityError");
+      });
+      if (reader === "sidebar") expect(membershipToken()).toBeUndefined();
+      else await expect(sharedMine("dev")).rejects.toBe(storageBlocked);
+      reject(new Error("timeout"));
+      await expect(pending).rejects.toBe(storageBlocked);
+      expect(currentMine("dev", pending)).toBe(false);
+    },
+  );
+
+  it("drops a pending answer if the session becomes unreadable, even when storage recovers", async () => {
+    signIn();
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const pending = sharedMine("dev");
+    vi.mocked(storedToken).mockImplementationOnce(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    expect(currentMine("dev", pending)).toBe(false);
+    answer([row("team", "admin")]);
+    await expect(pending).rejects.toThrow();
+    listMine.mockResolvedValueOnce([row("team", "viewer")]);
+    expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
   });
 
   it("does not restore a stale role when a separate answer fills the empty store first", async () => {

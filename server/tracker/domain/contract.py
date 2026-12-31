@@ -135,8 +135,8 @@ OPTIONAL: dict[str, dict[str, str]] = {
     "component_risk_snapshot": {"computed_at": "DateTime", "component": "String"},
     "release_items": {"release_version": "String", "issue_number": "UInt"},
     "release_health_snapshot": {"computed_at": "DateTime", "release_version": "String"},
-    "version_history": {"commit_sha": "String", "version": "String"},
-    "version_history_private": {"commit_sha": "String", "version": "String"},
+    "version_history": {"repo": "String", "commit_sha": "String", "version": "String"},
+    "version_history_private": {"repo": "String", "commit_sha": "String", "version": "String"},
     "checks": {"check_name": "String", "test_name": "String"},
     "cloud_instances": {"instance_id": "UInt"},
     "rel_instance_mentions": {"from_id": "UUID", "instance_id": "UInt"},
@@ -797,12 +797,13 @@ _DEFAULTS: dict[str, str] = {
     "UUID": "toUUID('00000000-0000-0000-0000-000000000000')",
     "JSON": "CAST('{}' AS JSON)",
 }
-# columns a default would make wrong rather than empty: an item's identity and
-# the text every search leg reads, and an edge's two ends
+# A default would lose the item's identity, its searchable text, an edge's ends
+# or the repository that owns a build.
 IDENTITY_COLUMNS: frozenset[str] = frozenset(
     {
         "id",
         "source_id",
+        "repo",
         "number",
         "pr_number",
         "url",
@@ -944,6 +945,7 @@ COLUMN_NOTES: dict[str, str] = {
     "id": "derived from upstream_id when the view has it, else source_id; the template's "
     "expression is exact, keep it",
     "source_id": "'Org/repo#number' — the repository must be one the tracker lists",
+    "repo": "'Org/repo' of the build, as listed in the tracker namespace",
     "number": "the issue or PR number",
     "pr_number": "the PR number (= number)",
     "url": "a link a person can open",

@@ -12,7 +12,9 @@ round's tokens with it), with `LOOM_CELL` set the
 cell's own rows (its passes verify tokens), and under the Postgres authority its cell
 heartbeat (`instances.start_cell_heartbeat`), whatever `LOOM_CELL` says: the row carries its
 provider participant id, by which the `loom cell` commands count it as writing from this
-Postgres. No port, no instance row, no migrations, no grant watermark, no label scope loader.
+Postgres. It reads the live replicas every heartbeat interval (`instances.start_live_reads`),
+which its passes ask before they write what an older build cannot erase. No port, no
+instance row, no migrations, no grant watermark, no label scope loader.
 """
 
 from __future__ import annotations
@@ -179,6 +181,8 @@ async def _serve(fd: int, alive_fd: int) -> None:
             # Outside a cell a failed first write is only logged, as later ones are.
             heartbeat = await instances.start_cell_heartbeat(required=bool(settings.cell))
             services.append(retirement.get_gate().track(heartbeat))
+        live = await instances.start_live_reads(ch)
+        services.append(retirement.get_gate().track(live))
         services += await _start_services(ch)
         supervisor = get_supervisor()
         # The source sync's worker copies read through the provisioned source workers; their

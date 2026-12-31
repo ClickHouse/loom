@@ -112,9 +112,9 @@ def _search_row(namespace: str, version: int, text: str, **over: Any) -> dict[st
 def redacting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> tuple[KeptCH, list[dict[str, Any]], list[Any]]:
-    """The version tables and the search rows on clickhouse-local, a caller whose scope of
-    the target reads the shadow's `READ_SET` rows; the governance records and the
-    announcements are kept."""
+    """The version tables, the search rows and the derived facts on clickhouse-local, a
+    caller whose scope of the target reads the shadow's `READ_SET` rows; the governance
+    records and the announcements are kept."""
     import server.code.domain.index.repos as repos
     from server.core import authority_copy
     from server.memory.app import link_suggestions, webhooks
@@ -131,6 +131,7 @@ def redacting(
         ddl("memory_code_links"),
         ddl("memory_vector_state"),
         ddl("learnings_queue"),
+        ddl("derived_facts"),
     )
     for module in (history, learnings, reads, redaction):
         monkeypatch.setattr(module, "_default_client", lambda: local)

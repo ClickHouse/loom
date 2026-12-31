@@ -1224,3 +1224,26 @@ async def test_restore_retry_idempotent_across_roll_forward_archived_draft_and_d
     )
     assert _answer(retried) == (1, "published", "published", 1)
     assert _written(store) == after_restore
+
+
+async def test_restore_allows_replacing_evidence_of_the_latest_revision(store: Skills) -> None:
+    """A rollback can leave the latest revision superseded and its evidence gone."""
+    first = await _save(ADA, "First.")
+    await _decide(BOB, "publish", 1, approved_sha256=first)
+    store.runs.add((JOURNAL, CITED_RUN))
+    evidence = [SkillEvidence(kind="run", namespace=JOURNAL, id=CITED_RUN)]
+    files = folder(NAME, "Second.")
+    with acting_as(CITING):
+        second = await handle_skill_save(save_input(files, 1, evidence=evidence))
+    await _decide(BOB, "publish", 2, approved_sha256=second.content_sha256)
+    await _decide(BOB, "publish", 1, approved_sha256=first, note="Check the second revision.")
+    store.runs.clear()
+    with pytest.raises(PreconditionFailedError, match="evidence"):
+        await _decide(BOB, "publish", 2, approved_sha256=second.content_sha256, note="Retry.")
+
+    with acting_as(CITING):
+        revised = await handle_skill_save(save_input(files, 2))
+    assert revised.written and revised.revision == 3
+    assert revised.content_sha256 == second.content_sha256
+    published = await _decide(BOB, "publish", 3, approved_sha256=revised.content_sha256)
+    assert published.published_revision == 3

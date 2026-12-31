@@ -95,18 +95,20 @@ worker is asked to delete a token and before a row goes: the record is filed on 
 and names the owner and the revocation's cutoff, which are what the deletes take.
 `loom reconcile` records it again for each owner whose rows it deletes after a Postgres
 restore, since the outbox was restored with those rows. A removal whose read runs inside
-its own write records even when it finds nothing: a working-memory block delete, a
-blacklist sweep's Postgres pages and the delete of a revoked owner's source worker rows,
-which records for an owner that holds none. An allowed `knowledge.bulk_delete` records
-every source it names, found or not. Replaying such a record removes nothing. A blacklist
-sweep records whatever it matched under the ClickHouse authority too: it also removes
-matches its caller cannot read, and a record written only when it matched would say
-whether there were any. `loom reconcile` has no replay of a sweep: its record does not say
-which matches the call left live (rows past its 5,000-row page, contended rows, protected
-rows), so a replay would remove more than the call did. It lists each sweep record from
-the replay start, one that matched nothing included, for re-issue, exit 3, but after a
-ClickHouse restore under the Postgres authority, where the republication carries it
-([replay after a restore](#replay-after-a-restore)).
+its own write records even when it finds nothing: a working-memory block delete and the
+delete of a revoked owner's source worker rows, which records for an owner that holds
+none. An allowed `knowledge.bulk_delete` records every source it names, found or not.
+Replaying such a record removes nothing. A blacklist sweep records whatever it matched, on
+either authority: it also removes matches its caller cannot read, and a record written
+only when it matched would say whether there were any. `loom reconcile` has no replay of a
+sweep: its record does not say which matches the call left live (rows past its 5,000-row
+page, contended rows, protected rows), so a replay would remove more than the call did. It
+lists each sweep record from the replay start, one that matched nothing included, for
+re-issue, exit 3, but after a ClickHouse restore under the Postgres authority, where the
+republication carries it ([replay after a restore](#replay-after-a-restore)). A sweep
+issued again matches the store that holds the live memory, the authority's heads under the
+Postgres authority, so after a Postgres restore it removes the heads the restore brought
+back, which ClickHouse still holds deleted.
 
 The identity columns of a record name the scope the removal was asked for. A
 `memory.clear` stores `*` on each open axis, in its body and its identity columns alike:

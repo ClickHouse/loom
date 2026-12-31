@@ -17,8 +17,9 @@ import pytest
 
 from server.code.app.repo_scope import Repository
 from server.code.domain.index import repo_documents
-from server.core import naming
+from server.core import ch, naming
 from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.label_scope import every_row
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
@@ -108,6 +109,9 @@ class World:
         # The agents' drafts waiting on the documents, and the namespaces the caller writes.
         self.drafts: list[OpenRow] = []
         self.writes: set[str] = {NS, "team", "other"}
+        # Each list or stale page read: whether it ran under the caller-shaped ceilings, and
+        # the narrowing a cap's refusal names.
+        self.shaped: list[tuple[str, bool, str]] = []
         patch = monkeypatch.setattr
         patch(document_reads, "readable_namespaces", self._named)
         patch(copy_freshness, "withheld", self._withheld)
@@ -136,7 +140,11 @@ class World:
         self._ask("prepare", namespaces)
         return source_access.ReadPlan(org)
 
+    def _shape(self, read: str) -> None:
+        self.shaped.append((read, ch.caller_shaped_var.get(), ch._narrow_var.get()))
+
     async def _listed(self, org: str, namespaces: list[str], **kw: Any) -> list[dict[str, Any]]:
+        self._shape("list")
         params: dict[str, Any] = {}
         self._ask("list", (kw, kw["exclude"](params), params))
         return self.rows[: kw["limit"]]
@@ -146,6 +154,7 @@ class World:
         return [r for r in reversed(self.rows) if (r["namespace"], r["source_uri"]) in addresses]
 
     async def _stale_page(self, org: str, namespaces: Any, **kw: Any) -> list[StaleKey]:
+        self._shape("stale_page")
         self._ask("stale_page", kw)
         after = kw["after"]
         later = [k for k in self.keys if (k.sorts_last, k.since, k.namespace, k.source_uri) > after]
@@ -225,6 +234,24 @@ async def test_stale_ingested_adds_open_marks_term(world: World) -> None:
     assert "has(repo_ids" not in term and kw["order"] == "ingested"
     plain = await document_reads.handle_knowledge_list(_input())
     assert plain.rows and world.asked["list"][1][1] == ""
+
+
+@pytest.mark.parametrize("order", ["ingested", "stale_since"])
+async def test_a_stale_lists_filter_and_page_run_under_the_caller_shaped_ceilings(
+    world: World, order: str
+) -> None:
+    """The stale filter of a list by time and the stale page of a stale_since list each
+    read the open marks of the namespaces' readable shadows with their episodes, hidden
+    ones included, so each runs under the caller-shaped ceilings, naming how to narrow the
+    list: an open set too large fails it rather than answering otherwise. A list without
+    `stale` reads as before. Fails when either statement runs without the ceilings."""
+    world.keys = [_key("doc://a.md", 1)]
+    world.rows = [_row("doc://a.md")]
+    await document_reads.handle_knowledge_list(_input(stale=True, order=order))
+    await document_reads.handle_knowledge_list(_input())
+    read = "stale_page" if order == "stale_since" else "list"
+    assert [(r, shaped) for r, shaped, _ in world.shaped] == [(read, True), ("list", False)]
+    assert world.shaped[0][2] == list_living.STALE_NARROW
 
 
 @pytest.mark.parametrize(
@@ -506,7 +533,7 @@ def test_repo_term_keeps_a_repository_documents_decision_mark() -> None:
     """Fails when a repository's stale list leaves out its documents' decision marks,
     whose parts name no repository."""
     params: dict[str, Any] = {}
-    term = document_marks.open_documents_term("acme", [NS], "r1")(params)
+    term = document_marks.open_documents_term("acme", every_row(NS), "r1")(params)
     assert "has(repo_ids, {om_repo:String})" in term
     assert "cause = 'decision' AND startsWith(source_uri, {om_repo_doc:String})" in term
     assert params["om_repo_doc"] == repo_documents.address_prefix("r1")

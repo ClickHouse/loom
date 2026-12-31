@@ -246,7 +246,7 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
             raise q.shared
         return q.shared
 
-    async def namespace_over_cap(org: str, namespace: str, **kw: Any) -> bool:
+    async def operation_over_share(org: str, namespace: str, **kw: Any) -> bool:
         return q.over_cap
 
     monkeypatch.setattr(curator_questions, "walk", walk)
@@ -261,7 +261,7 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
     monkeypatch.setattr(gates.capture_consent, "level_uncached", level_uncached)
     monkeypatch.setattr(gates.source_access, "has_active_per_item_sources", mirrored)
     monkeypatch.setattr(gates.document_reads, "has_shared_document", has_shared_document)
-    monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(gates, "operation_over_share", operation_over_share)
     monkeypatch.setattr(
         curator_questions, "emit_worker_cost_event_for", lambda **kw: q.cost_events.append(kw)
     )

@@ -33,7 +33,7 @@ from server.identity.domain.skill_state import (
 Decision = Literal["publish", "reject", "archive"]
 
 # The states of the latest revision a publish may leave.
-_PUBLISHABLE = (DRAFT, REJECTED, WITHDRAWN)
+_PUBLISHABLE = (DRAFT, REJECTED, WITHDRAWN, SUPERSEDED)
 # The keys of a row's `origin` this build knows. A step that stores another key adds it
 # here with the check a publish makes of it, in the same change. A publish makes no
 # check of `forked_from`: it records the skill a fork copied, and

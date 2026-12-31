@@ -23,7 +23,11 @@ from server.knowledge.app.content_vectors import NewChunk, Version
 from server.knowledge.domain import content_vectors as cv
 from server.knowledge.domain.content_seal import DocumentKey, input_digest
 from server.knowledge.store import content_vectors as store
+from server.llm.embedding_route import Reads
 from server.settings import settings
+
+# A search's reads: one standard namespace, which no route of these tests serves.
+READS = Reads.of("acme", ("default",))
 
 RNG = np.random.default_rng(7)
 DOC = bytes(range(16))
@@ -367,7 +371,9 @@ async def test_a_memory_and_document_search_embeds_once_and_cuts_the_document_qu
     served = _Counting()
     monkeypatch.setattr(content_embedding, "get_embedder", lambda: served)
     serving = f"prefix:1024:{served.model_name}"
-    memories, documents = await content_embedding.query_vectors("who owns billing", serving)
+    memories, documents = await content_embedding.query_vectors(
+        "who owns billing", serving, reads=READS
+    )
     assert served.calls == 1
     assert len(memories) == 3072 and len(documents) == 1024
     assert documents == project(memories, 1024)
@@ -383,7 +389,9 @@ async def test_a_search_embeds_with_the_namespaces_serving_model_not_the_configu
     monkeypatch.setattr(content_embedding, "get_embedder", lambda: served)
     monkeypatch.setattr(settings, "content_embedding_model", f"prefix:1536:{served.model_name}")
     serving = f"prefix:1024:{served.model_name}"
-    memories, documents = await content_embedding.query_vectors("who owns billing", serving)
+    memories, documents = await content_embedding.query_vectors(
+        "who owns billing", serving, reads=READS
+    )
     assert len(documents) == 1024 and documents == project(memories, 1024)
 
 
@@ -398,5 +406,5 @@ async def test_a_model_the_served_embedder_cannot_cut_loses_only_the_documents_v
     label = model.format(served=served.model_name)
     with pytest.raises(ProviderUnavailableError, match="cannot embed"):
         content_embedding.content_embedder(label)
-    memories, documents = await content_embedding.query_vectors("who", label)
+    memories, documents = await content_embedding.query_vectors("who", label, reads=READS)
     assert len(memories) == 3072 and documents is None and served.calls == 1
