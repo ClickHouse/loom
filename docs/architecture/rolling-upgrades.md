@@ -30664,7 +30664,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1169. **A source profile preview's sample and its checks count in no request's work** (no
+1170. **A source profile preview's sample and its checks count in no request's work** (no
       migration, no setting, no wire field; no stored row changes shape;
       `source_profile._readable`, `source_profile._sampled`). Inside an HTTP request, a
       dry run of a source whose items live in its namespace on N takes the caller's link
@@ -30690,10 +30690,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       slices checked on N. While both serve, a dry run's figures, compute CPU, mark and
       those entries follow the build that served it; its answer and its read receipts are
       the same on both, but for the items the checks read on to and an observed source's
-      copies (rule 1170). A rollback needs no step. `tests/unit/test_source_profile.py`
+      copies (rule 1171). A rollback needs no step. `tests/unit/test_source_profile.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1170. **A source profile preview's sample holds the first items the caller reads in its
+1171. **A source profile preview's sample holds the first items the caller reads in its
       draw, and an observed source's preview takes the copies its listing selects** (no
       migration, no setting, no wire field; no stored row changes shape;
       `source_profile._readable`, `source_profile._sampled`). A dry run of a source whose
@@ -30705,7 +30705,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads, N samples, lists, counts and receipts items N-1 does not, and its range check
       reads the highest number among more items; with no such copy, both keep the same
       items. N's draw reads the source's live rows once, as N-1's does, and its checks run
-      as private work (rule 1169), adding to the request's time alone. A dry run of an
+      as private work (rule 1170), adding to the request's time alone. A dry run of an
       observed source on N takes the copies the caller's listing of that source selects
       first, as one of a mirrored source does on both (`source_profile._listed`), and
       retains one proof over them; N-1 draws them from the mirror by hash and keeps none,
