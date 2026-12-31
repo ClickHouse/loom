@@ -327,10 +327,16 @@ who saved part of it may too, and the publish is recorded as theirs.
 
   loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256>
   loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256> --apply
+  loom skill publish team/deploy-notes --revision 1 --sha256 <sha> --note "Bad deploy step" --apply
 
 --sha256 is the content_sha256 of the revision as you read it (loom skill diff prints
-it). The command sends the two flags as given and fills neither from a read: the server
+it). The command sends the flags as given and fills none from a read: the server
 publishes only a revision that still holds the files you saw.
+
+To restore an earlier published revision (superseded, or an earlier withdrawn revision
+of an archived skill), pass its --revision, its --sha256 and --note explaining why it
+is restored. The revision served before becomes superseded, and sessions started after
+the restore load revision N.
 
 Without --apply nothing is published: the server judges the publish without making it
 (skill.decide with dry_run), and the command prints the revision, its hash and author,
@@ -587,6 +593,11 @@ def _add_review_parsers(actions: Any) -> None:
     publish.add_argument(
         "--sha256", required=True, metavar="H", help="the content_sha256 of the revision you read"
     )
+    publish.add_argument(
+        "--note",
+        metavar="TEXT",
+        help="why an earlier published revision is restored (required to restore)",
+    )
     reject = _action(actions, "reject", "reject the open draft, with the reason", _REJECT_HELP)
     reject.add_argument("skill", help="<namespace>/<name>")
     reject.add_argument("--revision", type=int, required=True, metavar="N", help="the revision")
@@ -773,7 +784,8 @@ _UNSERVED = "Unpublished revision. Read the text below for review only."
 def _history_line(entry: dict[str, Any]) -> str:
     note = f"  {entry.get('note')}" if entry.get("note") else ""
     who = entry.get("actor") or "-"
-    act, revision = entry.get("act"), entry.get("revision")
+    act = "restore" if entry.get("act") == "publish" and entry.get("restored") else entry.get("act")
+    revision = entry.get("revision")
     return f"  {entry.get('at')}  {act!s:<8} revision {revision}  {who}{note}"
 
 
@@ -833,11 +845,19 @@ def no_publisher_line(code: object, namespace: object) -> str:
     return _NO_PUBLISHER.get(str(code or ""), "").replace("{namespace}", str(namespace))
 
 
+def _evidence_state(entry: dict[str, Any]) -> str:
+    """Human-readable per-entry evidence state for `loom skill show --evidence`."""
+    raw = str(entry.get("state") or "")
+    if raw:
+        return raw.replace("_", " ")
+    return "available" if entry.get("available") else "gone"
+
+
 def evidence_lines(answer: dict[str, Any]) -> list[str]:
     """The evidence of the revision a `skill.get` with `include_evidence` answered: one
-    line an entry the caller may read, with the position a refused publish names, then
-    how many entries were withheld and who could read them when they saved. Nothing for
-    an answer that holds no revision of a namespace's skill."""
+    line an entry the caller may read, with the position a refused publish names and its
+    current state, then how many entries were withheld and who could read them when they
+    saved. Nothing for an answer that holds no revision of a namespace's skill."""
     if answer.get("kind") != "team" or not answer.get("revision"):
         return []
     count = int(answer.get("evidence_count") or 0)
@@ -846,7 +866,7 @@ def evidence_lines(answer: dict[str, Any]) -> list[str]:
     entries = answer.get("evidence") or []
     lines = ["evidence:"]
     for e in entries:
-        state = "available" if e.get("available") else "gone"
+        state = _evidence_state(e)
         lines.append(
             f"  {e.get('position')}. {e.get('kind')} {e.get('namespace')} {e.get('id')}  {state}"
         )
@@ -1850,6 +1870,7 @@ def decision_plan(
         "refused": "" if isinstance(judged, dict) else str(judged),
         "changes": bool(after) and after != now,
         "self_published": isinstance(judged, dict) and bool(judged.get("self_published")),
+        "restored": isinstance(judged, dict) and bool(judged.get("restored")),
         "unknown_operations": _unserved(answer) if decision == "publish" else [],
     }
 
@@ -1873,7 +1894,8 @@ def render_decision_plan(skill: str, plan: dict[str, Any], command: str) -> str:
     else:
         if plan["self_published"]:
             lines.append("You contributed to this revision: the publish is recorded as yours.")
-        lines.append(f"nothing was decided. To {plan['decision']}:")
+        verb = "restore" if plan.get("restored") else plan["decision"]
+        lines.append(f"nothing was decided. To {verb}:")
         # A line feed and a tab of the quoted note stay as they are: a shell would send
         # the escape printed in their place. The command holds the caller's own words.
         run = "\n  " + _shown(command, keep="\t\n")
@@ -1938,7 +1960,12 @@ def render_decided(skill: str, answer: dict[str, Any]) -> str:
     left them, then the operations a published revision names that the server does not
     serve."""
     revision, published = answer.get("revision"), answer.get("published_revision")
-    what = f"{skill} revision {revision} is {answer.get('revision_state')}" if revision else skill
+    if answer.get("restored") and revision:
+        what = f"restored {skill} revision {revision}"
+    elif revision:
+        what = f"{skill} revision {revision} is {answer.get('revision_state')}"
+    else:
+        what = skill
     serving = f"revision {published} is served" if published else "no revision is served"
     result = f"{what}; the skill is {answer.get('state')}: {serving}"
     return "\n".join(_shown(line) for line in (result, *_unserved_lines(_unserved(answer))))
@@ -1960,7 +1987,7 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
     if decision == "publish":
         sent["approved_sha256"] = args.sha256
         words += ["--sha256", args.sha256]
-    elif args.note:
+    if args.note:
         sent["note"] = args.note
         words += ["--note", args.note]
     if args.apply:

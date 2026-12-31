@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import get_client, statement_timeout
 from server.core.errors import EmbedTimeoutError
 from server.core.llm_free import reads_llm_free
@@ -82,6 +82,7 @@ async def _lookup_for(
     if not tokens:
         return None
     label = await label_scope.scope(input.org, [input.namespace])
+    await request_work.withhold_store_parts_under(input.org, label)
     if input.read_scope == "namespace" and not request_narrowed() and not label.narrows:
         key: _Key = (repr((input.org, input.namespace)), None, tuple(tokens))
         return key, functools.partial(_read_rollup, input.org, input.namespace, tokens)

@@ -450,26 +450,34 @@ def test_a_per_item_decision_keeps_the_key_and_scope_it_was_given(env, monkeypat
         "C0456",
         "slack://T1/C2/1.000100#s",
     )
-    # A wire call keeps the namespace key, with no scope, until the mirror holds it.
+    # A wire call keeps the namespace key, with no scope.
     wide = asyncio.run(h.handle_decision_record(record_input()))
     assert calls["record"][1].fields["scope"].state == "absent"
-    moved = decision_key("Other", "Moved into the mirror?")
-    mirror_holds = {moved}
+    moved = item.key("Other", "Moved into the collection?")
+    collection_holds = {moved}
 
     async def recorded(org: str, k: str, scope: Any) -> tuple[str, Any]:
-        # As `recorded_key`: the disambiguated key while the mirror holds `k` or a
-        # decision stands under it.
+        # As `recorded_key` for a per-item decision: the disambiguated key while the
+        # collection holds `k`, as a widening leaves it, or a decision stands under it.
         free = decision_scope.disambiguated(k, scope)
         own = await h.active_record(org, scope.store, "decision", free, ch=ch)
-        return (free, own) if own is not None or k in mirror_holds else (k, None)
+        return (free, own) if own is not None or k in collection_holds else (k, None)
 
     monkeypatch.setattr(h, "recorded_key", recorded)
-    asked = record_input(category="Other", scenario="Moved into the mirror?")
-    out = asyncio.run(h.handle_decision_record(asked))
-    assert out.memory_key == decision_scope.disambiguated(moved, decision_scope.scope_of("n"))
+    asked = record_input(namespace=mirror, category="Other", scenario="Moved into the collection?")
+
+    def record(sent: Any) -> Any:
+        return asyncio.run(
+            h.handle_decision_record(
+                sent, key=moved, scope=item, origin_item="slack://T1/C2/1.000100#s"
+            )
+        )
+
+    out = record(asked)
+    assert out.memory_key == decision_scope.disambiguated(moved, item)
     assert wide.memory_key != out.memory_key and not out.superseded_prior
-    mirror_holds.clear()
-    again = asyncio.run(h.handle_decision_record(asked.model_copy(update={"outcome": "hotfix"})))
+    collection_holds.clear()
+    again = record(asked.model_copy(update={"outcome": "hotfix"}))
     assert again.memory_key == out.memory_key and again.superseded_prior
 
 
@@ -1044,7 +1052,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     async def resting_pages(org, namespace, keys, *, limit, ch=None):
         return [page]
 
-    async def readable(org, targets, *, verified=False):
+    async def readable(org, targets):
         return set(targets)
 
     async def document_heads(org, targets, *, deleted=False):
@@ -1061,7 +1069,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     monkeypatch.setattr(h, "supersede_keys", supersede)
     monkeypatch.setattr(h, "resting_documents", resting_documents)
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     monkeypatch.setattr(field_masking, "org_classes", unread)
@@ -1836,7 +1844,7 @@ def test_a_pinned_decision_peer_is_marked_conflicted_and_stays_pinned(monkeypatc
     async def mirror(versions, ch=None, **_):
         return None
 
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)

@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
+import threading
+from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
-from server.core import label_scope
+from server.core import audit_label, diagnostics, label_scope, request_work
 from server.core.ch import sequential_reads_active
 from server.core.lease_writes import FenceUnavailableError
+from server.core.seal import SEALED
 from server.memory.app import blacklist_sweep as bs
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.domain.sealed_memory import CONTENT_FIELDS
 from server.memory.store import pg_memory
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
+from server.observability import degradations, ledger
+from server.transport.http import server_timing_header
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 
 def test_sweep_where_mirrors_the_in_process_matcher() -> None:
@@ -30,6 +37,9 @@ def test_sweep_where_mirrors_the_in_process_matcher() -> None:
 
 
 class _CH:
+    """The match query's rows, its statement counted on the request bound with bytes read
+    by the rows it returns."""
+
     def __init__(self, rows: list[dict[str, Any]], fail: bool = False) -> None:
         self.rows, self.fail = rows, fail
         self.queries: list[tuple[str, dict[str, Any]]] = []
@@ -38,6 +48,7 @@ class _CH:
         self.queries.append((" ".join(sql.split()), dict(params or {})))
         if self.fail:
             raise RuntimeError("Regexp (?<=x) — lookbehind not supported")
+        _statement(len(self.rows))
         return list(self.rows)
 
 
@@ -433,134 +444,185 @@ def test_sweep_is_hidden_from_the_mcp_chat_surface() -> None:
     assert "blacklist.sweep" in _MCP_HIDDEN_OPS and "blacklist.add" not in _MCP_HIDDEN_OPS
 
 
-class _Tombstones:
-    """The parked heads a sweep tombstones, each call with whether it was announced."""
-
-    org = "o"
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[set[tuple[str, str]], bool]] = []
-
-    async def tombstone(self, ids, *, announced: bool = True) -> None:
-        self.calls.append((ids, announced))
-
-
-async def test_parked_heads_are_read_under_the_namespace_and_its_shadow(monkeypatch) -> None:
-    """Fails when, under Postgres, a namespace pattern reads parked heads under the
-    namespace alone: a match parked under its derived shadow, which ClickHouse keeps
-    refusing and so never matches, would stay live. One the caller cannot read goes
-    unannounced."""
-    from server.core import label_scope
-    from server.memory.store import pg_memory
-
-    asked: list[Any] = []
-
-    async def parked(org, names, *, after, limit):
-        asked.append(names)
-        return [
-            pg_memory.ParkedHead("a", 1, "m-target", "a secret"),
-            pg_memory.ParkedHead("a~derived", 2, "m-shadow", "the secret again"),
-            pg_memory.ParkedHead("a~derived", 3, "m-other", "nothing to see"),
-        ]
-
-    monkeypatch.setattr(pg_memory, "parked_heads", parked)
-    tombstones = _Tombstones()
-    await bs._tombstone_parked(
-        tombstones,  # type: ignore[arg-type]
-        lambda text: "secret" in text,
-        scoped="a",
-        reader=label_scope.LabelScope(targets=("a",)),
-        seen=set(),
-        limit=10,
+async def _matched_in_authority(
+    monkeypatch: pytest.MonkeyPatch,
+    reader: label_scope.LabelScope,
+    *heads: dict[str, Any],
+    scoped: str | None = "a",
+    limit: int = 10,
+) -> tuple[list[tuple[str, str, int]], list[Any]]:
+    """What the Postgres match answers over the authority's live heads `heads`, each match
+    with whether `reader` reads it, judged with the pattern `secret`; and each read it
+    sent, as (namespace, after, limit)."""
+    asked = _authority(monkeypatch, *heads)
+    rows = await bs._authority_matches(
+        "o", scoped, bs._matcher("secret", "substring"), reader, limit
     )
-    assert asked == [["a", "a~derived"]]
-    assert tombstones.calls == [
-        ({("a", "m-target")}, True),
-        ({("a~derived", "m-shadow")}, False),
+    return [(r["namespace"], r["memory_id"], r["served"]) for r in rows], asked
+
+
+async def test_the_authority_is_read_under_the_namespace_and_its_shadow(monkeypatch) -> None:
+    """Fails when, under Postgres, a namespace pattern reads the heads of the namespace
+    alone, or an org pattern those of one namespace: a match held under the derived shadow,
+    or in another namespace of the org, would stay live. One the caller cannot read is
+    answered as such."""
+    heads = (
+        _live("a", "m-target", "a secret"),
+        _live("a~derived", "m-shadow", "the secret again"),
+        _live("a~derived", "m-other", "nothing to see"),
+        _live("b", "m-elsewhere", "secret too"),
+    )
+    reader = label_scope.LabelScope(targets=("a",))
+    rows, asked = await _matched_in_authority(monkeypatch, reader, *heads)
+    assert rows == [("a", "m-target", 1), ("a~derived", "m-shadow", 0)]
+    assert [(name, after) for name, after, _ in asked] == [("a", None), ("a~derived", None)]
+    org_wide = label_scope.LabelScope(targets=None)
+    rows, asked = await _matched_in_authority(monkeypatch, org_wide, *heads, scoped=None)
+    assert sorted(rows) == [
+        ("a", "m-target", 1),
+        ("a~derived", "m-shadow", 0),
+        ("b", "m-elsewhere", 1),
     ]
+    assert [(name, after) for name, after, _ in asked] == [(None, None)]
 
 
-async def test_a_parked_head_is_answered_for_only_when_its_labels_admit_it(monkeypatch) -> None:
-    """Fails when a parked head is judged by its name alone: a target head carrying a
-    removal entry the caller does not hold, or a shadow head of a label set it reads,
-    would be counted and announced, or not, by the name it is stored under."""
-    from server.core import label_scope
-    from server.memory.store import pg_memory
-
-    async def parked(org, names, *, after, limit):
-        return [
-            pg_memory.ParkedHead("a", 1, "m-removed", "a secret", 0, ("m#0:everyone",)),
-            pg_memory.ParkedHead("a~derived", 2, "m-read", "a secret", 7),
-            pg_memory.ParkedHead("a", 3, "m-seen", "a secret"),
-        ]
-
-    monkeypatch.setattr(pg_memory, "parked_heads", parked)
-    tombstones = _Tombstones()
+async def test_a_head_of_the_authority_is_answered_for_only_when_its_labels_admit_it(
+    monkeypatch,
+) -> None:
+    """Fails when a head of the authority is judged by its name alone: a target head
+    carrying a removal entry the caller does not hold, or a shadow head of a label set it
+    reads, would be counted and announced, or not, by the name it is stored under."""
     reader = label_scope.LabelScope(
         targets=("a",), shadows={"a~derived": (7,)}, unheld={"a": ("m#0:everyone",)}
     )
-    await bs._tombstone_parked(
-        tombstones,  # type: ignore[arg-type]
-        lambda text: "secret" in text,
-        scoped="a",
-        reader=reader,
-        seen={("a", "m-seen")},
-        limit=10,
+    rows, _ = await _matched_in_authority(
+        monkeypatch,
+        reader,
+        _live("a", "m-removed", "a secret", reach_removed=["m#0:everyone"]),
+        _live("a~derived", "m-read", "a secret", label_set_id=7),
+        _live("a~derived", "m-unread", "a secret", label_set_id=8),
     )
-    assert tombstones.calls == [
-        ({("a~derived", "m-read")}, True),
-        ({("a", "m-removed")}, False),
+    assert sorted(rows) == [
+        ("a", "m-removed", 0),
+        ("a~derived", "m-read", 1),
+        ("a~derived", "m-unread", 0),
     ]
 
 
-async def test_a_parked_head_in_a_capped_shadow_is_judged_by_its_entries(monkeypatch) -> None:
-    """Fails when a parked head is read without the entries it carries: in a shadow whose
-    label sets the loader could not read whole, a head is judged by the entries the
-    request holds, so one its caller reads would go unannounced and be left out of
-    `swept`, where ClickHouse's leg judges the same row read. One that carries an entry
-    the caller does not hold goes unannounced."""
-    from server.core import label_scope
-    from server.memory.store import pg_memory
-
+async def test_a_head_of_the_authority_in_a_capped_shadow_is_judged_by_its_entries(
+    monkeypatch,
+) -> None:
+    """Fails when a head of the authority is read without the entries it carries: in a
+    shadow whose label sets the loader could not read whole, a head is judged by the
+    entries the request holds, so one its caller reads would go unannounced and be left
+    out of `swept`, where ClickHouse's term judges the same row read. One that carries an
+    entry the caller does not hold goes unannounced."""
     held = "a#1"
 
     def label(entries: list[str]) -> int:
         return label_scope.label_identity(entries, 0)
 
-    async def parked(org, names, *, after, limit):
-        return [
-            pg_memory.ParkedHead("a~derived", 1, "m-read", "a secret", label([held]), (), (held,)),
-            pg_memory.ParkedHead(
-                "a~derived", 2, "m-unread", "a secret", label([held, "x#1"]), (), (held, "x#1")
-            ),
-        ]
-
-    monkeypatch.setattr(pg_memory, "parked_heads", parked)
-    tombstones = _Tombstones()
     reader = label_scope.LabelScope(
         targets=("a",),
         capped=frozenset({"a~derived"}),
         admit=label_scope.AdmitContext(allowed=frozenset({held})),
     )
-    await bs._tombstone_parked(
-        tombstones,  # type: ignore[arg-type]
-        lambda text: "secret" in text,
-        scoped="a",
-        reader=reader,
-        seen=set(),
-        limit=10,
+    rows, _ = await _matched_in_authority(
+        monkeypatch,
+        reader,
+        _live(
+            "a~derived", "m-read", "a secret", label_set_id=label([held]), input_namespaces=[held]
+        ),
+        _live(
+            "a~derived",
+            "m-unread",
+            "a secret",
+            label_set_id=label([held, "x#1"]),
+            input_namespaces=[held, "x#1"],
+        ),
     )
-    assert tombstones.calls == [
-        ({("a~derived", "m-read")}, True),
-        ({("a~derived", "m-unread")}, False),
+    assert rows == [("a~derived", "m-read", 1), ("a~derived", "m-unread", 0)]
+
+
+async def test_the_authority_match_takes_the_page_clickhouse_takes(monkeypatch) -> None:
+    """Fails when the match over the authority's heads takes other rows than ClickHouse's
+    page: a deleted head (by its stamp or its status), more than `limit + 1` of a kind, or
+    the rows a person stands behind before the others. Or when its read goes on past the
+    page of the caller's matches nobody stands behind, which no later head can displace,
+    or stops before it."""
+    monkeypatch.setattr(bs, "HEAD_PAGE", 2)
+    reader = label_scope.LabelScope(targets=("a",))
+    pinned = {"pinned": 1, "pinned_by": "user:p"}
+    heads = (
+        _live("a", "m0", "secret", **pinned),
+        _live("a", "m1", "secret", status="tombstoned"),
+        _live("a", "m2", "secret"),
+        _live("a", "m3", "no match"),
+        _live("a", "m4", "secret"),
+        _live("a", "m5", "secret"),
+        _live("a~derived", "h0", "secret", **pinned),
+        _live("a~derived", "h1", "secret"),
+        _live("a~derived", "h2", "secret"),
+    )
+    pages = [None, "k-m1", "k-m3"]
+    # Two of the caller's matches nobody stands behind fill a page of `limit` 1 on the
+    # target's third page of two heads: the read ends there, before the shadow.
+    rows, asked = await _matched_in_authority(monkeypatch, reader, *heads, limit=1)
+    assert rows == [("a", "m2", 1), ("a", "m4", 1)]
+    assert [(name, after and after[-1]) for name, after, _ in asked] == [("a", p) for p in pages]
+    # A page it does not fill reads the whole scope: the rows a person stands behind come
+    # last in each kind, and each kind takes `limit + 1`.
+    rows, asked = await _matched_in_authority(monkeypatch, reader, *heads, limit=3)
+    assert rows == [
+        *[("a", mid, 1) for mid in ("m2", "m4", "m5", "m0")],
+        *[("a~derived", mid, 0) for mid in ("h1", "h2", "h0")],
     ]
+    assert [(name, after and after[-1]) for name, after, _ in asked] == [
+        *[("a", p) for p in (*pages, "k-m5")],
+        *[("a~derived", p) for p in (None, "k-h1")],
+    ]
+
+
+async def test_the_authority_s_heads_are_opened_and_judged_off_the_event_loop(
+    monkeypatch,
+) -> None:
+    """Fails when a page of the authority's heads is opened (its content decrypted and
+    decompressed, its JSON parsed) or judged on the event loop: the sweep reads every live
+    head of its scope, so each page would hold every other request of the process for as
+    long as it takes. The sweep's thread opens and judges it; the loop only awaits."""
+    threads: list[str] = []
+    open_row = pg_memory.open_row
+
+    def opened(row: Any, key: Any) -> Any:
+        threads.append(threading.current_thread().name)
+        return open_row(row, key)
+
+    monkeypatch.setattr(pg_memory, "open_row", opened)
+    judge = bs._matcher("secret", "substring")
+
+    def matches(text: str) -> bool:
+        threads.append(threading.current_thread().name)
+        return judge(text)
+
+    asked = _authority(
+        monkeypatch, *(_live("a", f"m{i}", "a secret" if i % 2 else "none") for i in range(5))
+    )
+    rows = await bs._authority_matches(
+        "o", "a", matches, label_scope.LabelScope(targets=("a",)), limit=10
+    )
+    assert [(r["memory_id"], r["served"]) for r in rows] == [("m1", 1), ("m3", 1)]
+    assert len(asked) == 2  # the target, then its shadow, which holds none
+    assert len(threads) == 10, threads  # each head opened, then judged
+    assert {name.rsplit("_", 1)[0] for name in threads} == {"loom-sweep"}
 
 
 class _Heads:
     """The rows of a store and the cascade over them: each call reads its rows' heads and
     judges them, and lands on all it kept or, when one moved since, on none. `moves` names
     how often a row's head moves under a call; `then` changes the row as it moves. Holds
-    what the sweep announced and recorded, and the ids of every call."""
+    what the sweep announced and recorded, and the ids of every call. Each call is a
+    statement on the request bound, and notes the label of each row it builds a version of
+    for the request's audit rows, as `build_memory_version_row` does."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, texts: dict[str, str]) -> None:
         self.heads = {mid: SimpleNamespace(memory_id=mid, value_text=t) for mid, t in texts.items()}
@@ -581,9 +643,12 @@ class _Heads:
         self, org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
     ):
         self.calls.append(list(ids))
+        _statement(len(ids), postgres=bs.pg.enabled())
         if self.busy & set(ids):
             raise FenceUnavailableError("the key's fence is held")
         kept = [mid for mid in ids if mid in self.heads and not skip(self.heads[mid])]
+        for mid in kept:
+            audit_label.note({"org": org, "namespace": namespace, "memory_id": mid})
         moved = [mid for mid in kept if self.moves.get(mid, 0) > 0]
         for mid in moved:
             self.moves[mid] -= 1
@@ -631,49 +696,125 @@ async def test_a_row_that_keeps_moving_is_answered_in_error_after_the_others_lan
     monkeypatch, authority: bool
 ) -> None:
     """Fails when a sweep tries one contended row without a bound, or stops at it: the parts
-    after it, the matches the caller cannot read and, under Postgres, the parked heads would
-    stay."""
+    after it and the matches the caller cannot read would stay. The same rows match on
+    ClickHouse and, under Postgres, in the authority."""
     monkeypatch.setattr(bs, "PART_ROWS", 2)
-    store = _Heads(monkeypatch, dict.fromkeys(("m0", "m1", "m2", "h1", "p1"), "a secret"))
+    heads = [*_live_heads("m0", "m1", "m2"), _live("a~derived", "h1", "a secret")]
+    _sweep_stores(monkeypatch, *heads, postgres=authority)
+    store = _Heads(monkeypatch, dict.fromkeys(("m0", "m1", "m2", "h1"), "a secret"))
     store.moves = {"m0": 10**6}
-    if authority:
-        _parked_page(monkeypatch, pg_memory.ParkedHead("a", 1, "p1", "a secret"))
     res = await _sweep([*_matched("m0", "m1", "m2"), *_matched("h1", ns="a~derived", served=0)])
-    assert set(store.heads) == ({"m0"} if authority else {"m0", "p1"})
+    assert set(store.heads) == {"m0"}
     assert store.calls.count(["m0"]) == CONTENDED_TRIES
-    landed = ["m1", "m2", "p1"] if authority else ["m1", "m2"]
-    assert store.announced == landed and sum(n for _, n in store.drops) == len(landed)
-    assert (res.matched, res.tombstoned) == (3 + authority, len(landed))
+    assert store.announced == ["m1", "m2"] and sum(n for _, n in store.drops) == 2
+    assert (res.matched, res.tombstoned) == (3, 2)
     assert res.error.startswith("ADMISSION_CONTENDED")
 
 
-def _parked_page(monkeypatch: pytest.MonkeyPatch, *parked: Any) -> None:
-    """The Postgres authority, with ClickHouse level with it and `parked` its parked heads."""
+def _live_heads(*ids: str, ns: str = "a") -> list[dict[str, Any]]:
+    return [_live(ns, mid, "a secret") for mid in ids]
+
+
+def _sweep_stores(
+    monkeypatch: pytest.MonkeyPatch, *heads: dict[str, Any], postgres: bool = True
+) -> list[tuple[Any, ...]]:
+    """The stores a sweep reads beside its match: the Postgres authority holding the live
+    heads `heads` (with `postgres` False, ClickHouse alone, whose match the test's
+    ClickHouse answers), a label scope that reads the namespace alone, a protection gate
+    that protects nothing, and a governance journal that keeps what it records. Each read
+    of Postgres or of the protection rules, and each record, is a statement on the request
+    bound, as its store client counts it; the label scope is read from no store here.
+    Returns the governance records the sweep writes, as (kind, org, namespace, filed_on,
+    body)."""
     from server.core import pg
-    from server.memory.app.search import pg_validation
 
-    async def level(*_a: Any, **_k: Any) -> bool:
-        return False
-
-    async def page(*_a: Any, **_k: Any) -> list[Any]:
-        return list(parked)
+    records: list[tuple[Any, ...]] = []
 
     async def reads_all(*_a: Any, **_k: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=("a",))
 
     async def deletes_all(*_a: Any, **_k: Any) -> Any:
+        _statement(1)
         return lambda _head: False
 
-    @contextlib.asynccontextmanager
-    async def recorded(*_a: Any, **_k: Any) -> Any:
-        yield
+    async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
+        batch = [changes] if isinstance(changes, bs.governance_journal.Change) else changes
+        records.extend((c.kind, c.org, c.namespace, c.filed_on, c.body) for c in batch)
+        _statement(1, postgres=postgres)
+        return [c.record_id for c in batch]
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_validation, "admit", level)
-    monkeypatch.setattr(pg_memory, "parked_heads", page)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    _authority(monkeypatch, *heads)
     monkeypatch.setattr(bs.label_scope, "scope", reads_all)
     monkeypatch.setattr(bs.protection_gate, "skipper", deletes_all)
-    monkeypatch.setattr(bs.governance_journal, "removal", recorded)
+    monkeypatch.setattr(bs.governance_journal, "record", record)
+    return records
+
+
+def _live(ns: str, mid: str, text: str, **over: Any) -> dict[str, Any]:
+    """A live head of the authority, its stored row decoded, `value` the stored JSON text:
+    `_authority` serves it sealed, as `pg_memory.swept_heads` reads it."""
+    row = {"org": "o", "namespace": ns, "agent": "-", "user_id": "-", "session_id": "-"}
+    return pg_memory.decode_row(
+        {
+            **row,
+            "memory_key": f"k-{mid}",
+            "memory_id": mid,
+            "memory_type": "semantic",
+            "value": json.dumps(text),
+            "status": "active",
+            "version": 1,
+            "content_sha256": "",
+            **over,
+        }
+    )
+
+
+def _swept(head: dict[str, Any]) -> dict[str, Any]:
+    """`head` as `pg_memory.swept_heads` answers it: its typed columns, and only the fields
+    the sweep reads (`SWEPT_FIELDS`), sealed under its content key, as JSON text."""
+    stored = sealed(pg_memory.encode_row(head))
+    plain = [f for f in pg_memory.SWEPT_FIELDS if f not in CONTENT_FIELDS]
+    fields = {f: stored[f] for f in (*plain, SEALED) if stored.get(f) is not None}
+    return {
+        **{col: head[col] for col in TYPED_HEAD_FIELDS},
+        "row": json.dumps(fields),
+        "content_key": CONTENT_KEY,
+    }
+
+
+def _authority(monkeypatch: pytest.MonkeyPatch, *heads: dict[str, Any]) -> list[Any]:
+    """The authority's live heads `heads`, read a page at a time in key order, sealed: those
+    of the namespace asked for, or of the whole org for None. Each read is a statement on
+    the request bound. Returns each read's (namespace, after, limit)."""
+    asked: list[Any] = []
+
+    async def page(org: str, namespace: str | None, *, after: Any, limit: int) -> list[Any]:
+        asked.append((namespace, after, limit))
+        _statement(postgres=True)
+        held = sorted(
+            (h for h in heads if namespace is None or h["namespace"] == namespace),
+            key=pg_memory.identity_key,
+        )
+        page = [h for h in held if after is None or pg_memory.identity_key(h) > after][:limit]
+        return [_swept(h) for h in page]
+
+    monkeypatch.setattr(pg_memory, "swept_heads", page)
+    return asked
+
+
+async def test_a_head_restored_in_the_authority_is_swept_whatever_clickhouse_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under Postgres, the sweep finds its matches in ClickHouse: after a
+    Postgres-only restore ClickHouse still holds the first sweep's tombstone over the
+    restored head, so a sweep issued again matches nothing there, and the head stays live
+    in the authority, served again."""
+    _sweep_stores(monkeypatch, _live("a", "m1", "the secret"))
+    store = _Heads(monkeypatch, {"m1": json.dumps("the secret")})
+    # ClickHouse holds the tombstone alone: its match finds nothing.
+    assert await _sweep([]) == bs.SweepResult("p", 1, 1, False)
+    assert not store.heads and store.announced == ["m1"] and store.drops == [("a", 1)]
 
 
 async def test_a_sweep_whose_every_row_keeps_moving_answers_503(monkeypatch) -> None:
@@ -750,3 +891,193 @@ async def test_a_busy_fence_stops_the_sweep_without_a_split(monkeypatch) -> None
     assert store.calls == [["m0", "m1"], ["m2", "m3"]]
     assert (res.matched, res.tombstoned) == (6, 2) and res.error
     assert store.announced == ["m0", "m1"] and store.drops == [("a", 2)]
+
+
+def _statement(rows: int = 0, *, postgres: bool = False) -> None:
+    """One statement of the request bound, counted as its store client counts it."""
+    if postgres:
+        request_work.note_pg_statement(1.0)
+    else:
+        request_work.note_ch_summary(
+            {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+        )
+
+
+_IDENTITY = {"org": "o", "namespace": "a", "agent": "-", "user_id": "-", "session_id": "-"}
+
+
+class _Observed(NamedTuple):
+    """What the caller of a sweep observes of it, or what follows from it."""
+
+    answer: dict[str, Any]
+    # The `Server-Timing` header.
+    timing: str
+    # The ledger row's arguments.
+    args: dict[str, str]
+    # The ClickHouse and Postgres statements the request counted.
+    statements: tuple[int, int]
+    # Whether the ledger row withholds the call's arguments (`request_work.args_withheld`).
+    withheld: bool
+    # The labels the request noted for its audit rows.
+    labels: dict[tuple[str, str, str], list[dict[str, Any]]]
+    # Whether the idempotency row reads it as one that touched a labelled row.
+    touched: bool
+    # The notes the response lists as `degraded` (`degradations.current`).
+    degraded: list[str]
+
+
+async def _requested(
+    monkeypatch: pytest.MonkeyPatch, entry: str, matched: list[dict[str, Any]]
+) -> _Observed:
+    """`entry` (`blacklist.sweep` with pattern `p`, or `blacklist.add` of it with `sweep`)
+    in an HTTP request of its own, over a store whose match query returns `matched`: what
+    its caller observes of it."""
+    import server.memory.app.blacklist as h
+    from server.auth import authz
+    from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistSweepInput
+
+    pattern = {
+        "pattern_id": "p",
+        "org": "o",
+        "namespace": "a",
+        "pattern": "secret",
+        "pattern_type": "substring",
+        "scope": "namespace",
+    }
+
+    async def found(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return dict(pattern)
+
+    async def admitted(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    rows: list[Any] = []
+    monkeypatch.setattr("server.core.repo_base._default_client", lambda: _CH(matched))
+    monkeypatch.setattr(h.blacklist_repo, "find_active_pattern", found)
+    monkeypatch.setattr(h.blacklist_repo, "insert_row", nothing)
+    monkeypatch.setattr(h, "_bump_version", nothing)
+    monkeypatch.setattr(h, "invalidate_cache", lambda _org: None)
+    monkeypatch.setattr(h, "naive_utc_now_seconds", lambda: datetime(2026, 1, 1))
+    monkeypatch.setattr(authz, "row_in_scope", admitted)
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    monkeypatch.setattr(ledger, "_record_write_trace", lambda _event: None)
+    if entry == "sweep":
+        op, call = "blacklist.sweep", BlacklistSweepInput(org="o", namespace="a", pattern_id="p")
+    else:
+        op, call = (
+            "blacklist.add",
+            BlacklistAddInput(org="o", namespace="a", pattern="secret", sweep=True),
+        )
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        degradations.begin()
+        if entry == "sweep":
+            out = await h.handle_blacklist_sweep(call)  # type: ignore[arg-type]
+        else:
+            out = await h.add(call, "p")  # type: ignore[arg-type]
+        timing = server_timing_header(5, narrowed=False)
+        withheld = request_work.args_withheld("o")
+        touched = request_work.touched_labelled()
+        degraded = degradations.current()
+        ledger.emit_agent_event(
+            op_name=op,
+            identity=_IDENTITY,
+            request_id="r-1",
+            latency_ms=5,
+            success=True,
+            error_code="",
+            raw_args=call.model_dump(),
+            result=out,
+        )
+    (row,) = rows
+    return _Observed(
+        answer=out.model_dump(),
+        timing=timing,
+        args=row.args,
+        statements=(bag.ch_statements, bag.pg_statements),
+        withheld=withheld,
+        labels=bag.row_labels,
+        touched=touched,
+        degraded=degraded,
+    )
+
+
+@pytest.mark.parametrize("entry", ["sweep", "add"])
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("reads", [False, True], ids=["none-read", "one-read"])
+async def test_matches_the_caller_cannot_read_leave_nothing_it_observes(
+    monkeypatch: pytest.MonkeyPatch, entry: str, postgres: bool, reads: bool
+) -> None:
+    """Fails when a sweep with matches its caller cannot read, labelled rows of the
+    namespace's derived shadow, shows them anywhere the caller looks. Those places are the
+    statements and bytes its `Server-Timing` and ledger row name (the match reads them, on
+    ClickHouse in its query and under Postgres with every head of the scope, and their
+    tombstones are statements of their own), the statements its request counts, which
+    `cost.summary` joins by request id, and whether its removal is recorded at all. They
+    are also the labels their tombstones note on the request, which would drop the call's
+    arguments from its ledger row and mark its idempotency row as one that touched a
+    labelled row, and the `degraded` notes of its response. Each entry point and authority
+    is compared with the same sweep in a store without them, and the matches are
+    tombstoned all the same."""
+    read = [_SERVED] if reads else []
+    hidden = _matched("h1", "h2", ns="a~derived", served=0)
+    # A head a read: under Postgres the hidden matches take reads of their own.
+    monkeypatch.setattr(bs, "HEAD_PAGE", 1)
+    seen: list[tuple[Any, ...]] = []
+    for matched in (read, [*read, *hidden]):
+        # The same rows live in the authority as ClickHouse matches.
+        heads = [_live(str(r["namespace"]), str(r["memory_id"]), "a secret") for r in matched]
+        records = _sweep_stores(monkeypatch, *heads, postgres=postgres)
+        store = _Heads(monkeypatch, dict.fromkeys((h["memory_id"] for h in heads), "a secret"))
+        logged = _logged(monkeypatch)
+        observed = await _requested(monkeypatch, entry, matched)
+        seen.append((observed, records, store.announced, store.drops, list(logged)))
+        assert not store.heads  # every match is tombstoned, those the caller cannot read too
+    without, beside_hidden = seen
+    assert beside_hidden == without
+    observed, records, *_ = without
+    swept = observed.answer["matched" if entry == "sweep" else "swept"]
+    assert swept == int(reads)
+    assert "ch;" not in observed.timing and "pg;" not in observed.timing
+    assert not any(k.startswith(("out_ch_", "out_pg_")) for k in observed.args)
+    assert (observed.withheld, observed.labels, observed.touched) == (False, {}, False)
+    assert observed.degraded == []
+    assert [record[0] for record in records] == ["blacklist.sweep"]
+
+
+def _logged(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """The records the process logs at the root, each with whether it was handled outside
+    private work, where a held record is handled once its block ends."""
+    import logging
+
+    logged: list[tuple[str, bool]] = []
+
+    class _Kept(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            logged.append((record.getMessage(), diagnostics.public_diagnostics()))
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [*root.handlers, _Kept(logging.WARNING)])
+    return logged
+
+
+async def test_a_failure_among_the_hidden_tombstones_is_logged_once_its_work_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the failure of a tombstone of a match the caller cannot read, which runs
+    as private work inside the request, is dropped, logged while that work runs, or logged
+    twice: the operator reads it from the log once the work ends, and the answer is that of
+    a sweep without the match."""
+    store = _Heads(monkeypatch, dict.fromkeys(("m1", "h1"), "a secret"))
+    store.busy = {"h1"}
+    logged = _logged(monkeypatch)
+    with request_work.http_owner({}):
+        request_work.begin()
+        res = await _sweep([_SERVED, *_matched("h1", ns="a~derived", served=0)])
+    assert res == bs.SweepResult("p", 1, 1, False)
+    unread = [entry for entry in logged if "the caller does not read stay" in entry[0]]
+    assert len(unread) == 1 and unread[0][1] is True
+    assert set(store.heads) == {"h1"}

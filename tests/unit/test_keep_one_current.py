@@ -335,6 +335,42 @@ async def test_a_burst_of_retirements_of_one_namespace_is_settled_by_one_task(sc
     assert graph_settle._settling == {} and graph_settle._owed == {}
 
 
+@pytest.mark.parametrize(
+    ("postgres", "quota_key"), [(True, "o:"), (False, "")], ids=["postgres", "clickhouse"]
+)
+async def test_a_settle_runs_as_the_orgs_own_and_not_the_writers(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, quota_key: str
+) -> None:
+    """Every write of the namespace shares its settle, which runs in a task of its own: its
+    statements carry their own tag and the org's tenant key, and the write keeps its own.
+    It names the org as a job does (`customer.for_org`): the org's quota key under the
+    Postgres authority, none under ClickHouse alone. Fails when the settle counts under the
+    `-` tenant key: the settles of every org would then share the slots the tenant reserve
+    leaves one key."""
+    from server.core import ch, pg, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+
+    async def settle(org: str, namespace: str, ids: list[str], *, repair: bool) -> None:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+
+    monkeypatch.setattr(graph_settle, "_settle", settle)
+    monkeypatch.setattr(graph_settle, "_owed", {})
+    monkeypatch.setattr(graph_settle, "_settling", {})
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+
+    async def write() -> tuple[str, str, str]:
+        ch.set_query_tag("memory.delete req-1")
+        ch.set_quota_key("o:alice")
+        gone = _memory_row("gone", tombstoned_at=naive_utc_now())
+        graph_settle.observe_insert("loom.memory", [gone])
+        await graph_settle._settling[("o", "ns")]
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(write()) == ("memory.delete req-1", "o:alice", "-")
+    assert seen == [(graph_settle.SETTLE_QUERY_TAG, quota_key, "o")]
+
+
 async def test_a_row_that_holds_again_is_settled_through_the_interval_repair(scheduled) -> None:
     # Fails when a write that makes a row a holder again leaves the value stated again
     # while it held none beside the row's own, or when a revised value, which its own

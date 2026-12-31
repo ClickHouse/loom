@@ -64,7 +64,7 @@ from pydantic import ValidationError as ModelError
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth_var, fanout_memo
 from server.auth.jwt import AuthInfo
-from server.core import per_item_scope, request_work
+from server.core import per_item_scope, request_work, tenant_pool
 from server.core.background import create_deferred_task, detached_task, register_deferred_task
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
@@ -546,6 +546,10 @@ async def run(src: KnowledgeSource) -> Probe | None:
 
 
 async def _run_noted(src: KnowledgeSource) -> None:
+    # The org's work, which no request holds: its key in the pools' tenant reserve. `run`
+    # names the org (`customer.for_org`), so under the Postgres authority every statement
+    # of it carries the org's quota key.
+    tenant_pool.set_key(src.org)
     # A work bag of its own, as a worker pass binds: a search marks the bag of a read
     # that may reach a mirror, and one without a bag serves no mirror.
     request_work.begin()
@@ -559,8 +563,8 @@ async def _run_noted(src: KnowledgeSource) -> None:
 def start(src: KnowledgeSource) -> None:
     """The card's examples run now, beside the call that changed them, which does not wait;
     one that fails is run again by the catalogue leg, its examples having no row. The run
-    belongs to no request: the caller's tail closes with its answer, and its marks are its
-    own."""
+    belongs to no request: the caller's tail closes with its answer, its marks are its own,
+    and it counts under the org's key in the pools' tenant reserve."""
     register_deferred_task(detached_task(_run_noted(src), name="catalog-probe"))
 
 

@@ -50,8 +50,8 @@ _FIELD_ROWS: Final = (
     " AND field_name IN {names:Array(String)} AND record_id IN {ids:Array(UUID)}"
 )
 _FIELDS: Final = f"""
-SELECT toString(record_id) AS rid, field_name, value_string, toString(value_state) AS state,
-  toString(evidence_id) AS evidence
+SELECT toString(record_id) AS rid, field_name, field_type, value_string, value_number, value_bool,
+  toString(value_state) AS state, toString(evidence_id) AS evidence
 FROM loom.memory_record_fields FINAL
 WHERE {_FIELD_ROWS}
 LIMIT {{lim:UInt32}}"""
@@ -155,9 +155,16 @@ class StoredRecord(NamedTuple):
 
 
 class StoredField(NamedTuple):
+    """A record's stored field row, as a rewrite reads it: its text, state and evidence,
+    and the type, number and boolean it holds, which a rewrite that writes the row again
+    as stored takes from it."""
+
     value_string: str
     value_state: str
     evidence_id: str | None
+    field_type: str
+    value_number: float
+    value_bool: bool
 
 
 def _params(org: str, namespace: str, schema: str, memory_key: str) -> dict[str, Any]:
@@ -198,7 +205,12 @@ async def stored(
     for f in fields:
         evidence = str(f["evidence"] or "")
         by_record.setdefault(str(f["rid"]), {})[str(f["field_name"])] = StoredField(
-            str(f["value_string"]), str(f["state"]), evidence or None
+            str(f["value_string"]),
+            str(f["state"]),
+            evidence or None,
+            str(f["field_type"]),
+            float(f["value_number"]),
+            bool(f["value_bool"]),
         )
     return records, {str(r["rid"]) for r in active}, by_record
 

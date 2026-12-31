@@ -17,11 +17,11 @@ import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
-from server.core import label_scope, leases
+from server.core import label_scope, leases, pg
 from server.core.background import bounded_gather
-from server.core.ch import decision_reads, own_write_reads
+from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.hashing import served_content_sha256, served_row_value
@@ -48,7 +48,13 @@ from server.memory.app.write import served_sha256
 from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_removal import DocRef, moves_row, narrowing_plan
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.decision_scope import disambiguated, item_scope, under_origin
+from server.memory.domain.decision_scope import (
+    Scope,
+    after_key,
+    disambiguated,
+    item_scope,
+    under_origin,
+)
 from server.memory.domain.decision_split import Part, SplitPlan, split
 from server.memory.domain.decision_versions import (
     VersionRead,
@@ -66,15 +72,18 @@ from server.memory.domain.lineage import (
     MemoryKey,
     extractor_key,
     own_edges,
+    parse_citation,
 )
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import statement_hashes, versions_of_records
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import (
     MemoryRow,
+    active_record,
     decision_sources,
     kind_records,
     memory_rows_by_identity_keys,
+    pg_memory,
     records,
 )
 from server.memory.store import decision_moves as store
@@ -93,6 +102,16 @@ LEASE_TTL_S: Final = 60.0
 # otherwise, and a decision a person stands behind whose versions read none, the
 # extractor holding no active record of it, which no run splits until one is written.
 FINAL_REASONS: Final = frozenset({"edited", "refused", "unread"})
+# Of those, the reasons the collection's own rows decide, its decision's versions and
+# records, which an answer to a reader of the collection may name a decision by. What the
+# mirror holds at the key a part's copy or the decision's move goes to decides `refused`
+# (another decision's rows, records or blacklist there, or a write made there since):
+# rows that reader may not be admitted to.
+NAMED_REASONS: Final = frozenset({"edited", "unread"})
+# The reason a decision is left while the key its part's copy goes to serves a row no
+# record there states that the copy cannot take for its own (`_waits`): a later run judges
+# the key once a record states it.
+UNRECORDED: Final = "unrecorded"
 
 Outcome = Literal["moved", "split", "none"]
 # A decision's head version and review count, as its copies were made from it.
@@ -117,11 +136,12 @@ class Affected:
 @dataclass(slots=True)
 class Narrowed:
     """What a narrowing did with a source's decisions: the keys retired, moved whole into
-    the mirror, split, and the keys left with the reason; `unasked`, how many other
-    sources' documents it took off a decision and left unasked to be mined again, those
-    an ask did not reach (`decision_moves.mine_again`) and those of a decision whose purge
-    was not confirmed (`_asks_skipped`); `running` when another run of the source held its
-    lease, and `waiting` when not every live server reads a scoped decision key yet
+    the mirror (under the key their part's list origin derives, `_keeper_key`), split, and
+    the keys left with the reason; `unasked`, how many other sources' documents it took off
+    a decision and left unasked to be mined again, those an ask did not reach
+    (`decision_moves.mine_again`) and those of a decision whose purge was not confirmed
+    (`_asks_skipped`); `running` when another run of the source held its lease, and
+    `waiting` when not every live server reads a scoped decision key yet
     (`decision_gates.scope_ready`) while a decision holds an edge from the source's
     documents, so this run split nothing and each such decision waits for a later one."""
 
@@ -235,9 +255,9 @@ async def preview(org: str, collection: str, source_name: str) -> tuple[MoveCoun
     (`_retires`) among them, and the kept decisions it splits that have a version that
     moves or is stated again, by key: one whose every version stays as it is reads the
     same to every reader of the collection after the split, so it is not listed. The
-    heads are read whatever the caller may read (`decision_moves._heads`), so a decision
-    whose head the caller's label condition leaves out is listed and counted with no
-    scenario. A preview of this moment: mining changes it."""
+    heads are read whatever the caller may read (`decision_moves.extractor_heads`), so a
+    decision whose head the caller's label condition leaves out is listed and counted with
+    no scenario. A preview of this moment: mining changes it."""
     counts, found = await decision_moves.narrowing_preview(org, collection, source_name)
     reads = await _read(org, collection, source_name, found) if found else {}
     retiring = sum(1 for k, f in found.items() if _retires(f, reads.get(k)))
@@ -341,11 +361,7 @@ async def _narrow(
             org, collection, mirror, source_name, source_id, change_id, unasked=unasked
         )
         await ensure_kind_schema(org, change.mirror, KINDS[SCHEMA_NAME])
-        got = await bounded_gather(
-            decision_moves.MOVES_AT_ONCE,
-            (_started(change, reads[k], spent) for k in keys),
-            return_exceptions=True,
-        )
+        got = await _split_all(change, reads, keys, spent)
     out.unasked = len(unasked)
     for k, outcome in zip(keys, got, strict=True):
         if isinstance(outcome, BaseException):
@@ -362,6 +378,38 @@ async def _narrow(
     return out
 
 
+async def _split_all(
+    change: _Change, reads: Mapping[str, _Read], keys: Sequence[str], spent: Callable[[], bool]
+) -> list[tuple[Outcome, str] | BaseException]:
+    """`_started` for each of `keys`, `decision_moves.MOVES_AT_ONCE` at a time, the outcome
+    or what it raised in the order of `keys`. Decisions of one base key (`decision:<hex>`,
+    the part before any `~`) go one after another: they derive the same mirror keys for a
+    part of one list origin (`under_origin`), and a move judges the key it writes at under
+    its own decision's review lease alone (`decision_moves.move`), so two of them run at
+    once could both find the key free and land there together."""
+    by_base: dict[str, list[str]] = {}
+    for k in keys:
+        by_base.setdefault(k.partition("~")[0], []).append(k)
+    got: dict[str, tuple[Outcome, str] | BaseException] = {}
+
+    async def in_turn(of_base: list[str]) -> None:
+        for k in of_base:
+            try:
+                got[k] = await _started(change, reads[k], spent)
+            except Exception as e:  # noqa: BLE001 — one decision's failure must not stop the rest of its base key
+                got[k] = e
+
+    groups = list(by_base.values())
+    done = await bounded_gather(
+        decision_moves.MOVES_AT_ONCE, (in_turn(g) for g in groups), return_exceptions=True
+    )
+    for of_base, result in zip(groups, done, strict=True):
+        if isinstance(result, BaseException):
+            for k in of_base:
+                got.setdefault(k, result)
+    return [got[k] for k in keys]
+
+
 async def _started(change: _Change, read: _Read, spent: Callable[[], bool]) -> tuple[Outcome, str]:
     """`_narrow_one`, unless the run's time is spent before it starts (`later`): a split
     once started runs to its end, its settle never cut by the run's time."""
@@ -373,10 +421,15 @@ async def _started(change: _Change, read: _Read, spent: Callable[[], bool]) -> t
 async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     """Split one kept decision: the mirror's copies of the parts that leave first, then
     the collection's side. What was done, and '' or why the decision was left (`busy`,
-    `refused`, `changed`, `purging`, `edited`, or a move's reason). The part that would
-    keep the decision's id when nothing stays is copied like the others when an earlier
-    run left a copy of it already (`_copied_before`), which is then reused, never made
-    twice. A split that would lose a writer's own edit (`_edit_lost`) copies nothing."""
+    `refused`, `changed`, `purging`, `edited`, `unrecorded`, or a move's reason). The part
+    that would keep the decision's id when nothing stays is copied like the others when an
+    earlier run left a copy of it already (`_copied_before`), which is then reused, never
+    made twice, and the decision is left `unrecorded` before any edit is judged while
+    that copy, not whole, waits on a record (`_waits`). What an earlier run's move of the
+    decision left in the mirror at a key no move of this run goes on at is removed first
+    (`_moves_left`), whatever the run does next, so a decision left `edited` keeps none
+    of it there. A split that would lose a writer's own edit (`_edit_lost`) copies
+    nothing."""
     plan = read.plan
     seen = await decision_review.reviewed_state(
         change.org, change.collection, str(read.head.memory_id)
@@ -390,12 +443,20 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
         return "none", "busy"
     keeper = None if stays else plan.keeper
     held = await _records(change.org, change.collection, read.memory_key)
+    own = await _own(change, read)
     earlier: dict[str, _Target] = {}
+    waits = False
     if keeper is not None:
-        target = await _copied_before(change, read, _part(plan, keeper), held)
-        if target is not None:
-            earlier[keeper] = target
+        copied = await _copied_before(change, read, _part(plan, keeper), held, own)
+        if copied is not None:
+            earlier[keeper], waits = copied
             keeper = None
+    if left := await _moves_left(change, read, keeper, own):
+        return "none", left
+    # The keeping part's copy waits on a record before any edit is judged: the decision is
+    # left for that record, not for a person.
+    if waits:
+        return "none", UNRECORDED
     try:
         lost = keeper is None and await _edit_lost(change, read, leaving, q, whole=not stays)
     except OverloadedError:
@@ -406,12 +467,16 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     for part in plan.parts:
         if part.origin == keeper:
             continue
-        left, fork_key = await _fork(change, read, part, held, earlier.get(part.origin))
+        # The keeping part's earlier copy was judged not to wait on a record above.
+        target = earlier.get(part.origin)
+        left, fork_key = await _fork(
+            change, read, part, held, target, own=own, judged=target is not None
+        )
         if left:
             return "none", left
         forks[part.origin] = fork_key
     if keeper is not None:
-        left = await _move_keeper(change, read, keeper, seen)
+        left = await _move_keeper(change, read, keeper, seen, own)
         return ("none", left) if left else ("moved", "")
     if not stays:
         left = await _purge_whole(change, read, seen)
@@ -537,61 +602,143 @@ def _wanted(part: Part, held: Mapping[str, KindRecord]) -> list[KindRecord] | No
 
 
 async def _target(
-    change: _Change, read: _Read, part: Part, wanted: Sequence[KindRecord]
+    change: _Change,
+    read: _Read,
+    part: Part,
+    wanted: Sequence[KindRecord],
+    own_ids: Collection[str],
 ) -> _Target:
     """The mirror's decision of `part`, whose versions' records are `wanted`: at the
-    decision's key under the part's list origin (`under_origin`, then `recorded_key`),
-    which no version's text changes, so a version a settle stripped or a source stated
-    again since names the same key. A mining of the item's copy derives that key too, so
+    decision's key under the part's list origin (`_part_keys`, then `recorded_key`), which
+    no version's text changes, so a version a settle stripped or a source stated again
+    since names the same key, or at the other key form while a copy of the part a split
+    began there is. A mining of the item's copy derives that key too, so
     a split run after the copies retired (an owed one) can find there the decision the
-    mirror mined from the copy, with its edge and no copy of the part (`_copy_of`), served
-    or retired by the cascade, which keeps its records and turns its edges `retired`: the
-    part's decision then goes at that key disambiguated by the part's scope
-    (`disambiguated`), beside the mined one, which the item's list alone reads as well.
+    mirror mined from the copy, which names the mirror's document and is no copy of the
+    part (`_mined`), served or retired by the cascade, which keeps its records and turns
+    its edges `retired`: the part's decision then goes at that key disambiguated by the
+    part's scope (`disambiguated`), beside the mined one, which the item's list alone
+    reads as well.
     While the key under the list origin holds no copy of the part, the disambiguated key
     is the part's once it holds anything, so a later run finds the copy there whatever
-    mining did to the mined decision since: withdrew it or dropped its edge."""
+    mining did to the mined decision since: withdrew it or dropped its edge. A key that
+    holds only another decision's live or kept edges (`_edged`) is taken as a mined one
+    is: the part goes beside it. A key that serves a row and holds no record, no mined
+    decision's and none of the decision's own memory ids (`own_ids`), may hold a copy
+    whose record has not landed (`_maybe_copy`): the copy goes on from it there, or waits
+    on its record (`_copy_part`); at the other key form only while the key the run
+    derives holds neither a copy nor such a row, since before the mark the other form is
+    the key a mining of the item's copy derives."""
     org, mirror = change.org, change.mirror
     # The copy of the part's item in the mirror is its own list origin.
     copy_address = change.copy_address(part.origin)
     scope = item_scope(change.collection, mirror, copy_address, copy_address)
-    key = under_origin(read.memory_key, scope.list_origin)
+    key, other = await _part_keys(read.memory_key, scope.list_origin)
+    if other == key:
+        return await _target_at(change, read, part, wanted, key, scope)
+    # A split begun under the other key form goes on from its copy there, never from a
+    # mined decision.
+    there = await _read_target(org, mirror, other)
+    if _copy_of(change, read, part, wanted, there):
+        return there
+    target = await _target_at(change, read, part, wanted, key, scope)
+    if _copy_of(change, read, part, wanted, target):
+        return target
+    if _maybe_copy(change, read, part, target, own_ids):
+        return target
+    return there if _maybe_copy(change, read, part, there, own_ids) else target
+
+
+async def _target_at(
+    change: _Change,
+    read: _Read,
+    part: Part,
+    wanted: Sequence[KindRecord],
+    key: str,
+    scope: Scope,
+) -> _Target:
+    """The mirror's decision of `part` at the key the run derives, `key` (`_target`): the
+    key `recorded_key` chooses, or the one beside `key` while `key` holds a mined
+    decision or only another decision's edges, or the key beside holds anything."""
+    org, mirror = change.org, change.mirror
+    copy_address = change.copy_address(part.origin)
     fork_key, _ = await recorded_key(org, key, scope)
     target = await _read_target(org, mirror, fork_key)
     # `recorded_key` chose the disambiguated key: a live record is there, or the
     # collection holds `key`.
-    if fork_key != key or (not target.empty and _copy_of(part, wanted, target)):
+    if fork_key != key or _copy_of(change, read, part, wanted, target):
         return target
     beside = await _read_target(org, mirror, disambiguated(key, scope))
-    if not beside.empty or (mirror, copy_address) in target.edges:
+    mined = (mirror, copy_address) in target.edges or _mined(change, read, part, target)
+    if not beside.empty or mined or _edged(target):
         return beside
     return target
 
 
+async def _part_keys(memory_key: str, list_origin: str) -> tuple[str, str]:
+    """The key a narrowing copies a part of the decision at `memory_key` to, whose list
+    origin is `list_origin`, and the other key form, where a split begun before or after
+    the narrowing keys mark changed (`decision_gates.narrowing_keys_ready`) left its copy:
+    the decision's base key with the digest (`under_origin`) once every live server writes
+    it, else `memory_key` whole with the digest after it (`after_key`), as an older build
+    writes it (rolling-upgrade rule 1124). The two are one key for a key with no suffix."""
+    forms = (under_origin(memory_key, list_origin), after_key(memory_key, list_origin))
+    return forms if await decision_gates.narrowing_keys_ready() else forms[::-1]
+
+
 async def _read_target(org: str, mirror: str, fork_key: str) -> _Target:
-    """The mirror's decision at `fork_key` as `_Target` holds it."""
+    """The mirror's decision at `fork_key` as `_Target` holds it: of a key that holds no
+    record and serves no row, every edge there that is not deleted."""
     key = extractor_key(mirror, fork_key)
     copies = _oldest_first(await _records(org, mirror, fork_key))
     head = await _served_head(org, key)
-    edges: dict[DocRef, LineageEdge] = {}
-    if copies or head is not None:
-        with decision_reads(), own_write_reads():
-            there = (await decision_sources.edges_of_decisions(org, [key])).get(key, [])
-        own = own_edges(None if head is None else str(head.memory_id), there)
-        edges = {e.address: e for e in own if e.state != "deleted"}
-    return _Target(fork_key, copies, head, edges)
+    with decision_reads(), own_write_reads():
+        there = (await decision_sources.edges_of_decisions(org, [key])).get(key, [])
+    own = own_edges(None if head is None else str(head.memory_id), there)
+    return _Target(fork_key, copies, head, {e.address: e for e in own if e.state != "deleted"})
+
+
+def _edged(target: _Target) -> bool:
+    """Whether `target` holds no record and serves no row but holds a live or kept edge:
+    what a removal whose rows went leaves until its edges are written `deleted`. A copy
+    writes its edges last, so they are another decision's, or the decision's own that
+    `_moves_left` removes; a copy written there would share their sort key at a document
+    both cite, and one would hide the other under FINAL."""
+    return target.empty and any(e.state in SUPPORTING_STATES for e in target.edges.values())
 
 
 async def _copied_before(
-    change: _Change, read: _Read, part: Part, held: Mapping[str, KindRecord]
-) -> _Target | None:
+    change: _Change, read: _Read, part: Part, held: Mapping[str, KindRecord], own: _Own
+) -> tuple[_Target, bool] | None:
     """The mirror's decision of `part` (`_target`) when an earlier run left a copy of the
-    part there (`_copy_of`); None for none."""
+    part there (`_copy_of`), or may have, its records not landed (`_maybe_copy`), which
+    the copy then goes on from rather than the decision moving beside it, and whether
+    that copy, not whole, waits on a record (`_waits`); None for none, and None for the
+    decision's own move into the mirror that an earlier run began (`_move_keeper`): its
+    records keep their ids, which a copied part's never do, and its rows a memory id the
+    collection's key held (`own`), so the move goes on from them rather than a copy
+    taking them, which would refuse, keep or purge a decision whose rows are the move's."""
     wanted = _wanted(part, held)
     if wanted is None:
         return None
-    target = await _target(change, read, part, wanted)
-    return target if target.copies and _copy_of(part, wanted, target) else None
+    target = await _target(change, read, part, wanted, own.ids)
+    copy = _copy_of(change, read, part, wanted, target)
+    if not copy and not _maybe_copy(change, read, part, target, own.ids):
+        return None
+    if _move_left(target, held):
+        return None
+    done = _copied(wanted, target.copies)
+    # `_copy_of` holds only a whole copy that `_copied` does not match.
+    if done is None or _whole(part, wanted, target):
+        return target, False
+    return target, await _waits(change, read, wanted, target, done)
+
+
+def _move_left(target: _Target, held: Mapping[str, KindRecord]) -> bool:
+    """Whether `target` holds what a move of the decision whole began there
+    (`_move_keeper`): records under the ids the decision's own records hold, which a move
+    keeps and a copy of a part never takes."""
+    return any(c.record_id in held for c in target.copies)
 
 
 async def _fork(
@@ -600,25 +747,69 @@ async def _fork(
     part: Part,
     held: Mapping[str, KindRecord],
     target: _Target | None = None,
+    *,
+    own: _Own,
+    judged: bool = False,
 ) -> tuple[str, str]:
     """Copy `part` into its decision of the mirror (`_target`, unless the caller read it
     as `target`): each version oldest first, then the decision's review records, then,
     last, the part's edges (`_copy_part`). A repeat goes on from the copy an earlier run
     left, cut off or outgrown by its part since (`_copied`), and takes a whole one
-    (`_whole`) as it is, copying only review records it lacks. ('', the key), or (why,
-    '')."""
+    (`_whole`) as it is, copying only review records it lacks. Nothing is copied onto what
+    a move of the decision whole left at that key (`_move_left`), which the run removes
+    first (`_moves_left`), so no row of the mirror keeps the decision's memory id while
+    the collection holds it: `busy` while any of it is there. Nor is a first copy written
+    at a key a decision's link names, or while those links cannot be read
+    (`decision_lineage_links.key_named`), as a purge there confirmed with a holder's set
+    not sent leaves one: `busy`. A key that holds only another decision's edges
+    (`_edged`) is purged whole first (`_clear_edged`), and the part is copied there once
+    that purge is confirmed and no link names the key: `busy` until then. Nothing is
+    written over a decision the mirror mined (`_mined`): `refused`. Nor over a row no
+    record at the key states that the copy cannot take for its own (`_copy_part`), unless
+    the caller already judged `target` so (`judged`, as `_copied_before` does); a row
+    under one of the decision's memory ids (`own`) is its own move's, never a copy's.
+    ('', the key), or (why, '')."""
     wanted = _wanted(part, held)
     if wanted is None:
         return "changed", ""
     if target is None:
-        target = await _target(change, read, part, wanted)
-    if target.copies and target.head is None:
+        target = await _target(change, read, part, wanted, own.ids)
+    if _move_left(target, held):
+        return "busy", ""
+    if _edged(target):
+        if left := await _clear_edged(change, target):
+            return left, ""
+        target = await _read_target(change.org, change.mirror, target.key)
+        if _edged(target):
+            return "busy", ""
+    if (target.copies and target.head is None) or _mined(change, read, part, target):
         return "refused", ""
     if target.head is not None and _whole(part, wanted, target):
         await _copy_reviews(change, read, wanted, target.key, str(target.head.memory_id))
         return "", target.key
-    left = await _copy_part(change, read, part, wanted, target)
+    if target.empty and await decision_lineage_links.key_named(
+        change.org, change.mirror, target.key
+    ):
+        return "busy", ""
+    left = await _copy_part(change, read, part, wanted, target, judged=judged)
     return (left, "") if left else ("", target.key)
+
+
+async def _clear_edged(change: _Change, target: _Target) -> str:
+    """Purge whole the mirror's key of `target`, which holds no record and serves no row
+    but holds another decision's live or kept edges (`_edged`), with whatever history of
+    theirs is there, as a keeper move purges the key it moves to (`_keeper_key`): under
+    the review lease of every memory id those versions and edges carry, while the key
+    holds no head, each link to the key dropped (`decision_moves.purge_left`). Nothing
+    else removes such edges: a removal not confirmed, or an edge a document's new copy
+    repointed after a removal confirmed, leaves them. `target` holds every edge of the key
+    that is not deleted: the edges read with FINAL serve one row per document of a key
+    (the table's sort key names no memory id), as `_rows_at` reads them. '' once the
+    purge is confirmed and no link names the key; `busy` until then, or `refused` for a
+    row of theirs that stands there, a tombstone too."""
+    ids = (await _ids_at(change, [target.key])).get(target.key, set())
+    ids |= {str(e.memory_id) for e in target.edges.values() if e.state in SUPPORTING_STATES}
+    return await decision_moves.purge_left(change.org, change.mirror, target.key, ids)
 
 
 def _whole(part: Part, wanted: Sequence[KindRecord], target: _Target) -> bool:
@@ -632,14 +823,126 @@ def _whole(part: Part, wanted: Sequence[KindRecord], target: _Target) -> bool:
     return not Counter(r.valid_at for r in wanted) - Counter(c.valid_at for c in target.copies)
 
 
-def _copy_of(part: Part, wanted: Sequence[KindRecord], target: _Target) -> bool:
+def _copy_of(
+    change: _Change, read: _Read, part: Part, wanted: Sequence[KindRecord], target: _Target
+) -> bool:
     """Whether `target` holds a copy of `part`, whose versions' records are `wanted`: whole
-    (`_whole`) or the start of one (`_copied`), which an empty key is."""
+    (`_whole`) or the start of one (`_copied`), judged by the records it holds alone, so
+    never a key that holds none (`_maybe_copy`), and never a decision the mirror mined
+    (`_mined`), whose texts and times may be the part's own."""
+    if not target.copies or _mined(change, read, part, target):
+        return False
     return _whole(part, wanted, target) or _copied(wanted, target.copies) is not None
 
 
+def _maybe_copy(
+    change: _Change, read: _Read, part: Part, target: _Target, own_ids: Collection[str]
+) -> bool:
+    """Whether `target` serves a row and holds no record, and is no decision the mirror
+    mined (`_mined`) nor a row under one of the decision's own memory ids (`own_ids`,
+    every one the collection's key held), which a move of it whole stopped before its
+    records leaves, each version under the id it had, and goes on from (`_move_keeper`;
+    a copy draws a memory id of its own): a copy of the part whose records have not
+    landed may be there, so the run goes on from it or waits on it (`_copy_part`) rather
+    than copying the part to another key."""
+    if target.head is None or target.copies:
+        return False
+    if str(target.head.memory_id) in own_ids:
+        return False
+    return not _mined(change, read, part, target)
+
+
+def _head_unstated(target: _Target) -> bool:
+    """Whether `target` serves a row whose text no record at its key states: the row's
+    `row_content_sha256` against the `statement_hashes` of the records ClickHouse holds at
+    the key (`_records`, active and superseded), a row whose hash cannot be read included.
+    A mining writes its row before its record, and so does a copy (`_write_decision`, for
+    every version), so such a row may be either's, its record not written or, under
+    Postgres, not sent yet: `_waits` judges whether the copy may take it for its own."""
+    if target.head is None:
+        return False
+    stated = {h for c in target.copies for h in statement_hashes(c.record_json, SCHEMA_NAME)}
+    return row_content_sha256(target.head) not in stated
+
+
+async def _waits(
+    change: _Change, read: _Read, wanted: Sequence[KindRecord], target: _Target, done: int
+) -> bool:
+    """Whether the copy at `target` of a part whose versions' records are `wanted`, of
+    which it holds the first `done` (`_copied`), waits on a record (`unrecorded`) rather
+    than going on: the key serves a row no record ClickHouse holds there states
+    (`_head_unstated`), and that row may be another's than the copy's own cut off between
+    its row and its record, which the copy writes again over its served hash, with its
+    record. A copy that holds every version's record writes no version, only the review
+    records and its edges onto its own id, so it never waits. Otherwise the row may be
+    another's when
+    - it states no text of the version the copy writes next (`wanted[done]`, `_copied`):
+      another writer's, such as a mining's revision, an edit or a redaction of the copy;
+    - the key holds no record and the collection's decision cites the mirror, as one a
+      widening moved into it does: a mining of the item's copy writes such a row first,
+      citing the mirror as the copy would, and its text may be the part's own, so
+      nothing tells the two apart (`_mined`);
+    - under Postgres, a record at the key that ClickHouse lacks states it
+      (`_stated_unlanded`): a copy whose record send is pending, which the copy would
+      write twice once it lands.
+    Under ClickHouse alone a record write lands or fails at once, so a row of the
+    decision's part that its records lack is otherwise the copy's own."""
+    if done >= len(wanted) or not _head_unstated(target):
+        return False
+    text = row_content_sha256(target.head)
+    if text not in statement_hashes(wanted[done].record_json, SCHEMA_NAME):
+        return True
+    if not target.copies and _cites(read.head, change.mirror):
+        return True
+    return pg.enabled() and text in await _stated_unlanded(change, target)
+
+
+async def _stated_unlanded(change: _Change, target: _Target) -> set[str]:
+    """The `statement_hashes` of the extractor's records at `target`'s key as the
+    Postgres authority holds them too, its pending record sends among them, which
+    ClickHouse may lack (`kind_records`, the read `_edits` makes)."""
+    key = (change.org, change.mirror, *EXTRACTOR_WRITER, target.key)
+    with decision_reads(), own_write_reads():
+        stamps = await kind_records(key, [SCHEMA_NAME], current=True)
+    return {h for s in stamps for h in statement_hashes(s.record_json, s.schema)}
+
+
+def _mined(change: _Change, read: _Read, part: Part, target: _Target) -> bool:
+    """Whether `target` is a decision the mirror mined, never a copy of `part`: it holds no
+    edge at a document of the part, and names a document of the mirror, by an edge there
+    that is not deleted or by its head's citation (`source_resource_id`). A part's edges
+    are at the collection's documents, and a copy writes those alone, last
+    (`_copy_part`), so an edge at a document of the mirror never marks a copy. A copy's
+    rows cite what the collection decision's head cites, which is a document of the mirror
+    for a decision a widening moved into the collection: for that one the citation tells
+    nothing, and a target that holds no edge yet (a mining's first rows, or a copy stopped
+    before its edges) is judged by its texts and times. A mining writes its row citing the
+    document it read first, then its record, then its edge there, so it names the mirror's
+    document from its first row on, its record included, and the cascade keeps a retired
+    one's edges. A copy the mirror's mining revised since holds the part's edges, and
+    stays the part's."""
+    mirror = change.mirror
+    if not {e.address for e in part.edges}.isdisjoint(target.edges):
+        return False
+    if any(ns == mirror for ns, _ in target.edges):
+        return True
+    return not _cites(read.head, mirror) and _cites(target.head, mirror)
+
+
+def _cites(row: MemoryRow | None, namespace: str) -> bool:
+    """Whether `row` cites a document of `namespace` (`knowledge:<namespace>/...`)."""
+    cited = None if row is None else parse_citation(row.source_resource_id or "")
+    return cited is not None and cited[0] == namespace
+
+
 async def _copy_part(
-    change: _Change, read: _Read, part: Part, wanted: Sequence[KindRecord], target: _Target
+    change: _Change,
+    read: _Read,
+    part: Part,
+    wanted: Sequence[KindRecord],
+    target: _Target,
+    *,
+    judged: bool = False,
 ) -> str:
     """The versions of `part` that `target` lacks (`_copied`), oldest first, each with
     `scope` and `origin_item` the address of its item's copy in the mirror
@@ -647,14 +950,21 @@ async def _copy_part(
     mirror does not hold and each next over the copy's served hash, keeping the decision's
     pin; then the decision's review records (`_copy_reviews`); then the part's edges with
     the copies' record ids (`_copy_edges`).
-    '' or why it stopped (`refused`: the key holds anything else, or moved since)."""
+    Nothing is written while the key serves a row no record there states that the copy
+    cannot take for its own (`_waits`, unless the caller already judged `target` so and
+    found none: `judged`): the copy waits (`unrecorded`), so the decision's review records
+    never go onto the id of a row a mining wrote whose record has not landed, no version
+    is copied twice and no other writer's text is written over.
+    '' or why it stopped (`refused`: the key holds anything else, or moved since;
+    `unrecorded`)."""
     org, mirror = change.org, change.mirror
     copy_address = change.copy_address(part.origin)
     done = _copied(wanted, target.copies)
     if done is None:
         return "refused"
+    if not judged and await _waits(change, read, wanted, target, done):
+        return UNRECORDED
     head = target.head
-    # A row with no record yet is a first copy cut off before its record: written over.
     over, memory_id = ("absent", "") if head is None else (served_sha256(head), str(head.memory_id))
     ids = {rid: c.record_id for rid, c in zip(part.record_ids, target.copies, strict=False)}
     label = stored_label(row_label(read.head), None)
@@ -797,16 +1107,31 @@ def _copied_edge(
     )
 
 
-async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -> str:
-    """The decision moved whole into the mirror as the part of `keeper`
-    (`decision_moves.move`), everything another document gave it taken off first under
-    the review lease the move's copy holds (`_strip_others`), so nothing mining writes
-    meanwhile goes with it. The other sources' documents among them, whose edges are
-    gone, are then asked to be mined again (`decision_moves.mine_again`), whether the move
-    is done or stopped at its copy, but not while its purge is unconfirmed, which would
-    run beside what that mining places: those are counted (`_asks_skipped`), as are those
-    an ask did not reach. '' or why it stopped (`busy`, `changed`, or the move's
-    reason)."""
+async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen, own: _Own) -> str:
+    """The decision moved whole into the mirror as the part of `keeper`, with its memory id,
+    every memory version (a writer's own edit among them) and every row a move carries
+    (`decision_moves.move`), at the key that part's list origin derives, or its own key
+    before every live server moves a decision there (`_keeper_key`), each link another
+    decision holds to it then naming it there, and everything another document gave it taken
+    off first under the review lease the move's copy holds (`_strip_others`), so nothing
+    mining writes meanwhile goes with it. The other sources' documents among them, whose
+    edges are gone, are then asked to be mined again (`decision_moves.mine_again`), whether
+    the move is done or stopped at its copy, but not while its purge is unconfirmed, which
+    would run beside what that mining places: those are counted (`_asks_skipped`), as are
+    those an ask did not reach. What an earlier run's move left at a key this move does not
+    go on at is removed first (`_remove_moved`). Nothing is moved beside another decision's
+    rows or edges (`_keeper_key`): its edges' sort key at a document both cite would be the
+    copy's, so that one hides the other under FINAL. That is `refused` while that
+    decision's row stands at the key, a tombstone too. Where only its history, records or
+    edges are, what a removal not confirmed or a memory retention window left with no row,
+    the key is purged whole first (`_remove_moved`), and the decision is `busy` until that
+    is confirmed. Nor does a new move go to a key where the decision holds no rows while a
+    decision's link names that key, or while those links cannot be read
+    (`decision_lineage_links.key_named`): a purge there confirmed with a holder's set not
+    sent leaves such a link, which would then name this decision (`busy`). A move
+    `refused` at a key another decision took since `_keeper_key` read it, before the
+    move's lease, is `busy` instead, for the next run to move it to the key it reads then.
+    '' or why it stopped (`busy`, `changed`, `refused`, or the move's reason)."""
     theirs: list[LineageEdge] = []
     copy_address = change.copy_address(keeper)
 
@@ -815,11 +1140,21 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
         theirs.extend(dropped)
         return left
 
+    to_key, left_at, why, found = await _keeper_key(change, read, keeper, own)
+    if left := await _remove_moved(change, read, left_at, found):
+        return left
+    if why:
+        return why
+    if to_key not in found.held and await decision_lineage_links.key_named(
+        change.org, change.mirror, to_key
+    ):
+        return "busy"
     moved = await decision_moves.move(
         change.org,
         read.memory_key,
         from_store=change.collection,
         to_store=change.mirror,
+        to_key=to_key,
         set_keys={"scope": copy_address, "origin_item": copy_address},
         before_copy=before_copy,
     )
@@ -830,7 +1165,271 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
             change.org, change.collection, read.memory_key, theirs
         )
         change.unasked.update(missed)
+    if moved.left == "refused" and (await _keeper_key(change, read, keeper, own)).to != to_key:
+        return "busy"
     return moved.left
+
+
+class _KeeperKey(NamedTuple):
+    """Where the keeper moves (`_keeper_key`): the key, the keys to clear first
+    (`_remove_moved`), why the move may not go to the key ('' or `refused`), and what the
+    mirror holds at the keys read (`_rows_at`)."""
+
+    to: str
+    left: list[str]
+    why: str
+    found: _AtKeys
+
+
+async def _keeper_key(change: _Change, read: _Read, keeper: str, own: _Own) -> _KeeperKey:
+    """The key the decision moves to as the part of `keeper` (`_move_keeper`), and the
+    keys a move of it wrote at that the move does not go on at, holding rows of the
+    decision's own (`_rows_at`), for the caller to remove first. The key is the
+    decision's key under the part's list origin (`under_origin`), the key a mining of
+    the item's copy derives, so no key of the whole collection names a decision of the
+    mirror. That key disambiguated by the part's scope (`disambiguated`) instead, as
+    `_target` places a copied part, while another decision holds the key (`_key_free`).
+    The decision's own key until every live server moves a decision under its part's
+    list origin key (`decision_gates.narrowing_keys_ready`), as an older build moves it
+    (rolling-upgrade rule 1124). A move an earlier run began goes on where it wrote,
+    whatever the mark, while no other decision holds that key and the decision's rows or
+    edges stand at no other of those keys: at the decision's own key, as one begun
+    before the mark, at the key under the list origin, or beside it. Where they stand at
+    two, every one of them is cleared first and the move starts afresh: a removal takes
+    the decision's rows by its memory id, its head at every key under the Postgres
+    authority, so a move going on at a key it still had rows at would find there a
+    history with no head (`busy`, for good). A key another decision holds too is named
+    for removal (`_remove_moved`): only the decision's own edges go where that
+    decision's row stands, and a key that holds what another decision left with no row
+    of its own is purged whole. When the key a new move would take (the decision's own
+    before the mark, else the key under the list origin while it is free, else beside
+    it) is another decision's, the answer is `refused` while that decision's row stands
+    there, a tombstone too, read as the move itself reads it
+    (`decision_moves.extractor_heads`). Else that key is named for removal too, to be
+    purged whole before the move: what other decisions left there with no row, their
+    history, records or live or kept edges, which nothing else may ever remove, as a
+    removal not confirmed, a memory retention window (which deletes rows and versions
+    but no record or edge) or an edge a document's new copy repointed after a removal
+    confirmed leave them. A decision's records with no version beside them are no write
+    still running: a move writes a decision's records last, after its versions
+    (`decision_moves._write_target`), and every other writer of the mirror writes a
+    decision's row before its record. The purge holds the review lease of every memory
+    id the key's versions and edges carry besides (a decision's record names none), so a
+    removal of theirs that runs keeps the key."""
+    own_key = read.memory_key
+    key, beside = _move_forms(change, own_key, keeper)
+    forms = list(dict.fromkeys((own_key, key, beside)))
+    found = await _rows_at(change, read, forms, own)
+    held = [at for at in forms if at in found.held]
+    free: bool | None = None
+
+    async def key_free() -> bool:
+        nonlocal free
+        if free is None:
+            free = await _key_free(change, own_key, key, taken=key in found.other)
+        return free
+
+    to = None
+    if len(held) == 1 and held[0] not in found.other and (held[0] != key or await key_free()):
+        to = held[0]
+    if to is None:
+        if not await decision_gates.narrowing_keys_ready():
+            to = own_key
+        else:
+            to = key if await key_free() else beside
+    left = [at for at in held if at != to or at in found.other or len(held) > 1]
+    if to not in found.other:
+        return _KeeperKey(to, left, "", found)
+    there = (await decision_moves.extractor_heads(change.org, change.mirror, [to])).get(to)
+    if there is not None and str(there.memory_id) not in found.mine:
+        return _KeeperKey(to, left, "refused", found)
+    return _KeeperKey(to, [*left, to] if to not in left else left, "", found)
+
+
+def _move_forms(change: _Change, memory_key: str, origin: str) -> tuple[str, str]:
+    """The keys a move of the decision at `memory_key` as the part of `origin` writes at
+    in the mirror after the narrowing keys mark (`_keeper_key`): the key under the part's
+    list origin, and that key disambiguated by the part's scope."""
+    copy_address = change.copy_address(origin)
+    scope = item_scope(change.collection, change.mirror, copy_address, copy_address)
+    key = under_origin(memory_key, scope.list_origin)
+    return key, disambiguated(key, scope)
+
+
+async def _key_free(change: _Change, own: str, key: str, *, taken: bool) -> bool:
+    """Whether no decision but the one at `own` holds `key`: none in the mirror by its rows
+    or its edges (`taken` says whether one does, `_rows_at`), as the decision the mirror
+    mined from the item's copy may, and none in the collection, as a per-item decision a
+    widening moved there may."""
+    if taken:
+        return False
+    if key == own:
+        return True
+    with own_write_reads():
+        there = await active_record(
+            change.org, change.collection, SCHEMA_NAME, key, ch=get_client()
+        )
+    return there is None
+
+
+class _AtKeys(NamedTuple):
+    """What the mirror holds at some keys (`_rows_at`): the keys holding rows or edges of
+    the decision's own, those holding another decision's (key -> the memory ids its rows and
+    edges there carry, none for its records alone: a decision's record names no memory id),
+    the memory ids the collection's key held, the decision's own, and every memory id each
+    key's versions and live or kept edges carry, whoever's."""
+
+    held: set[str]
+    other: dict[str, set[str]]
+    mine: set[str]
+    every: dict[str, set[str]]
+
+
+async def _rows_at(change: _Change, read: _Read, keys: Collection[str], own: _Own) -> _AtKeys:
+    """Of `keys`, those at which the mirror holds rows of the decision's own, and those at
+    which it holds rows of another decision: a memory id or a record id there that the
+    collection's key holds (`own`), or one it does not (`purge_store.incarnations`,
+    `purge_store.record_ids`, and under Postgres the authority's heads there, which
+    ClickHouse may not hold yet), and a live or kept edge there under a memory id the
+    collection's key holds, or one it does not. Such an edge with no row beside it is
+    what a removal whose rows went leaves until its edges are written `deleted`: another
+    decision's keeps its key from this one, whose copied edges would share their sort key
+    at a document both cite, and one under FINAL would hide the other. As
+    `decision_moves` finds a move's strays (`_strays`)."""
+    org, mirror = change.org, change.mirror
+    at = sorted(set(keys))
+    ids, recs = await asyncio.gather(
+        _ids_at(change, at),
+        purge_store.record_ids(org, mirror, at),
+    )
+    with decision_reads(), own_write_reads():
+        edges = await decision_sources.edges_of_decisions(
+            org, [extractor_key(mirror, k) for k in at]
+        )
+    mine, ours = own.ids, own.records
+    supporting = {
+        key[4]: {str(e.memory_id) for e in of_key if e.state in SUPPORTING_STATES}
+        for key, of_key in edges.items()
+    }
+    held = {k for k in at if ids.get(k, set()) & mine or recs.get(k, set()) & ours}
+    held |= {k for k, of_key in supporting.items() if of_key & mine}
+    every = {k: ids.get(k, set()) | supporting.get(k, set()) for k in at}
+    other: dict[str, set[str]] = {}
+    for k in at:
+        if (theirs := every[k] - mine) or recs.get(k, set()) - ours:
+            other[k] = theirs
+    return _AtKeys(held, other, mine, every)
+
+
+async def _ids_at(change: _Change, at: Sequence[str]) -> dict[str, set[str]]:
+    """The memory ids the mirror's versions at each of `at` carry, in any version or state
+    (`purge_store.incarnations`), and under Postgres those of the extractor's heads the
+    authority holds there, which ClickHouse may not hold yet."""
+    org, mirror = change.org, change.mirror
+    ids = await purge_store.incarnations(org, mirror, at)
+    if pg.enabled():
+        for agent, user_id, session_id, k, _, memory_id in await pg_memory.identities_at_keys(
+            org, mirror, at
+        ):
+            if (agent, user_id, session_id) == purge_store.EXTRACTOR:
+                ids.setdefault(k, set()).add(memory_id)
+    return ids
+
+
+async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], found: _AtKeys) -> str:
+    """Clear each of `keys` in the mirror, `found` saying what it holds (`_rows_at`). A key
+    that holds what other decisions left with no row of theirs is purged whole
+    (`decision_moves.purge_left`), what the decision's own earlier move left there with
+    it: under the review lease of every memory id there, each link to the key dropped,
+    and only while it holds no head but the copy that move made. Any other key loses what
+    a move of the decision whole left there, a move that stopped before the collection's
+    purge, its copy's removal not confirmed (`decision_moves.remove_moved`), whose purge
+    names the decision in the collection again in each link to the key: never at a key of
+    another decision's leftovers, whose links' holders would then name this decision.
+    Where another decision's row stands, only the decision's own edges there go. '' once
+    none is left; `busy` while one is, or `refused` for one a write made at its key since
+    keeps."""
+    copy_of = (change.collection, read.memory_key, str(read.head.memory_id))
+    for at in sorted(keys):
+        if at in found.other:
+            there = (await decision_moves.extractor_heads(change.org, change.mirror, [at])).get(at)
+            if there is None or str(there.memory_id) in found.mine:
+                left = await decision_moves.purge_left(
+                    change.org, change.mirror, at, found.every[at], copy_of=copy_of
+                )
+                if left:
+                    return left
+                continue
+        left = await decision_moves.remove_moved(
+            change.org,
+            read.memory_key,
+            from_store=change.collection,
+            to_store=change.mirror,
+            to_key=at,
+        )
+        if left:
+            return left
+    return ""
+
+
+async def _moves_left(change: _Change, read: _Read, keeper: str | None, own: _Own) -> str:
+    """Remove what a move of the decision whole that an earlier run began left in the
+    mirror at a key no move of this run goes on at (`_remove_moved`): the decision's own
+    key, the keys under each part's list origin (`_move_forms`) and every other key of the
+    mirror that holds the decision's ids (`_keys_moved_to`), one under the list origin of
+    a part that left the plan since, whose item is gone or no longer supports it, among
+    them. The keeper's keys, which `_keeper_key` reads, are kept while no other key holds
+    the decision's rows or edges: a removal takes the decision's rows by its memory id,
+    under the Postgres authority its head at every key, so a move going on at a key while
+    another is removed would find there a history with no head. So a run that copies a
+    part never leaves rows of the decision in the mirror under its memory id, wherever the
+    run that began the move wrote, before or after the narrowing keys mark. '' or why the
+    decision is left (`busy`, `refused`)."""
+    own_key = read.memory_key
+    keys = {own_key, *await _keys_moved_to(change, own)}
+    for part in read.plan.parts:
+        keys.update(_move_forms(change, own_key, part.origin))
+    found = await _rows_at(change, read, keys, own)
+    kept: set[str] = set()
+    if keeper is not None and len(found.held) == 1:
+        kept = {own_key, *_move_forms(change, own_key, keeper)}
+    if not (left := found.held - kept):
+        return ""
+    return await _remove_moved(change, read, left, found)
+
+
+class _Own(NamedTuple):
+    """The ids of the collection's decision: every memory id its key held, in any version
+    or state, its head's among them, and its record ids (`_own`)."""
+
+    ids: set[str]
+    records: set[str]
+
+
+async def _own(change: _Change, read: _Read) -> _Own:
+    """The ids of the decision `read` in the collection (`purge_store.incarnations`,
+    `purge_store.record_ids`): a move of it whole keeps both wherever it writes, and every
+    other write draws its own."""
+    org, key = change.org, read.memory_key
+    ids, recs = await asyncio.gather(
+        purge_store.incarnations(org, change.collection, [key]),
+        purge_store.record_ids(org, change.collection, [key]),
+    )
+    return _Own(ids.get(key, set()) | {str(read.head.memory_id)}, recs.get(key, set()))
+
+
+async def _keys_moved_to(change: _Change, own: _Own) -> set[str]:
+    """The mirror's keys that hold one of the decision's memory ids or record ids
+    (`own`), in any version or state, or a live or kept edge under such a memory id
+    (`store.keys_of_ids`), and under Postgres those the authority holds a head of such an
+    id at, which ClickHouse may not hold yet (`pg_memory.head_keys_by_ids`): wherever a
+    move of the decision whole wrote, a key no part of this run's plan derives included."""
+    with decision_reads(), own_write_reads():
+        keys = await store.keys_of_ids(change.org, change.mirror, own.ids, own.records)
+    if pg.enabled():
+        heads = await pg_memory.head_keys_by_ids(change.org, change.mirror, sorted(own.ids))
+        keys |= {k for at in heads.values() for k in at}
+    return keys
 
 
 def _asks_skipped(change: _Change, edges: Sequence[LineageEdge]) -> None:
@@ -1049,6 +1648,8 @@ __all__ = [
     "CAUSE",
     "FINAL_REASONS",
     "LEASE_TTL_S",
+    "NAMED_REASONS",
+    "UNRECORDED",
     "Affected",
     "Narrowed",
     "narrow",

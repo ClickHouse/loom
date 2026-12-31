@@ -2873,6 +2873,23 @@ def test_a_503_that_committed_nothing_is_still_an_error(monkeypatch: pytest.Monk
         deployment_scenario.Api("http://loom.test", "").call("memory.get", {})
 
 
+def test_the_history_merge_maps_every_user_seeded_with_the_same_issuer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import yaml
+
+    from scripts.gates import deployment_moves as gate
+
+    monkeypatch.setitem(gate.VOLUME, "users", 3)
+    mapping = yaml.safe_load(gate._history_map("team"))
+    assert mapping["subjects"] == {
+        "team/moves-gate": "drop",
+        "team/viewer-m": "drop",
+        "team/user:reader": "user:reader-west",
+        **{f"team/user:{deployment_scenario.vol_user('m', u)}": "keep" for u in range(3)},
+    }
+
+
 def test_the_scenario_reads_back_every_seeded_item_under_the_org_a_merge_renamed() -> None:
     deployment, expected = _seeded(("team", "notes"))
     deployment.rename_org("acme", "merged")

@@ -20,7 +20,7 @@ namespace with a verdict:
   (`shipment_unfinished`), when its rows are of two commits and neither verdict holds
   at the indexed one. `reason` says which. An unknown is never folded into absent.
 
-A `repo_group` stands for its members, up to 16, authorized by `groups.scope_of`; the ones past
+A `repo_group` stands for its members, up to 64, authorized by `groups.scope_of`; the ones past
 `fanout_cap()` wait for a slot inside the same deadline. A grep's `deadline_ms` shortens that
 deadline, and a member gets what is left of it when its slot frees, so queueing never stretches
 the reply past the request's budget.

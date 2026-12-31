@@ -15,8 +15,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { listMine, isAuthDisabled, type MyNamespaceEntry, type WhoAmI } from "../api";
-import { invalidateShared, sharedMine } from "../lib/sharedReads";
+import { isAuthDisabled, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { withdrawRequest } from "../lib/membership";
 import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withReached } from "../lib/namespace";
@@ -24,8 +23,8 @@ import { withdrawWords } from "../lib/namespaceUpdate";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
-import { isNamespaceAdmin } from "../lib/role";
 import { roleOnNamespace } from "../lib/namespaceRole";
+import { recoverMemberships } from "../lib/recoverMemberships";
 import { holdsDirectRow, manageLine, ROLE_LOADING, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
@@ -157,7 +156,8 @@ export function NamespacePickerList({
   useEffect(() => {
     if (!identity) return;
     const n = ++reads.current.started;
-    sharedMine(identity.org)
+    setRows(null);
+    recoverMemberships(identity.org)
       .then((r) =>
         answer(n, () => {
           setRows(r);
@@ -170,16 +170,15 @@ export function NamespacePickerList({
           setUnread(true);
         }),
       );
-  }, [identity?.org]);
+  }, [identity?.org, whoami]);
 
   const current = identity?.namespace || "—";
-  // The stored rows until the panel's read lands, and again if it fails; the panel's read
-  // keeps the namespaces the reach added (`reachedNamespaces`), as the stored rows do. An
-  // org admin's org namespaces (`orgNamespaces`) follow the rows that do not name them.
+  // A panel elsewhere can replace or invalidate the list while this one stays open.
+  // With no account in the store, only this panel knows the answer it received.
   const known = useMemo(() => {
-    const own = unread ? (stored ?? []) : rows ? withReached(rows, reached) : stored;
+    const own = stored ?? (unread ? [] : !whoami && rows ? withReached(rows, reached) : null);
     return own && withReached(own, orgRows);
-  }, [unread, stored, rows, reached, orgRows]);
+  }, [whoami, unread, stored, rows, reached, orgRows]);
   const currentRow = known?.find((r) => r.namespace === current);
 
   // The search field takes the focus: the popover finds none to focus while this panel
@@ -349,11 +348,10 @@ export function NamespacePickerList({
     try {
       await withdrawRequest(identity.org, ns);
       toast(`Withdrew ${word} request`, "ok");
-      invalidateShared("mine:");
       // A read that lands ends a failed one's fallback to the stored rows; one that fails
       // leaves the list as it is.
       const n = ++reads.current.started;
-      listMine(identity.org)
+      recoverMemberships(identity.org)
         .then((r) =>
           answer(n, () => {
             setRows(r);
@@ -601,11 +599,11 @@ function inviteReason(
   namespace: string,
   read: { loading: boolean; unread: boolean },
 ): string | null {
-  if (isNamespaceAdmin(whoami, known, namespace)) return null;
+  const held = roleOnNamespace(whoami, known, namespace);
+  if (held === "admin") return null;
   const row = known.find((r) => r.namespace === namespace);
   if (!row && read.loading) return ROLE_LOADING;
   if (!row && read.unread) return unreadLine(false, namespace);
-  const held = roleOnNamespace(whoami, known, namespace);
   return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace, held);
 }
 

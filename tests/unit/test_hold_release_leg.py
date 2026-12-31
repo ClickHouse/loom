@@ -2030,6 +2030,83 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
     assert next_interval_seconds(spec, ctx, partial=True) == 30
 
 
+def _content_part_pass(
+    monkeypatch: pytest.MonkeyPatch, *, holds: Any = None, waits: Any = None
+) -> pass_context.PassContext:
+    """A pass under the Postgres authority whose other legs find nothing, with the content
+    shards' part's two steps as given (`holds`, `waits`; one not given does nothing): the
+    pass's context."""
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    async def nothing(result: Any, stop_at: float) -> None:
+        return None
+
+    monkeypatch.setattr(source_governance.content_holds, "release_holds", holds or nothing)
+    monkeypatch.setattr(source_governance.content_erasure, "finish_waits", waits or nothing)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally())
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    return ctx
+
+
+@pytest.mark.parametrize("step", ["holds", "waits"])
+def test_the_content_part_alone_marks_a_pass_behind_for_work_it_could_do_at_once(
+    monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Fails when a released hold, or a wait, the content shards' part left for its time
+    does not mark the pass behind: the next pass comes at the behind interval."""
+
+    async def out_of_time(result: Any, stop_at: float) -> None:
+        result.left = True
+
+    ctx = _content_part_pass(monkeypatch, **{step: out_of_time})
+    assert ctx.behind and ctx.behind_despite_failures and not ctx.idle and ctx.count == 0
+    assert next_interval_seconds(worker_spec(source_governance.WORKER), ctx) == 30
+
+
+def test_a_failure_that_stops_the_content_part_is_noted_and_does_not_mark_the_pass_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failure that stops a step of the content shards' part marks the pass
+    behind, which runs every leg of the worker at the behind interval for as long as the
+    failure lasts: it is noted on the pass, whose next one comes at a partial pass's wait."""
+
+    async def unread(result: Any, stop_at: float) -> None:
+        raise ConnectionError("postgres is gone")
+
+    ctx = _content_part_pass(monkeypatch, holds=unread)
+    assert not ctx.behind and [what for what, *_ in ctx.failures] == ["content legal holds"]
+    spec = worker_spec(source_governance.WORKER)
+    assert next_interval_seconds(spec, ctx, partial=True) == spec.interval_seconds == 900
+
+
+def test_a_waits_step_that_fails_after_a_full_page_of_holds_leaves_the_pass_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failure of the waits step clears the work the holds step left, or keeps
+    the pass at a partial pass's wait: a full page of holds marks the pass behind, the
+    failure is noted, and the next pass comes at the behind interval."""
+
+    async def full_page(result: Any, stop_at: float) -> None:
+        result.holds, result.left = 100, True
+
+    async def unread(result: Any, stop_at: float) -> None:
+        raise ConnectionError("the directory is gone")
+
+    ctx = _content_part_pass(monkeypatch, holds=full_page, waits=unread)
+    assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
+    assert [what for what, *_ in ctx.failures] == ["content legal holds"]
+    assert next_interval_seconds(worker_spec(source_governance.WORKER), ctx, partial=True) == 30
+
+
 def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult()

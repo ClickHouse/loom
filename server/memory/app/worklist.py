@@ -57,7 +57,7 @@ from server.core.errors import LoomServerError, OverloadedError
 from server.core.naming import SENTINEL
 from server.identity.app.ontology_worklist import stale_terms
 from server.identity.app.request_scope import request_scope
-from server.identity.app.skill_worklist import waiting_drafts
+from server.identity.app.skill_worklist import stale_published_skills, waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
     accountable_people_needed,
@@ -140,6 +140,7 @@ from server.memory.domain.worklist import (
     PUBLICATION_DECLINED,
     PUBLICATION_REQUESTED,
     RUNS_EXAMINED,
+    SKILL_EVIDENCE_CHANGED,
     STALE_SECTION,
     STALE_TERM,
     UPSTREAM_CHANGED,
@@ -556,6 +557,7 @@ LISTERS: dict[str, Lister] = {
     "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
+    SKILL_EVIDENCE_CHANGED: stale_published_skills,
     "suite_draft": suite_drafts_waiting,
     "user_contradicted": contradicted_by_users,
     STALE_SECTION: stale_sections,
@@ -600,6 +602,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         "report",
         "review",
         "skill_draft",
+        SKILL_EVIDENCE_CHANGED,
         "suite_draft",
         "user_contradicted",
         STALE_SECTION,
@@ -679,13 +682,12 @@ async def _rows(
     # version leaves the list and stays in its kind's count. Each row is checked under the
     # namespace it is stored in, a labelled row's derived shadow.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
-    # The target's ledger: an outcome addressed to the namespace (`memory.outcome`,
-    # `run.complete`) records its `used` and `harm` there under the row's id, a row of the
-    # derived shadow too.
-    totals_by_id = await usage.usage_totals(org, namespace, [str(r["id"]) for r in kept])
+    # Each row's `used` and `harm`: the credits recorded under its id and the name it is
+    # stored in.
+    credited = await usage.usage_totals_of(org, [(str(r["namespace"]), str(r["id"])) for r in kept])
     items: list[Listed] = []
     for r in kept:
-        used, harm, _ = totals_by_id.get(str(r["id"]), (0, 0, 0))
+        used, harm, _ = credited.get((str(r["namespace"]), str(r["id"])), (0, 0, 0))
         items.append(
             Listed(
                 kind=str(r["kind"]),
