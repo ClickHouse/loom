@@ -1810,13 +1810,14 @@ async def _delete_unserved(
     """`_delete_each_unserved` of `rows` on the request and before the answer, as private
     work (`labels.remove_unserved`), so the delete sends and counts what it does over none
     of them: whether a version went. A failure leaves what did not go, for the key's next
-    delete or keyed write, and is logged for the operator from no request; the answer is
-    the one over none of them, which an error would tell apart."""
+    delete or keyed write, and is logged for the operator from no request with how many
+    rows stay; the answer is the one over none of them, which an error would tell apart."""
     gone: list[Any] = []
     await labels.remove_unserved(
         "memory.delete",
         len(rows),
         functools.partial(_delete_each_unserved, rows, asked, gone, judge=judge, beside=beside),
+        left=lambda: f"{len(rows) - len(gone)} row(s) the request is not served stay",
     )
     return bool(gone)
 

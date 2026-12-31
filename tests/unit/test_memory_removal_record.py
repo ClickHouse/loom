@@ -923,10 +923,11 @@ async def test_a_failed_judging_is_logged_as_unjudged_and_a_held_error_goes_on(
     store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refused: bool
 ) -> None:
     """Fails when the delete of versions its caller is not served logs a failed judging of
-    the versions that went as rows that stay, or loses either error. The judging's failure
-    is logged as summaries left unjudged, since every version went alone; after the second
-    version's record was refused, the refused record goes on as the delete's failure too,
-    since that says why a version stays."""
+    the versions that went as rows that stay, loses either error, or counts as staying a
+    version that went. The judging's failure is logged as summaries left unjudged, since
+    every version went alone; after the second version's record was refused, the refused
+    record goes on as the delete's failure too, since that says why a version stays: the
+    second alone, the first having gone."""
     store.goes_on = True
     store.heads = [FIRST, SECOND]
     if refused:
@@ -942,3 +943,6 @@ async def test_a_failed_judging_is_logged_as_unjudged_and_a_held_error_goes_on(
     went_on = ["GovernanceOutboxUnavailable status 503"] if refused else []
     assert _logged(caplog, "not served stay") == went_on
     assert _logged(caplog, "unjudged") == ["RuntimeError"]
+    stay = [r.getMessage() for r in caplog.records if "not served stay" in r.getMessage()]
+    line = "memory.delete: 1 row(s) the request is not served stay: " + "".join(went_on)
+    assert stay == ([line] if refused else [])

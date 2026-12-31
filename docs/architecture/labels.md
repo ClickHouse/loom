@@ -4435,31 +4435,34 @@ tombstoned one included.
   part of `Server-Timing`, no figure of the ledger row and no step of the write trace,
   carry the op alone as their `log_comment` with no request id, and record no span. Its
   notes reach no `degraded`, and the request's memos it reads and fills are copies, so no
-  later read of the request runs fewer statements for it. What it logs is dropped; a
-  failure is logged for the operator from no request (`diagnostics.log_apart`) and leaves
-  what it did not remove for the key's next write or delete. These reads take a key's,
-  block's, record's or address's rows under both names whatever the caller reads: the pair
-  reads (`labels.key_pair`, `key_pairs`, `record_pair`, `document_pair`), `memory.set`'s
-  read of its key, the working-memory writes' and deletes' reads of their block, the
-  copies' and a copy rule's reads of the destination, and the reads of
-  `memory.consolidate`'s summary key, a move's version chain and the stewardship ops'
-  memory targets. Each holds the request's store figures back where the org may hold a row
-  not every reader of its namespace reads (`namespace_labels.may_hold_labelled_rows`),
-  decided before the read and whatever it finds (`labels.hold_store_figures`): its
-  `Server-Timing` and ledger row carry no rows or bytes read. What still depends on such a
-  row is listed under **Residuals**, below. A proposal retires no fact: it is refused
-  `KEY_HOLDS_FACT` over an accepted fact in any version of the key the caller is served,
-  under either name, and an accepted version under the other name that the caller is not
-  served stays live. The guard reads every identity's facts under both names through the
-  label scope, in one statement that stops at the first, so a fact the caller reads
-  refuses the proposal and one carrying a removal the caller does not hold refuses
-  nothing. On ClickHouse a record write supersedes the active records under both names,
-  and one served under the shadow is superseded without folding its fields into the new
-  record; one under a name the caller is not served is closed as private work before the
-  new record is inserted; with `if_record_version` it holds the key's record lock from its
-  read to its insert. Under the Postgres authority a record write reads and supersedes the
-  key's head under the namespace it names, in one transaction: no record write computes a
-  label, so none is stored in a shadow.
+  later read of the request runs fewer statements for it. What it logs, a failure retiring
+  a removed row's vectors or chunks among it, is logged for the operator once it ends,
+  from no request (`diagnostics.private_work` with `logs_apart`), so the line carries no
+  request id. A failure of the removal itself is logged the same way
+  (`diagnostics.log_apart`), with how many rows stay, and leaves what it did not remove
+  for the key's next write or delete. These reads take a key's, block's, record's or
+  address's rows under both names whatever the caller reads: the pair reads
+  (`labels.key_pair`, `key_pairs`, `record_pair`, `document_pair`), `memory.set`'s read of
+  its key, the working-memory writes' and deletes' reads of their block, the copies' and a
+  copy rule's reads of the destination, and the reads of `memory.consolidate`'s summary
+  key, a move's version chain and the stewardship ops' memory targets. Each holds the
+  request's store figures back where the org may hold a row not every reader of its
+  namespace reads (`namespace_labels.may_hold_labelled_rows`), decided before the read and
+  whatever it finds (`labels.hold_store_figures`): its `Server-Timing` and ledger row
+  carry no rows or bytes read. What still depends on such a row is listed under
+  **Residuals**, below. A proposal retires no fact: it is refused `KEY_HOLDS_FACT` over an
+  accepted fact in any version of the key the caller is served, under either name, and an
+  accepted version under the other name that the caller is not served stays live. The
+  guard reads every identity's facts under both names through the label scope, in one
+  statement that stops at the first, so a fact the caller reads refuses the proposal and
+  one carrying a removal the caller does not hold refuses nothing. On ClickHouse a record
+  write supersedes the active records under both names, and one served under the shadow is
+  superseded without folding its fields into the new record; one under a name the caller
+  is not served is closed as private work before the new record is inserted; with
+  `if_record_version` it holds the key's record lock from its read to its insert. Under
+  the Postgres authority a record write reads and supersedes the key's head under the
+  namespace it names, in one transaction: no record write computes a label, so none is
+  stored in a shadow.
 - **Delete.** `memory.delete` deletes the served version and then the version under the
   other name (`source_trace` `deleted:label`), each in a governance removal under the
   target whose record names that version's id and goes with its tombstone (one removal

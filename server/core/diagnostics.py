@@ -34,16 +34,19 @@ def public_diagnostics() -> bool:
 
 
 @contextmanager
-def private_work(*, logs_after: bool = False) -> Iterator[None]:
+def private_work(*, logs_after: bool = False, logs_apart: bool = False) -> Iterator[None]:
     """Inside the block, a log record, a metric or a span is dropped, and the request's bag
     is hidden (`request_work.current`). With `logs_after`, for work run private for what it
     would leave on the request rather than for what it reads (an audit page's reads past
     the rows it leaves out), the records logged inside are logged once the block ends, where
-    the diagnostics around it allow: those of private work nested in it stay dropped."""
+    the diagnostics around it allow: those of private work nested in it stay dropped. With
+    `logs_apart`, for work the request's caller may not learn of (the removal of rows it is
+    not served), they are logged once the block ends from an empty context, as `log_apart`
+    logs a line: lines of the process, with no request id, for the operator."""
     for handler in (*logging.getLogger().handlers, logging.lastResort):
         if handler is not None and public_log not in handler.filters:
             handler.addFilter(public_log)
-    held: list[logging.LogRecord] | None = [] if logs_after else None
+    held: list[logging.LogRecord] | None = [] if logs_after or logs_apart else None
     token, held_token = _codes_only.set(True), _held.set(held)
     try:
         with suppress_instrumentation():
@@ -52,7 +55,11 @@ def private_work(*, logs_after: bool = False) -> Iterator[None]:
         _held.reset(held_token)
         _codes_only.reset(token)
         for record in held or ():
-            logging.getLogger(record.name).handle(record)
+            handle = logging.getLogger(record.name).handle
+            if logs_apart:
+                Context().run(handle, record)
+            else:
+                handle(record)
 
 
 def log_apart(logger: logging.Logger, level: int, msg: str, *args: object) -> None:
