@@ -595,14 +595,16 @@ A hold op's audit row is the record of what a placement covered and of what a ch
 run, so its subject records its counts over every document they cover, whoever sent the
 op: a placement's `documents`, and an update's or a release's `would_run.documents` (the
 deferred records it lets run) and `would_run.erasures` (the erasures whose waiting
-documents it lets finish, a shadow's document counted whatever its label). The row takes the answer's counts where the answer
-counted them so. Otherwise the op counts them again as private work, which no
-`Server-Timing` part or ledger figure counts, so the request's figures do not move with a
-document the caller cannot read (`_record_coverage`, `_record_run`): every count for a
-caller whose counts are withheld, and the erasures count for a caller in an org that may
-hold a labelled row, whose answer counts a shadow's document only where they are served
-its head. A change counts under its lease, once its confirm binds, so the row records
-what ran.
+documents it lets finish, a shadow's document counted whatever its label). The row takes
+the answer's counts where the answer counted them so. Otherwise the op counts them again
+as private work (`ch.uncounted_in_request`), which no `Server-Timing` part or ledger
+figure counts, so the request's figures do not move with a document the caller cannot read
+(`_record_coverage`, `_record_run`): every count for a caller whose counts are withheld,
+and the erasures count for a caller in an org that may hold a labelled row, whose answer
+counts a shadow's document only where they are served its head. That count runs under the
+op's lease before it writes the hold, a change's once its confirm binds, so a count that
+fails refuses the op with nothing written. A change takes its counts under the lease
+either way, so its row records what ran.
 
 Every reader of the namespace's audit lists the row, so each count is cut for its reader
 when the row is read (`legal_holds.audit_counts_shown`,
@@ -615,12 +617,14 @@ count to such a reader only in an org that may hold no labelled row
 document under a set the reader's label state has not loaded, or no longer stores, cannot
 be left out of the count when it is read, as the hold's answer leaves it out. A request
 with no caller (auth off, a host command) reads every count. Any other reader reads each
-count it is not served as null, with `counts_withheld: true` beside them, never as a
-part of a count, and `audit.list` answers the row with `row_hash` `''`. The cut reads the
+count it is not served as null, with `counts_withheld: true` beside them, never as a part
+of a count, and `audit.list` answers the row with `row_hash` `''`. The cut reads the
 reader's label state alone, never the row; a label state that cannot be read withholds
-every count and marks the answer the server's. A namespace snapshot's audit tail leaves
-the counts out for every caller, auth off included, since the file leaves the server. A
-count a row stores as null reads null for every reader.
+every count and marks the answer the server's. A count dates from the row's write and is
+judged by the reader's label state when the row is read, as a copy rule run's counts are.
+A namespace snapshot's audit tail leaves the counts out for every caller, auth off
+included, since the file leaves the server. A count a row stores as null reads null for
+every reader, and a subject that is no JSON object, which no op writes, is withheld whole.
 
 An org that may hold a labelled row, or whose label state cannot be read, also holds the
 hold ops' store figures back from `Server-Timing` and the request ledger before their

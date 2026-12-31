@@ -381,18 +381,19 @@ older build wrote are cut the same way. `caller_audit_subject` in the same modul
 this cut.
 
 A legal hold op's `knowledge.legal_hold.place`, `knowledge.legal_hold.update` and
-`knowledge.legal_hold.release` rows are stored with their counts over every document
-they cover, whoever sent the op: a placement's `documents`, and a change's
-`would_run.documents` and `would_run.erasures`. `audit.list` and
-`erasure.export`, and the evidence pack through `audit.list`, serve `documents` and
-`would_run.documents` to a reader whose label scope hides no row of the row's namespace
-or of its shadow, and `would_run.erasures` to such a reader only in an org that may hold
-no labelled row, since that count takes the shadow's documents whatever their label. A
-request with no caller reads every count. Any other reader reads each count it is not
-served as null, with `counts_withheld: true` in the subject, never as a part of a count
-([legal holds](../../architecture/legal-holds.md#counts-and-labels)).
-`namespace.snapshot`'s audit tail leaves the counts out for every caller. A count stored
-as null reads null for every reader.
+`knowledge.legal_hold.release` rows are stored with their counts over every document they
+cover, whoever sent the op: a placement's `documents`, and a change's
+`would_run.documents` and `would_run.erasures`. `audit.list` and `erasure.export`, and the
+evidence pack through `audit.list`, serve `documents` and `would_run.documents` to a
+reader whose label scope hides no row of the row's namespace or of its shadow, and
+`would_run.erasures` to such a reader only in an org that may hold no labelled row, since
+that count takes the shadow's documents whatever their label. A request with no caller
+reads every count. Any other reader reads each count it is not served as null, with
+`counts_withheld: true` in the subject, never as a part of a count. A count dates from the
+row's write and is judged by the reader's label state when the row is read ([legal
+holds](../../architecture/legal-holds.md#counts-and-labels)). `namespace.snapshot`'s audit
+tail leaves the counts out for every caller. A count stored as null reads null for every
+reader.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an

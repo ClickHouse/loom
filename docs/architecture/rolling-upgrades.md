@@ -32728,12 +32728,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       builds for a request with no caller (auth off). N lists in `get` and titles in a
       document target only the documents the caller is served, and counts a source's
       `documents_on_hold` over those alone, leaving out its `deferred_deletions` with
-      `hold_counts_withheld: true`; N-1 lists, titles and counts every held document. In an org that may hold a labelled row, or whose label state
-      cannot be read (`label_scope.may_hold_labelled_rows`), N records a hold op's counts
-      in its audit row as null for every caller, a caller who reads every row included,
-      and holds the op's store figures back, so the audit row there keeps no record of
-      what a placement covered or a release let run; N-1 records and reports them. In
-      any other org a caller reads the same answer, hash and audit subject on both.
+      `hold_counts_withheld: true`; N-1 lists, titles and counts every held document.
+      In an org that may hold a labelled row, or whose label state cannot be read
+      (`label_scope.may_hold_labelled_rows`), N holds the op's store figures back. What a
+      hold op's audit row records, and which reader is served its counts, is the rule on
+      a legal hold op's audit row recording its counts whole, below. In any other org a
+      caller reads the same answer and hash on both.
       N's null counts reach N-1's clients too. N-1's dashboard throws while it renders a
       hold whose counts are withheld: in the holds list, in the hold's panel and in the
       placement dialog's coverage. Its release and removal dialog, opened on a panel
@@ -33609,27 +33609,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       form: the counts of the `knowledge.legal_hold.place`, `update` and `release` audit
       subjects, and the subject key `counts_withheld` an answer adds;
       `legal_holds.audit_counts_shown`, `legal_holds.audit_subject`,
-      `failure_reason.caller_audit_subject`). N writes a placement's `documents` and a
-      change's `would_run.documents` and `would_run.erasures` over every document they
-      cover, whoever sent the op, and counts as private work what the op's answer did not
-      count so. N-1 writes them null in an org that may hold a labelled row, or whose
-      label state cannot be read, and the answer's counts elsewhere, null where the answer
-      withheld them. N's `audit.list` and
-      `erasure.export` serve `documents` and `would_run.documents` to a reader whose label
-      scope keeps every row of the row's namespace and of its shadow,
+      `failure_reason.caller_audit_subject`, `failure_reason.CUT_EVENTS`). N writes a
+      placement's `documents` and a change's `would_run.documents` and
+      `would_run.erasures` over every document they cover, whoever sent the op, and counts
+      as private work what the op's answer did not count so, under the op's lease before
+      it writes the hold. N-1, the build that answers a hold's counts whole only to a
+      caller whose labels hide no document of its namespace (the rule on that answer),
+      writes them null in an org that may hold a labelled row, or whose label state cannot
+      be read, and the answer's counts elsewhere, null where the answer withheld them. A
+      build that predates both changes writes the answer's counts, which take every
+      document, in every org, and serves them to every reader of the namespace. N's
+      `audit.list` and `erasure.export` serve `documents` and `would_run.documents` to a
+      reader whose label scope keeps every row of the row's namespace and of its shadow,
       `would_run.erasures` to such a reader only in an org that may hold no labelled row,
       and every count to a request with no caller; any other reader reads each such count
       null beside `counts_withheld: true`, and `audit.list` answers the row with
       `row_hash` `''`. Rows N-1 or an older build wrote are cut the same way, and a count
       stored null reads null. N writes a snapshot's audit tail without the counts for
-      every caller. While both builds serve, N-1 serves every hold row as stored: a row N
-      wrote in an org that may hold a labelled row goes with its counts to every reader of
-      its namespace that N-1 serves, and N-1 writes them into a snapshot's audit tail.
-      After a rollback N-1 serves N's rows so too. For a caller whose counts the answer
-      withholds, N sends the coverage, deferred and waiting-erasure statements of the
-      row's record that N-1 does not send, and for a whole reader's change in an org that
-      may hold a labelled row one waiting-erasure statement more, all as private work,
-      which counts in no request figure. A rollback needs no step.
+      every caller, and its evidence pack estimate adds no stored length of a hold row's
+      subject, where N-1 adds it. While both builds serve, N-1 serves every hold row as
+      stored: a row N wrote in an org that may hold a labelled row goes with its counts to
+      every reader of its namespace that N-1 serves, and N-1 writes them into a snapshot's
+      audit tail; after a rollback N-1 serves N's rows so too. In an upgrade from a build
+      that predates both changes, that build writes and serves such counts to every reader
+      itself, so the window serves no count that build does not. For a caller whose counts
+      the answer withholds, N sends the coverage, deferred and waiting-erasure statements
+      of the row's record that N-1 does not send, and for a whole reader's change in an
+      org that may hold a labelled row one waiting-erasure statement more, all as private
+      work, which counts in no request figure. A rollback needs no step.
       `tests/unit/test_hold_counts_served.py` checks N's side; the mixed-version gate does
       not check this rule.
 

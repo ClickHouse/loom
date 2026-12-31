@@ -33,7 +33,6 @@ from server.core import ch, label_scope, leases, pg, request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -1253,8 +1252,8 @@ async def handle_knowledge_legal_hold_place(
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
-        out = await _answered(draft, counted, written=False)
-        await _record_coverage(draft, counted, out)
+        await _record_coverage(draft, counted)
+        out = _record_answered(await _answered(draft, counted, written=False))
         return KnowledgeLegalHoldPlaceOutput(
             hold=out, placed=False, warnings=await rolling_warnings(draft)
         )
@@ -1262,12 +1261,12 @@ async def handle_knowledge_legal_hold_place(
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         hold = _draft(org, ns, await store.last_number(org, ns) + 1, input.reason, targets)
+        await _record_coverage(hold, counted)  # a count that fails writes no hold
         async with _directory_row(org, ns):
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
             await _refuse_key_step(org, ns)
             await store.write(hold_row(hold))
-    out = await _answered(hold, counted, written=True)
-    await _record_coverage(hold, counted, out)
+    out = _record_answered(await _answered(hold, counted, written=True))
     return KnowledgeLegalHoldPlaceOutput(
         hold=out, placed=True, warnings=await rolling_warnings(hold)
     )
@@ -1313,19 +1312,27 @@ async def _answered_stored(hold: Hold, counted: _Counted) -> HoldOut:
     return out
 
 
-async def _record_coverage(hold: Hold, counted: _Counted, out: HoldOut) -> None:
-    """Set what a placement's audit row records it covers (`_Recorded`): every document
-    of its scope, whoever the caller. That is the answer's count where it counted one;
-    for a caller whose counts the answer withholds, the coverage is counted as private
-    work (`private_work`), so the request's figures do not move with a document the
-    caller is not served."""
-    documents = out.documents
-    if documents is None:
-        whole = replace(counted, whole=counted.whole | {hold.namespace})
-        with private_work(logs_after=True):
-            covered = await coverage(hold.org, hold.namespace, [hold], whole)
-        documents = covered[hold.hold_no].documents
-    _recorded.set(_Recorded(documents))
+async def _record_coverage(hold: Hold, counted: _Counted) -> None:
+    """Set what a placement's audit row records it covers (`_Recorded`) where the answer
+    withholds the caller's counts: every document of its scope, counted as private work
+    (`ch.uncounted_in_request`), so the request's figures do not move with a document the
+    caller is not served. A placement counts it under its lease before it writes the
+    hold, so a count that fails refuses the placement with nothing written. A caller
+    answered the count records the answer's (`_record_answered`)."""
+    if hold.namespace in counted.whole:
+        return
+    whole = replace(counted, whole=counted.whole | {hold.namespace})
+    with ch.uncounted_in_request():
+        covered = await coverage(hold.org, hold.namespace, [hold], whole)
+    _recorded.set(_Recorded(covered[hold.hold_no].documents))
+
+
+def _record_answered(out: HoldOut) -> HoldOut:
+    """`out`, having set what the placement's audit row records it covers to the answer's
+    count where the answer counted it, which is then every document of its scope."""
+    if out.documents is not None:
+        _recorded.set(_Recorded(out.documents))
+    return out
 
 
 async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> None:
@@ -1577,10 +1584,11 @@ async def _record_run(
     lets run and the erasures whose waiting documents it lets finish, over every document
     they cover (for the erasures, the derived shadow's too), whoever the caller. Each is
     the answer's count where the answer counted it so. Otherwise it is counted as private
-    work (`private_work`), so the request's figures do not move with a document the caller
-    is not served: both counts for a caller whose counts the answer withholds, and the
-    erasures for a caller in an org that may hold a labelled row, whose answer counts a
-    shadow's waiting document only where they are served its head (`_served_waits`)."""
+    work (`ch.uncounted_in_request`), so the request's figures do not move with a document
+    the caller is not served: both counts for a caller whose counts the answer withholds,
+    and the erasures for a caller in an org that may hold a labelled row, whose answer
+    counts a shadow's waiting document only where they are served its head
+    (`_served_waits`)."""
     keys = [target_key(t) for t in removed]
     if not keys:
         _recorded.set(_Recorded(0, 0))
@@ -1590,7 +1598,7 @@ async def _record_run(
     every_wait = counted.waits is None or not counted.labelled
     erasures = len(wr.erasures or []) if whole and every_wait else None
     if documents is None or erasures is None:
-        with private_work(logs_after=True):
+        with ch.uncounted_in_request():
             if documents is None:
                 groups = await _runnable(
                     org, namespace, await store.would_run_counts(org, namespace, hold.hold_no, keys)

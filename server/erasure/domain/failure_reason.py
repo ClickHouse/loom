@@ -241,14 +241,14 @@ def _counted_subject(
 
 
 def _hold_subject(event_type: str, subject: str, shown: AuditCounts) -> str:
-    """`caller_audit_subject` of a hold op's row: as stored where it is no JSON object,
-    which holds no count a builder writes."""
+    """`caller_audit_subject` of a hold op's row. One that is no JSON object, which no
+    builder writes, is withheld whole: its counts cannot be told from the rest."""
     try:
         parsed = json.loads(subject)
     except ValueError:
-        return subject
+        parsed = None
     if not isinstance(parsed, dict):
-        return subject
+        return json.dumps({"counts_withheld": True})
     cut = audit_subject(event_type, parsed, shown)
     return subject if cut == parsed else json.dumps(cut, sort_keys=True)
 
