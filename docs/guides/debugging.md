@@ -69,8 +69,17 @@ of the documents it cites, a change request's settling, a dictionary facet's rea
 versions, a links read's head read and a native withhold's check of an address included, a
 knowledge write by address or `governance.declassify`'s selection: a namespace's rows share
 storage granules with the rows of the names sorted beside it, a labelled shadow's among them
-([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in
-a named namespace can still show counts.
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). So are they for
+a conversation read, whether or not it finds a turn, under a label scope that reads a label
+set and, in an org that may hold a labelled row, under any scope: `conversation.get`,
+`conversation.list`, `conversation.threads`, `conversation.compact`, `conversation.update`
+under ClickHouse, the saved-message reads, a session search (`conversation.search`, and a
+search or a context pack with a conversation leg), the checks of a thread or a turn that
+`memory.evidence`, `memory.provenance` and a proposal's sources make, and a write that looks
+a turn up by its msg_id (`conversation.append`, `conversation.import`,
+`conversation.save_message`, `conversation.unsave_message`) ([conversation
+turns](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)). A missing
+run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a
@@ -98,9 +107,9 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`, 
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
-a blacklist sweep, a compute summary, a label scope, or a read, a scan or a knowledge
-write by address in an org that may hold a labelled row (above) is a held request, over
-HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
+a blacklist sweep, a compute summary, a label scope, or a read, a scan, a knowledge
+write by address or a conversation read in an org that may hold a labelled row (above) is a
+held request, over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
 `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
 `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each
 refused statement and each connection checkout adds to the last two, so they grow with

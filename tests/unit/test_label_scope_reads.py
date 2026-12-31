@@ -293,7 +293,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.key_supersession:keys_held_elsewhere",
             "server.memory.app.key_supersession:live_rows",
             "server.memory.app.observe:_mark_session_ready",
-            "server.memory.app.ops:_recalled_rows",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
             "server.memory.app.pipeline:_existing_keys_named",
@@ -1252,12 +1251,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "(`documents.admitted_heads`), so a hidden document answers as one not stored"
     ),
     "server.knowledge.store.documents:live_versions_on_replicas": (
-        "a failed text write's settle (`writes._RowSent.unlanded`), under the write's source "
-        "claim: it reads each replica's live version at the write's own addresses and serves "
-        "none of them; the settle compares each with the version the write itself sent, so it "
-        "learns only whether that row landed, which decides whether the write drops its own "
-        "chunks and takes back its own held rows, and whether it gives back the "
-        "derived_from edges it ended (`_hidden_lineage_ended`), and the write answers its "
+        "a failed store's settle (`writes.RowSent.unlanded`: a text write's, an edit's, a "
+        "retag's or a move's copy), under the write's source claim: it reads each replica's "
+        "live version at the write's own addresses and serves none of them; the settle "
+        "compares each with the version the write itself sent, so it learns only whether that "
+        "row landed, which decides whether the write takes back what it wrote (its own chunks "
+        "and held rows, an edit's carried tables, a move's copy), and whether it gives back "
+        "the derived_from edges it ended (`_hidden_lineage_ended`), and the write answers its "
         "own error whatever the read finds"
     ),
     **dict.fromkeys(

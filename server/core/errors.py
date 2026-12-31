@@ -1574,6 +1574,10 @@ class PreconditionFailedError(LoomServerError):
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
     `decision.review` answers it to a confirm whose `if_match_sha256` is not the
     decision's content: read the decision again and confirm what it says.
+    `org.set_embedding_endpoint` answers it with `reason: "embedding_route_changed"` for a
+    route no longer at the `expected_generation` sent, or one that moved while the save
+    verified the endpoint; nothing is saved: read the route again and save with its
+    `generation`.
     `knowledge.source.set_retention` answers it with `reason` `preview_stale` (a fresh
     `would_delete`, no hash), `change_pending` (with `pending_change`), `change_applied`
     or `change_unreadable` (with `change_ids`: cancel each with `cancel_pending`): show
