@@ -71,9 +71,9 @@ class ConversationAppendInput(PerItemOutcomeField):
     msg_id: str = ""  # optional; server derives a content hash when omitted
     # Who spoke: `user`, `assistant`, `system` or `tool`.
     role: ConversationRole
-    # The message text, stored verbatim; a user or assistant turn is also embedded for
-    # `conversation.search`, unless its text reads as high. Such a text is listed empty,
-    # and the ledger row keeps only its length.
+    # The message text, with inline base64 data URI payloads replaced by `[elided]`
+    # before storage and search. A user or assistant turn is embedded unless its text
+    # reads as high. Such a text is listed empty, and the ledger keeps only its length.
     content: Annotated[str, HIGH_TEXT]
     # The model's reasoning for this turn, stored beside `content`; empty = none.
     reasoning: str = ""

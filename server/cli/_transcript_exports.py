@@ -13,6 +13,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from server.knowledge.domain.data_uris import elide_data_uris
+
 _PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
 )
@@ -222,7 +224,7 @@ def redact_head(text: str, max_chars: int | None = None, token: str | None = Non
         from server.settings import settings
 
         max_chars = settings.transcript_export_max_content_chars
-    return redact_secrets(text, token=token)[:max_chars]
+    return elide_data_uris(redact_secrets(text, token=token))[:max_chars]
 
 
 def _parse_iso_ts(raw: Any) -> datetime | None:

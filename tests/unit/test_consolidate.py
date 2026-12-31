@@ -183,7 +183,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def served(org: str, ns: str, uris: list[str]) -> list[str]:
         return [u for u in uris if u not in w.withheld]
 
-    async def label_hidden(org: str, ns: str, uris: list[str]) -> set[str]:
+    async def label_hidden(org: str, ns: str, uris: list[str], **_: Any) -> set[str]:
         assert w.withheld.isdisjoint(uris)
         return w.label_hidden & set(uris)
 

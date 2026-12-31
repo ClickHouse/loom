@@ -471,6 +471,9 @@ settings:
   # escalates to strong once. [restart]
   # memory_ask_mid_model: ""
 
+  # Model for extracting facts from messages. "" uses llm_model. [restart]
+  # memory_extract_model: ""
+
   # The durability check on a coding capture: one batched call per capture per listed
   # model (CSV) judges each fact durable or not, folds same-claim paraphrases and
   # replaced states, and names the facts a stored memory already states. A fact is
@@ -8133,8 +8136,8 @@ settings:
   # Smallest window share verbatim chunks keep when the pool has them. 0.0 = off. [live]
   # memory_search_chunk_min_share: 0.0
 
-  # Which cosine the abstain gate reads: "first" = the fused rank-1 row, "window" = the
-  # best cosine among returned rows. [live]
+  # The abstain gate reads the first cosine in fused order ("first") or the highest
+  # cosine ("window"). With no cosine, both use the first row's score. [live]
   # memory_search_abstain_top_sim_scope: "first"
 
   # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole

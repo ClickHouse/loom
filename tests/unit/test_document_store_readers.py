@@ -235,6 +235,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "holds_hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
             "insert_one",
+            "judged_scope",  # a target's label scope and the store-figure hold, no document
             "list_filters_sql",
             "new_source",
             "not_replaced_sql",

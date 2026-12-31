@@ -7456,7 +7456,7 @@ async def test_a_by_id_write_under_postgres_is_confirmed_unless_overtaken(
     read = {"m1": 5, "m2": 9}  # m2's head moved past the version drawn for it
 
     async def _row(mid: str, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=mid, version=read[mid])
+        return SimpleNamespace(memory_id=mid, version=read[mid], status="active")
 
     async def _insert(*_: Any, **__: Any) -> None:
         return None
@@ -8218,6 +8218,7 @@ def _head(mid: str, value: str, memory_type: str = "semantic") -> Any:
         version=1,  # below every version a tombstone draws
         memory_key=f"k-{mid}",
         memory_type=memory_type,
+        status="active",
         value_text=json.dumps(value),
     )
 

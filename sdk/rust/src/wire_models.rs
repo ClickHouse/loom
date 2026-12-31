@@ -6621,6 +6621,12 @@ pub struct ContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub overflow_pointers: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub snippet_chars: Option<Option<Integer>>,
@@ -6802,6 +6808,7 @@ impl ContextPackInput {
             procedure_explore_rate: None,
             token_budget: None,
             top_k: None,
+            overflow_pointers: None,
             snippet_chars: None,
             exclude_keys: None,
             read_scope: None,
@@ -6893,6 +6900,10 @@ impl ContextPackInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn overflow_pointers(mut self, overflow_pointers: bool) -> Self {
+        self.overflow_pointers = Some(overflow_pointers);
         self
     }
     pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {

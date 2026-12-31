@@ -1434,6 +1434,37 @@ name, so a granule at the edge of the target's rows can hold rows of a derived s
 sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
 ([one current version per key](#one-current-version-per-key)).
 
+The reads that take a target's documents or their heads by address, counted, and judge
+their labels after the read decide the same way, each by the request's scope of the target
+before its first statement (`documents.judged_scope`). That first statement can be a
+withhold's address check (`copy_freshness.served`), which under a native withhold reads the
+tags of every row at the addresses. The readers: `documents.label_split` (the
+document targets of `stewardship.assign` and `stewardship.review`, through
+`document_reads.document_heads_split`, which reads every head first through
+`document_reads.served_heads`, and `note_documents`), `documents.label_hidden` (the drafts
+`knowledge.get` and `knowledge.list` serve, the live versions `knowledge.query` reads, the
+documents `knowledge.source.inspect` names, the items `knowledge.source.consolidate` names,
+the matches `knowledge.source.locate` answers, the purpose lines of a `code.draft_doc`
+index page, and through `document_reads.document_heads` the documents a schema check and a
+suite pin read), `documents.admitted_heads` (`knowledge.source.held`, citation credits, and
+`document_state.stored_at`, which holds before its scan of the namespace's addresses),
+`documents.known_uris`, `documents.revision_heads` and `knowledge.dataset_get`, which reads
+the whole document. `knowledge.get` holds before it starts its reads of the address
+(`document_reads._current_answer`): its marks read takes the parse record and open marks
+there, and its own read and its drafts' read check the withhold first. A withheld address
+answers before the document read and the drafts' label check that would hold, so without
+the hold a hidden document there that carries a withheld source's tag would leave the
+request's figures in where an address that holds nothing holds them back. Each holds for a list of no
+address too, and `label_hidden` whether or not the condition leaves a row of the namespace
+out: its caller reads the target's rows at those addresses, counted, and may pass what that
+read found. A write's read of the documents it cites
+(`document_reads.readable_heads`) judges them by a scope built from what it found, the
+live versions a dictionary facet reads (`facet_dictionaries.served_catalogs`) leave out a
+document that carries a removal entry after the merge, and a links read's head read
+(`item_links_read.head_rows`) is judged by its caller: each holds the figures back in an
+org that may hold a labelled row (`request_work.withhold_store_parts_in`), and one inside
+a links read run uncounted holds nothing back.
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
@@ -5684,8 +5715,10 @@ tombstoned one included.
   shadow head. A row the caller's labels hide there adds nothing to those counts, and
   neither does a row it is served; only the request's time grows with the statements a
   hidden head takes. The target's read counts, and takes its head at an address whatever
-  label columns it carries, so `served_document`, `served_heads` and `served_documents`
-  hold the request's store figures back by the scope and the org
+  label columns it carries, so `served_document`, `served_heads`, `served_documents`,
+  `label_split`, `readable_heads`, `head_rows` and the other reads that judge a target's
+  heads after the read hold the request's store figures back by the scope and the org, or
+  by the org alone where no scope is taken before the read
   ([reading labelled rows](#reading-labelled-rows)).
   A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its
