@@ -24,7 +24,7 @@ from server.code.domain.anchor import Link, cited_fingerprint
 from server.code.domain.anchor_rows import FileRead, Move
 from server.core.datetimes import naive_utc_now_ms
 from server.core.state_keys import scope_key
-from server.knowledge.app import anchor_lag, mark_writes
+from server.knowledge.app import anchor_lag, link_targets, mark_writes
 from server.knowledge.app.mark_writes import DocKey, MarkWrites, WavePlan
 from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_check import CHECKED_MARK, CURSOR_NS
@@ -37,7 +37,7 @@ from server.knowledge.domain.anchor_rows import (
 )
 from server.knowledge.domain.marks import Mark, PartChange, PartState, Place
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, from_record
-from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
+from server.knowledge.store import document_anchors, document_marks, document_parses
 from server.knowledge.store.document_marks import DocIdentity
 
 RETRY_DOCS_MAX = 2_000  # not a setting: busy documents a retry cursor keeps
@@ -214,7 +214,7 @@ class DocumentAnchors:
                 document_anchors.for_documents_many(self.org, wave, code_namespaces=[self.cns]),
                 document_parses.sections_of_many(self.org, wave),
                 document_marks.open_of_documents(self.org, wave),
-                document_links.replaced(self.org, wave),
+                link_targets.replaced(self.org, wave, judged=False),
             )
             out = WavePlan()
             for key in wave:

@@ -216,7 +216,8 @@ def _output(
 
 def bytes_read(setup: list[str], sql: str, params: dict[str, Any] | None = None) -> int:
     """The bytes ClickHouse read to answer `sql` after the `setup` statements, subqueries
-    and lazily read columns included."""
+    and lazily read columns included; 0 when it reports no progress, as for a statement
+    over empty tables."""
     return summarized(setup, sql, params)[1]["read_bytes"]
 
 
