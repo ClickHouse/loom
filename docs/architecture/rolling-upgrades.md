@@ -34321,8 +34321,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1304. **The held list's pages and `held_now` judge a held document by its row in
       `loom.document_label_heads`, with no rows budget** (migrations
-      `547_document_label_heads.sql`, the table and its view
-      `loom.document_label_heads_mv`, and `548_document_label_heads_copy.sql`, a copy of
+      `551_document_label_heads.sql`, the table and its view
+      `loom.document_label_heads_mv`, and `552_document_label_heads_copy.sql`, a copy of
       every row `loom.documents` holds, which the table's merges keep to the newest of
       each document; the live setting `knowledge_source_held_max_rows_to_read` is gone; no
       wire field). Once the first ran, the view writes the row of every insert into
